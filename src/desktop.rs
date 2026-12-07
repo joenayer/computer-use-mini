@@ -58,8 +58,10 @@ pub struct CuaClient {
 
 impl CuaClient {
     pub fn new() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
-        let env_path = format!("{home}/computer-use-mini/secrets/cua.env");
+        let env_path = crate::guard::user_home_dir()
+            .join("computer-use-mini")
+            .join("secrets")
+            .join("cua.env");
         let token = std::env::var("CUA_DRIVER_RS_MCP_HTTP_TOKEN")
             .ok()
             .filter(|s| !s.is_empty())

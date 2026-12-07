@@ -3,6 +3,16 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-07
+
+### Added & Improved
+- **Cross-Platform Linux + Windows Support**: Native `mini-mcpd.exe` build for Windows 11 with 100% headless subprocess execution (`CREATE_NO_WINDOW = 0x08000000`, zero console flashes), PowerShell `shell_exec` & `pty_start`, `taskkill /F /T /PID` process-tree cleanup, cross-platform `USERPROFILE`/`HOME` resolution, Windows Chrome/Edge/Brave binary & `DevToolsActivePort` auto-detection, Windows `system_info` (all drives, `netstat` TCP ports, running services), and Windows Protected Path & Command Guards (`C:\Windows`, `C:\Program Files`, `C:\ProgramData`, `Remove-Item -Recurse -Force`, `rmdir /s /q`, `Stop-Computer`, `Restart-Computer`).
+- **Browser Ergonomics & Performance Telemetry**:
+  - `browser_tabs(action="open")` now waits for `document.readyState == "complete"` by default (`wait_for_load=true`, `wait_ms=2500`) and returns the resolved `url`, `title`, and `ready_state`.
+  - `browser_act(action="fill" | "type")` now accepts both `text` and `value` parameters alongside `ref` or CSS `selector`.
+  - Added `browser_inspect(mode="perf")` for live Core Web Vitals & Navigation Timing (`ttfb_ms`, `dom_interactive_ms`, `dom_content_loaded_ms`, `load_ms`, `fcp_ms`, `lcp_ms`, `cls`, `dom_nodes`, `resource_count`, `js_heap_used_mb`).
+- **Head-to-Head Competing Benchmarks**: Added live same-host benchmarks comparing `computer-use-mini` against `@playwright/mcp`, `chrome-devtools-mcp@1.2.0`, `cua-driver v0.73.3`, and the legacy 92-tool stack.
+
 ## [0.2.5] - 2026-12-07
 
 ### Added & Improved

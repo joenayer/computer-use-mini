@@ -559,7 +559,7 @@ impl BrowserEngine {
     }
 
     fn home_dir() -> PathBuf {
-        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/home/user".into()))
+        crate::guard::user_home_dir()
     }
 
     fn detect_browser_bin() -> String {
@@ -568,24 +568,56 @@ impl BrowserEngine {
                 return bin;
             }
         }
-        for candidate in [
-            "google-chrome",
-            "chromium",
-            "chromium-browser",
-            "brave-browser",
-        ] {
-            if std::process::Command::new("which")
-                .arg(candidate)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-            {
-                return candidate.to_string();
+        #[cfg(unix)]
+        {
+            for candidate in [
+                "google-chrome",
+                "chromium",
+                "chromium-browser",
+                "brave-browser",
+            ] {
+                if std::process::Command::new("which")
+                    .arg(candidate)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+                {
+                    return candidate.to_string();
+                }
             }
+            "google-chrome".to_string()
         }
-        "google-chrome".to_string()
+        #[cfg(windows)]
+        {
+            let roots = [
+                std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()),
+                std::env::var("ProgramFiles(x86)")
+                    .unwrap_or_else(|_| r"C:\Program Files (x86)".into()),
+                std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+                    Self::home_dir()
+                        .join("AppData")
+                        .join("Local")
+                        .to_string_lossy()
+                        .to_string()
+                }),
+            ];
+            let rels = [
+                r"Google\Chrome\Application\chrome.exe",
+                r"Microsoft\Edge\Application\msedge.exe",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            ];
+            for root in &roots {
+                for rel in &rels {
+                    let p = PathBuf::from(root).join(rel);
+                    if p.exists() {
+                        return p.to_string_lossy().to_string();
+                    }
+                }
+            }
+            "chrome.exe".to_string()
+        }
     }
 
     async fn probe_http_cdp(&self, base: &str) -> bool {
@@ -635,9 +667,18 @@ impl BrowserEngine {
     }
 
     async fn probe_user_chrome(&self) -> Option<ActiveProfile> {
+        #[cfg(unix)]
         let active_port_file = Self::home_dir()
             .join(".config")
             .join("google-chrome")
+            .join("DevToolsActivePort");
+        #[cfg(windows)]
+        let active_port_file = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| Self::home_dir().join("AppData").join("Local"))
+            .join("Google")
+            .join("Chrome")
+            .join("User Data")
             .join("DevToolsActivePort");
         let content = fs::read_to_string(&active_port_file).ok()?;
         let mut lines = content.lines();
@@ -714,7 +755,20 @@ impl BrowserEngine {
 
         let profile_dir = std::env::var("MINI_MCP_CHROME_PROFILE")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| Self::home_dir().join(".config").join("google-chrome-mcp"));
+            .unwrap_or_else(|_| {
+                #[cfg(unix)]
+                {
+                    Self::home_dir().join(".config").join("google-chrome-mcp")
+                }
+                #[cfg(windows)]
+                {
+                    std::env::var("LOCALAPPDATA")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|_| Self::home_dir().join("AppData").join("Local"))
+                        .join("computer-use-mini")
+                        .join("chrome-agent")
+                }
+            });
         let _ = fs::create_dir_all(&profile_dir);
 
         // Clear stale SingletonLock only after failed probe
@@ -733,21 +787,24 @@ impl BrowserEngine {
         }
 
         let bin = Self::detect_browser_bin();
-        let mut child = Command::new(&bin)
-            .args([
-                "--headless=new",
-                &format!("--remote-debugging-port={port}"),
-                "--remote-debugging-address=127.0.0.1",
-                &format!("--user-data-dir={}", profile_dir.display()),
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--window-size=1440,900",
-                "--disable-background-timer-throttling",
-                "about:blank",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+        let mut cmd = Command::new(&bin);
+        cmd.args([
+            "--headless=new",
+            &format!("--remote-debugging-port={port}"),
+            "--remote-debugging-address=127.0.0.1",
+            &format!("--user-data-dir={}", profile_dir.display()),
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--window-size=1440,900",
+            "--disable-background-timer-throttling",
+            "about:blank",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let mut child = cmd
             .spawn()
             .map_err(|e| anyhow!("failed to launch agent browser '{bin}': {e}"))?;
 
@@ -1060,7 +1117,16 @@ impl BrowserEngine {
                     .get("url")
                     .and_then(|v| v.as_str())
                     .unwrap_or("about:blank");
-                if let Some(ref base) = profile.http_base {
+                let wait_for_load = args
+                    .get("wait_for_load")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let wait_ms = args
+                    .get("wait_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(2500)
+                    .min(15_000);
+                let (tid, mut title, mut final_url) = if let Some(ref base) = profile.http_base {
                     let encoded = utf8_percent_encode(url, NON_ALPHANUMERIC).to_string();
                     let resp = self
                         .http
@@ -1071,30 +1137,75 @@ impl BrowserEngine {
                         return Err(anyhow!("CDP /json/new HTTP {}", resp.status()));
                     }
                     let v: Value = resp.json().await?;
-                    return Ok(json!({
-                        "opened": true,
-                        "profile": profile.kind,
-                        "attach_mode": profile.attach_mode,
-                        "cdp_port": profile.cdp_port,
-                        "tab_id": v["id"],
-                        "url": v["url"],
-                        "title": v["title"]
-                    }));
-                }
-                if let Some(ref bws) = profile.browser_ws {
+                    (
+                        v["id"].as_str().unwrap_or_default().to_string(),
+                        v["title"].as_str().unwrap_or_default().to_string(),
+                        v["url"].as_str().unwrap_or(url).to_string(),
+                    )
+                } else if let Some(ref bws) = profile.browser_ws {
                     let v = self
                         .browser_ws_call(bws, "Target.createTarget", json!({"url": url}))
                         .await?;
-                    return Ok(json!({
-                        "opened": true,
-                        "profile": profile.kind,
-                        "attach_mode": profile.attach_mode,
-                        "cdp_port": profile.cdp_port,
-                        "tab_id": v["targetId"],
-                        "url": url
-                    }));
+                    (
+                        v["targetId"].as_str().unwrap_or_default().to_string(),
+                        String::new(),
+                        url.to_string(),
+                    )
+                } else {
+                    return Err(anyhow!("no CDP endpoint available"));
+                };
+
+                let mut ready_state: Option<String> = None;
+                if wait_for_load && wait_ms > 0 && !tid.is_empty() && url != "about:blank" {
+                    if let Ok((_, mut sess)) = self.get_tab_session(&profile, Some(&tid)).await {
+                        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        while tokio::time::Instant::now() < deadline {
+                            if let Ok(r) = self
+                                .call_tab_cdp(
+                                    &profile,
+                                    &tid,
+                                    &mut sess,
+                                    "Runtime.evaluate",
+                                    json!({
+                                        "expression": "({readyState: document.readyState, title: document.title, url: location.href})",
+                                        "returnByValue": true
+                                    }),
+                                )
+                                .await
+                            {
+                                if let Some(val) = r.pointer("/result/value") {
+                                    let rs = val["readyState"].as_str().unwrap_or_default();
+                                    let cur_url = val["url"].as_str().unwrap_or_default();
+                                    if !cur_url.is_empty() && cur_url != "about:blank" {
+                                        final_url = cur_url.to_string();
+                                        if let Some(t) = val["title"].as_str() {
+                                            if !t.is_empty() {
+                                                title = t.to_string();
+                                            }
+                                        }
+                                        ready_state = Some(rs.to_string());
+                                        if rs == "complete" {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    }
                 }
-                Err(anyhow!("no CDP endpoint available"))
+
+                Ok(json!({
+                    "opened": true,
+                    "profile": profile.kind,
+                    "attach_mode": profile.attach_mode,
+                    "cdp_port": profile.cdp_port,
+                    "tab_id": tid,
+                    "url": final_url,
+                    "title": title,
+                    "ready_state": ready_state
+                }))
             }
             "navigate" => {
                 let url = args
@@ -1113,12 +1224,16 @@ impl BrowserEngine {
                         json!({"url": url}),
                     )
                     .await?;
+                let wait_for_load = args
+                    .get("wait_for_load")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
                 let wait_ms = args
                     .get("wait_ms")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(2000)
                     .min(15_000);
-                if wait_ms > 0 {
+                if wait_for_load && wait_ms > 0 {
                     let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
                     // Brief yield for navigation commit, then poll readyState
                     tokio::time::sleep(Duration::from_millis(40)).await;
@@ -1629,8 +1744,9 @@ impl BrowserEngine {
                 "fill" | "type" => {
                     let text = step
                         .get("text")
+                        .or_else(|| step.get("value"))
                         .and_then(|v| v.as_str())
-                        .ok_or_else(|| anyhow!("missing 'text' for {action}"))?;
+                        .ok_or_else(|| anyhow!("missing 'text' or 'value' for {action}"))?;
                     let submit = step
                         .get("submit")
                         .and_then(|v| v.as_bool())
@@ -2337,6 +2453,44 @@ impl BrowserEngine {
                 base["target_profile"] = json!(profile.kind);
                 Ok(base)
             }
+            "perf" => {
+                let expr = r#"(() => {
+                    const nav = performance.getEntriesByType('navigation')[0];
+                    const paints = performance.getEntriesByType('paint');
+                    const fcp = paints.find(p => p.name === 'first-contentful-paint');
+                    const lcpEntries = performance.getEntriesByType ? performance.getEntriesByType('largest-contentful-paint') : [];
+                    const lcp = lcpEntries.length ? lcpEntries[lcpEntries.length - 1] : null;
+                    const clsEntries = performance.getEntriesByType ? performance.getEntriesByType('layout-shift') : [];
+                    const cls = clsEntries.reduce((s, e) => s + (e.hadRecentInput ? 0 : (e.value || 0)), 0);
+                    const mem = performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(2) : null;
+                    return {
+                        url: location.href,
+                        title: document.title,
+                        ready_state: document.readyState,
+                        ttfb_ms: nav ? Math.round(nav.responseStart - nav.requestStart) : null,
+                        dom_interactive_ms: nav ? Math.round(nav.domInteractive) : null,
+                        dom_content_loaded_ms: nav ? Math.round(nav.domContentLoadedEventEnd) : null,
+                        load_ms: nav ? Math.round(nav.loadEventEnd) : null,
+                        fcp_ms: fcp ? Math.round(fcp.startTime) : null,
+                        lcp_ms: lcp ? Math.round(lcp.startTime) : null,
+                        cls: +cls.toFixed(4),
+                        dom_nodes: document.getElementsByTagName('*').length,
+                        resource_count: performance.getEntriesByType('resource').length,
+                        js_heap_used_mb: mem
+                    };
+                })()"#;
+                let res = self
+                    .call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Runtime.evaluate",
+                        json!({"expression": expr, "returnByValue": true}),
+                    )
+                    .await?;
+                base["perf"] = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                Ok(base)
+            }
             "pdf" => {
                 let output_path = args
                     .get("output_path")
@@ -2374,7 +2528,7 @@ impl BrowserEngine {
                 Ok(base)
             }
             other => Err(anyhow!(
-                "unknown mode '{other}'; use text, console, network, cookies, set_cookies, sync_cookies, or pdf"
+                "unknown mode '{other}'; use text, fast_fetch, console, network, cookies, set_cookies, sync_cookies, perf, or pdf"
             )),
         }
     }

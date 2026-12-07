@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,13 +103,27 @@ impl RollbackStore {
 }
 
 pub fn expand_path(p: &str) -> PathBuf {
-    if let Some(rest) = p.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
-        PathBuf::from(home).join(rest)
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
+        guard::user_home_dir().join(rest)
     } else if p == "~" {
-        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/home/user".into()))
+        guard::user_home_dir()
     } else {
         PathBuf::from(p)
+    }
+}
+
+fn format_permissions(meta: &fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        format!("{:o}", meta.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        if meta.permissions().readonly() {
+            "ro".to_string()
+        } else {
+            "rw".to_string()
+        }
     }
 }
 
@@ -1305,10 +1320,7 @@ fn list_dir_recursive(
             .to_string_lossy()
             .to_string();
         let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        let mode = meta
-            .as_ref()
-            .map(|m| format!("{:o}", m.permissions().mode() & 0o777))
-            .unwrap_or_default();
+        let mode = meta.as_ref().map(format_permissions).unwrap_or_default();
 
         out.push(json!({
             "path": rel,
@@ -1348,7 +1360,7 @@ pub async fn fs_list(args: &Value) -> Result<Value> {
                 "path": path.to_string_lossy(),
                 "kind": "file",
                 "size": meta.len(),
-                "mode": format!("{:o}", meta.permissions().mode() & 0o777)
+                "mode": format_permissions(&meta)
             }));
         }
         let mut out = Vec::new();

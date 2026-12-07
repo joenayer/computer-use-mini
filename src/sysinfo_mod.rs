@@ -49,6 +49,8 @@ impl SysMonitor {
 async fn run_quick_async(cmd: &str, args: &[&str]) -> String {
     let mut c = Command::new(cmd);
     c.args(args).kill_on_drop(true);
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
     match tokio::time::timeout(Duration::from_secs(3), c.output()).await {
         Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => String::new(),
@@ -100,11 +102,18 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
             let list: Vec<Value> = d
                 .iter()
                 .filter(|d| {
-                    let mp = d.mount_point().to_string_lossy();
-                    mp == "/"
-                        || mp.starts_with("/home")
-                        || mp.starts_with("/mnt")
-                        || mp.starts_with("/data")
+                    #[cfg(windows)]
+                    {
+                        d.total_space() > 0
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let mp = d.mount_point().to_string_lossy();
+                        mp == "/"
+                            || mp.starts_with("/home")
+                            || mp.starts_with("/mnt")
+                            || mp.starts_with("/data")
+                    }
                 })
                 .map(|d| {
                     let total = d.total_space() as f64 / 1_073_741_824.0;
@@ -128,12 +137,23 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
         if !want_ports {
             return None;
         }
-        let ss = run_quick_async("ss", &["-tlnH"]).await;
-        let ports: Vec<String> = ss
-            .lines()
-            .filter_map(|l| l.split_whitespace().nth(3).map(|s| s.to_string()))
-            .take(40)
-            .collect();
+        #[cfg(unix)]
+        let ports: Vec<String> = {
+            let ss = run_quick_async("ss", &["-tlnH"]).await;
+            ss.lines()
+                .filter_map(|l| l.split_whitespace().nth(3).map(|s| s.to_string()))
+                .take(40)
+                .collect()
+        };
+        #[cfg(windows)]
+        let ports: Vec<String> = {
+            let ns = run_quick_async("netstat", &["-ano", "-p", "TCP"]).await;
+            ns.lines()
+                .filter(|l| l.contains("LISTENING"))
+                .filter_map(|l| l.split_whitespace().nth(1).map(|s| s.to_string()))
+                .take(40)
+                .collect()
+        };
         Some(json!(ports))
     };
 
@@ -141,22 +161,42 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
         if !want_services {
             return None;
         }
-        let user_svcs = run_quick_async(
-            "systemctl",
-            &[
-                "--user",
-                "list-units",
-                "--type=service",
-                "--state=running",
-                "--no-legend",
-                "--plain",
-            ],
-        )
-        .await;
-        let svcs: Vec<String> = user_svcs
-            .lines()
-            .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
-            .collect();
+        #[cfg(unix)]
+        let svcs: Vec<String> = {
+            let user_svcs = run_quick_async(
+                "systemctl",
+                &[
+                    "--user",
+                    "list-units",
+                    "--type=service",
+                    "--state=running",
+                    "--no-legend",
+                    "--plain",
+                ],
+            )
+            .await;
+            user_svcs
+                .lines()
+                .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
+                .collect()
+        };
+        #[cfg(windows)]
+        let svcs: Vec<String> = {
+            let out = run_quick_async(
+                "powershell.exe",
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "(Get-Service | Where-Object Status -eq Running | Select-Object -First 40 -ExpandProperty Name)",
+                ],
+            )
+            .await;
+            out.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
         Some(json!(svcs))
     };
 

@@ -42,9 +42,15 @@ enum AuditMsg {
 
 static AUDIT_TX: OnceLock<SyncSender<AuditMsg>> = OnceLock::new();
 
+pub fn user_home_dir() -> PathBuf {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
 fn audit_log_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
-    let dir = PathBuf::from(home).join("computer-use-mini").join("logs");
+    let dir = user_home_dir().join("computer-use-mini").join("logs");
     let _ = create_dir_all(&dir);
     dir.join("audit.jsonl")
 }
@@ -304,6 +310,16 @@ pub fn check_command_guard(cmd: &str, confirm_destructive: bool) -> Option<Strin
                 Regex::new(r"(?i)\bsystemctl\b[^\n;&|]*\s+(stop|disable|mask|kill)\b").unwrap(),
                 "Systemd service stop/disable/mask on shared infrastructure",
             ),
+            (
+                Regex::new(r"(?i)\b(?:Stop-Computer|Restart-Computer|Format-Volume|Clear-Disk)\b")
+                    .unwrap(),
+                "Windows destructive power or disk command",
+            ),
+            (
+                Regex::new(r#"(?i)\b(?:Remove-Item|ri|del|erase|rmdir|rd)\b[^\n;&|]*(?:-Recurse|/s\b)[^\n;&|]*(?:c:\\(?:windows|program files|programdata)\b|c:\\["']?(?:\s|$))"#)
+                    .unwrap(),
+                "Windows destructive recursive delete targeting a system path",
+            ),
         ]
     });
 
@@ -480,6 +496,30 @@ pub fn check_path_guard(path: &str, confirm_destructive: bool) -> Option<String>
         return None;
     }
 
+    // Windows protected system prefixes (case-insensitive, slash-normalized)
+    let win_norm = path.replace('\\', "/").to_ascii_lowercase();
+    let win_trimmed = win_norm.trim_end_matches('/');
+    const PROTECTED_WINDOWS_PATHS: &[&str] = &[
+        "c:",
+        "c:/windows",
+        "c:/program files",
+        "c:/program files (x86)",
+        "c:/programdata",
+        "c:/system volume information",
+    ];
+    for &wprot in PROTECTED_WINDOWS_PATHS {
+        let hit = if wprot == "c:" {
+            win_trimmed == "c:"
+        } else {
+            win_trimmed == wprot || win_trimmed.starts_with(&format!("{wprot}/"))
+        };
+        if hit {
+            return Some(format!(
+                "Protected Path Guard: refusing destructive operation on '{path}' (protected Windows prefix: '{wprot}'). Pass confirm_destructive=true if intentional."
+            ));
+        }
+    }
+
     for &prot in PROTECTED_PATHS {
         let hit = if prot == "/" {
             normalized == "/"
@@ -565,6 +605,7 @@ mod tests {
         assert!(check_path_guard("/tmp/a/b/../../../root/.ssh/authorized_keys", false).is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn blocks_dangling_symlink_to_protected_path() {
         let dir =
@@ -581,5 +622,23 @@ mod tests {
             res.is_some(),
             "dangling symlink pointing to /etc/shadow_test must be blocked"
         );
+    }
+
+    #[test]
+    fn blocks_windows_destructive_commands_and_paths() {
+        assert!(check_command_guard("Stop-Computer -Force", false).is_some());
+        assert!(check_command_guard("Restart-Computer", false).is_some());
+        assert!(
+            check_command_guard("Remove-Item -Recurse -Force C:\\Windows\\System32", false)
+                .is_some()
+        );
+        assert!(check_command_guard("rmdir /s /q C:\\Windows", false).is_some());
+        assert!(
+            check_command_guard("Remove-Item -Recurse -Force D:\\Projects\\tmp", false).is_none()
+        );
+        assert!(check_path_guard("C:\\Windows\\System32\\drivers\\etc\\hosts", false).is_some());
+        assert!(check_path_guard("C:\\Program Files\\App", false).is_some());
+        assert!(check_path_guard("D:\\Projects\\computer-use-mini\\README.md", false).is_none());
+        assert!(check_path_guard("C:\\Windows\\System32\\test.txt", true).is_none());
     }
 }

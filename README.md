@@ -7,7 +7,8 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.2.5-60A5FA?style=flat-square" alt="v0.2.5" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.3.0-60A5FA?style=flat-square" alt="v0.3.0" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -29,18 +30,19 @@ Most AI computer-use stacks glue together 3–5 separate Python and Node.js MCP 
   <img src="docs/assets/architecture.svg" alt="computer-use-mini Architecture" width="100%" />
 </p>
 
-## Verified Benchmarks
+## Verified Head-to-Head Benchmarks
 
-Measured live on Ubuntu 24.04.5 LTS (HP Z2 Mini G1a, AMD Ryzen AI Max+ 395, 128 GB RAM) against the legacy 92-tool 3-runtime stack:
+Measured live on the same host (HP Z2 Mini G1a, AMD Ryzen AI Max+ 395, 128 GB RAM, Ubuntu 24.04.5 LTS) against competing MCP servers:
 
-| Metric | Legacy 92-Tool Stack | `computer-use-mini` (`v0.2.5`) | Delta |
-| :--- | :---: | :---: | :---: |
-| **Tool Count / Schema Size** | 92 tools / 286 KB (~71.6k tok) | **21 tools / 17.3 KB (~4.3k tok)** | **16.6× smaller** |
-| **Server Memory (Live RSS)** | 260.2 MB (Python + Node) | **13.3 MB** post-E2E | **19.5× lighter** |
-| **Release Binary Footprint** | Multi-runtime + node_modules | **6.67 MB** single ELF | **Zero runtime deps** |
-| **20-Req Burst (p50 / p95)** | 78.66 ms / 152.46 ms | **0.31 ms / 1.17 ms** | **251× faster p50** |
-| **File Read / Write / Edit** | 5.49 / 6.43 / 4.97 ms | **0.15 / 0.24 / 0.33 ms** | **15–37× faster** |
-| **PTY Idle Early-Exit** | Fixed sleep timers | **157.5 ms** (`wait_idle_ms=150`) | **Zero wasted wait** |
+| Metric | `computer-use-mini` (`v0.3.0`) | `@playwright/mcp` (`0.0.83`) | `chrome-devtools-mcp` (`1.2.0`) | `cua-driver` (`0.73.3`) | Legacy 92-Tool Stack |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Scope** | **Full-stack (Shell/PTY/FS/Browser/GUI/Batch)** | Browser only | Browser only | Desktop GUI only | Full-stack (3 runtimes) |
+| **Tools / Schema Tokens** | **21 / ~4,016 tok** (`16.1 KB`) | 25 / ~5,300 tok (`21.2 KB`) | 29 / ~5,823 tok (`23.3 KB`) | 66 / ~56,233 tok (`224.9 KB`) | 92 / ~71,600 tok (`286 KB`) |
+| **Server Idle / Warm RSS** | **13.3–18.9 MB** (single Rust bin) | 116.3 MB bin / 325.6 MB `npx` | 387.9 MB (Node) | 229.3 MB (Rust) | 260.2 MB (Python + Node) |
+| **HN Snapshot Latency & Size** | **5.21 ms / ~2,533 tok** (**1.58 ms / ~65 tok** diff) | 32.4 ms / ~10,983 tok *(no diff)* | 33.4 ms / ~8,979 tok *(no diff)* | N/A | N/A |
+| **HN Screenshot Latency & Size** | **23.32 ms / 66.2 KB** (WebP q=75) | 37.7 ms / 207.9 KB | 38.2 ms / 455.9 KB | N/A | N/A |
+| **Static Read (`fast_fetch` ×4)** | **87.4 ms, 0 MB browser RAM** | ~1,005 MB Chromium RAM | ~1,031 MB Chromium RAM | N/A | N/A |
+| **20-Req Burst (p50 / p95)** | **0.31 ms / 1.17 ms** | stdio | stdio | 1.9 ms (`list_windows`) | 78.66 ms / 152.46 ms |
 
 ## How It Compares
 
@@ -104,7 +106,7 @@ MINI_MCP_HOST=127.0.0.1 MINI_MCP_PORT=8790 MINI_MCP_SECRET_PATH="/mcp-$(openssl 
 | **System (2)** | `about_this_machine`, `system_info` | Live CPU, RAM, disks, listening ports, systemd units, Docker containers, Tailscale IP |
 | **Shell & PTY (4)** | `shell_exec`, `pty_start`, `pty_io`, `pty_manage` | Audited `sudo --preserve-env`, process-group timeout/reaping, monotonic 512 KB ring buffer, `wait_for`, `wait_idle_ms`, `SIGINT`/`SIGTERM`/`EOF` |
 | **Filesystem (5)** | `fs_list`, `fs_read`, `fs_search`, `fs_write`, `fs_edit` | `mode="outline"` symbol extractor, UTF-8-safe `max_chars` + `next_offset`, PDF/DOCX/XLSX/Image native blocks, ripgrep search, atomic multi-file `replace_all` + `dry_run` + 64 MB rollback store |
-| **Browser CDP (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | Dual-profile (`user` + `agent`), concurrent domain enable, Shadow DOM + iframe coords, O(N) `since="latest"` diff, `viewport_only` / WebP / JPEG screenshots, `set_cookies` / `sync_cookies`, parallel SSRF-safe `fast_fetch` |
+| **Browser CDP (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | Dual-profile (`user` + `agent`), `wait_for_load` on open/navigate, concurrent domain enable, Shadow DOM + iframe coords, O(N) `since="latest"` diff, `viewport_only` / WebP / JPEG screenshots, `set_cookies` / `sync_cookies`, `mode="perf"` Web Vitals, parallel SSRF-safe `fast_fetch` |
 | **Desktop GUI (4)** | `desktop_observe`, `desktop_act`, `desktop_clipboard`, `desktop_advanced` | Background X11/AT-SPI2 virtual mouse/keyboard (never steals focus), `apps` filter/limit, 1440px default screenshot cap, zoom crops, KDE clipboard |
 | **Orchestration (1)** | `batch` | Sequential or parallel fan-out, typed `${{steps.<id>.<field>}}` interpolation, automatic native MCP image block hoisting |
 

@@ -52,12 +52,28 @@ fn contains_sudo_word(s: &str) -> bool {
     re.is_match(s)
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn kill_process_group(pid: u32) {
-    let _ = std::process::Command::new("/bin/kill")
-        .args(["-9", &format!("-{pid}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-9", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 pub async fn shell_exec(args: &Value) -> Result<Value> {
@@ -113,6 +129,7 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         .unwrap_or_default();
 
     let start = Instant::now();
+    #[cfg(unix)]
     let mut cmd = if use_sudo {
         let mut c = Command::new("sudo");
         c.arg("-n");
@@ -128,17 +145,27 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         c
     };
 
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     for (k, val) in &env_pairs {
         cmd.env(k, val);
     }
+    #[cfg(unix)]
     if std::env::var("DISPLAY").is_err() {
         cmd.env("DISPLAY", ":0");
     }
 
     cmd.kill_on_drop(true);
+    #[cfg(unix)]
     cmd.process_group(0);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -366,10 +393,15 @@ impl PtyManager {
     }
 
     pub async fn start(&self, args: &Value) -> Result<Value> {
+        #[cfg(unix)]
+        let default_shell = "/bin/bash";
+        #[cfg(windows)]
+        let default_shell = "powershell.exe";
+
         let command = args
             .get("command")
             .and_then(|v| v.as_str())
-            .unwrap_or("/bin/bash")
+            .unwrap_or(default_shell)
             .to_string();
         let cwd = args
             .get("cwd")
@@ -417,8 +449,24 @@ impl PtyManager {
                 pixel_height: 0,
             })?;
 
-            let mut cb = CommandBuilder::new("/bin/bash");
-            cb.args(["-lc", &cmd_clone]);
+            #[cfg(unix)]
+            let mut cb = {
+                let mut b = CommandBuilder::new("/bin/bash");
+                b.args(["-lc", &cmd_clone]);
+                b
+            };
+            #[cfg(windows)]
+            let mut cb = {
+                let mut b = CommandBuilder::new("powershell.exe");
+                if cmd_clone.eq_ignore_ascii_case("powershell.exe")
+                    || cmd_clone.eq_ignore_ascii_case("powershell")
+                {
+                    b.args(["-NoLogo", "-NoProfile"]);
+                } else {
+                    b.args(["-NoLogo", "-NoProfile", "-Command", &cmd_clone]);
+                }
+                b
+            };
             if let Some(dir) = &cwd {
                 cb.cwd(dir);
             }
@@ -594,9 +642,22 @@ impl PtyManager {
                 }
                 "SIGTERM" => {
                     if let Some(pid) = sess.pid {
-                        let _ = std::process::Command::new("kill")
-                            .args(["-TERM", &pid.to_string()])
-                            .status();
+                        #[cfg(unix)]
+                        {
+                            let _ = std::process::Command::new("kill")
+                                .args(["-TERM", &pid.to_string()])
+                                .status();
+                        }
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            let _ = std::process::Command::new("taskkill")
+                                .args(["/T", "/PID", &pid.to_string()])
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status();
+                        }
                     }
                 }
                 _ => {}

@@ -239,7 +239,8 @@ fn build_tool_definitions() -> Value {
                     "action": {"type": "string", "enum": ["list", "open", "navigate", "focus", "close"], "default": "list"},
                     "tab_id": {"type": "string"},
                     "url": {"type": "string"},
-                    "wait_ms": {"type": "integer", "default": 800}
+                    "wait_for_load": {"type": "boolean", "default": true},
+                    "wait_ms": {"type": "integer", "default": 2500}
                 }
             }
         },
@@ -335,7 +336,7 @@ fn build_tool_definitions() -> Value {
                 "properties": {
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "pdf"], "default": "text"},
+                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf"], "default": "text"},
                     "url": {"type": "string"},
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs to fetch concurrently in fast_fetch mode"},
                     "domain": {"type": "string", "description": "Optional cookie domain filter"},

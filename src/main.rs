@@ -37,8 +37,10 @@ fn read_secret_path() -> String {
             };
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
-    let path = format!("{home}/computer-use-mini/secrets/gemini-url.txt");
+    let path = guard::user_home_dir()
+        .join("computer-use-mini")
+        .join("secrets")
+        .join("gemini-url.txt");
     if let Ok(content) = fs::read_to_string(&path) {
         let trimmed = content.trim().trim_end_matches('/');
         if let Some((_, seg)) = trimmed.rsplit_once('/') {
@@ -78,8 +80,11 @@ fn with_security_headers(mut resp: Response) -> Response {
 fn cached_icon() -> Option<&'static [u8]> {
     static ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     ICON.get_or_init(|| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
-        fs::read(format!("{home}/computer-use-mini/gateway/icon.png")).ok()
+        let p = guard::user_home_dir()
+            .join("computer-use-mini")
+            .join("gateway")
+            .join("icon.png");
+        fs::read(p).ok()
     })
     .as_deref()
 }
@@ -308,8 +313,10 @@ fn resolve_capability_url() -> String {
             return format!("{trimmed}{sp}");
         }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
-    let path = format!("{home}/computer-use-mini/secrets/gemini-url.txt");
+    let path = guard::user_home_dir()
+        .join("computer-use-mini")
+        .join("secrets")
+        .join("gemini-url.txt");
     if let Ok(content) = fs::read_to_string(&path) {
         let trimmed = content.trim();
         if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
