@@ -336,7 +336,34 @@ print(json.dumps(out, ensure_ascii=False))"#
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-fn read_single_file(path_str: &str, offset: i64, limit: usize) -> Result<Value> {
+fn truncate_utf8_chars(s: &str, max_chars: usize) -> (&str, bool) {
+    if max_chars == 0 || s.len() <= max_chars {
+        return (s, false);
+    }
+    let mut idx = max_chars;
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    (&s[..idx], true)
+}
+
+fn outline_regex() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"^\s*(?:(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?(?:fn|struct|enum|trait|impl|mod|const|static|type|macro_rules!)\b|(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|interface|type)\b|(?:export\s+)?const\s+\w+\s*=\s*(?:async\s+)?(?:\(|function\b)|(?:async\s+)?def\s+|class\s+|func\s+|#{1,3}\s+\S)"#,
+        )
+        .expect("valid outline regex")
+    })
+}
+
+fn read_single_file(
+    path_str: &str,
+    offset: i64,
+    limit: usize,
+    max_chars: usize,
+    mode: &str,
+) -> Result<Value> {
     let path = expand_path(path_str);
     if !path.exists() {
         return Err(anyhow!("file not found: {}", path.display()));
@@ -397,14 +424,22 @@ fn read_single_file(path_str: &str, offset: i64, limit: usize) -> Result<Value> 
             (offset as usize).min(total)
         };
         let end = (start + limit).min(total);
-        return Ok(json!({
+        let joined = lines[start..end].join("\n");
+        let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
+        let truncated = end < total || char_trunc;
+        let mut res = json!({
             "path": path.to_string_lossy(),
             "type": "pdf_text",
             "total_lines": total,
             "start_line": start,
             "end_line": end,
-            "content": lines[start..end].join("\n")
-        }));
+            "truncated": truncated,
+            "content": content
+        });
+        if end < total {
+            res["next_offset"] = json!(end);
+        }
+        return Ok(res);
     }
 
     if matches!(ext.as_str(), "docx" | "xlsx") {
@@ -417,15 +452,22 @@ fn read_single_file(path_str: &str, offset: i64, limit: usize) -> Result<Value> 
             (offset as usize).min(total)
         };
         let end = (start + limit).min(total);
-        return Ok(json!({
+        let joined = lines[start..end].join("\n");
+        let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
+        let truncated = end < total || char_trunc;
+        let mut res = json!({
             "path": path.to_string_lossy(),
             "type": ext,
             "total_lines": total,
             "start_line": start,
             "end_line": end,
-            "truncated": end < total,
-            "content": lines[start..end].join("\n")
-        }));
+            "truncated": truncated,
+            "content": content
+        });
+        if end < total {
+            res["next_offset"] = json!(end);
+        }
+        return Ok(res);
     }
 
     let mut file = fs::File::open(&path)?;
@@ -437,6 +479,48 @@ fn read_single_file(path_str: &str, offset: i64, limit: usize) -> Result<Value> 
             "binary": true,
             "size_bytes": file_size,
             "hint": "Binary file detected (NUL byte in first 8192 bytes). Use a specialized tool or shell command (e.g. file, strings, xxd) to inspect it."
+        }));
+    }
+
+    if mode == "outline" {
+        let re = outline_regex();
+        let start_line_0 = if offset > 0 { offset as usize } else { 0 };
+        file.seek(SeekFrom::Start(0))?;
+        let mut reader = BufReader::new(file);
+        let mut buf = Vec::new();
+        let mut total: usize = 0;
+        let mut matches: Vec<String> = Vec::new();
+        let mut has_more = false;
+        loop {
+            buf.clear();
+            let bytes_read = reader.read_until(b'\n', &mut buf)?;
+            if bytes_read == 0 {
+                break;
+            }
+            let line_idx = total;
+            total += 1;
+            if line_idx < start_line_0 {
+                continue;
+            }
+            strip_line_ending(&mut buf);
+            let line = String::from_utf8_lossy(&buf);
+            if re.is_match(&line) {
+                if matches.len() < limit {
+                    matches.push(format!("{}: {}", line_idx + 1, line));
+                } else {
+                    has_more = true;
+                }
+            }
+        }
+        let joined = matches.join("\n");
+        let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
+        return Ok(json!({
+            "path": path.to_string_lossy(),
+            "mode": "outline",
+            "total_lines": total,
+            "matched_lines": matches.len(),
+            "truncated": has_more || char_trunc,
+            "content": content
         }));
     }
 
@@ -474,15 +558,20 @@ fn read_single_file(path_str: &str, offset: i64, limit: usize) -> Result<Value> 
         let start = total.saturating_sub(ring.len());
         let collected: Vec<String> = ring.into_iter().take(limit).collect();
         let end = start + collected.len();
-        let truncated = end < total;
+        let joined = collected.join("\n");
+        let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
+        let truncated = end < total || char_trunc;
         let mut res = json!({
             "path": path.to_string_lossy(),
             "total_lines": total,
             "start_line": start,
             "end_line": end,
             "truncated": truncated,
-            "content": collected.join("\n")
+            "content": content
         });
+        if end < total {
+            res["next_offset"] = json!(end);
+        }
         if capped {
             res["tail_capped_bytes"] = json!(MAX_TAIL_BYTES);
             res["size_bytes"] = json!(file_size);
@@ -521,15 +610,20 @@ fn read_single_file(path_str: &str, offset: i64, limit: usize) -> Result<Value> 
 
     let effective_start = start.min(total);
     let end = effective_start + collected.len();
-    let truncated = has_more || end < total;
+    let joined = collected.join("\n");
+    let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
+    let truncated = has_more || end < total || char_trunc;
     let mut res = json!({
         "path": path.to_string_lossy(),
         "total_lines": total,
         "start_line": effective_start,
         "end_line": end,
         "truncated": truncated,
-        "content": collected.join("\n")
+        "content": content
     });
+    if has_more || end < total {
+        res["next_offset"] = json!(end);
+    }
     if partial_scan {
         res["partial_scan"] = json!(true);
         res["size_bytes"] = json!(file_size);
@@ -540,6 +634,20 @@ fn read_single_file(path_str: &str, offset: i64, limit: usize) -> Result<Value> 
 pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Value> {
     let offset = args.get("offset").and_then(|v| v.as_i64()).unwrap_or(0);
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(500) as usize;
+    let max_chars = args
+        .get("max_chars")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(32_000) as usize;
+    let mode = args
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("full")
+        .to_string();
+    if !matches!(mode.as_str(), "full" | "outline") {
+        return Err(anyhow!(
+            "unknown fs_read mode '{mode}'; use 'full' or 'outline'"
+        ));
+    }
 
     if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
         let no_redirect_client = reqwest::Client::builder()
@@ -627,7 +735,7 @@ pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Valu
             let mut text_items = Vec::new();
             let mut image_blocks = Vec::new();
             for p in &path_list {
-                match read_single_file(p, offset, limit) {
+                match read_single_file(p, offset, limit, max_chars, &mode) {
                     Ok(v) => {
                         if let Some(content_arr) = v.get("content").and_then(|c| c.as_array()) {
                             for block in content_arr {
@@ -667,7 +775,8 @@ pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Valu
         .ok_or_else(|| anyhow!("provide 'path', 'paths', or 'url'"))?
         .to_string();
 
-    tokio::task::spawn_blocking(move || read_single_file(&path, offset, limit)).await?
+    tokio::task::spawn_blocking(move || read_single_file(&path, offset, limit, max_chars, &mode))
+        .await?
 }
 
 pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
@@ -827,8 +936,13 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
             .unwrap_or(false);
         let default_path = args_owned.get("path").and_then(|v| v.as_str());
 
-        // Build list of (PathBuf, old_string, new_string, expected_replacements)
-        let mut ops: Vec<(PathBuf, String, String, usize)> = Vec::new();
+        let default_replace_all = args_owned
+            .get("replace_all")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        // Build list of (PathBuf, old_string, new_string, expected_replacements, replace_all)
+        let mut ops: Vec<(PathBuf, String, String, usize, bool)> = Vec::new();
         if let Some(edits) = args_owned.get("edits").and_then(|v| v.as_array()) {
             if edits.is_empty() {
                 return Err(anyhow!("'edits' array is empty"));
@@ -851,7 +965,17 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
                     .get("expected_replacements")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(1) as usize;
-                ops.push((expand_path(p_str), old_s.to_string(), new_s.to_string(), expected));
+                let replace_all = edit
+                    .get("replace_all")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(default_replace_all);
+                ops.push((
+                    expand_path(p_str),
+                    old_s.to_string(),
+                    new_s.to_string(),
+                    expected,
+                    replace_all,
+                ));
             }
         } else {
             let p_str = default_path.ok_or_else(|| anyhow!("missing 'path' (or 'rollback_id')"))?;
@@ -867,21 +991,27 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
                 .get("expected_replacements")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(1) as usize;
-            ops.push((expand_path(p_str), old_s.to_string(), new_s.to_string(), expected));
+            ops.push((
+                expand_path(p_str),
+                old_s.to_string(),
+                new_s.to_string(),
+                expected,
+                default_replace_all,
+            ));
         }
 
         // Validate non-empty old_string and expected_replacements >= 1
-        for (idx, (_, old_s, _, expected)) in ops.iter().enumerate() {
+        for (idx, (_, old_s, _, expected, replace_all)) in ops.iter().enumerate() {
             if old_s.is_empty() {
                 return Err(anyhow!("edit[{idx}] 'old_string' must not be empty"));
             }
-            if *expected == 0 {
+            if !*replace_all && *expected == 0 {
                 return Err(anyhow!("edit[{idx}] 'expected_replacements' must be >= 1"));
             }
         }
 
         // Guard-check all target paths before reading or modifying anything
-        for (p, _, _, _) in &ops {
+        for (p, _, _, _, _) in &ops {
             if let Some(reason) = guard::check_path_guard(&p.to_string_lossy(), confirm) {
                 return Ok(json!({"blocked": true, "reason": reason}));
             }
@@ -891,7 +1021,7 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
         let mut originals: BTreeMap<PathBuf, String> = BTreeMap::new();
         let mut staged: BTreeMap<PathBuf, String> = BTreeMap::new();
 
-        for (idx, (p, old_s, new_s, expected)) in ops.into_iter().enumerate() {
+        for (idx, (p, old_s, new_s, expected, replace_all)) in ops.into_iter().enumerate() {
             if !originals.contains_key(&p) {
                 let content = fs::read_to_string(&p)
                     .map_err(|e| anyhow!("failed to read {}: {e}", p.display()))?;
@@ -900,18 +1030,29 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
             }
             let current = staged.get_mut(&p).unwrap();
             let count = current.matches(&old_s).count();
-            if count != expected {
-                let hint = if count == 0 {
-                    closest_line_hint(current, &old_s)
-                } else {
-                    String::new()
-                };
-                return Err(anyhow!(
-                    "edit[{idx}] on {} expected {expected} match(es) for old_string, found {count}{hint}",
-                    p.display()
-                ));
+            if replace_all {
+                if count == 0 {
+                    let hint = closest_line_hint(current, &old_s);
+                    return Err(anyhow!(
+                        "edit[{idx}] on {} found 0 matches for old_string (replace_all=true){hint}",
+                        p.display()
+                    ));
+                }
+                *current = current.replace(&old_s, &new_s);
+            } else {
+                if count != expected {
+                    let hint = if count == 0 {
+                        closest_line_hint(current, &old_s)
+                    } else {
+                        String::new()
+                    };
+                    return Err(anyhow!(
+                        "edit[{idx}] on {} expected {expected} match(es) for old_string, found {count}{hint}",
+                        p.display()
+                    ));
+                }
+                *current = current.replacen(&old_s, &new_s, expected);
             }
-            *current = current.replacen(&old_s, &new_s, expected);
         }
 
         if dry_run {
@@ -1478,6 +1619,91 @@ mod tests {
         assert!(hidden_paths.contains(&".git".to_string()));
         assert!(hidden_paths.contains(&".env".to_string()));
         assert!(hidden_paths.contains(&"target".to_string()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_read_outline_and_max_chars_utf8() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_read_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let rs_file = dir.join("sample.rs");
+        fs::write(
+            &rs_file,
+            "use std::io;\n\npub struct Config {\n    x: i32,\n}\n\npub async fn run() {\n    let msg = \"hello 🚀 world\";\n}\n",
+        )
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let outline = fs_read(
+            &json!({
+                "path": rs_file.to_string_lossy(),
+                "mode": "outline"
+            }),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outline["mode"], json!("outline"));
+        assert_eq!(outline["matched_lines"], json!(2));
+        let outline_content = outline["content"].as_str().unwrap();
+        assert!(outline_content.contains("3: pub struct Config"));
+        assert!(outline_content.contains("7: pub async fn run()"));
+        assert!(!outline_content.contains("use std::io;"));
+
+        let utf8_file = dir.join("utf8.txt");
+        fs::write(&utf8_file, "alpha 🚀🚀🚀 beta\nline2\nline3\n").unwrap();
+        let capped = fs_read(
+            &json!({
+                "path": utf8_file.to_string_lossy(),
+                "max_chars": 10
+            }),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(capped["truncated"], json!(true));
+        let content = capped["content"].as_str().unwrap();
+        assert!(content.len() <= 10);
+        assert!(content.starts_with("alpha "));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_edit_replace_all_works_and_errors_on_zero() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_rall_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("multi.txt");
+        fs::write(&file, "foo bar foo baz foo\n").unwrap();
+
+        let store = RollbackStore::new();
+        let res = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": "foo",
+                "new_string": "qux",
+                "replace_all": true
+            }),
+            &store,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["edited"], json!(true));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "qux bar qux baz qux\n");
+
+        let err = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": "missing",
+                "new_string": "x",
+                "replace_all": true
+            }),
+            &store,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("0 matches"));
 
         let _ = fs::remove_dir_all(&dir);
     }

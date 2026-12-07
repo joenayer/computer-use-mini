@@ -214,6 +214,7 @@ struct PtyRing {
     max_bytes: usize,
     total_written: usize,
     read_cursor: usize,
+    last_output_at: Option<Instant>,
 }
 
 impl PtyRing {
@@ -223,6 +224,7 @@ impl PtyRing {
             max_bytes,
             total_written: 0,
             read_cursor: 0,
+            last_output_at: None,
         }
     }
 
@@ -230,10 +232,15 @@ impl PtyRing {
         self.total_written.saturating_sub(self.buf.len())
     }
 
+    fn last_output_at(&self) -> Option<Instant> {
+        self.last_output_at
+    }
+
     fn push(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
         }
+        self.last_output_at = Some(Instant::now());
         self.total_written = self.total_written.saturating_add(data.len());
         if data.len() >= self.max_bytes {
             self.buf.clear();
@@ -495,19 +502,38 @@ impl PtyManager {
             .get("confirm_destructive")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let signal = args
+            .get("signal")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_uppercase());
         let read_mode = args
             .get("read_mode")
             .and_then(|v| v.as_str())
             .unwrap_or("new");
-        let wait_ms = args
-            .get("wait_ms")
+        let wait_ms_explicit = args.get("wait_ms").and_then(|v| v.as_u64());
+        let wait_idle_ms = args
+            .get("wait_idle_ms")
             .and_then(|v| v.as_u64())
-            .unwrap_or(if input.is_some() { 400 } else { 0 })
-            .min(15_000);
+            .map(|v| v.clamp(50, 15_000));
+        let wait_ms = wait_ms_explicit
+            .unwrap_or(if input.is_some() || signal.is_some() {
+                400
+            } else {
+                0
+            })
+            .min(30_000);
         let max_chars = args
             .get("max_output_chars")
             .and_then(|v| v.as_u64())
             .unwrap_or(16_000) as usize;
+
+        if let Some(ref sig) = signal {
+            if !matches!(sig.as_str(), "SIGINT" | "SIGTERM" | "EOF") {
+                return Err(anyhow!(
+                    "unsupported signal '{sig}'; use SIGINT, SIGTERM, or EOF"
+                ));
+            }
+        }
 
         if let Some(ref text) = input {
             if !text.is_empty() {
@@ -539,6 +565,43 @@ impl PtyManager {
             .get(session_id)
             .cloned()
             .ok_or_else(|| anyhow!("unknown PTY session '{session_id}'"))?;
+
+        if let Some(ref sig) = signal {
+            guard::log_audit(
+                "pty_signal",
+                json!({"session_id": session_id, "signal": sig, "pid": sess.pid}),
+            );
+            match sig.as_str() {
+                "SIGINT" => {
+                    let sess_w = sess.clone();
+                    tokio::task::spawn_blocking(move || -> Result<()> {
+                        let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
+                        w.write_all(&[0x03])?;
+                        w.flush()?;
+                        Ok(())
+                    })
+                    .await??;
+                }
+                "EOF" => {
+                    let sess_w = sess.clone();
+                    tokio::task::spawn_blocking(move || -> Result<()> {
+                        let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
+                        w.write_all(&[0x04])?;
+                        w.flush()?;
+                        Ok(())
+                    })
+                    .await??;
+                }
+                "SIGTERM" => {
+                    if let Some(pid) = sess.pid {
+                        let _ = std::process::Command::new("kill")
+                            .args(["-TERM", &pid.to_string()])
+                            .status();
+                    }
+                }
+                _ => {}
+            }
+        }
 
         if let Some(text) = input {
             let sess_w = sess.clone();
@@ -581,8 +644,9 @@ impl PtyManager {
         };
 
         let mut matched_pattern = false;
+        let mut idle_reached = false;
         if let Some(ref re) = wait_for_re {
-            let max_wait = wait_ms.clamp(2000, 15_000);
+            let max_wait = wait_ms_explicit.unwrap_or(5_000).clamp(50, 30_000);
             let deadline = Instant::now() + Duration::from_millis(max_wait);
             loop {
                 let current_clean = {
@@ -601,6 +665,37 @@ impl PtyManager {
                     .map(|status| status.is_none())
                     .unwrap_or(false);
                 if !still_alive || Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        } else if let Some(idle_ms) = wait_idle_ms {
+            let start = Instant::now();
+            let max_wait = wait_ms_explicit.unwrap_or(5_000).clamp(idle_ms, 30_000);
+            let deadline = start + Duration::from_millis(max_wait);
+            let idle_dur = Duration::from_millis(idle_ms);
+            loop {
+                let last_at = {
+                    let ring = sess.ring.lock().unwrap_or_else(|e| e.into_inner());
+                    ring.last_output_at()
+                };
+                let now = Instant::now();
+                let quiet_for = match last_at {
+                    Some(t) if t >= start => now.saturating_duration_since(t),
+                    _ => now.saturating_duration_since(start),
+                };
+                if quiet_for >= idle_dur {
+                    idle_reached = true;
+                    break;
+                }
+                let still_alive = sess
+                    .child
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .try_wait()
+                    .map(|status| status.is_none())
+                    .unwrap_or(false);
+                if !still_alive || now >= deadline {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -641,6 +736,9 @@ impl PtyManager {
         });
         if wait_for_re.is_some() {
             resp["matched_wait_for"] = json!(matched_pattern);
+        }
+        if wait_idle_ms.is_some() {
+            resp["idle_reached"] = json!(idle_reached);
         }
         Ok(resp)
     }
@@ -831,5 +929,28 @@ mod tests {
         assert_eq!(ring.peek_unread().len(), MAX_PTY_BUFFER);
         assert_eq!(ring.read_new().len(), MAX_PTY_BUFFER);
         assert!(ring.read_new().is_empty());
+    }
+
+    #[test]
+    fn pty_ring_tracks_last_output_at() {
+        let mut ring = PtyRing::new(1024);
+        assert!(ring.last_output_at().is_none());
+        ring.push(b"");
+        assert!(ring.last_output_at().is_none());
+        ring.push(b"hi");
+        let first = ring.last_output_at().expect("timestamp set");
+        std::thread::sleep(Duration::from_millis(5));
+        ring.push(b"!");
+        let second = ring.last_output_at().expect("timestamp updated");
+        assert!(second >= first);
+    }
+
+    #[test]
+    fn fold_output_multibyte_utf8_safe() {
+        let text = "🚀".repeat(200);
+        let (folded, truncated) = fold_output(&text, 50);
+        assert!(truncated);
+        assert!(folded.contains("bytes omitted"));
+        assert!(std::str::from_utf8(folded.as_bytes()).is_ok());
     }
 }

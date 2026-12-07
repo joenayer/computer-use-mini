@@ -16,7 +16,11 @@ fn parse_cua_env_token(content: &str) -> Option<String> {
         let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
         if let Some((key, val)) = line.split_once('=') {
             let key = key.trim();
-            if key == "CUA_TOKEN" || key == "AUTH_TOKEN" {
+            if matches!(
+                key,
+                "CUA_DRIVER_RS_MCP_HTTP_TOKEN" | "CUA_TOKEN" | "AUTH_TOKEN" | "CUA_AUTH_TOKEN"
+            ) || key.ends_with("_TOKEN")
+            {
                 let cleaned = val
                     .trim()
                     .trim_matches('"')
@@ -56,9 +60,15 @@ impl CuaClient {
     pub fn new() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
         let env_path = format!("{home}/computer-use-mini/secrets/cua.env");
-        let token = fs::read_to_string(&env_path)
+        let token = std::env::var("CUA_DRIVER_RS_MCP_HTTP_TOKEN")
             .ok()
-            .and_then(|s| parse_cua_env_token(&s))
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("CUA_TOKEN").ok().filter(|s| !s.is_empty()))
+            .or_else(|| {
+                fs::read_to_string(&env_path)
+                    .ok()
+                    .and_then(|s| parse_cua_env_token(&s))
+            })
             .unwrap_or_default();
         let url = std::env::var("CUA_MCP_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:8791/mcp".to_string());
@@ -90,7 +100,7 @@ impl CuaClient {
             "params": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": {"name": "mini-mcpd", "version": "2.1.0"}
+                "clientInfo": {"name": "mini-mcpd", "version": env!("CARGO_PKG_VERSION")}
             }
         });
         let resp = self
@@ -227,7 +237,12 @@ impl CuaClient {
             .and_then(|v| v.as_str())
             .unwrap_or("windows");
         match mode {
-            "apps" => self.call_tool("list_apps", json!({})).await,
+            "apps" => {
+                let res = self.call_tool("list_apps", json!({})).await?;
+                let filter = args.get("filter").and_then(|v| v.as_str());
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+                Ok(filter_apps_result(res, filter, limit))
+            }
             "windows" => {
                 let mut p = serde_json::Map::new();
                 for k in ["app", "pid", "on_screen_only", "session"] {
@@ -248,7 +263,6 @@ impl CuaClient {
                     "max_depth",
                     "include_screenshot",
                     "include_accessibility_tree",
-                    "max_image_dimension",
                     "timeout_ms",
                     "tree_format",
                     "session",
@@ -257,14 +271,20 @@ impl CuaClient {
                         p.insert(k.into(), v.clone());
                     }
                 }
+                if let Some(dim) = effective_max_image_dimension(args) {
+                    p.insert("max_image_dimension".into(), json!(dim));
+                }
                 self.call_tool("get_window_state", Value::Object(p)).await
             }
             "desktop" => {
                 let mut p = serde_json::Map::new();
-                for k in ["max_image_dimension", "screenshot_out_file", "session"] {
+                for k in ["screenshot_out_file", "session"] {
                     if let Some(v) = args.get(k) {
                         p.insert(k.into(), v.clone());
                     }
+                }
+                if let Some(dim) = effective_max_image_dimension(args) {
+                    p.insert("max_image_dimension".into(), json!(dim));
                 }
                 self.call_tool("get_desktop_state", Value::Object(p)).await
             }
@@ -484,6 +504,83 @@ impl CuaClient {
     }
 }
 
+fn effective_max_image_dimension(args: &Value) -> Option<u64> {
+    match args.get("max_image_dimension") {
+        Some(v) => match v.as_u64() {
+            Some(0) => None,
+            other => other,
+        },
+        None => Some(1440),
+    }
+}
+
+fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Value {
+    let filter_lc = filter
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let content_arr = match res.get_mut("content").and_then(|c| c.as_array_mut()) {
+        Some(arr) => arr,
+        None => return res,
+    };
+    for block in content_arr.iter_mut() {
+        if block.get("type").and_then(|t| t.as_str()) != Some("text") {
+            continue;
+        }
+        let Some(text) = block.get("text").and_then(|t| t.as_str()) else {
+            continue;
+        };
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(text) {
+            if let Some(arr) = parsed.as_array_mut() {
+                if let Some(ref f) = filter_lc {
+                    arr.retain(|item| item.to_string().to_lowercase().contains(f));
+                }
+                let total_matched = arr.len();
+                if limit > 0 && arr.len() > limit {
+                    arr.truncate(limit);
+                }
+                let out = json!({
+                    "apps": arr,
+                    "total_matched": total_matched,
+                    "returned": arr.len(),
+                    "truncated": arr.len() < total_matched
+                });
+                block["text"] = Value::String(out.to_string());
+                return res;
+            }
+            if let Some(apps_arr) = parsed.get_mut("apps").and_then(|a| a.as_array_mut()) {
+                if let Some(ref f) = filter_lc {
+                    apps_arr.retain(|item| item.to_string().to_lowercase().contains(f));
+                }
+                let total_matched = apps_arr.len();
+                if limit > 0 && apps_arr.len() > limit {
+                    apps_arr.truncate(limit);
+                }
+                let returned = apps_arr.len();
+                parsed["total_matched"] = json!(total_matched);
+                parsed["returned"] = json!(returned);
+                parsed["truncated"] = json!(returned < total_matched);
+                block["text"] = Value::String(parsed.to_string());
+                return res;
+            }
+        } else {
+            let mut lines: Vec<&str> = text.lines().collect();
+            if let Some(ref f) = filter_lc {
+                lines.retain(|l| l.to_lowercase().contains(f));
+            }
+            let total_matched = lines.len();
+            if limit > 0 && lines.len() > limit {
+                lines.truncate(limit);
+                lines.push("... (truncated; pass filter or higher limit)");
+            }
+            if filter_lc.is_some() || total_matched > limit {
+                block["text"] = Value::String(lines.join("\n"));
+            }
+            return res;
+        }
+    }
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,6 +605,12 @@ mod tests {
             Some("single-quoted")
         );
 
+        let cua_driver_key = "CUA_DRIVER_RS_MCP_HTTP_TOKEN=live-cua-token\n";
+        assert_eq!(
+            parse_cua_env_token(cua_driver_key).as_deref(),
+            Some("live-cua-token")
+        );
+
         let missing = "# only comments\n\nUNRELATED=abc\n";
         assert_eq!(parse_cua_env_token(missing), None);
     }
@@ -523,5 +626,41 @@ mod tests {
         assert!(!should_retry_session(400, ""));
         assert!(!should_retry_session(500, "session expired"));
         assert!(!should_retry_session(200, "ok"));
+    }
+
+    #[test]
+    fn default_max_image_dimension_behavior() {
+        assert_eq!(effective_max_image_dimension(&json!({})), Some(1440));
+        assert_eq!(
+            effective_max_image_dimension(&json!({"max_image_dimension": 800})),
+            Some(800)
+        );
+        assert_eq!(
+            effective_max_image_dimension(&json!({"max_image_dimension": 0})),
+            None
+        );
+    }
+
+    #[test]
+    fn filter_apps_result_filters_and_limits() {
+        let raw = json!({
+            "content": [{
+                "type": "text",
+                "text": json!({"apps": [
+                    {"name": "Firefox"},
+                    {"name": "Chromium"},
+                    {"name": "Chrome"},
+                    {"name": "Konsole"}
+                ]}).to_string()
+            }],
+            "isError": false
+        });
+        let filtered = filter_apps_result(raw, Some("chrom"), 1);
+        let parsed: Value =
+            serde_json::from_str(filtered["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["total_matched"], json!(2));
+        assert_eq!(parsed["returned"], json!(1));
+        assert_eq!(parsed["truncated"], json!(true));
+        assert_eq!(parsed["apps"][0]["name"], json!("Chromium"));
     }
 }

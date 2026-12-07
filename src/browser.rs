@@ -168,6 +168,43 @@ fn is_cdp_disconnect_error(err: &anyhow::Error) -> bool {
         || msg.contains("CDP WebSocket closed")
 }
 
+fn diff_snapshot_rows(prev: &[String], curr: &[String]) -> String {
+    let prev_set: HashSet<&str> = prev.iter().map(|s| s.as_str()).collect();
+    let curr_set: HashSet<&str> = curr.iter().map(|s| s.as_str()).collect();
+    let mut diff_lines = Vec::new();
+    for r in curr {
+        if !prev_set.contains(r.as_str()) {
+            diff_lines.push(format!("+ {r}"));
+        }
+    }
+    for p in prev {
+        if !curr_set.contains(p.as_str()) {
+            diff_lines.push(format!("- {p}"));
+        }
+    }
+    if diff_lines.is_empty() {
+        "no change".to_string()
+    } else {
+        diff_lines.join("\n")
+    }
+}
+
+fn filter_cookies_by_domain(cookies: Vec<Value>, domain: Option<&str>) -> Vec<Value> {
+    let Some(d) = domain.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return cookies;
+    };
+    let needle = d.to_ascii_lowercase();
+    cookies
+        .into_iter()
+        .filter(|c| {
+            c.get("domain")
+                .and_then(|v| v.as_str())
+                .map(|cd| cd.to_ascii_lowercase().contains(&needle))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -298,11 +335,13 @@ impl TabSession {
             pending_dialog,
         });
 
-        // Enable core CDP domains once per persistent session
-        let _ = sess.call("Page.enable", json!({})).await;
-        let _ = sess.call("Runtime.enable", json!({})).await;
-        let _ = sess.call("Network.enable", json!({})).await;
-        let _ = sess.call("DOM.enable", json!({})).await;
+        // Enable core CDP domains concurrently once per persistent session
+        let _ = tokio::join!(
+            sess.call("Page.enable", json!({})),
+            sess.call("Runtime.enable", json!({})),
+            sess.call("Network.enable", json!({})),
+            sess.call("DOM.enable", json!({})),
+        );
 
         Ok(sess)
     }
@@ -863,6 +902,16 @@ impl BrowserEngine {
         profile: &ActiveProfile,
         tab_id: Option<&str>,
     ) -> Result<(String, Arc<TabSession>)> {
+        if let Some(id) = tab_id {
+            let key = format!("{}:{id}", profile.kind);
+            let map = self.sessions.lock().await;
+            if let Some(existing) = map.get(&key) {
+                if existing.is_alive() {
+                    return Ok((id.to_string(), existing.clone()));
+                }
+            }
+        }
+
         let targets = self.list_raw_targets(profile).await?;
         let target = if let Some(id) = tab_id {
             targets
@@ -1180,15 +1229,40 @@ impl BrowserEngine {
             .unwrap_or("")
             .to_lowercase();
         let diff_mode = args.get("since").and_then(|v| v.as_str()) == Some("latest");
+        let viewport_only = args
+            .get("viewport_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let include_screenshot = args
             .get("include_screenshot")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let screenshot_quality = args
+            .get("screenshot_quality")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(65)
+            .clamp(20, 95);
+        let screenshot_format = match args
+            .get("screenshot_format")
+            .and_then(|v| v.as_str())
+            .unwrap_or("jpeg")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "webp" => "webp",
+            _ => "jpeg",
+        };
+        let screenshot_mime = if screenshot_format == "webp" {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        };
 
         let js = format!(
             r#"(() => {{
                 const q = {q_json};
                 const maxEl = {max_elements};
+                const viewportOnly = {viewport_only};
                 const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],[contenteditable="true"],[onclick]';
                 const refMap = {{}};
                 window.__mcpRefMap = refMap;
@@ -1206,17 +1280,21 @@ impl BrowserEngine {
                             const rect = el.getBoundingClientRect();
                             const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
                             if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {{
-                                refIdx++;
-                                el.setAttribute('data-mcp-ref', String(refIdx));
-                                refMap[refIdx] = {{ el, ox, oy }};
-                                const tag = el.tagName.toLowerCase();
-                                const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (el.type || 'input') : tag);
-                                const label = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.title || el.name || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-                                const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(el.value || '').slice(0, 60) : '';
-                                const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
-                                const line = `[${{refIdx}}]${{prefix}} ${{role}} "${{label}}"${{val ? ' val="' + val + '"' : ''}}${{href ? ' href="' + href + '"' : ''}}`;
-                                if (!q || line.toLowerCase().includes(q)) {{
-                                    if (rows.length < maxEl) rows.push(line);
+                                const r = {{ left: ox + rect.left, right: ox + rect.right, top: oy + rect.top, bottom: oy + rect.bottom }};
+                                const outOfViewport = viewportOnly && (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth);
+                                if (!outOfViewport) {{
+                                    refIdx++;
+                                    el.setAttribute('data-mcp-ref', String(refIdx));
+                                    refMap[refIdx] = {{ el, ox, oy }};
+                                    const tag = el.tagName.toLowerCase();
+                                    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (el.type || 'input') : tag);
+                                    const label = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.title || el.name || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+                                    const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(el.value || '').slice(0, 60) : '';
+                                    const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
+                                    const line = `[${{refIdx}}]${{prefix}} ${{role}} "${{label}}"${{val ? ' val="' + val + '"' : ''}}${{href ? ' href="' + href + '"' : ''}}`;
+                                    if (!q || line.toLowerCase().includes(q)) {{
+                                        if (rows.length < maxEl) rows.push(line);
+                                    }}
                                 }}
                             }}
                         }}
@@ -1245,7 +1323,8 @@ impl BrowserEngine {
                 }};
             }})()"#,
             q_json = serde_json::to_string(&query)?,
-            max_elements = max_elements
+            max_elements = max_elements,
+            viewport_only = viewport_only
         );
 
         let eval_res = self
@@ -1279,23 +1358,9 @@ impl BrowserEngine {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let prev = map.get(&cache_key).cloned().unwrap_or_default();
-            let mut diff_lines = Vec::new();
-            for r in &rows {
-                if !prev.contains(r) {
-                    diff_lines.push(format!("+ {r}"));
-                }
-            }
-            for p in &prev {
-                if !rows.contains(p) {
-                    diff_lines.push(format!("- {p}"));
-                }
-            }
+            let diff_str = diff_snapshot_rows(&prev, &rows);
             map.insert(cache_key, rows);
-            if diff_lines.is_empty() {
-                "no change".to_string()
-            } else {
-                diff_lines.join("\n")
-            }
+            diff_str
         } else {
             self.last_snapshots
                 .lock()
@@ -1333,14 +1398,14 @@ impl BrowserEngine {
                     &tab_id,
                     &mut sess,
                     "Page.captureScreenshot",
-                    json!({"format": "jpeg", "quality": 75}),
+                    json!({"format": screenshot_format, "quality": screenshot_quality}),
                 )
                 .await?;
             if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
                 return Ok(json!({
                     "content": [
                         {"type": "text", "text": meta.to_string()},
-                        {"type": "image", "data": b64, "mimeType": "image/jpeg"}
+                        {"type": "image", "data": b64, "mimeType": screenshot_mime}
                     ],
                     "isError": false
                 }));
@@ -2198,7 +2263,78 @@ impl BrowserEngine {
                         json!({}),
                     )
                     .await?;
-                base["cookies"] = res.get("cookies").cloned().unwrap_or(Value::Null);
+                let domain = args.get("domain").and_then(|v| v.as_str());
+                let cookies = res
+                    .get("cookies")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let filtered = filter_cookies_by_domain(cookies, domain);
+                base["count"] = json!(filtered.len());
+                base["cookies"] = Value::Array(filtered);
+                Ok(base)
+            }
+            "set_cookies" => {
+                let cookies = args
+                    .get("cookies")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| anyhow!("missing 'cookies' array for mode='set_cookies'"))?;
+                let count = cookies.len();
+                self.call_tab_cdp(
+                    &profile,
+                    &tab_id,
+                    &mut sess,
+                    "Network.setCookies",
+                    json!({"cookies": cookies}),
+                )
+                .await?;
+                base["set"] = json!(count);
+                Ok(base)
+            }
+            "sync_cookies" => {
+                let source_req = args
+                    .get("source_profile")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("user");
+                if !matches!(source_req, "user" | "agent") {
+                    return Err(anyhow!(
+                        "unknown source_profile '{source_req}'; use user or agent"
+                    ));
+                }
+                let src_profile = self
+                    .resolve_profile(&json!({"profile": source_req}))
+                    .await?;
+                let (src_tab_id, mut src_sess) = self.get_tab_session(&src_profile, None).await?;
+                let res = self
+                    .call_tab_cdp(
+                        &src_profile,
+                        &src_tab_id,
+                        &mut src_sess,
+                        "Network.getCookies",
+                        json!({}),
+                    )
+                    .await?;
+                let domain = args.get("domain").and_then(|v| v.as_str());
+                let cookies = res
+                    .get("cookies")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let filtered = filter_cookies_by_domain(cookies, domain);
+                let count = filtered.len();
+                if !filtered.is_empty() {
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Network.setCookies",
+                        json!({"cookies": filtered}),
+                    )
+                    .await?;
+                }
+                base["synced"] = json!(count);
+                base["source_profile"] = json!(src_profile.kind);
+                base["target_profile"] = json!(profile.kind);
                 Ok(base)
             }
             "pdf" => {
@@ -2238,7 +2374,7 @@ impl BrowserEngine {
                 Ok(base)
             }
             other => Err(anyhow!(
-                "unknown mode '{other}'; use text, console, network, cookies, or pdf"
+                "unknown mode '{other}'; use text, console, network, cookies, set_cookies, sync_cookies, or pdf"
             )),
         }
     }
@@ -2346,5 +2482,54 @@ mod tests {
             .await
             .is_err());
         assert!(validate_fetch_url("https://1.1.1.1/").await.is_ok());
+    }
+
+    #[test]
+    fn diff_snapshot_rows_reports_added_removed_and_no_change() {
+        let prev = vec![
+            "[1] button \"Save\"".to_string(),
+            "[2] link \"Home\"".to_string(),
+        ];
+        let curr = vec![
+            "[2] link \"Home\"".to_string(),
+            "[3] input \"Email\"".to_string(),
+        ];
+        assert_eq!(
+            diff_snapshot_rows(&prev, &curr),
+            "+ [3] input \"Email\"\n- [1] button \"Save\""
+        );
+        assert_eq!(diff_snapshot_rows(&prev, &prev), "no change");
+        assert_eq!(
+            diff_snapshot_rows(&[], &prev),
+            "+ [1] button \"Save\"\n+ [2] link \"Home\""
+        );
+        assert_eq!(
+            diff_snapshot_rows(&prev, &[]),
+            "- [1] button \"Save\"\n- [2] link \"Home\""
+        );
+    }
+
+    #[test]
+    fn filter_cookies_by_domain_matches_case_insensitively() {
+        let cookies = vec![
+            json!({"name": "a", "domain": ".Example.COM", "value": "1"}),
+            json!({"name": "b", "domain": "api.example.com", "value": "2"}),
+            json!({"name": "c", "domain": "other.org", "value": "3"}),
+            json!({"name": "d", "value": "4"}),
+        ];
+
+        let all = filter_cookies_by_domain(cookies.clone(), None);
+        assert_eq!(all.len(), 4);
+
+        let empty = filter_cookies_by_domain(cookies.clone(), Some("   "));
+        assert_eq!(empty.len(), 4);
+
+        let matched = filter_cookies_by_domain(cookies.clone(), Some("EXAMPLE.com"));
+        assert_eq!(matched.len(), 2);
+        assert_eq!(matched[0]["name"], "a");
+        assert_eq!(matched[1]["name"], "b");
+
+        let none = filter_cookies_by_domain(cookies, Some("missing.io"));
+        assert!(none.is_empty());
     }
 }

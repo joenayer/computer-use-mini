@@ -3,6 +3,18 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.4] - 2026-12-07
+
+### Performance & Token Efficiency
+- **Browser CDP Fast-Path & Parallel Enable**: Concurrently enable `Page`/`Runtime`/`Network`/`DOM` via `tokio::join!`, skip `list_raw_targets` when reusing an alive tab session, and replace $O(N^2)$ snapshot diffing with `HashSet`-backed $O(N)$ diffing.
+- **Smaller Payloads**: Added `browser_snapshot(viewport_only, screenshot_format, screenshot_quality)`, `desktop_observe(apps, filter, limit=50)` + default `max_image_dimension=1440` (`0` for native resolution), and `fs_read(mode="outline")` + UTF-8-safe `max_chars` enforcement with `next_offset` pagination.
+
+### Added & Improved
+- **Browser Cookie Management**: Added `browser_inspect` actions `set_cookies`, `sync_cookies` (from Chrome/Chromium/Brave profiles), and `domain` filtering on `cookies`.
+- **Interactive PTY Ergonomics**: Added `pty_io(wait_idle_ms)` early-exit idle detection, `pty_io(signal="SIGINT"|"SIGTERM"|"EOF")`, and removed the forced 2000 ms floor on `wait_for`.
+- **Filesystem & Batch**: Added `fs_edit(replace_all=true)` (top-level & per-edit) and native MCP image hoisting in `batch` so screenshots/images returned by sub-calls render directly instead of being buried in JSON text.
+- **Desktop Auth & Metadata Hygiene**: Fixed `cua.env` token parser to recognize `CUA_DRIVER_RS_MCP_HTTP_TOKEN` (and `*_TOKEN` / env overrides) and replaced hardcoded `cua-driver` client version with `env!("CARGO_PKG_VERSION")`.
+
 ## [0.2.3] - 2026-12-07
 
 ### Security

@@ -104,6 +104,8 @@ fn build_tool_definitions() -> Value {
                     "read_mode": {"type": "string", "enum": ["new", "tail", "all"], "default": "new"},
                     "wait_ms": {"type": "integer"},
                     "wait_for": {"type": "string", "description": "Regex to return immediately when output matches"},
+                    "wait_idle_ms": {"type": "integer", "description": "Return early once output is idle for this many ms"},
+                    "signal": {"type": "string", "enum": ["SIGINT", "SIGTERM", "EOF"]},
                     "max_output_chars": {"type": "integer", "default": 16000},
                     "cols": {"type": "integer"},
                     "rows": {"type": "integer"},
@@ -140,7 +142,8 @@ fn build_tool_definitions() -> Value {
                     "url": {"type": "string"},
                     "offset": {"type": "integer", "default": 0},
                     "limit": {"type": "integer", "default": 500},
-                    "max_chars": {"type": "integer", "default": 32000}
+                    "max_chars": {"type": "integer", "default": 32000},
+                    "mode": {"type": "string", "enum": ["full", "outline"], "default": "full", "description": "Use 'outline' for code symbols & line numbers"}
                 }
             }
         },
@@ -171,6 +174,7 @@ fn build_tool_definitions() -> Value {
                     "old_string": {"type": "string"},
                     "new_string": {"type": "string"},
                     "expected_replacements": {"type": "integer", "default": 1},
+                    "replace_all": {"type": "boolean", "default": false},
                     "edits": {
                         "type": "array",
                         "items": {
@@ -179,7 +183,8 @@ fn build_tool_definitions() -> Value {
                                 "path": {"type": "string"},
                                 "old_string": {"type": "string"},
                                 "new_string": {"type": "string"},
-                                "expected_replacements": {"type": "integer"}
+                                "expected_replacements": {"type": "integer"},
+                                "replace_all": {"type": "boolean"}
                             },
                             "required": ["old_string", "new_string"]
                         }
@@ -250,7 +255,10 @@ fn build_tool_definitions() -> Value {
                     "query": {"type": "string"},
                     "since": {"type": "string", "description": "Pass 'latest' for +/- diff"},
                     "max_elements": {"type": "integer", "default": 150},
-                    "include_screenshot": {"type": "boolean", "default": false}
+                    "viewport_only": {"type": "boolean", "default": false},
+                    "include_screenshot": {"type": "boolean", "default": false},
+                    "screenshot_quality": {"type": "integer", "default": 65},
+                    "screenshot_format": {"type": "string", "enum": ["jpeg", "webp"], "default": "jpeg"}
                 }
             }
         },
@@ -327,9 +335,12 @@ fn build_tool_definitions() -> Value {
                 "properties": {
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "pdf"], "default": "text"},
+                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "pdf"], "default": "text"},
                     "url": {"type": "string"},
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs to fetch concurrently in fast_fetch mode"},
+                    "domain": {"type": "string", "description": "Optional cookie domain filter"},
+                    "cookies": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+                    "source_profile": {"type": "string", "enum": ["user", "agent"], "default": "user"},
                     "filter": {"type": "string"},
                     "clear": {"type": "boolean", "default": false},
                     "max_chars": {"type": "integer", "default": 24000},
@@ -355,6 +366,8 @@ fn build_tool_definitions() -> Value {
                     "include_accessibility_tree": {"type": "boolean"},
                     "max_elements": {"type": "integer"},
                     "max_image_dimension": {"type": "integer"},
+                    "filter": {"type": "string", "description": "Substring filter for mode='apps'"},
+                    "limit": {"type": "integer", "default": 50},
                     "x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}
                 }
             }
@@ -570,7 +583,29 @@ async fn dispatch_single(state: &AppState, name: &str, args: &Value) -> anyhow::
     res
 }
 
-async fn handle_batch(state: &AppState, args: &Value) -> (Value, bool) {
+fn hoist_batch_images(results: &mut [Value]) -> Vec<Value> {
+    let mut hoisted = Vec::new();
+    for item in results.iter_mut() {
+        let Some(res) = item.get_mut("result") else {
+            continue;
+        };
+        let Some(content) = res.get_mut("content").and_then(|c| c.as_array_mut()) else {
+            continue;
+        };
+        let mut kept = Vec::with_capacity(content.len());
+        for block in content.drain(..) {
+            if block.get("type").and_then(|t| t.as_str()) == Some("image") {
+                hoisted.push(block);
+            } else {
+                kept.push(block);
+            }
+        }
+        *content = kept;
+    }
+    hoisted
+}
+
+async fn handle_batch(state: &AppState, args: &Value) -> (Value, Vec<Value>, bool) {
     let calls = args
         .get("calls")
         .and_then(|v| v.as_array())
@@ -659,7 +694,7 @@ async fn handle_batch(state: &AppState, args: &Value) -> (Value, bool) {
         out
     };
 
-    let filtered = match return_mode {
+    let mut filtered = match return_mode {
         "last" => results.last().cloned().map(|x| vec![x]).unwrap_or_default(),
         "errors_only" => results
             .into_iter()
@@ -668,8 +703,11 @@ async fn handle_batch(state: &AppState, args: &Value) -> (Value, bool) {
         _ => results,
     };
 
+    let hoisted_images = hoist_batch_images(&mut filtered);
+
     (
         json!({"batch_results": filtered, "had_error": had_error}),
+        hoisted_images,
         had_error && !cont,
     )
 }
@@ -750,12 +788,17 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
 
             if name == "batch" {
                 let t0 = Instant::now();
-                let (val, is_err) = handle_batch(state, &args).await;
+                let (val, hoisted_images, is_err) = handle_batch(state, &args).await;
                 state
                     .metrics
                     .record_call("batch", !is_err, false, t0.elapsed().as_micros() as u64);
+                let mut content = vec![json!({
+                    "type": "text",
+                    "text": serde_json::to_string(&val).unwrap_or_default()
+                })];
+                content.extend(hoisted_images);
                 Ok(json!({
-                    "content": [{"type": "text", "text": serde_json::to_string(&val).unwrap_or_default()}],
+                    "content": content,
                     "isError": is_err
                 }))
             } else {
