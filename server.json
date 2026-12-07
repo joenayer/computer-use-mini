@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "com.example/mini-mcpd",
+  "version": "2.2.0",
+  "description": "Unified native Rust Computer-Use + Dual-Profile Browser-Use MCP server for user",
+  "protocolVersion": "2025-06-18",
+  "transport": {
+    "type": "streamable-http",
+    "endpoint": "https://mcp.example.com"
+  },
+  "capabilities": {
+    "tools": 21,
+    "annotations": true,
+    "nativeImageBlocks": true,
+    "batchOrchestration": true
+  }
+}

@@ -1,0 +1,202 @@
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
+use tokio::process::Command;
+
+pub const SERVER_INSTRUCTIONS: &str = "Connected to user (Joel's HP Z2 Mini G1a, Ubuntu 24.04). Work here by default; use Windows desktop only when strictly required. Call about_this_machine first for orientation.";
+
+pub const ABOUT_TEXT: &str = r#"You are connected to JOELMAYER — Joel Mayer's Linux mini (HP Z2 Mini G1a, Ryzen AI Max+ 395, 128 GB unified RAM, Ubuntu 24.04 LTS, KDE/X11) on his tailnet, powered by Mini MCP v2.1 (native Rust).
+
+Default machine rule:
+- Work HERE on user by default for shell, coding, builds, heavy compute, browser automation, and GUI tasks.
+- Use Joel's Windows desktop ONLY when a task strictly requires it (a Windows-only app, his Windows desktop Chrome profile, or files that exist only there).
+
+Tool groups (21 tools total):
+- System (2): about_this_machine, system_info
+- Shell & sudo (4): shell_exec (full bash + audited sudo), pty_start, pty_io, pty_manage
+- Files & Code (5): fs_read (text/PDF/DOCX/XLSX/native image blocks/URL), fs_write (write/append/mkdir/move/delete/write_pdf), fs_edit (atomic single or multi-file edits + rollback), fs_search (ripgrep-speed), fs_list
+- Browser — dual-profile native CDP (5): browser_tabs, browser_snapshot (Shadow DOM + iframe + native image + diff), browser_act (click/double_click/right_click/drag/fill/upload/dialog/press_key/select/scroll), browser_eval, browser_inspect (text/console/network/cookies/pdf). Pass profile='auto' (default), 'user' (Joel's logged-in Chrome via DevToolsActivePort), or 'agent' (always-on persistent background browser).
+- Desktop GUI — KDE X11 MPX dedicated background keyboard & mouse (4): desktop_observe, desktop_act, desktop_clipboard, desktop_advanced (full passthrough for run_script, recording, visual regions, sessions, cursor config, and cua browser attach)
+- Compound (1): batch (chain or parallelize mixed shell/file/browser/desktop steps in one round-trip with ${{steps.<id>.<field>}} variable interpolation)
+
+Working rules:
+- Shared infrastructure: never stop or remove containers, services, or processes you do not recognize. A Protected Infrastructure & Path Guard blocks accidental stops/wipes/system-file edits unless confirm_destructive=true is passed.
+- Put user-facing files where Joel can find them and report clearly what you did."#;
+
+#[derive(Clone)]
+pub struct SysMonitor {
+    sys: Arc<Mutex<System>>,
+}
+
+impl SysMonitor {
+    pub fn new() -> Self {
+        let mut sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_memory(MemoryRefreshKind::everything())
+                .with_cpu(CpuRefreshKind::everything()),
+        );
+        sys.refresh_cpu_usage();
+        Self {
+            sys: Arc::new(Mutex::new(sys)),
+        }
+    }
+}
+
+async fn run_quick_async(cmd: &str, args: &[&str]) -> String {
+    let fut = Command::new(cmd).args(args).output();
+    match tokio::time::timeout(Duration::from_secs(3), fut).await {
+        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>) -> Value {
+    let want = |name: &str| -> bool {
+        match &sections {
+            None => true,
+            Some(list) if list.is_empty() => true,
+            Some(list) => list.iter().any(|s| s.eq_ignore_ascii_case(name)),
+        }
+    };
+
+    let want_hw = want("hardware") || want("os");
+    let want_disks = want("disks");
+    let want_ports = want("ports");
+    let want_services = want("services");
+    let want_docker = want("docker");
+    let want_tailscale = want("tailscale");
+
+    let sys_arc = monitor.sys.clone();
+    let hw_disk_fut = tokio::task::spawn_blocking(move || {
+        let hw = if want_hw {
+            let mut sys = sys_arc.lock().unwrap();
+            sys.refresh_memory();
+            sys.refresh_cpu_usage();
+            let total_gb = sys.total_memory() as f64 / 1_073_741_824.0;
+            let used_gb = sys.used_memory() as f64 / 1_073_741_824.0;
+            let avail_gb = sys.available_memory() as f64 / 1_073_741_824.0;
+            Some(json!({
+                "hostname": System::host_name().unwrap_or_else(|| "user".into()),
+                "os": System::long_os_version().unwrap_or_else(|| "Ubuntu 24.04".into()),
+                "kernel": System::kernel_version().unwrap_or_default(),
+                "cpus": sys.cpus().len(),
+                "cpu_usage_pct": format!("{:.1}", sys.global_cpu_usage()),
+                "mem_total_gb": format!("{:.1}", total_gb),
+                "mem_used_gb": format!("{:.1}", used_gb),
+                "mem_avail_gb": format!("{:.1}", avail_gb),
+                "uptime_secs": System::uptime(),
+            }))
+        } else {
+            None
+        };
+
+        let disks = if want_disks {
+            let d = Disks::new_with_refreshed_list();
+            let list: Vec<Value> = d
+                .iter()
+                .filter(|d| {
+                    let mp = d.mount_point().to_string_lossy();
+                    mp == "/" || mp.starts_with("/home") || mp.starts_with("/mnt") || mp.starts_with("/data")
+                })
+                .map(|d| {
+                    let total = d.total_space() as f64 / 1_073_741_824.0;
+                    let avail = d.available_space() as f64 / 1_073_741_824.0;
+                    json!({
+                        "mount": d.mount_point().to_string_lossy(),
+                        "fs": d.file_system().to_string_lossy(),
+                        "total_gb": format!("{:.1}", total),
+                        "avail_gb": format!("{:.1}", avail),
+                    })
+                })
+                .collect();
+            Some(Value::Array(list))
+        } else {
+            None
+        };
+        (hw, disks)
+    });
+
+    let ports_fut = async {
+        if !want_ports {
+            return None;
+        }
+        let ss = run_quick_async("ss", &["-tlnH"]).await;
+        let ports: Vec<String> = ss
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(3).map(|s| s.to_string()))
+            .take(40)
+            .collect();
+        Some(json!(ports))
+    };
+
+    let svcs_fut = async {
+        if !want_services {
+            return None;
+        }
+        let user_svcs = run_quick_async(
+            "systemctl",
+            &[
+                "--user",
+                "list-units",
+                "--type=service",
+                "--state=running",
+                "--no-legend",
+                "--plain",
+            ],
+        )
+        .await;
+        let svcs: Vec<String> = user_svcs
+            .lines()
+            .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
+            .collect();
+        Some(json!(svcs))
+    };
+
+    let docker_fut = async {
+        if !want_docker {
+            return None;
+        }
+        let dk = run_quick_async("docker", &["ps", "--format", "{{.Names}} ({{.Status}})"]).await;
+        let containers: Vec<String> = dk
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        Some(json!(containers))
+    };
+
+    let ts_fut = async {
+        if !want_tailscale {
+            return None;
+        }
+        let ts = run_quick_async("tailscale", &["ip", "-4"]).await;
+        Some(json!(ts))
+    };
+
+    let (hw_disk_res, ports, svcs, docker, ts) =
+        tokio::join!(hw_disk_fut, ports_fut, svcs_fut, docker_fut, ts_fut);
+
+    let mut out = serde_json::Map::new();
+    if let Ok((hw, disks)) = hw_disk_res {
+        if let Some(v) = hw {
+            out.insert("hardware".into(), v);
+        }
+        if let Some(v) = disks {
+            out.insert("disks".into(), v);
+        }
+    }
+    if let Some(v) = ports {
+        out.insert("listening_ports".into(), v);
+    }
+    if let Some(v) = svcs {
+        out.insert("running_user_services".into(), v);
+    }
+    if let Some(v) = docker {
+        out.insert("docker_containers".into(), v);
+    }
+    if let Some(v) = ts {
+        out.insert("tailscale_ipv4".into(), v);
+    }
+    Value::Object(out)
+}
