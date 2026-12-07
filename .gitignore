@@ -1,5 +1,8 @@
 /target
 /logs
-**/*.tmp.*
-__pycache__/
-*.pyc
+.env
+*.env
+*.secret
+.DS_Store
+dist/
+**/*.rs.bk

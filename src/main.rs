@@ -20,14 +20,21 @@ use axum::{
 use serde_json::{json, Value};
 use std::fs;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tracing::info;
+
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 fn read_secret_path() -> String {
     if let Ok(p) = std::env::var("MINI_MCP_SECRET_PATH") {
         if !p.is_empty() {
-            return if p.starts_with('/') { p } else { format!("/{p}") };
+            return if p.starts_with('/') {
+                p
+            } else {
+                format!("/{p}")
+            };
         }
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
@@ -49,10 +56,10 @@ fn secret_path_matches(req_path: &str, secret_path: &str) -> bool {
     if trimmed.len() == target.len() && bool::from(trimmed.as_bytes().ct_eq(target.as_bytes())) {
         return true;
     }
-    let prefix = format!("{target}/");
-    if req_path.len() >= prefix.len() {
-        let head = &req_path.as_bytes()[..prefix.len()];
-        return bool::from(head.ct_eq(prefix.as_bytes()));
+    let t_bytes = target.as_bytes();
+    let r_bytes = req_path.as_bytes();
+    if r_bytes.len() > t_bytes.len() && r_bytes[t_bytes.len()] == b'/' {
+        return bool::from(r_bytes[..t_bytes.len()].ct_eq(t_bytes));
     }
     false
 }
@@ -68,6 +75,32 @@ fn with_security_headers(mut resp: Response) -> Response {
     resp
 }
 
+fn cached_icon() -> Option<&'static [u8]> {
+    static ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
+        fs::read(format!("{home}/computer-use-mini/gateway/icon.png")).ok()
+    })
+    .as_deref()
+}
+
+async fn read_body_bounded(body: Body) -> Result<axum::body::Bytes, Response> {
+    match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+        Ok(b) => Ok(b),
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.to_lowercase().contains("length limit") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            Err(with_security_headers(
+                (status, format!("Failed to read request body: {msg}")).into_response(),
+            ))
+        }
+    }
+}
+
 async fn handle_mcp_request(
     State(state): State<Arc<mcp::AppState>>,
     headers: HeaderMap,
@@ -77,7 +110,7 @@ async fn handle_mcp_request(
     if method == Method::DELETE {
         return with_security_headers(StatusCode::NO_CONTENT.into_response());
     }
-    if method == Method::GET {
+    if method != Method::POST {
         let mut h = HeaderMap::new();
         h.insert("allow", HeaderValue::from_static("POST, DELETE"));
         return with_security_headers(
@@ -172,9 +205,10 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
     let url = format!("{}{}", upstream.trim_end_matches('/'), path_and_query);
     let method = req.method().clone();
     let headers = req.headers().clone();
-    let body_bytes = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
-        .await
-        .unwrap_or_default();
+    let body_bytes = match read_body_bounded(req.into_body()).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
 
     let mut builder = state.http_client.request(method, &url).body(body_bytes);
     for (k, v) in headers.iter() {
@@ -193,8 +227,16 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
                     out_headers.insert(k.clone(), v.clone());
                 }
             }
-            let bytes = resp.bytes().await.unwrap_or_default();
-            (status, out_headers, bytes).into_response()
+            match resp.bytes().await {
+                Ok(bytes) => (status, out_headers, bytes).into_response(),
+                Err(e) => with_security_headers(
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        format!("OAuth upstream read error: {e}"),
+                    )
+                        .into_response(),
+                ),
+            }
         }
         Err(e) => with_security_headers(
             (
@@ -225,15 +267,15 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
     }
 
     if path == "/metrics" {
-        let snap = state
-            .metrics
-            .snapshot(state.pty.active_count(), state.browser.active_session_count().await);
+        let snap = state.metrics.snapshot(
+            state.pty.active_count(),
+            state.browser.active_session_count().await,
+        );
         return with_security_headers((StatusCode::OK, Json(snap)).into_response());
     }
 
     if path == "/icon.png" {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
-        if let Ok(bytes) = fs::read(format!("{home}/computer-use-mini/gateway/icon.png")) {
+        if let Some(bytes) = cached_icon() {
             return (
                 StatusCode::OK,
                 [(axum::http::header::CONTENT_TYPE, "image/png")],
@@ -247,9 +289,10 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
     if secret_path_matches(&path, &state.secret_path) {
         let method = req.method().clone();
         let headers = req.headers().clone();
-        let body = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
-            .await
-            .unwrap_or_default();
+        let body = match read_body_bounded(req.into_body()).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
         return handle_mcp_request(State(state), headers, method, body).await;
     }
 
@@ -259,7 +302,6 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Companion CLI flags (top-2026 MCP best practice: single binary serves both daemon & CLI)
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(flag) = cli_args.first().map(|s| s.as_str()) {
         match flag {
@@ -268,7 +310,10 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--print-tools" => {
-                println!("{}", serde_json::to_string_pretty(&mcp::tool_definitions())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&mcp::tool_definitions())?
+                );
                 return Ok(());
             }
             "--check" => {
@@ -319,11 +364,14 @@ async fn main() -> anyhow::Result<()> {
         oauth_upstream,
         http_client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .tcp_nodelay(true)
+            .timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(90))
             .build()?,
     });
 
     let pty_cleanup = state.pty.clone();
+    let browser_cleanup = state.browser.clone();
     let app = Router::new()
         .fallback(any(router_handler))
         .with_state(state);
@@ -353,9 +401,28 @@ async fn main() -> anyhow::Result<()> {
                 _ = ctrl_c => {},
                 _ = terminate => {},
             }
-            info!("Shutting down mini-mcpd gracefully; cleaning up PTY sessions...");
+            info!(
+                "Shutting down mini-mcpd gracefully; cleaning up PTYs, browser, and audit log..."
+            );
             pty_cleanup.shutdown_all();
+            browser_cleanup.shutdown().await;
+            guard::flush_audit();
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_path_matching_is_exact_and_collision_free() {
+        assert!(secret_path_matches("/s3cr3t", "/s3cr3t"));
+        assert!(secret_path_matches("/s3cr3t/", "/s3cr3t"));
+        assert!(secret_path_matches("/s3cr3t/mcp", "/s3cr3t"));
+        assert!(!secret_path_matches("/s3cr3t2", "/s3cr3t"));
+        assert!(!secret_path_matches("/s3cr3", "/s3cr3t"));
+        assert!(!secret_path_matches("/mcp", "/s3cr3t"));
+    }
 }

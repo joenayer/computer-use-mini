@@ -1,15 +1,23 @@
 [package]
 name = "mini-mcpd"
-version = "2.2.0"
+version = "0.2.3"
 edition = "2021"
-description = "Unified native Rust Computer-Use + Browser-Use MCP server for user"
+rust-version = "1.85"
+description = "Single-binary native Rust Computer-Use and Dual-Profile Browser-Use MCP server"
+license = "MIT"
+repository = "https://github.com/joenayer/computer-use-mini"
+homepage = "https://github.com/joenayer/computer-use-mini"
+readme = "README.md"
+keywords = ["mcp", "model-context-protocol", "computer-use", "browser-automation", "cdp"]
+categories = ["command-line-utilities", "web-programming::http-server"]
+exclude = ["logs/", "scripts/", "systemd/", "tests/"]
 
 [dependencies]
 axum = "0.8"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "process", "sync", "signal", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
 tokio-tungstenite = "0.26"
 futures-util = "0.3"
 portable-pty = "0.9"
@@ -27,8 +35,15 @@ strip-ansi-escapes = "0.2"
 subtle = "2"
 percent-encoding = "2"
 
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = true

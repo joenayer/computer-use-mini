@@ -4,6 +4,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+const KNOWN_TOOLS: &[&str] = &[
+    "about_this_machine",
+    "system_info",
+    "shell_exec",
+    "pty_start",
+    "pty_io",
+    "pty_manage",
+    "fs_read",
+    "fs_write",
+    "fs_edit",
+    "fs_search",
+    "fs_list",
+    "browser_tabs",
+    "browser_snapshot",
+    "browser_act",
+    "browser_eval",
+    "browser_inspect",
+    "desktop_observe",
+    "desktop_act",
+    "desktop_clipboard",
+    "desktop_advanced",
+    "batch",
+];
+
 #[derive(Default)]
 struct ToolStat {
     calls: u64,
@@ -39,8 +63,13 @@ impl Metrics {
         if blocked {
             self.guard_blocks.fetch_add(1, Ordering::Relaxed);
         }
-        let mut map = self.per_tool.lock().unwrap();
-        let st = map.entry(tool.to_string()).or_default();
+        let bucket = if KNOWN_TOOLS.contains(&tool) {
+            tool
+        } else {
+            "__unknown__"
+        };
+        let mut map = self.per_tool.lock().unwrap_or_else(|e| e.into_inner());
+        let st = map.entry(bucket.to_string()).or_default();
         st.calls += 1;
         if !ok {
             st.errors += 1;
@@ -49,7 +78,7 @@ impl Metrics {
     }
 
     pub fn snapshot(&self, active_ptys: usize, active_tabs: usize) -> Value {
-        let map = self.per_tool.lock().unwrap();
+        let map = self.per_tool.lock().unwrap_or_else(|e| e.into_inner());
         let mut tools = serde_json::Map::new();
         for (k, v) in map.iter() {
             let avg_ms = if v.calls > 0 {
@@ -76,5 +105,24 @@ impl Metrics {
             "active_cdp_sessions": active_tabs,
             "tools": Value::Object(tools)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buckets_unknown_tools_without_unbounded_growth() {
+        let m = Metrics::new();
+        m.record_call("shell_exec", true, false, 1000);
+        for i in 0..50 {
+            m.record_call(&format!("bogus_tool_{i}"), false, false, 100);
+        }
+        let snap = m.snapshot(0, 0);
+        let tools = snap["tools"].as_object().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools["shell_exec"]["calls"], 1);
+        assert_eq!(tools["__unknown__"]["calls"], 50);
     }
 }

@@ -4,12 +4,16 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const MAX_PTY_BUFFER: usize = 512 * 1024;
+const MAX_STREAM_CAPTURE: u64 = 2 * 1024 * 1024;
+const MAX_PTY_SESSIONS_BEFORE_PRUNE: usize = 32;
 
 pub fn strip_ansi_str(s: &str) -> String {
     let bytes = strip_ansi_escapes::strip(s.as_bytes());
@@ -42,6 +46,20 @@ pub fn fold_output(s: &str, max_chars: usize) -> (String, bool) {
     )
 }
 
+fn contains_sudo_word(s: &str) -> bool {
+    static SUDO_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = SUDO_RE.get_or_init(|| regex::Regex::new(r"(?i)\bsudo\b").unwrap());
+    re.is_match(s)
+}
+
+fn kill_process_group(pid: u32) {
+    let _ = std::process::Command::new("/bin/kill")
+        .args(["-9", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 pub async fn shell_exec(args: &Value) -> Result<Value> {
     let command = args
         .get("command")
@@ -71,17 +89,38 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         }));
     }
 
-    if use_sudo || confirm {
+    let inline_sudo = contains_sudo_word(command);
+    if use_sudo || inline_sudo || confirm {
         guard::log_audit(
             "shell_exec",
-            json!({"command": command, "sudo": use_sudo, "confirm_destructive": confirm, "cwd": cwd}),
+            json!({
+                "command": command,
+                "sudo": use_sudo || inline_sudo,
+                "confirm_destructive": confirm,
+                "cwd": cwd
+            }),
         );
     }
+
+    let env_pairs: Vec<(String, String)> = args
+        .get("env")
+        .and_then(|v| v.as_object())
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|val| (k.clone(), val.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let start = Instant::now();
     let mut cmd = if use_sudo {
         let mut c = Command::new("sudo");
-        c.arg("-n").arg("/bin/bash").arg("-lc").arg(command);
+        c.arg("-n");
+        if !env_pairs.is_empty() {
+            let keys: Vec<&str> = env_pairs.iter().map(|(k, _)| k.as_str()).collect();
+            c.arg(format!("--preserve-env={}", keys.join(",")));
+        }
+        c.arg("/bin/bash").arg("-lc").arg(command);
         c
     } else {
         let mut c = Command::new("/bin/bash");
@@ -92,41 +131,151 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    if let Some(env_map) = args.get("env").and_then(|v| v.as_object()) {
-        for (k, v) in env_map {
-            if let Some(val) = v.as_str() {
-                cmd.env(k, val);
-            }
-        }
+    for (k, val) in &env_pairs {
+        cmd.env(k, val);
     }
     if std::env::var("DISPLAY").is_err() {
         cmd.env("DISPLAY", ":0");
     }
 
-    let output = tokio::time::timeout(Duration::from_millis(timeout_ms), cmd.output()).await;
+    cmd.kill_on_drop(true);
+    cmd.process_group(0);
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| anyhow!("failed to execute command: {e}"))?;
+    let child_pid = child.id();
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let read_stdout = async move {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout_pipe {
+            let mut limited = out.take(MAX_STREAM_CAPTURE);
+            let _ = limited.read_to_end(&mut buf).await;
+        }
+        buf
+    };
+    let read_stderr = async move {
+        let mut buf = Vec::new();
+        if let Some(err) = stderr_pipe {
+            let mut limited = err.take(MAX_STREAM_CAPTURE);
+            let _ = limited.read_to_end(&mut buf).await;
+        }
+        buf
+    };
+
+    let output = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
+        let (stdout_bytes, stderr_bytes, status) =
+            tokio::join!(read_stdout, read_stderr, child.wait());
+        status.map(|st| (stdout_bytes, stderr_bytes, st))
+    })
+    .await;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     match output {
-        Ok(Ok(out)) => {
-            let stdout_clean = strip_ansi_str(&String::from_utf8_lossy(&out.stdout));
-            let stderr_clean = strip_ansi_str(&String::from_utf8_lossy(&out.stderr));
+        Ok(Ok((stdout_bytes, stderr_bytes, status))) => {
+            let out_capped = stdout_bytes.len() as u64 >= MAX_STREAM_CAPTURE;
+            let err_capped = stderr_bytes.len() as u64 >= MAX_STREAM_CAPTURE;
+            let stdout_clean = strip_ansi_str(&String::from_utf8_lossy(&stdout_bytes));
+            let stderr_clean = strip_ansi_str(&String::from_utf8_lossy(&stderr_bytes));
             let (stdout, out_trunc) = fold_output(&stdout_clean, max_chars);
             let (stderr, err_trunc) = fold_output(&stderr_clean, max_chars / 2);
             Ok(json!({
-                "exit_code": out.status.code().unwrap_or(-1),
+                "exit_code": status.code().unwrap_or(-1),
                 "duration_ms": duration_ms,
                 "stdout": stdout,
                 "stderr": stderr,
-                "truncated": out_trunc || err_trunc
+                "truncated": out_trunc || err_trunc || out_capped || err_capped
             }))
         }
         Ok(Err(e)) => Err(anyhow!("failed to execute command: {e}")),
-        Err(_) => Ok(json!({
-            "timed_out": true,
-            "timeout_ms": timeout_ms,
-            "duration_ms": duration_ms,
-            "hint": "Command exceeded timeout_ms. For long-running or interactive processes, use pty_start."
-        })),
+        Err(_) => {
+            if let Some(pid) = child_pid {
+                kill_process_group(pid);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Ok(json!({
+                "timed_out": true,
+                "timeout_ms": timeout_ms,
+                "duration_ms": duration_ms,
+                "hint": "Command exceeded timeout_ms. For long-running or interactive processes, use pty_start."
+            }))
+        }
+    }
+}
+
+struct PtyRing {
+    buf: Vec<u8>,
+    max_bytes: usize,
+    total_written: usize,
+    read_cursor: usize,
+}
+
+impl PtyRing {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(8192.min(max_bytes)),
+            max_bytes,
+            total_written: 0,
+            read_cursor: 0,
+        }
+    }
+
+    fn base_offset(&self) -> usize {
+        self.total_written.saturating_sub(self.buf.len())
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        self.total_written = self.total_written.saturating_add(data.len());
+        if data.len() >= self.max_bytes {
+            self.buf.clear();
+            let start = data.len() - self.max_bytes;
+            self.buf.extend_from_slice(&data[start..]);
+        } else {
+            self.buf.extend_from_slice(data);
+            if self.buf.len() > self.max_bytes {
+                let excess = self.buf.len() - self.max_bytes;
+                self.buf.drain(0..excess);
+            }
+        }
+    }
+
+    fn peek_unread(&self) -> &[u8] {
+        let base = self.base_offset();
+        let effective_cursor = self.read_cursor.max(base).min(self.total_written);
+        let rel = effective_cursor.saturating_sub(base);
+        &self.buf[rel..]
+    }
+
+    fn read_new(&mut self) -> Vec<u8> {
+        let out = self.peek_unread().to_vec();
+        self.read_cursor = self.total_written;
+        out
+    }
+
+    fn read_all(&self) -> Vec<u8> {
+        self.buf.clone()
+    }
+
+    fn read_tail(&self, max_bytes: usize) -> Vec<u8> {
+        let start = self.buf.len().saturating_sub(max_bytes);
+        self.buf[start..].to_vec()
+    }
+
+    fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    fn total_written(&self) -> usize {
+        self.total_written
     }
 }
 
@@ -138,8 +287,31 @@ struct PtySession {
     writer: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
-    buffer: Arc<Mutex<Vec<u8>>>,
-    read_cursor: Mutex<usize>,
+    ring: Arc<Mutex<PtyRing>>,
+}
+
+fn terminate_and_reap_session(sess: Arc<PtySession>) {
+    if let Some(pid) = sess.pid {
+        kill_process_group(pid);
+    }
+    let mut ch = sess.child.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ch.kill();
+    let _ = ch.wait();
+}
+
+fn prune_exited_sessions(sessions: &Mutex<HashMap<String, Arc<PtySession>>>) {
+    let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() <= MAX_PTY_SESSIONS_BEFORE_PRUNE {
+        return;
+    }
+    map.retain(|_, sess| {
+        sess.child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_wait()
+            .map(|st| st.is_none())
+            .unwrap_or(false)
+    });
 }
 
 #[derive(Clone, Default)]
@@ -153,16 +325,37 @@ impl PtyManager {
     }
 
     pub fn active_count(&self) -> usize {
-        self.sessions.lock().unwrap().len()
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn shutdown_all(&self) {
-        let mut map = self.sessions.lock().unwrap();
-        for (_, sess) in map.drain() {
-            if let Ok(mut ch) = sess.child.lock() {
-                let _ = ch.kill();
-            }
+        let drained: Vec<Arc<PtySession>> = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.drain().map(|(_, sess)| sess).collect()
+        };
+        if drained.is_empty() {
+            return;
         }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                for sess in drained {
+                    terminate_and_reap_session(sess);
+                }
+                let _ = tx.send(());
+            });
+        } else {
+            std::thread::spawn(move || {
+                for sess in drained {
+                    terminate_and_reap_session(sess);
+                }
+                let _ = tx.send(());
+            });
+        }
+        let _ = rx.recv_timeout(Duration::from_secs(3));
     }
 
     pub async fn start(&self, args: &Value) -> Result<Value> {
@@ -171,10 +364,17 @@ impl PtyManager {
             .and_then(|v| v.as_str())
             .unwrap_or("/bin/bash")
             .to_string();
-        let cwd = args.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let cwd = args
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(120) as u16;
         let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(40) as u16;
-        let wait_ms = args.get("wait_ms").and_then(|v| v.as_u64()).unwrap_or(400).min(10_000);
+        let wait_ms = args
+            .get("wait_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(400)
+            .min(10_000);
         let confirm = args
             .get("confirm_destructive")
             .and_then(|v| v.as_bool())
@@ -184,10 +384,24 @@ impl PtyManager {
             return Ok(json!({"blocked": true, "reason": reason}));
         }
 
+        if confirm || contains_sudo_word(&command) {
+            guard::log_audit(
+                "pty_start",
+                json!({
+                    "command": command,
+                    "confirm_destructive": confirm,
+                    "sudo": contains_sudo_word(&command),
+                    "cwd": cwd
+                }),
+            );
+        }
+
         let sessions = self.sessions.clone();
         let cmd_clone = command.clone();
 
         let (id, pid) = tokio::task::spawn_blocking(move || -> Result<(String, Option<u32>)> {
+            prune_exited_sessions(&sessions);
+
             let pty_system = native_pty_system();
             let pair = pty_system.openpty(PtySize {
                 rows,
@@ -208,21 +422,16 @@ impl PtyManager {
             let mut reader = pair.master.try_clone_reader()?;
             let writer = pair.master.take_writer()?;
 
-            let buffer = Arc::new(Mutex::new(Vec::<u8>::with_capacity(8192)));
-            let buf_bg = buffer.clone();
+            let ring = Arc::new(Mutex::new(PtyRing::new(MAX_PTY_BUFFER)));
+            let ring_bg = ring.clone();
             std::thread::spawn(move || {
                 let mut tmp = [0u8; 4096];
                 loop {
                     match reader.read(&mut tmp) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            if let Ok(mut b) = buf_bg.lock() {
-                                b.extend_from_slice(&tmp[..n]);
-                                if b.len() > MAX_PTY_BUFFER {
-                                    let excess = b.len() - MAX_PTY_BUFFER;
-                                    b.drain(0..excess);
-                                }
-                            }
+                            let mut r = ring_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            r.push(&tmp[..n]);
                         }
                     }
                 }
@@ -237,11 +446,13 @@ impl PtyManager {
                 writer: Mutex::new(writer),
                 master: Mutex::new(pair.master),
                 child: Mutex::new(child),
-                buffer,
-                read_cursor: Mutex::new(0),
+                ring,
             });
 
-            sessions.lock().unwrap().insert(id.clone(), sess);
+            sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone(), sess);
             Ok((id, pid))
         })
         .await??;
@@ -272,9 +483,16 @@ impl PtyManager {
             .get("session_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("missing 'session_id'"))?;
-        let input = args.get("input").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let input = args
+            .get("input")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         let send_enter = args
             .get("send_enter")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let confirm = args
+            .get("confirm_destructive")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let read_mode = args
@@ -291,10 +509,33 @@ impl PtyManager {
             .and_then(|v| v.as_u64())
             .unwrap_or(16_000) as usize;
 
+        if let Some(ref text) = input {
+            if !text.is_empty() {
+                if let Some(reason) = guard::check_command_guard(text, confirm) {
+                    return Ok(json!({
+                        "blocked": true,
+                        "reason": reason,
+                        "session_id": session_id
+                    }));
+                }
+                let (preview, _) = fold_output(text, 1024);
+                guard::log_audit(
+                    "pty_io",
+                    json!({
+                        "session_id": session_id,
+                        "input": preview,
+                        "input_len": text.len(),
+                        "confirm_destructive": confirm,
+                        "sudo": contains_sudo_word(text)
+                    }),
+                );
+            }
+        }
+
         let sess = self
             .sessions
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(session_id)
             .cloned()
             .ok_or_else(|| anyhow!("unknown PTY session '{session_id}'"))?;
@@ -302,7 +543,7 @@ impl PtyManager {
         if let Some(text) = input {
             let sess_w = sess.clone();
             tokio::task::spawn_blocking(move || -> Result<()> {
-                let mut w = sess_w.writer.lock().unwrap();
+                let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
                 w.write_all(text.as_bytes())?;
                 if send_enter {
                     w.write_all(b"\n")?;
@@ -317,12 +558,16 @@ impl PtyManager {
             args.get("cols").and_then(|v| v.as_u64()),
             args.get("rows").and_then(|v| v.as_u64()),
         ) {
-            let _ = sess.master.lock().unwrap().resize(PtySize {
-                rows: rows as u16,
-                cols: cols as u16,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
+            let _ = sess
+                .master
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .resize(PtySize {
+                    rows: rows as u16,
+                    cols: cols as u16,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
         }
 
         let wait_for_re = match args.get("wait_for").and_then(|v| v.as_str()) {
@@ -341,9 +586,8 @@ impl PtyManager {
             let deadline = Instant::now() + Duration::from_millis(max_wait);
             loop {
                 let current_clean = {
-                    let buf = sess.buffer.lock().unwrap();
-                    let cursor = (*sess.read_cursor.lock().unwrap()).min(buf.len());
-                    strip_ansi_str(&String::from_utf8_lossy(&buf[cursor..]))
+                    let ring = sess.ring.lock().unwrap_or_else(|e| e.into_inner());
+                    strip_ansi_str(&String::from_utf8_lossy(ring.peek_unread()))
                 };
                 if re.is_match(&current_clean) {
                     matched_pattern = true;
@@ -352,7 +596,7 @@ impl PtyManager {
                 let still_alive = sess
                     .child
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .try_wait()
                     .map(|status| status.is_none())
                     .unwrap_or(false);
@@ -368,29 +612,18 @@ impl PtyManager {
         let alive = sess
             .child
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .try_wait()
             .map(|status| status.is_none())
             .unwrap_or(false);
 
         let (slice, total_bytes) = {
-            let buf = sess.buffer.lock().unwrap();
-            let total = buf.len();
-            let mut cursor = sess.read_cursor.lock().unwrap();
-            if *cursor > total {
-                *cursor = total;
-            }
+            let mut ring = sess.ring.lock().unwrap_or_else(|e| e.into_inner());
+            let total = ring.total_written();
             let bytes = match read_mode {
-                "all" => buf.clone(),
-                "tail" => {
-                    let start = total.saturating_sub(max_chars);
-                    buf[start..].to_vec()
-                }
-                _ => {
-                    let out = buf[*cursor..].to_vec();
-                    *cursor = total;
-                    out
-                }
+                "all" => ring.read_all(),
+                "tail" => ring.read_tail(max_chars),
+                _ => ring.read_new(),
             };
             (bytes, total)
         };
@@ -424,14 +657,15 @@ impl PtyManager {
 
         match action {
             "list" => {
-                let sessions = self.sessions.lock().unwrap();
+                prune_exited_sessions(&self.sessions);
+                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
                 let list: Vec<Value> = sessions
                     .values()
                     .map(|s| {
                         let alive = s
                             .child
                             .lock()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .try_wait()
                             .map(|st| st.is_none())
                             .unwrap_or(false);
@@ -441,7 +675,7 @@ impl PtyManager {
                             "command": s.command,
                             "alive": alive,
                             "uptime_secs": s.started_at.elapsed().as_secs(),
-                            "buffer_bytes": s.buffer.lock().unwrap().len()
+                            "buffer_bytes": s.ring.lock().unwrap_or_else(|e| e.into_inner()).len()
                         })
                     })
                     .collect();
@@ -449,11 +683,23 @@ impl PtyManager {
             }
             "kill" => {
                 if let Some(sid) = args.get("session_id").and_then(|v| v.as_str()) {
-                    let removed = self.sessions.lock().unwrap().remove(sid);
+                    let removed = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(sid);
                     if let Some(sess) = removed {
-                        let _ = sess.child.lock().unwrap().kill();
-                        guard::log_audit("pty_kill", json!({"session_id": sid, "pid": sess.pid}));
-                        return Ok(json!({"killed": true, "session_id": sid, "pid": sess.pid}));
+                        let pid = sess.pid;
+                        let reap_sess = sess.clone();
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(3),
+                            tokio::task::spawn_blocking(move || {
+                                terminate_and_reap_session(reap_sess)
+                            }),
+                        )
+                        .await;
+                        guard::log_audit("pty_kill", json!({"session_id": sid, "pid": pid}));
+                        return Ok(json!({"killed": true, "session_id": sid, "pid": pid}));
                     }
                     return Err(anyhow!("unknown PTY session '{sid}'"));
                 }
@@ -489,7 +735,10 @@ impl PtyManager {
                 Err(anyhow!("provide 'session_id' or 'pid' for action='kill'"))
             }
             "processes" => {
-                let filter = args.get("filter").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
+                let filter = args
+                    .get("filter")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_lowercase());
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
                 tokio::task::spawn_blocking(move || -> Result<Value> {
                     let mut sys = System::new();
@@ -538,5 +787,49 @@ impl PtyManager {
                 "unknown action '{other}'; use list, kill, or processes"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pty_ring_wraparound_past_512kb_with_monotonic_cursor() {
+        let mut ring = PtyRing::new(MAX_PTY_BUFFER);
+        let chunk = vec![b'A'; 1024];
+        for _ in 0..600 {
+            ring.push(&chunk);
+        }
+
+        assert_eq!(ring.total_written(), 600 * 1024);
+        assert_eq!(ring.len(), MAX_PTY_BUFFER);
+        assert_eq!(ring.base_offset(), 600 * 1024 - MAX_PTY_BUFFER);
+
+        // First read after wraparound should return the full retained 512 KB window
+        let first = ring.read_new();
+        assert_eq!(first.len(), MAX_PTY_BUFFER);
+        assert!(ring.read_new().is_empty());
+
+        // Subsequent writes past 512 KB must remain visible to peek_unread (wait_for) and read_new
+        let marker = b"MARKER_AFTER_WRAP\n";
+        ring.push(marker);
+        assert_eq!(ring.total_written(), 600 * 1024 + marker.len());
+        assert_eq!(ring.len(), MAX_PTY_BUFFER);
+        assert_eq!(
+            ring.base_offset(),
+            600 * 1024 + marker.len() - MAX_PTY_BUFFER
+        );
+        assert_eq!(ring.peek_unread(), marker);
+        assert_eq!(ring.read_new(), marker);
+        assert!(ring.read_new().is_empty());
+
+        // Single write larger than MAX_PTY_BUFFER retains only the trailing window
+        let big = vec![b'Z'; MAX_PTY_BUFFER + 4096];
+        ring.push(&big);
+        assert_eq!(ring.len(), MAX_PTY_BUFFER);
+        assert_eq!(ring.peek_unread().len(), MAX_PTY_BUFFER);
+        assert_eq!(ring.read_new().len(), MAX_PTY_BUFFER);
+        assert!(ring.read_new().is_empty());
     }
 }

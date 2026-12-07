@@ -34,6 +34,11 @@ fn ann(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -
 }
 
 pub fn tool_definitions() -> Value {
+    static DEFS: OnceLock<Value> = OnceLock::new();
+    DEFS.get_or_init(build_tool_definitions).clone()
+}
+
+fn build_tool_definitions() -> Value {
     json!([
         {
             "name": "about_this_machine",
@@ -101,7 +106,8 @@ pub fn tool_definitions() -> Value {
                     "wait_for": {"type": "string", "description": "Regex to return immediately when output matches"},
                     "max_output_chars": {"type": "integer", "default": 16000},
                     "cols": {"type": "integer"},
-                    "rows": {"type": "integer"}
+                    "rows": {"type": "integer"},
+                    "confirm_destructive": {"type": "boolean", "default": false}
                 },
                 "required": ["session_id"]
             }
@@ -179,6 +185,7 @@ pub fn tool_definitions() -> Value {
                         }
                     },
                     "rollback_id": {"type": "string"},
+                    "dry_run": {"type": "boolean", "default": false},
                     "confirm_destructive": {"type": "boolean", "default": false}
                 }
             }
@@ -211,7 +218,8 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "path": {"type": "string", "default": "."},
                     "depth": {"type": "integer", "default": 2},
-                    "max_items": {"type": "integer", "default": 200}
+                    "max_items": {"type": "integer", "default": 200},
+                    "include_hidden": {"type": "boolean", "default": false}
                 }
             }
         },
@@ -285,25 +293,9 @@ pub fn tool_definitions() -> Value {
                         "type": "array",
                         "items": {
                             "type": "object",
-                            "properties": {
-                                "action": {"type": "string"},
-                                "ref": {"type": "integer"},
-                                "selector": {"type": "string"},
-                                "x": {"type": "number"},
-                                "y": {"type": "number"},
-                                "text": {"type": "string"},
-                                "value": {"type": "string"},
-                                "key": {"type": "string"},
-                                "modifiers": {"type": "array", "items": {"type": "string"}},
-                                "files": {"type": "array", "items": {"type": "string"}},
-                                "accept": {"type": "boolean"},
-                                "prompt_text": {"type": "string"},
-                                "submit": {"type": "boolean"},
-                                "delta_x": {"type": "integer"},
-                                "delta_y": {"type": "integer"},
-                                "ms": {"type": "integer"}
-                            },
-                            "required": ["action"]
+                            "properties": {"action": {"type": "string"}},
+                            "required": ["action"],
+                            "additionalProperties": true
                         }
                     },
                     "observe": {"type": "boolean", "default": false}
@@ -337,6 +329,7 @@ pub fn tool_definitions() -> Value {
                     "tab_id": {"type": "string"},
                     "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "pdf"], "default": "text"},
                     "url": {"type": "string"},
+                    "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs to fetch concurrently in fast_fetch mode"},
                     "filter": {"type": "string"},
                     "clear": {"type": "boolean", "default": false},
                     "max_chars": {"type": "integer", "default": 24000},
@@ -395,7 +388,8 @@ pub fn tool_definitions() -> Value {
                     "path": {"type": "array", "items": {"type": "string"}},
                     "steps": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
                     "observe": {"type": "object", "additionalProperties": true},
-                    "delivery_mode": {"type": "string", "enum": ["background", "foreground"]}
+                    "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
+                    "confirm_destructive": {"type": "boolean", "default": false}
                 }
             }
         },
@@ -459,7 +453,8 @@ pub fn tool_definitions() -> Value {
 fn lookup_dot_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
     let mut cur = val;
     for part in path.split('.') {
-        if let Ok(idx) = part.parse::<usize>() {
+        if cur.is_array() {
+            let idx = part.parse::<usize>().ok()?;
             cur = cur.get(idx)?;
         } else {
             cur = cur.get(part)?;
@@ -470,12 +465,22 @@ fn lookup_dot_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
 
 fn interpolate_value(v: &Value, ctx: &HashMap<String, Value>) -> Value {
     static RE: OnceLock<Regex> = OnceLock::new();
+    static EXACT_RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"\$\{\{steps\.([a-zA-Z0-9_-]+)\.([^}]+)\}\}").unwrap());
+    let exact_re = EXACT_RE
+        .get_or_init(|| Regex::new(r"^\$\{\{steps\.([a-zA-Z0-9_-]+)\.([^}]+)\}\}$").unwrap());
 
     match v {
         Value::String(s) => {
             if !s.contains("${{steps.") {
                 return Value::String(s.clone());
+            }
+            if let Some(caps) = exact_re.captures(s) {
+                if let Some(step_val) = ctx.get(&caps[1]) {
+                    if let Some(found) = lookup_dot_path(step_val, &caps[2]) {
+                        return found.clone();
+                    }
+                }
             }
             let replaced = re.replace_all(s, |caps: &regex::Captures| {
                 let step_id = &caps[1];
@@ -524,9 +529,10 @@ async fn dispatch_single(state: &AppState, name: &str, args: &Value) -> anyhow::
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert(
                         "mcp".into(),
-                        state
-                            .metrics
-                            .snapshot(state.pty.active_count(), state.browser.active_session_count().await),
+                        state.metrics.snapshot(
+                            state.pty.active_count(),
+                            state.browser.active_session_count().await,
+                        ),
                     );
                 }
             }
@@ -558,7 +564,9 @@ async fn dispatch_single(state: &AppState, name: &str, args: &Value) -> anyhow::
         .ok()
         .and_then(|v| v.get("blocked").and_then(|b| b.as_bool()))
         .unwrap_or(false);
-    state.metrics.record_call(name, res.is_ok(), blocked, elapsed_us);
+    state
+        .metrics
+        .record_call(name, res.is_ok(), blocked, elapsed_us);
     res
 }
 
@@ -568,7 +576,10 @@ async fn handle_batch(state: &AppState, args: &Value) -> (Value, bool) {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let parallel = args.get("parallel").and_then(|v| v.as_bool()).unwrap_or(false);
+    let parallel = args
+        .get("parallel")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let cont = args
         .get("continue_on_error")
         .and_then(|v| v.as_bool())
@@ -632,7 +643,9 @@ async fn handle_batch(state: &AppState, args: &Value) -> (Value, bool) {
                     if let Some(ref sid) = step_id {
                         ctx.insert(sid.clone(), v.clone());
                     }
-                    out.push(json!({"index": i, "id": step_id, "tool": t, "ok": true, "result": v}));
+                    out.push(
+                        json!({"index": i, "id": step_id, "tool": t, "ok": true, "result": v}),
+                    );
                 }
                 Err(e) => {
                     had_error = true;
@@ -689,10 +702,8 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
 
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
-    // Notifications have no id
-    if id.is_none() && method.starts_with("notifications/") {
-        return None;
-    }
+    // JSON-RPC 2.0 §4.1: any request object without an `id` is a notification.
+    id.as_ref()?;
 
     let result = match method {
         "initialize" => {
@@ -721,17 +732,28 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tool_definitions()})),
         "tools/call" => {
-            let Some(name) = params.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            let Some(name) = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
                 return Some(json!({
                     "jsonrpc": "2.0",
                     "id": id.unwrap_or(Value::Null),
                     "error": {"code": -32602, "message": "Invalid params: missing tool 'name'"}
                 }));
             };
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
 
             if name == "batch" {
+                let t0 = Instant::now();
                 let (val, is_err) = handle_batch(state, &args).await;
+                state
+                    .metrics
+                    .record_call("batch", !is_err, false, t0.elapsed().as_micros() as u64);
                 Ok(json!({
                     "content": [{"type": "text", "text": serde_json::to_string(&val).unwrap_or_default()}],
                     "isError": is_err
@@ -780,14 +802,20 @@ mod tests {
         let mut ctx = HashMap::new();
         ctx.insert(
             "s1".to_string(),
-            json!({"stdout": "world", "nested": {"count": 42}}),
+            json!({"stdout": "world", "pid": 1234, "alive": true, "nested": {"count": 42, "0": "zero_key"}}),
         );
         let input = json!({
             "cmd": "echo hello ${{steps.s1.stdout}} ${{steps.s1.nested.count}}",
+            "pid": "${{steps.s1.pid}}",
+            "alive": "${{steps.s1.alive}}",
+            "num_key": "${{steps.s1.nested.0}}",
             "unchanged": "${{steps.missing.field}}"
         });
         let out = interpolate_value(&input, &ctx);
         assert_eq!(out["cmd"], "echo hello world 42");
+        assert_eq!(out["pid"], json!(1234));
+        assert_eq!(out["alive"], json!(true));
+        assert_eq!(out["num_key"], json!("zero_key"));
         assert_eq!(out["unchanged"], "${{steps.missing.field}}");
     }
 

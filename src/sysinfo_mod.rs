@@ -6,9 +6,11 @@ use tokio::process::Command;
 
 pub const SERVER_INSTRUCTIONS: &str = "Connected to user (Joel's HP Z2 Mini G1a, Ubuntu 24.04). Work here by default; use Windows desktop only when strictly required. Call about_this_machine first for orientation.";
 
-pub const ABOUT_TEXT: &str = r#"You are connected to JOELMAYER — Joel Mayer's Linux mini (HP Z2 Mini G1a, Ryzen AI Max+ 395, 128 GB unified RAM, Ubuntu 24.04 LTS, KDE/X11) on his tailnet, powered by Mini MCP v2.1 (native Rust).
-
-Default machine rule:
+pub const ABOUT_TEXT: &str = concat!(
+    "You are connected to JOELMAYER — Joel Mayer's Linux mini (HP Z2 Mini G1a, Ryzen AI Max+ 395, 128 GB unified RAM, Ubuntu 24.04 LTS, KDE/X11) on his tailnet, powered by computer-use-mini (mini-mcpd v",
+    env!("CARGO_PKG_VERSION"),
+    ", native Rust).\n\n",
+    r#"Default machine rule:
 - Work HERE on user by default for shell, coding, builds, heavy compute, browser automation, and GUI tasks.
 - Use Joel's Windows desktop ONLY when a task strictly requires it (a Windows-only app, his Windows desktop Chrome profile, or files that exist only there).
 
@@ -22,7 +24,8 @@ Tool groups (21 tools total):
 
 Working rules:
 - Shared infrastructure: never stop or remove containers, services, or processes you do not recognize. A Protected Infrastructure & Path Guard blocks accidental stops/wipes/system-file edits unless confirm_destructive=true is passed.
-- Put user-facing files where Joel can find them and report clearly what you did."#;
+- Put user-facing files where Joel can find them and report clearly what you did."#
+);
 
 #[derive(Clone)]
 pub struct SysMonitor {
@@ -44,8 +47,9 @@ impl SysMonitor {
 }
 
 async fn run_quick_async(cmd: &str, args: &[&str]) -> String {
-    let fut = Command::new(cmd).args(args).output();
-    match tokio::time::timeout(Duration::from_secs(3), fut).await {
+    let mut c = Command::new(cmd);
+    c.args(args).kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(3), c.output()).await {
         Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => String::new(),
     }
@@ -70,7 +74,7 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     let sys_arc = monitor.sys.clone();
     let hw_disk_fut = tokio::task::spawn_blocking(move || {
         let hw = if want_hw {
-            let mut sys = sys_arc.lock().unwrap();
+            let mut sys = sys_arc.lock().unwrap_or_else(|e| e.into_inner());
             sys.refresh_memory();
             sys.refresh_cpu_usage();
             let total_gb = sys.total_memory() as f64 / 1_073_741_824.0;
@@ -97,7 +101,10 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
                 .iter()
                 .filter(|d| {
                     let mp = d.mount_point().to_string_lossy();
-                    mp == "/" || mp.starts_with("/home") || mp.starts_with("/mnt") || mp.starts_with("/data")
+                    mp == "/"
+                        || mp.starts_with("/home")
+                        || mp.starts_with("/mnt")
+                        || mp.starts_with("/data")
                 })
                 .map(|d| {
                     let total = d.total_space() as f64 / 1_073_741_824.0;

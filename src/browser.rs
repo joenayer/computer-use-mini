@@ -1,22 +1,200 @@
 use crate::guard;
 use anyhow::{anyhow, Result};
+use futures_util::future::join_all;
 use futures_util::{SinkExt, StreamExt};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use tokio_tungstenite::tungstenite::Message;
 
 const DEFAULT_CDP_PORT: u16 = 9222;
 const MAX_RING_EVENTS: usize = 200;
+const MAX_FAST_FETCH_BYTES: usize = 3 * 1024 * 1024;
+const MAX_FAST_FETCH_REDIRECTS: usize = 5;
+const MAX_FAST_FETCH_URLS: usize = 8;
+
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0xC0) == 64;
+            let is_this_network = octets[0] == 0;
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || is_cgnat
+                || is_this_network
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                if is_blocked_ip(IpAddr::V4(v4)) {
+                    return true;
+                }
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
+        }
+    }
+}
+
+async fn validate_fetch_url(url_str: &str) -> Result<reqwest::Url> {
+    let parsed =
+        reqwest::Url::parse(url_str).map_err(|e| anyhow!("invalid URL '{url_str}': {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(anyhow!(
+            "fast_fetch only allows http/https URLs (got scheme '{}')",
+            parsed.scheme()
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("URL '{url_str}' is missing a host"))?;
+    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host_clean.parse::<IpAddr>() {
+        if is_blocked_ip(ip) {
+            return Err(anyhow!(
+                "SSRF protection blocked direct IP '{ip}' for URL '{url_str}'"
+            ));
+        }
+        return Ok(parsed);
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let addrs = tokio::net::lookup_host((host_clean, port))
+        .await
+        .map_err(|e| anyhow!("DNS resolution failed for '{host_clean}': {e}"))?;
+    let mut resolved_any = false;
+    for addr in addrs {
+        resolved_any = true;
+        if is_blocked_ip(addr.ip()) {
+            return Err(anyhow!(
+                "SSRF protection blocked host '{host_clean}' resolving to restricted IP {}",
+                addr.ip()
+            ));
+        }
+    }
+    if !resolved_any {
+        return Err(anyhow!(
+            "DNS resolution returned no addresses for '{host_clean}'"
+        ));
+    }
+    Ok(parsed)
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn clean_html_for_fast_fetch(html: &str, max_chars: usize) -> (String, String, bool) {
+    static TITLE_RE: OnceLock<Regex> = OnceLock::new();
+    static SCRIPT_RE: OnceLock<Regex> = OnceLock::new();
+    static STYLE_RE: OnceLock<Regex> = OnceLock::new();
+    static SVG_RE: OnceLock<Regex> = OnceLock::new();
+    static NOSCRIPT_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static WS_RE: OnceLock<Regex> = OnceLock::new();
+    static NL_RE: OnceLock<Regex> = OnceLock::new();
+
+    let title_re = TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+    let script_re =
+        SCRIPT_RE.get_or_init(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap());
+    let style_re = STYLE_RE.get_or_init(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>").unwrap());
+    let svg_re = SVG_RE.get_or_init(|| Regex::new(r"(?is)<svg\b[^>]*>.*?</svg>").unwrap());
+    let noscript_re =
+        NOSCRIPT_RE.get_or_init(|| Regex::new(r"(?is)<noscript\b[^>]*>.*?</noscript>").unwrap());
+    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap());
+    let ws_re = WS_RE.get_or_init(|| Regex::new(r"[ \t]+").unwrap());
+    let nl_re = NL_RE.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
+
+    let raw_title = title_re
+        .captures(html)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim())
+        .unwrap_or("");
+    let title = ws_re
+        .replace_all(
+            &decode_html_entities(&tag_re.replace_all(raw_title, " ")),
+            " ",
+        )
+        .trim()
+        .to_string();
+
+    let s1 = script_re.replace_all(html, " ");
+    let s2 = style_re.replace_all(&s1, " ");
+    let s3 = svg_re.replace_all(&s2, " ");
+    let s4 = noscript_re.replace_all(&s3, " ");
+    let plain = tag_re.replace_all(&s4, "\n");
+    let decoded = decode_html_entities(&plain);
+    let collapsed = nl_re
+        .replace_all(&ws_re.replace_all(&decoded, " "), "\n\n")
+        .trim()
+        .to_string();
+    let spa_hint = collapsed.len() < 120
+        && (html.contains("__NEXT_DATA__")
+            || html.contains("id=\"root\"")
+            || html.contains("id=\"app\""));
+    let mut end = collapsed.len().min(max_chars);
+    while end > 0 && !collapsed.is_char_boundary(end) {
+        end -= 1;
+    }
+    (title, collapsed[..end].to_string(), spa_hint)
+}
+
+fn is_cdp_disconnect_error(err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("CDP session disconnected")
+        || msg.contains("CDP session channel closed")
+        || msg.contains("CDP WebSocket closed")
+}
+
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("mcp"),
+        &uuid::Uuid::new_v4().to_string()[..8]
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    match fs::write(&tmp_path, bytes) {
+        Ok(()) => {
+            if fs::rename(&tmp_path, path).is_ok() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(&tmp_path);
+            fs::write(path, bytes)?;
+            Ok(())
+        }
+        Err(_) => {
+            fs::write(path, bytes)?;
+            Ok(())
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ActiveProfile {
@@ -81,7 +259,11 @@ impl TabSession {
                             Some(Ok(Message::Text(txt))) => {
                                 if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                                     if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
-                                        if let Some(ch) = pending_bg.lock().unwrap().remove(&id) {
+                                        if let Some(ch) = pending_bg
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .remove(&id)
+                                        {
                                             let _ = ch.send(v);
                                         }
                                     } else if let Some(method) = v.get("method").and_then(|m| m.as_str()) {
@@ -102,7 +284,7 @@ impl TabSession {
                 }
             }
             alive_bg.store(false, Ordering::SeqCst);
-            let mut map = pending_bg.lock().unwrap();
+            let mut map = pending_bg.lock().unwrap_or_else(|e| e.into_inner());
             map.clear();
         });
 
@@ -126,7 +308,7 @@ impl TabSession {
     }
 
     fn push_ring(ring: &Arc<Mutex<VecDeque<Value>>>, item: Value) {
-        let mut q = ring.lock().unwrap();
+        let mut q = ring.lock().unwrap_or_else(|e| e.into_inner());
         if q.len() >= MAX_RING_EVENTS {
             q.pop_front();
         }
@@ -142,10 +324,7 @@ impl TabSession {
     ) {
         match method {
             "Runtime.consoleAPICalled" => {
-                let kind = params
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("log");
+                let kind = params.get("type").and_then(|v| v.as_str()).unwrap_or("log");
                 let args: Vec<String> = params
                     .get("args")
                     .and_then(|v| v.as_array())
@@ -167,13 +346,13 @@ impl TabSession {
                             .collect()
                     })
                     .unwrap_or_default();
-                Self::push_ring(
-                    console,
-                    json!({"level": kind, "text": args.join(" ")}),
-                );
+                Self::push_ring(console, json!({"level": kind, "text": args.join(" ")}));
             }
             "Runtime.exceptionThrown" => {
-                let details = params.get("exceptionDetails").cloned().unwrap_or(Value::Null);
+                let details = params
+                    .get("exceptionDetails")
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 let text = details
                     .pointer("/exception/description")
                     .or_else(|| details.get("text"))
@@ -229,7 +408,7 @@ impl TabSession {
                 );
             }
             "Page.javascriptDialogOpening" => {
-                *dialog.lock().unwrap() = Some(json!({
+                *dialog.lock().unwrap_or_else(|e| e.into_inner()) = Some(json!({
                     "type": params["type"],
                     "message": params["message"],
                     "default_prompt": params["defaultPrompt"],
@@ -237,7 +416,7 @@ impl TabSession {
                 }));
             }
             "Page.javascriptDialogClosed" => {
-                *dialog.lock().unwrap() = None;
+                *dialog.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             _ => {}
         }
@@ -253,11 +432,17 @@ impl TabSession {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (resp_tx, resp_rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, resp_tx);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, resp_tx);
 
         let payload = json!({"id": id, "method": method, "params": params}).to_string();
         if self.tx.send(payload).is_err() {
-            self.pending.lock().unwrap().remove(&id);
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
             self.alive.store(false, Ordering::SeqCst);
             return Err(anyhow!("CDP session channel closed"));
         }
@@ -269,7 +454,10 @@ impl TabSession {
                 return Err(anyhow!("CDP WebSocket closed before response to {method}"));
             }
             Err(_) => {
-                self.pending.lock().unwrap().remove(&id);
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
                 return Err(anyhow!("CDP {method} timed out after 25s"));
             }
         };
@@ -284,21 +472,46 @@ impl TabSession {
 #[derive(Clone)]
 pub struct BrowserEngine {
     http: Client,
+    fetch_http: Client,
     sessions: Arc<AsyncMutex<HashMap<String, Arc<TabSession>>>>,
     last_snapshots: Arc<Mutex<HashMap<String, Vec<String>>>>,
     launch_lock: Arc<AsyncMutex<()>>,
+    agent_child: Arc<AsyncMutex<Option<Child>>>,
 }
 
 impl BrowserEngine {
     pub fn new() -> Self {
         Self {
             http: Client::builder()
+                .no_proxy()
+                .tcp_nodelay(true)
+                .pool_max_idle_per_host(8)
                 .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap(),
+            fetch_http: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .tcp_nodelay(true)
+                .timeout(Duration::from_secs(15))
                 .build()
                 .unwrap(),
             sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             last_snapshots: Arc::new(Mutex::new(HashMap::new())),
             launch_lock: Arc::new(AsyncMutex::new(())),
+            agent_child: Arc::new(AsyncMutex::new(None)),
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        self.sessions.lock().await.clear();
+        self.last_snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let mut slot = self.agent_child.lock().await;
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
         }
     }
 
@@ -390,7 +603,10 @@ impl BrowserEngine {
         let content = fs::read_to_string(&active_port_file).ok()?;
         let mut lines = content.lines();
         let port: u16 = lines.next()?.trim().parse().ok()?;
-        let ws_path = lines.next().map(|s| s.trim().to_string()).unwrap_or_default();
+        let ws_path = lines
+            .next()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
 
         let base = format!("http://127.0.0.1:{port}");
         if self.probe_http_cdp(&base).await {
@@ -468,6 +684,15 @@ impl BrowserEngine {
             let _ = fs::remove_file(&lock_file);
         }
 
+        // Clean up any previously tracked exited/stale agent browser child before spawning
+        {
+            let mut slot = self.agent_child.lock().await;
+            if let Some(mut old) = slot.take() {
+                let _ = old.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(2), old.wait()).await;
+            }
+        }
+
         let bin = Self::detect_browser_bin();
         let mut child = Command::new(&bin)
             .args([
@@ -487,14 +712,15 @@ impl BrowserEngine {
             .spawn()
             .map_err(|e| anyhow!("failed to launch agent browser '{bin}': {e}"))?;
 
-        // Reap child process asynchronously to prevent zombies
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-
         for _ in 0..30 {
             tokio::time::sleep(Duration::from_millis(200)).await;
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(anyhow!(
+                    "Agent browser '{bin}' exited early with status {status} before CDP became ready on {base}"
+                ));
+            }
             if self.probe_http_cdp(&base).await {
+                *self.agent_child.lock().await = Some(child);
                 return Ok(ActiveProfile {
                     kind: "agent",
                     attach_mode: "cdp_port",
@@ -505,6 +731,8 @@ impl BrowserEngine {
             }
         }
 
+        let _ = child.kill().await;
+        let _ = child.wait().await;
         Err(anyhow!(
             "Agent browser '{bin}' CDP did not become ready on {base} within 6s"
         ))
@@ -535,19 +763,46 @@ impl BrowserEngine {
         }
     }
 
+    async fn prune_dead_sessions(&self, profile: &ActiveProfile, live_target_ids: &[String]) {
+        let prefix = format!("{}:", profile.kind);
+        let live_set: HashSet<&str> = live_target_ids.iter().map(|s| s.as_str()).collect();
+        {
+            let mut map = self.sessions.lock().await;
+            map.retain(|k, sess| {
+                if !sess.is_alive() {
+                    return false;
+                }
+                if let Some(tid) = k.strip_prefix(&prefix) {
+                    return live_set.contains(tid);
+                }
+                true
+            });
+        }
+        {
+            let mut snaps = self
+                .last_snapshots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            snaps.retain(|k, _| {
+                if let Some(tid) = k.strip_prefix(&prefix) {
+                    return live_set.contains(tid);
+                }
+                true
+            });
+        }
+    }
+
     async fn list_raw_targets(&self, profile: &ActiveProfile) -> Result<Vec<Value>> {
-        if let Some(ref base) = profile.http_base {
+        let targets: Vec<Value> = if let Some(ref base) = profile.http_base {
             let resp = self.http.get(format!("{base}/json/list")).send().await?;
             if !resp.status().is_success() {
                 return Err(anyhow!("CDP /json/list HTTP {}", resp.status()));
             }
-            let targets: Vec<Value> = resp.json().await?;
-            return Ok(targets
-                .into_iter()
+            let raw: Vec<Value> = resp.json().await?;
+            raw.into_iter()
                 .filter(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
-                .collect());
-        }
-        if let Some(ref bws) = profile.browser_ws {
+                .collect()
+        } else if let Some(ref bws) = profile.browser_ws {
             let res = self
                 .browser_ws_call(bws, "Target.getTargets", json!({}))
                 .await?;
@@ -557,7 +812,7 @@ impl BrowserEngine {
                 .cloned()
                 .unwrap_or_default();
             let port = profile.cdp_port;
-            return Ok(infos
+            infos
                 .into_iter()
                 .filter(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
                 .map(|t| {
@@ -569,9 +824,38 @@ impl BrowserEngine {
                         "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/page/{tid}")
                     })
                 })
-                .collect());
+                .collect()
+        } else {
+            return Err(anyhow!("no CDP endpoint available"));
+        };
+
+        let live_ids: Vec<String> = targets
+            .iter()
+            .filter_map(|t| t.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        self.prune_dead_sessions(profile, &live_ids).await;
+        Ok(targets)
+    }
+
+    async fn call_tab_cdp(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        match sess.call(method, params.clone()).await {
+            Ok(v) => Ok(v),
+            Err(e) if is_cdp_disconnect_error(&e) => {
+                let key = format!("{}:{tab_id}", profile.kind);
+                self.sessions.lock().await.remove(&key);
+                let (_, fresh) = self.get_tab_session(profile, Some(tab_id)).await?;
+                *sess = fresh;
+                sess.call(method, params).await
+            }
+            Err(e) => Err(e),
         }
-        Err(anyhow!("no CDP endpoint available"))
     }
 
     async fn get_tab_session(
@@ -613,17 +897,17 @@ impl BrowserEngine {
         }
 
         let new_sess = TabSession::connect(&ws_url).await?;
-        self.sessions
-            .lock()
-            .await
-            .insert(key, new_sess.clone());
+        self.sessions.lock().await.insert(key, new_sess.clone());
         Ok((id, new_sess))
     }
 
     async fn evict_tab(&self, profile: &ActiveProfile, tab_id: &str) {
         let key = format!("{}:{tab_id}", profile.kind);
         self.sessions.lock().await.remove(&key);
-        self.last_snapshots.lock().unwrap().remove(&key);
+        self.last_snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
     }
 
     fn profile_meta(profile: &ActiveProfile) -> Value {
@@ -659,12 +943,28 @@ impl BrowserEngine {
             .ok_or_else(|| anyhow!("failed to open temp PDF tab"))?
             .to_string();
 
-        let (_, sess) = self.get_tab_session(&profile, Some(&tid)).await?;
-        sess.call("Page.navigate", json!({"url": data_url})).await?;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let pdf_res = sess
-            .call("Page.printToPDF", json!({"printBackground": true}))
-            .await;
+        let pdf_res: Result<Value> = async {
+            let (_, mut sess) = self.get_tab_session(&profile, Some(&tid)).await?;
+            self.call_tab_cdp(
+                &profile,
+                &tid,
+                &mut sess,
+                "Page.navigate",
+                json!({"url": data_url}),
+            )
+            .await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.call_tab_cdp(
+                &profile,
+                &tid,
+                &mut sess,
+                "Page.printToPDF",
+                json!({"printBackground": true}),
+            )
+            .await
+        }
+        .await;
+
         let _ = self
             .tabs(&json!({"action": "close", "profile": "agent", "tab_id": tid}))
             .await;
@@ -752,10 +1052,18 @@ impl BrowserEngine {
                     .get("url")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("missing 'url' for navigate"))?;
-                let (tab_id, sess) = self
+                let (tab_id, mut sess) = self
                     .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
                     .await?;
-                let res = sess.call("Page.navigate", json!({"url": url})).await?;
+                let res = self
+                    .call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Page.navigate",
+                        json!({"url": url}),
+                    )
+                    .await?;
                 let wait_ms = args
                     .get("wait_ms")
                     .and_then(|v| v.as_u64())
@@ -766,14 +1074,19 @@ impl BrowserEngine {
                     // Brief yield for navigation commit, then poll readyState
                     tokio::time::sleep(Duration::from_millis(40)).await;
                     while tokio::time::Instant::now() < deadline {
-                        if let Ok(r) = sess
-                            .call(
+                        if let Ok(r) = self
+                            .call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
                                 "Runtime.evaluate",
                                 json!({"expression": "document.readyState", "returnByValue": true}),
                             )
                             .await
                         {
-                            if r.pointer("/result/value").and_then(|v| v.as_str()) == Some("complete") {
+                            if r.pointer("/result/value").and_then(|v| v.as_str())
+                                == Some("complete")
+                            {
                                 break;
                             }
                         }
@@ -805,8 +1118,10 @@ impl BrowserEngine {
                         return Err(anyhow!("CDP /json/activate HTTP {}", resp.status()));
                     }
                 }
-                if let Ok((_, sess)) = self.get_tab_session(&profile, Some(tab_id)).await {
-                    let _ = sess.call("Page.bringToFront", json!({})).await;
+                if let Ok((_, mut sess)) = self.get_tab_session(&profile, Some(tab_id)).await {
+                    let _ = self
+                        .call_tab_cdp(&profile, tab_id, &mut sess, "Page.bringToFront", json!({}))
+                        .await;
                 }
                 Ok(json!({
                     "focused": true,
@@ -852,7 +1167,7 @@ impl BrowserEngine {
     /// Tool: browser_snapshot (Shadow DOM + same-origin iframe walker + diff + native MCP image)
     pub async fn snapshot(&self, args: &Value) -> Result<Value> {
         let profile = self.resolve_profile(args).await?;
-        let (tab_id, sess) = self
+        let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
         let max_elements = args
@@ -933,8 +1248,11 @@ impl BrowserEngine {
             max_elements = max_elements
         );
 
-        let eval_res = sess
-            .call(
+        let eval_res = self
+            .call_tab_cdp(
+                &profile,
+                &tab_id,
+                &mut sess,
                 "Runtime.evaluate",
                 json!({"expression": js, "returnByValue": true}),
             )
@@ -956,7 +1274,10 @@ impl BrowserEngine {
 
         let cache_key = format!("{}:{tab_id}", profile.kind);
         let rendered_tree = if diff_mode {
-            let mut map = self.last_snapshots.lock().unwrap();
+            let mut map = self
+                .last_snapshots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let prev = map.get(&cache_key).cloned().unwrap_or_default();
             let mut diff_lines = Vec::new();
             for r in &rows {
@@ -978,12 +1299,16 @@ impl BrowserEngine {
         } else {
             self.last_snapshots
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(cache_key, rows.clone());
             rows.join("\n")
         };
 
-        let pending_dialog = sess.pending_dialog.lock().unwrap().clone();
+        let pending_dialog = sess
+            .pending_dialog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
         let mut meta = json!({
             "profile": profile.kind,
@@ -1002,8 +1327,11 @@ impl BrowserEngine {
         }
 
         if include_screenshot {
-            let shot = sess
-                .call(
+            let shot = self
+                .call_tab_cdp(
+                    &profile,
+                    &tab_id,
+                    &mut sess,
                     "Page.captureScreenshot",
                     json!({"format": "jpeg", "quality": 75}),
                 )
@@ -1061,7 +1389,7 @@ impl BrowserEngine {
     /// Tool: browser_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
         let profile = self.resolve_profile(args).await?;
-        let (tab_id, sess) = self
+        let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
 
@@ -1104,13 +1432,29 @@ impl BrowserEngine {
                             r#"(() => {{
                                 const entry = {target_entry_js};
                                 if (!entry || !entry.el) return null;
-                                entry.el.scrollIntoView({{block:'center', inline:'center'}});
-                                const r = entry.el.getBoundingClientRect();
-                                return {{x: entry.ox + r.left + r.width/2, y: entry.oy + r.top + r.height/2}};
+                                const el = entry.el;
+                                el.scrollIntoView({{block:'center', inline:'center'}});
+                                const r = el.getBoundingClientRect();
+                                let ox = 0, oy = 0;
+                                let w = el.ownerDocument.defaultView;
+                                while (w && w !== window.top && w.frameElement) {{
+                                    try {{
+                                        const fr = w.frameElement.getBoundingClientRect();
+                                        ox += fr.left;
+                                        oy += fr.top;
+                                        w = w.parent;
+                                    }} catch (_) {{
+                                        break;
+                                    }}
+                                }}
+                                return {{x: ox + r.left + r.width/2, y: oy + r.top + r.height/2}};
                             }})()"#
                         );
-                        let res = sess
-                            .call(
+                        let res = self
+                            .call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
                                 "Runtime.evaluate",
                                 json!({"expression": locate_js, "returnByValue": true}),
                             )
@@ -1130,41 +1474,91 @@ impl BrowserEngine {
 
                     match action {
                         "hover" => {
-                            sess.call(
+                            self.call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
                                 "Input.dispatchMouseEvent",
                                 json!({"type": "mouseMoved", "x": cx, "y": cy}),
                             )
                             .await?;
                         }
                         "right_click" => {
-                            sess.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": cx, "y": cy})).await?;
-                            sess.call("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
-                            sess.call("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
+                            self.call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
+                                "Input.dispatchMouseEvent",
+                                json!({"type": "mouseMoved", "x": cx, "y": cy}),
+                            )
+                            .await?;
+                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
+                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
                         }
                         "double_click" => {
-                            sess.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": cx, "y": cy})).await?;
+                            self.call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
+                                "Input.dispatchMouseEvent",
+                                json!({"type": "mouseMoved", "x": cx, "y": cy}),
+                            )
+                            .await?;
                             for count in [1, 2] {
-                                sess.call("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
-                                sess.call("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
+                                self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
+                                self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
                             }
                         }
                         _ => {
-                            sess.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": cx, "y": cy})).await?;
-                            sess.call("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
-                            sess.call("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
+                            self.call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
+                                "Input.dispatchMouseEvent",
+                                json!({"type": "mouseMoved", "x": cx, "y": cy}),
+                            )
+                            .await?;
+                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
+                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
                         }
                     }
                     step_results.push(json!({"action": action, "ok": true, "x": cx, "y": cy}));
                 }
                 "drag" => {
-                    let from_x = step.get("from_x").and_then(|v| v.as_f64()).ok_or_else(|| anyhow!("missing 'from_x'"))?;
-                    let from_y = step.get("from_y").and_then(|v| v.as_f64()).ok_or_else(|| anyhow!("missing 'from_y'"))?;
-                    let to_x = step.get("to_x").and_then(|v| v.as_f64()).ok_or_else(|| anyhow!("missing 'to_x'"))?;
-                    let to_y = step.get("to_y").and_then(|v| v.as_f64()).ok_or_else(|| anyhow!("missing 'to_y'"))?;
-                    sess.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": from_x, "y": from_y})).await?;
-                    sess.call("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1})).await?;
-                    sess.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": to_x, "y": to_y, "buttons": 1})).await?;
-                    sess.call("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1})).await?;
+                    let from_x = step
+                        .get("from_x")
+                        .and_then(|v| v.as_f64())
+                        .ok_or_else(|| anyhow!("missing 'from_x'"))?;
+                    let from_y = step
+                        .get("from_y")
+                        .and_then(|v| v.as_f64())
+                        .ok_or_else(|| anyhow!("missing 'from_y'"))?;
+                    let to_x = step
+                        .get("to_x")
+                        .and_then(|v| v.as_f64())
+                        .ok_or_else(|| anyhow!("missing 'to_x'"))?;
+                    let to_y = step
+                        .get("to_y")
+                        .and_then(|v| v.as_f64())
+                        .ok_or_else(|| anyhow!("missing 'to_y'"))?;
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Input.dispatchMouseEvent",
+                        json!({"type": "mouseMoved", "x": from_x, "y": from_y}),
+                    )
+                    .await?;
+                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1})).await?;
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Input.dispatchMouseEvent",
+                        json!({"type": "mouseMoved", "x": to_x, "y": to_y, "buttons": 1}),
+                    )
+                    .await?;
+                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1})).await?;
                     step_results.push(json!({"action": "drag", "ok": true}));
                 }
                 "fill" | "type" => {
@@ -1177,7 +1571,7 @@ impl BrowserEngine {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     if target_entry_js != "null" {
-                        // React/Vue/Angular & contenteditable-safe clear + focus
+                        // React/Vue/Angular & cross-realm iframe/contenteditable-safe clear + focus
                         let focus_js = format!(
                             r#"(() => {{
                                 const entry = {target_entry_js};
@@ -1189,19 +1583,25 @@ impl BrowserEngine {
                                     if (el.isContentEditable) {{
                                         el.textContent = '';
                                     }} else if ('value' in el) {{
-                                        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                                        const win = el.ownerDocument.defaultView || window;
+                                        const proto = el.tagName === 'TEXTAREA'
+                                            ? win.HTMLTextAreaElement.prototype
+                                            : win.HTMLInputElement.prototype;
                                         const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
                                         if (setter) setter.call(el, '');
                                         else el.value = '';
-                                        el.dispatchEvent(new Event('input', {{bubbles:true}}));
+                                        el.dispatchEvent(new win.Event('input', {{bubbles:true}}));
                                     }}
                                 }}
                                 return true;
                             }})()"#,
                             clear = if action == "fill" { "true" } else { "false" }
                         );
-                        let res = sess
-                            .call(
+                        let res = self
+                            .call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
                                 "Runtime.evaluate",
                                 json!({"expression": focus_js, "returnByValue": true}),
                             )
@@ -1210,10 +1610,17 @@ impl BrowserEngine {
                             return Err(anyhow!("target element not found for {action}"));
                         }
                     }
-                    sess.call("Input.insertText", json!({"text": text})).await?;
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Input.insertText",
+                        json!({"text": text}),
+                    )
+                    .await?;
                     if submit {
-                        sess.call("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
-                        sess.call("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
+                        self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
+                        self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
                     }
                     step_results.push(json!({"action": action, "ok": true, "chars": text.len(), "submit": submit}));
                 }
@@ -1230,9 +1637,13 @@ impl BrowserEngine {
                         down["code"] = json!(code);
                         up["code"] = json!(code);
                     }
-                    sess.call("Input.dispatchKeyEvent", down).await?;
-                    sess.call("Input.dispatchKeyEvent", up).await?;
-                    step_results.push(json!({"action": "press_key", "key": key, "modifiers": mods, "ok": true}));
+                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", down)
+                        .await?;
+                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", up)
+                        .await?;
+                    step_results.push(
+                        json!({"action": "press_key", "key": key, "modifiers": mods, "ok": true}),
+                    );
                 }
                 "select" => {
                     let value = step
@@ -1259,26 +1670,37 @@ impl BrowserEngine {
                                 matched = true;
                             }}
                             if (!matched) return {{ok: false, reason: 'option not found: ' + want}};
-                            el.dispatchEvent(new Event('input', {{bubbles:true}}));
-                            el.dispatchEvent(new Event('change', {{bubbles:true}}));
+                            const win = el.ownerDocument.defaultView || window;
+                            el.dispatchEvent(new win.Event('input', {{bubbles:true}}));
+                            el.dispatchEvent(new win.Event('change', {{bubbles:true}}));
                             return {{ok: true, value: el.value}};
                         }})()"#,
                         val = serde_json::to_string(value)?
                     );
-                    let res = sess
-                        .call(
+                    let res = self
+                        .call_tab_cdp(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
                             "Runtime.evaluate",
                             json!({"expression": sel_js, "returnByValue": true}),
                         )
                         .await?;
-                    let out_v = res.pointer("/result/value").cloned().unwrap_or_else(|| json!({}));
+                    let out_v = res
+                        .pointer("/result/value")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
                     if out_v.get("ok").and_then(|v| v.as_bool()) != Some(true) {
                         return Err(anyhow!(
                             "select failed: {}",
-                            out_v.get("reason").and_then(|v| v.as_str()).unwrap_or("unknown")
+                            out_v
+                                .get("reason")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("unknown")
                         ));
                     }
-                    step_results.push(json!({"action": "select", "value": out_v["value"], "ok": true}));
+                    step_results
+                        .push(json!({"action": "select", "value": out_v["value"], "ok": true}));
                 }
                 "upload" => {
                     let files: Vec<String> = step
@@ -1290,8 +1712,11 @@ impl BrowserEngine {
                                 .collect()
                         })
                         .ok_or_else(|| anyhow!("missing 'files' array for upload"))?;
-                    let eval_obj = sess
-                        .call(
+                    let eval_obj = self
+                        .call_tab_cdp(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
                             "Runtime.evaluate",
                             json!({"expression": format!("(() => {{ const e = {target_entry_js}; return e ? e.el : null; }})()")}),
                         )
@@ -1300,12 +1725,16 @@ impl BrowserEngine {
                         .pointer("/result/objectId")
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| anyhow!("file input element not found for upload"))?;
-                    sess.call(
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
                         "DOM.setFileInputFiles",
                         json!({"objectId": obj_id, "files": files}),
                     )
                     .await?;
-                    step_results.push(json!({"action": "upload", "files": files.len(), "ok": true}));
+                    step_results
+                        .push(json!({"action": "upload", "files": files.len(), "ok": true}));
                 }
                 "dialog" => {
                     let accept = step.get("accept").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1313,16 +1742,29 @@ impl BrowserEngine {
                     if let Some(pt) = step.get("prompt_text").and_then(|v| v.as_str()) {
                         p["promptText"] = json!(pt);
                     }
-                    sess.call("Page.handleJavaScriptDialog", p).await?;
-                    *sess.pending_dialog.lock().unwrap() = None;
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Page.handleJavaScriptDialog",
+                        p,
+                    )
+                    .await?;
+                    *sess
+                        .pending_dialog
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
                     step_results.push(json!({"action": "dialog", "accept": accept, "ok": true}));
                 }
                 "scroll" => {
                     let dx = step.get("delta_x").and_then(|v| v.as_i64()).unwrap_or(0);
                     let dy = step.get("delta_y").and_then(|v| v.as_i64()).unwrap_or(500);
                     let js = format!("window.scrollBy({dx}, {dy}); Math.round(window.scrollY)");
-                    let res = sess
-                        .call(
+                    let res = self
+                        .call_tab_cdp(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
                             "Runtime.evaluate",
                             json!({"expression": js, "returnByValue": true}),
                         )
@@ -1378,8 +1820,11 @@ impl BrowserEngine {
                     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
                     let mut found = false;
                     while tokio::time::Instant::now() < deadline {
-                        if let Ok(r) = sess
-                            .call(
+                        if let Ok(r) = self
+                            .call_tab_cdp(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
                                 "Runtime.evaluate",
                                 json!({"expression": check_js, "returnByValue": true}),
                             )
@@ -1402,9 +1847,18 @@ impl BrowserEngine {
                         step.get("width").and_then(|v| v.as_i64()),
                         step.get("height").and_then(|v| v.as_i64()),
                     ) {
-                        let mobile = step.get("mobile").and_then(|v| v.as_bool()).unwrap_or(false);
-                        let dsf = step.get("device_scale_factor").and_then(|v| v.as_f64()).unwrap_or(1.0);
-                        sess.call(
+                        let mobile = step
+                            .get("mobile")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let dsf = step
+                            .get("device_scale_factor")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(1.0);
+                        self.call_tab_cdp(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
                             "Emulation.setDeviceMetricsOverride",
                             json!({"width": w, "height": h, "deviceScaleFactor": dsf, "mobile": mobile}),
                         )
@@ -1418,8 +1872,14 @@ impl BrowserEngine {
                         features.push(json!({"name": "prefers-reduced-motion", "value": if rm { "reduce" } else { "no-preference" }}));
                     }
                     if !features.is_empty() {
-                        sess.call("Emulation.setEmulatedMedia", json!({"features": features}))
-                            .await?;
+                        self.call_tab_cdp(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
+                            "Emulation.setEmulatedMedia",
+                            json!({"features": features}),
+                        )
+                        .await?;
                     }
                     step_results.push(json!({"action": "emulate", "ok": true}));
                 }
@@ -1433,9 +1893,16 @@ impl BrowserEngine {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    sess.call("Network.setBlockedURLs", json!({"urls": patterns}))
-                        .await?;
-                    step_results.push(json!({"action": "block_urls", "count": patterns.len(), "ok": true}));
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Network.setBlockedURLs",
+                        json!({"urls": patterns}),
+                    )
+                    .await?;
+                    step_results
+                        .push(json!({"action": "block_urls", "count": patterns.len(), "ok": true}));
                 }
                 other => return Err(anyhow!("unknown browser action '{other}'")),
             }
@@ -1448,7 +1915,11 @@ impl BrowserEngine {
             "tab_id": tab_id,
             "steps": step_results
         });
-        if args.get("observe").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if args
+            .get("observe")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             out["snapshot"] = self
                 .snapshot(&json!({
                     "profile": profile.kind,
@@ -1463,15 +1934,12 @@ impl BrowserEngine {
     /// Tool: browser_eval
     pub async fn eval(&self, args: &Value) -> Result<Value> {
         let profile = self.resolve_profile(args).await?;
-        let (tab_id, sess) = self
+        let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
 
         if let Some(fetch_url) = args.get("fetch_url").and_then(|v| v.as_str()) {
-            let method = args
-                .get("method")
-                .and_then(|v| v.as_str())
-                .unwrap_or("GET");
+            let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
             let body_js = match args.get("body").and_then(|v| v.as_str()) {
                 Some(b) => format!(", body: {}", serde_json::to_string(b)?),
                 None => String::new(),
@@ -1486,8 +1954,11 @@ impl BrowserEngine {
                 method = serde_json::to_string(method)?,
                 body_js = body_js
             );
-            let res = sess
-                .call(
+            let res = self
+                .call_tab_cdp(
+                    &profile,
+                    &tab_id,
+                    &mut sess,
                     "Runtime.evaluate",
                     json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
                 )
@@ -1506,8 +1977,11 @@ impl BrowserEngine {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("provide 'expression' or 'fetch_url'"))?;
 
-        let res = sess
-            .call(
+        let res = self
+            .call_tab_cdp(
+                &profile,
+                &tab_id,
+                &mut sess,
                 "Runtime.evaluate",
                 json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
             )
@@ -1531,64 +2005,130 @@ impl BrowserEngine {
         }))
     }
 
+    async fn fast_fetch_one(&self, url: &str, max_chars: usize) -> Result<Value> {
+        let mut current_url = url.to_string();
+        let mut resp_opt = None;
+
+        for hop in 0..=MAX_FAST_FETCH_REDIRECTS {
+            let parsed = validate_fetch_url(&current_url).await?;
+            let resp = self
+                .fetch_http
+                .get(parsed.as_str())
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/156.0.0.0 Safari/537.36",
+                )
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await?;
+
+            if resp.status().is_redirection() {
+                if hop == MAX_FAST_FETCH_REDIRECTS {
+                    return Err(anyhow!(
+                        "too many redirects (>{MAX_FAST_FETCH_REDIRECTS}) fetching '{url}'"
+                    ));
+                }
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "redirect HTTP {} missing Location header for '{current_url}'",
+                            resp.status()
+                        )
+                    })?;
+                let next_url = parsed
+                    .join(loc)
+                    .map_err(|e| anyhow!("invalid redirect Location '{loc}': {e}"))?;
+                current_url = next_url.to_string();
+                continue;
+            }
+
+            resp_opt = Some(resp);
+            break;
+        }
+
+        let mut resp = resp_opt.ok_or_else(|| anyhow!("failed to fetch '{url}'"))?;
+        let status = resp.status().as_u16();
+        let final_url = resp.url().to_string();
+
+        let mut buf: Vec<u8> = Vec::new();
+        let mut truncated_bytes = false;
+        while let Some(chunk) = resp.chunk().await? {
+            let remaining = MAX_FAST_FETCH_BYTES.saturating_sub(buf.len());
+            if remaining == 0 {
+                truncated_bytes = true;
+                break;
+            }
+            if chunk.len() > remaining {
+                buf.extend_from_slice(&chunk[..remaining]);
+                truncated_bytes = true;
+                break;
+            }
+            buf.extend_from_slice(&chunk);
+        }
+
+        let html = String::from_utf8_lossy(&buf).into_owned();
+        let (title, clean_text, spa_hint) =
+            tokio::task::spawn_blocking(move || clean_html_for_fast_fetch(&html, max_chars))
+                .await?;
+
+        Ok(json!({
+            "mode": "fast_fetch",
+            "browser_launched": false,
+            "status": status,
+            "url": final_url,
+            "title": title,
+            "likely_spa_needs_browser": spa_hint,
+            "truncated_bytes": truncated_bytes,
+            "text": clean_text
+        }))
+    }
+
     /// Tool: browser_inspect
     pub async fn inspect(&self, args: &Value) -> Result<Value> {
         let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("text");
         if mode == "fast_fetch" {
-            let url = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("missing 'url' for mode='fast_fetch'"))?;
             let max_chars = args
                 .get("max_chars")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(24_000) as usize;
-            let resp = self
-                .http
-                .get(url)
-                .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/156.0.0.0 Safari/537.36")
-                .timeout(Duration::from_secs(15))
-                .send()
-                .await?;
-            let status = resp.status().as_u16();
-            let final_url = resp.url().to_string();
-            let raw_bytes = resp.bytes().await?;
-            let html = String::from_utf8_lossy(&raw_bytes[..raw_bytes.len().min(3 * 1024 * 1024)]).to_string();
-            let (title, clean_text, spa_hint) = tokio::task::spawn_blocking(move || {
-                let title_re = regex::Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap();
-                let title = title_re
-                    .captures(&html)
-                    .and_then(|c| c.get(1))
-                    .map(|m| m.as_str().trim().to_string())
-                    .unwrap_or_default();
-                let strip_blocks = regex::Regex::new(r"(?is)<(script|style|svg|noscript)[^>]*>.*?</(script|style|svg|noscript)>").unwrap();
-                let no_blocks = strip_blocks.replace_all(&html, " ");
-                let tag_re = regex::Regex::new(r"(?s)<[^>]+>").unwrap();
-                let plain = tag_re.replace_all(&no_blocks, "\n");
-                let ws_re = regex::Regex::new(r"[ \t]+").unwrap();
-                let nl_re = regex::Regex::new(r"\n{3,}").unwrap();
-                let collapsed = nl_re.replace_all(&ws_re.replace_all(&plain, " "), "\n\n").trim().to_string();
-                let spa_hint = collapsed.len() < 120 && (html.contains("__NEXT_DATA__") || html.contains("id=\"root\"") || html.contains("id=\"app\""));
-                let mut end = collapsed.len().min(max_chars);
-                while end > 0 && !collapsed.is_char_boundary(end) {
-                    end -= 1;
+            if let Some(urls_arr) = args.get("urls").and_then(|v| v.as_array()) {
+                let url_list: Vec<String> = urls_arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .take(MAX_FAST_FETCH_URLS)
+                    .collect();
+                if url_list.is_empty() {
+                    return Err(anyhow!("'urls' array is empty for mode='fast_fetch'"));
                 }
-                (title, collapsed[..end].to_string(), spa_hint)
-            })
-            .await?;
-            return Ok(json!({
-                "mode": "fast_fetch",
-                "browser_launched": false,
-                "status": status,
-                "url": final_url,
-                "title": title,
-                "likely_spa_needs_browser": spa_hint,
-                "text": clean_text
-            }));
+                let futs = url_list.into_iter().map(|u| async move {
+                    match self.fast_fetch_one(&u, max_chars).await {
+                        Ok(v) => v,
+                        Err(e) => json!({
+                            "url": u,
+                            "error": e.to_string()
+                        }),
+                    }
+                });
+                let results = join_all(futs).await;
+                return Ok(json!({
+                    "mode": "fast_fetch",
+                    "browser_launched": false,
+                    "count": results.len(),
+                    "results": results
+                }));
+            }
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("missing 'url' or 'urls' for mode='fast_fetch'"))?;
+            return self.fast_fetch_one(url, max_chars).await;
         }
 
         let profile = self.resolve_profile(args).await?;
-        let (tab_id, sess) = self
+        let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
         let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1605,8 +2145,11 @@ impl BrowserEngine {
                 let expr = format!(
                     "({{url: location.href, title: document.title, text: (document.body ? document.body.innerText : '').slice(0, {max_chars})}})"
                 );
-                let res = sess
-                    .call(
+                let res = self
+                    .call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
                         "Runtime.evaluate",
                         json!({"expression": expr, "returnByValue": true}),
                     )
@@ -1615,7 +2158,7 @@ impl BrowserEngine {
                 Ok(base)
             }
             "console" => {
-                let mut logs = sess.console_logs.lock().unwrap();
+                let mut logs = sess.console_logs.lock().unwrap_or_else(|e| e.into_inner());
                 let items: Vec<Value> = logs
                     .iter()
                     .filter(|e| filter.is_empty() || e.to_string().contains(filter))
@@ -1629,7 +2172,10 @@ impl BrowserEngine {
                 Ok(base)
             }
             "network" => {
-                let mut evs = sess.network_events.lock().unwrap();
+                let mut evs = sess
+                    .network_events
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let items: Vec<Value> = evs
                     .iter()
                     .filter(|e| filter.is_empty() || e.to_string().contains(filter))
@@ -1643,7 +2189,15 @@ impl BrowserEngine {
                 Ok(base)
             }
             "cookies" => {
-                let res = sess.call("Network.getCookies", json!({})).await?;
+                let res = self
+                    .call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Network.getCookies",
+                        json!({}),
+                    )
+                    .await?;
                 base["cookies"] = res.get("cookies").cloned().unwrap_or(Value::Null);
                 Ok(base)
             }
@@ -1656,21 +2210,30 @@ impl BrowserEngine {
                     .get("confirm_destructive")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                if let Some(reason) = guard::check_path_guard(output_path, confirm) {
+                let expanded = crate::fs_ops::expand_path(output_path);
+                let expanded_str = expanded.to_string_lossy().to_string();
+                if let Some(reason) = guard::check_path_guard(&expanded_str, confirm) {
                     return Ok(json!({"blocked": true, "reason": reason}));
                 }
-                let res = sess
-                    .call("Page.printToPDF", json!({"printBackground": true}))
+                let res = self
+                    .call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Page.printToPDF",
+                        json!({"printBackground": true}),
+                    )
                     .await?;
                 let b64 = res
                     .get("data")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("no PDF data returned"))?;
-                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)?;
-                let out_p = output_path.to_string();
+                let bytes =
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)?;
+                let out_p = expanded.clone();
                 let len = bytes.len();
-                tokio::task::spawn_blocking(move || fs::write(&out_p, &bytes)).await??;
-                base["saved_pdf"] = json!(output_path);
+                tokio::task::spawn_blocking(move || atomic_write_bytes(&out_p, &bytes)).await??;
+                base["saved_pdf"] = json!(expanded_str);
                 base["bytes"] = json!(len);
                 Ok(base)
             }
@@ -1678,5 +2241,110 @@ impl BrowserEngine {
                 "unknown mode '{other}'; use text, console, network, cookies, or pdf"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_fetch_cleans_html_and_decodes_entities() {
+        let html = r#"
+            <html>
+                <head>
+                    <title>Hello &amp; Welcome &mdash; Joel&#39;s Page</title>
+                    <style>body { color: red; }</style>
+                    <script>const x = "<style>fake</style>"; alert(1);</script>
+                </head>
+                <body>
+                    <svg><path d="M0 0"/></svg>
+                    <noscript>Enable JS</noscript>
+                    <h1>Title &lt;1&gt;</h1>
+                    <p>Tom &amp; Jerry say &quot;hi&quot;&nbsp;&nbsp;there&#39;s &amp;lt;no double&amp;gt;!</p>
+                </body>
+            </html>
+        "#;
+        let (title, text, spa_hint) = clean_html_for_fast_fetch(html, 500);
+        assert_eq!(title, "Hello & Welcome &mdash; Joel's Page");
+        assert!(!text.contains("alert(1)"));
+        assert!(!text.contains("color: red"));
+        assert!(!text.contains("M0 0"));
+        assert!(!text.contains("Enable JS"));
+        assert!(text.contains("Title <1>"));
+        assert!(text.contains("Tom & Jerry say \"hi\" there's &lt;no double&gt;!"));
+        assert!(!spa_hint);
+    }
+
+    #[test]
+    fn fast_fetch_detects_spa_and_truncates_utf8() {
+        let html = r#"<html><body><div id="root"></div><script>boot()</script></body></html>"#;
+        let (_, text, spa_hint) = clean_html_for_fast_fetch(html, 100);
+        assert!(text.is_empty());
+        assert!(spa_hint);
+
+        let utf8_html = "<p>hello 🚀 world</p>";
+        let (_, truncated, _) = clean_html_for_fast_fetch(utf8_html, 8);
+        assert!(truncated.len() <= 8);
+        assert_eq!(truncated, "hello ");
+    }
+
+    #[test]
+    fn ssrf_blocks_private_loopback_link_local_cgnat_multicast_and_v6() {
+        let blocked = [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.10",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:100.64.0.1",
+        ];
+        for ip_s in blocked {
+            let ip: IpAddr = ip_s.parse().unwrap();
+            assert!(is_blocked_ip(ip), "expected {ip_s} to be blocked");
+        }
+
+        let allowed = [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "100.63.255.255",
+            "100.128.0.1",
+            "2606:4700:4700::1111",
+            "::ffff:8.8.8.8",
+        ];
+        for ip_s in allowed {
+            let ip: IpAddr = ip_s.parse().unwrap();
+            assert!(!is_blocked_ip(ip), "expected {ip_s} to be allowed");
+        }
+    }
+
+    #[tokio::test]
+    async fn validate_fetch_url_rejects_bad_schemes_and_private_ips() {
+        assert!(validate_fetch_url("file:///etc/passwd").await.is_err());
+        assert!(validate_fetch_url("ftp://example.com/file").await.is_err());
+        assert!(validate_fetch_url("http://127.0.0.1:8080/").await.is_err());
+        assert!(
+            validate_fetch_url("http://169.254.169.254/latest/meta-data/")
+                .await
+                .is_err()
+        );
+        assert!(validate_fetch_url("http://[::1]:9222/json/list")
+            .await
+            .is_err());
+        assert!(validate_fetch_url("https://1.1.1.1/").await.is_ok());
     }
 }

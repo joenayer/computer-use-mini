@@ -1,3 +1,4 @@
+use crate::guard;
 use anyhow::{anyhow, Result};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -5,6 +6,42 @@ use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+fn parse_cua_env_token(content: &str) -> Option<String> {
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
+        if let Some((key, val)) = line.split_once('=') {
+            let key = key.trim();
+            if key == "CUA_TOKEN" || key == "AUTH_TOKEN" {
+                let cleaned = val
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim()
+                    .to_string();
+                if !cleaned.is_empty() {
+                    return Some(cleaned);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn should_retry_session(status_code: u16, body: &str) -> bool {
+    if status_code == 404 {
+        return true;
+    }
+    if status_code == 400 {
+        let lower = body.to_lowercase();
+        return lower.contains("session") || lower.contains("mcp-session-id");
+    }
+    false
+}
 
 #[derive(Clone)]
 pub struct CuaClient {
@@ -21,12 +58,15 @@ impl CuaClient {
         let env_path = format!("{home}/computer-use-mini/secrets/cua.env");
         let token = fs::read_to_string(&env_path)
             .ok()
-            .and_then(|s| s.split_once('=').map(|(_, v)| v.trim().to_string()))
+            .and_then(|s| parse_cua_env_token(&s))
             .unwrap_or_default();
         let url = std::env::var("CUA_MCP_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:8791/mcp".to_string());
         Self {
             http: Client::builder()
+                .no_proxy()
+                .tcp_nodelay(true)
+                .pool_max_idle_per_host(8)
                 .timeout(std::time::Duration::from_secs(60))
                 .build()
                 .unwrap(),
@@ -74,6 +114,8 @@ impl CuaClient {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string())
             .unwrap_or_default();
+        // Drain response body so reqwest/hyper reuses the HTTP keep-alive connection.
+        let _ = resp.bytes().await;
 
         let notif = json!({
             "jsonrpc": "2.0",
@@ -88,7 +130,9 @@ impl CuaClient {
         if !sid.is_empty() {
             nreq = nreq.header("mcp-session-id", &sid);
         }
-        let _ = nreq.send().await;
+        if let Ok(nresp) = nreq.send().await {
+            let _ = nresp.bytes().await;
+        }
 
         *guard = Some(sid.clone());
         Ok(sid)
@@ -118,25 +162,31 @@ impl CuaClient {
         }
 
         let resp = req.send().await?;
-        if resp.status().as_u16() == 404 || resp.status().as_u16() == 400 {
-            {
-                let mut guard = self.session_id.lock().await;
-                if guard.as_deref() == Some(sid.as_str()) {
-                    *guard = None;
+        let status = resp.status();
+        if status.as_u16() == 404 || status.as_u16() == 400 {
+            let err_bytes = resp.bytes().await.unwrap_or_default();
+            let err_text = String::from_utf8_lossy(&err_bytes);
+            if should_retry_session(status.as_u16(), &err_text) {
+                {
+                    let mut guard = self.session_id.lock().await;
+                    if guard.as_deref() == Some(sid.as_str()) {
+                        *guard = None;
+                    }
                 }
+                let sid2 = self.ensure_session().await?;
+                let mut req2 = self
+                    .http
+                    .post(&self.url)
+                    .header("Authorization", format!("Bearer {}", self.token))
+                    .header("Accept", "application/json, text/event-stream")
+                    .json(&body);
+                if !sid2.is_empty() {
+                    req2 = req2.header("mcp-session-id", &sid2);
+                }
+                let resp2 = req2.send().await?;
+                return Self::parse_mcp_response(resp2).await;
             }
-            let sid2 = self.ensure_session().await?;
-            let mut req2 = self
-                .http
-                .post(&self.url)
-                .header("Authorization", format!("Bearer {}", self.token))
-                .header("Accept", "application/json, text/event-stream")
-                .json(&body);
-            if !sid2.is_empty() {
-                req2 = req2.header("mcp-session-id", &sid2);
-            }
-            let resp2 = req2.send().await?;
-            return Self::parse_mcp_response(resp2).await;
+            return Err(anyhow!("cua-driver HTTP {status}: {err_text}"));
         }
         Self::parse_mcp_response(resp).await
     }
@@ -238,7 +288,40 @@ impl CuaClient {
 
     /// Tool: desktop_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
-        if args.get("steps").is_some() {
+        let confirm = args
+            .get("confirm_destructive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(steps) = args.get("steps").and_then(|v| v.as_array()) {
+            for step in steps {
+                if step.get("action").and_then(|v| v.as_str()) == Some("kill_app") {
+                    let step_confirm = step
+                        .get("confirm_destructive")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(confirm);
+                    let target = step
+                        .get("app")
+                        .or_else(|| step.get("name"))
+                        .or_else(|| step.get("process"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !target.is_empty() {
+                        if let Some(reason) =
+                            guard::check_command_guard(&format!("kill {target}"), step_confirm)
+                        {
+                            return Ok(json!({"blocked": true, "reason": reason}));
+                        }
+                    }
+                    guard::log_audit(
+                        "desktop_kill_app",
+                        json!({
+                            "app": target,
+                            "pid": step.get("pid"),
+                            "confirm_destructive": step_confirm
+                        }),
+                    );
+                }
+            }
             return self.call_tool("run_steps", args.clone()).await;
         }
         let action = args
@@ -247,6 +330,29 @@ impl CuaClient {
             .ok_or_else(|| anyhow!("provide 'action' or 'steps' array"))?;
         let mut p = args.as_object().cloned().unwrap_or_default();
         p.remove("action");
+        p.remove("confirm_destructive");
+        if action == "kill_app" {
+            let target = p
+                .get("app")
+                .or_else(|| p.get("name"))
+                .or_else(|| p.get("process"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !target.is_empty() {
+                if let Some(reason) = guard::check_command_guard(&format!("kill {target}"), confirm)
+                {
+                    return Ok(json!({"blocked": true, "reason": reason}));
+                }
+            }
+            guard::log_audit(
+                "desktop_kill_app",
+                json!({
+                    "app": target,
+                    "pid": p.get("pid"),
+                    "confirm_destructive": confirm
+                }),
+            );
+        }
         let tool_name = match action {
             "click" => "click",
             "double_click" => "double_click",
@@ -309,7 +415,12 @@ impl CuaClient {
             .get("op")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("missing 'op'"))?;
-        let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+        let mut params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+        let confirm = args
+            .get("confirm_destructive")
+            .or_else(|| params.get("confirm_destructive"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let allowed = [
             "run_script",
             "parse_visual_regions",
@@ -350,6 +461,67 @@ impl CuaClient {
         if !allowed.contains(&op) {
             return Err(anyhow!("unsupported op '{op}'"));
         }
+        if op == "run_script" {
+            let script = params
+                .get("script")
+                .or_else(|| params.get("code"))
+                .or_else(|| params.get("command"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if let Some(reason) = guard::check_command_guard(script, confirm) {
+                return Ok(json!({"blocked": true, "reason": reason}));
+            }
+            let preview: String = script.chars().take(200).collect();
+            if let Some(obj) = params.as_object_mut() {
+                obj.remove("confirm_destructive");
+            }
+            guard::log_audit(
+                "desktop_run_script",
+                json!({"script_preview": preview, "confirm_destructive": confirm}),
+            );
+        }
         self.call_tool(op, params).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cua_env_with_comments_and_blank_lines() {
+        let env_text = "\n# CUA driver secret\n\nOTHER_VAR=ignored\nCUA_TOKEN=my-secret-token\n";
+        assert_eq!(
+            parse_cua_env_token(env_text).as_deref(),
+            Some("my-secret-token")
+        );
+
+        let auth_env = "# comment\nexport AUTH_TOKEN=\"quoted-token-123\"\n";
+        assert_eq!(
+            parse_cua_env_token(auth_env).as_deref(),
+            Some("quoted-token-123")
+        );
+
+        let single_quoted = "CUA_TOKEN='single-quoted'\n";
+        assert_eq!(
+            parse_cua_env_token(single_quoted).as_deref(),
+            Some("single-quoted")
+        );
+
+        let missing = "# only comments\n\nUNRELATED=abc\n";
+        assert_eq!(parse_cua_env_token(missing), None);
+    }
+
+    #[test]
+    fn retry_session_only_on_404_or_session_400() {
+        assert!(should_retry_session(404, ""));
+        assert!(should_retry_session(404, "not found"));
+        assert!(should_retry_session(400, "Missing mcp-session-id header"));
+        assert!(should_retry_session(400, "Invalid Session ID"));
+        assert!(!should_retry_session(400, "invalid coordinate x=-1"));
+        assert!(!should_retry_session(400, "unknown argument 'foo'"));
+        assert!(!should_retry_session(400, ""));
+        assert!(!should_retry_session(500, "session expired"));
+        assert!(!should_retry_session(200, "ok"));
     }
 }
