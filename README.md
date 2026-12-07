@@ -1,6 +1,6 @@
 # computer-use-mini (`mini-mcpd`)
 
-[![CI](https://github.com/joenayer/computer-use-mini/actions/workflows/ci.yml/badge.svg)](https://github.com/joenayer/computer-use-mini/actions/workflows/ci.yml)
+[![Woodpecker CI](https://img.shields.io/badge/CI-Woodpecker-4EAA25.svg)](https://ci.example.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-2025--06--18-green.svg)](server.json)
 

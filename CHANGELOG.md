@@ -21,7 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **PTY Monotonic Ring Buffer**: Replaced raw index cursor with monotonic `total_written`/`base_offset` so `read_mode="new"` and `wait_for` never break past 512 KB; added process-group kill + `wait()` reaping to prevent zombies and `kill_on_drop(true)` for timed-out commands.
 - **Browser CDP**: Dynamic iframe viewport offset calculation after `scrollIntoView`, cross-realm `HTMLInputElement.prototype` in `fill`, dead-session pruning + single-retry reconnect, guaranteed temp PDF tab cleanup, parallel multi-URL `fast_fetch(urls=[...])`, and clean agent browser shutdown.
 - **Filesystem & Batch**: `fs_edit(dry_run=true)` diff preview, CRLF mismatch detection, multi-file failure auto-rollback, cross-FS `EXDEV` move fallback, binary NUL-byte detection, proper anchored glob matching, typed `batch` `${{steps.<id>.<field>}}` interpolation, and strict JSON-RPC 2.0 notification handling.
-- **Open-Source Infrastructure**: Added `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md`, `rustfmt.toml`, GitHub Actions CI & release workflows, Official MCP Registry `2025-12-11` `server.json`, and 23 offline Rust unit tests (`unsafe_code = "forbid"`).
+- **Open-Source Infrastructure**: Added `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md`, `rustfmt.toml`, Woodpecker CI pipeline (`.woodpecker/ci.yml`), Official MCP Registry `2025-12-11` `server.json`, and 23 offline Rust unit tests (`unsafe_code = "forbid"`).
 
 ## [2.2.0] - 2026-12-07
 
