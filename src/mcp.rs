@@ -761,7 +761,8 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
                     "tools": {"listChanged": false}
                 },
                 "serverInfo": {
-                    "name": "mini-mcp-v2",
+                    "name": "computer-use-mini",
+                    "title": "Computer Use Mini",
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "instructions": sysinfo_mod::SERVER_INSTRUCTIONS

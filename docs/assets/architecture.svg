@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="computer-use-mini Architecture Diagram">
+  <defs>
+    <linearGradient id="abg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="420" rx="18" fill="url(#abg)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <text x="40" y="42" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700">Architecture — One Capability URL to Full-Stack Computer Control</text>
+  <text x="40" y="64" fill="#64748B" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">Zero OAuth friction, zero unsafe Rust, constant-time secret path auth, and 4 native execution engines</text>
+
+  <g transform="translate(40, 140)">
+    <rect width="210" height="140" rx="14" fill="#111C33" stroke="#38BDF8" stroke-width="1.6"/>
+    <text x="105" y="34" text-anchor="middle" fill="#38BDF8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700">ANY MCP CLIENT</text>
+    <text x="105" y="62" text-anchor="middle" fill="#E2E8F0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">Gemini · Claude · Cursor</text>
+    <text x="105" y="84" text-anchor="middle" fill="#E2E8F0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">Windsurf · VS Code · Zed</text>
+    <rect x="20" y="102" width="170" height="24" rx="6" fill="#0B1120" stroke="#334155"/>
+    <text x="105" y="118" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, monospace" font-size="11">1 Zero-Step URL</text>
+  </g>
+
+  <line x1="250" y1="210" x2="322" y2="210" stroke="#38BDF8" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <text x="286" y="198" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11">HTTPS</text>
+
+  <g transform="translate(330, 96)">
+    <rect width="310" height="236" rx="16" fill="#0F1F38" stroke="#34D399" stroke-width="2"/>
+    <text x="155" y="32" text-anchor="middle" fill="#34D399" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="800">mini-mcpd (Rust · 6.7 MB)</text>
+    <text x="155" y="52" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="11.5">Axum · MCP 2025-06-18 · 21 Tools</text>
+
+    <rect x="20" y="70" width="270" height="44" rx="8" fill="#0B1120" stroke="#1E293B"/>
+    <text x="155" y="89" text-anchor="middle" fill="#E2E8F0" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">Constant-Time Secret Path + OAuth Proxy</text>
+    <text x="155" y="106" text-anchor="middle" fill="#64748B" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">413/405/502 Hardening · OnceLock Schema</text>
+
+    <rect x="20" y="124" width="270" height="44" rx="8" fill="#0B1120" stroke="#1E293B"/>
+    <text x="155" y="143" text-anchor="middle" fill="#FBBF24" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">Defense-in-Depth Guardrails</text>
+    <text x="155" y="160" text-anchor="middle" fill="#64748B" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">Symlink Path · Command · SSRF · Audit JSONL</text>
+
+    <rect x="20" y="178" width="270" height="44" rx="8" fill="#0B1120" stroke="#1E293B"/>
+    <text x="155" y="197" text-anchor="middle" fill="#C084FC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">Compound Batch Engine</text>
+    <text x="155" y="214" text-anchor="middle" fill="#64748B" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">Parallel Fan-Out · ${{steps.id.field}} · Image Hoist</text>
+  </g>
+
+  <g transform="translate(730, 88)" font-family="ui-sans-serif, system-ui, sans-serif">
+    <g transform="translate(0, 0)">
+      <rect width="430" height="68" rx="12" fill="#111C33" stroke="#334155" stroke-width="1.4"/>
+      <text x="18" y="27" fill="#34D399" font-size="14" font-weight="700">1. Shell &amp; Interactive PTY (4 tools)</text>
+      <text x="18" y="49" fill="#94A3B8" font-size="12">Monotonic 512 KB ring · wait_for · wait_idle_ms · SIGINT/SIGTERM/EOF · audited sudo</text>
+    </g>
+    <g transform="translate(0, 82)">
+      <rect width="430" height="68" rx="12" fill="#111C33" stroke="#334155" stroke-width="1.4"/>
+      <text x="18" y="27" fill="#22D3EE" font-size="14" font-weight="700">2. Atomic Filesystem &amp; Docs (5 tools)</text>
+      <text x="18" y="49" fill="#94A3B8" font-size="12">Outline mode · PDF/DOCX/XLSX/Image · ripgrep · dry_run · replace_all · 64 MB rollback</text>
+    </g>
+    <g transform="translate(0, 164)">
+      <rect width="430" height="68" rx="12" fill="#111C33" stroke="#334155" stroke-width="1.4"/>
+      <text x="18" y="27" fill="#60A5FA" font-size="14" font-weight="700">3. Dual-Profile Native CDP Browser (5 tools)</text>
+      <text x="18" y="49" fill="#94A3B8" font-size="12">User Chrome + Agent Chromium · Shadow DOM · O(N) diffs · cookies · parallel fast_fetch</text>
+    </g>
+    <g transform="translate(0, 246)">
+      <rect width="430" height="68" rx="12" fill="#111C33" stroke="#334155" stroke-width="1.4"/>
+      <text x="18" y="27" fill="#A78BFA" font-size="14" font-weight="700">4. Background KDE/X11 Desktop GUI (4 tools)</text>
+      <text x="18" y="49" fill="#94A3B8" font-size="12">Non-focus-stealing virtual mouse/keyboard · AT-SPI2 tree · zoom · clipboard · cua-driver</text>
+    </g>
+  </g>
+
+  <path d="M 640 165 C 685 165, 685 122, 722 122" fill="none" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 640 198 C 685 198, 685 204, 722 204" fill="none" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 640 230 C 685 230, 685 286, 722 286" fill="none" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 640 264 C 685 264, 685 368, 722 368" fill="none" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arrow)"/>
+</svg>

@@ -1,0 +1,26 @@
+name: Bug Report
+description: Report a bug, regression, or unexpected behavior in computer-use-mini
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and which of the 21 tools was involved.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Call tool X with args ...
+2. Observe ..."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: mini-mcpd version
+      placeholder: "mini-mcpd 0.2.5"
+    validations:
+      required: true

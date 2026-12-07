@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2026-12-07
+
+### Added & Improved
+- **Zero-Friction Connection CLI**: Added `mini-mcpd --print-url`, `--mcp-config`, and `--help` so users can immediately copy their single capability URL or ready-to-paste MCP client JSON config in one command.
+- **MCP Spec Alignment**: Updated `initialize` `serverInfo` to `{"name": "computer-use-mini", "title": "Computer Use Mini", "version": "0.2.5"}` for consistent MCP `2025-06-18` client display.
+- **Repository Presentation**: Added custom vector hero banner (`docs/assets/hero.svg`) and architecture diagram (`docs/assets/architecture.svg`), upgraded `README.md` with verified live benchmarks and industry comparison matrix, and added `CODE_OF_CONDUCT.md` and GitHub issue templates.
+
 ## [0.2.4] - 2026-12-07
 
 ### Performance & Token Efficiency

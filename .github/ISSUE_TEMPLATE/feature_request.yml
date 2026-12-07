@@ -1,0 +1,18 @@
+name: Feature Request
+description: Propose an additive capability or optimization (strictly preserving the 21-tool budget)
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is slow, noisy, or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed additive design
+      description: Which existing tool parameter/mode should this extend without adding tool bloat?
+    validations:
+      required: true

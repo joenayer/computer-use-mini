@@ -300,13 +300,61 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
     proxy_to_oauth(&state, req).await
 }
 
+fn resolve_capability_url() -> String {
+    if let Ok(pub_url) = std::env::var("MINI_MCP_PUBLIC_URL") {
+        let trimmed = pub_url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            let sp = read_secret_path();
+            return format!("{trimmed}{sp}");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".into());
+    let path = format!("{home}/computer-use-mini/secrets/gemini-url.txt");
+    if let Ok(content) = fs::read_to_string(&path) {
+        let trimmed = content.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return trimmed.to_string();
+        }
+    }
+    let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| "8790".into());
+    let sp = read_secret_path();
+    format!("http://{host}:{port}{sp}")
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(flag) = cli_args.first().map(|s| s.as_str()) {
         match flag {
+            "--help" | "-h" => {
+                println!(
+                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version      Print version\n      --check        Print schema/token budget JSON\n      --print-tools  Print full 21-tool JSON schema\n      --print-url    Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config   Print ready-to-paste JSON config for MCP clients\n  -h, --help         Print this help message",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(());
+            }
             "--version" | "-V" => {
                 println!("mini-mcpd {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--print-url" => {
+                println!("{}", resolve_capability_url());
+                return Ok(());
+            }
+            "--mcp-config" => {
+                let url = resolve_capability_url();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "mcpServers": {
+                            "computer-use-mini": {
+                                "type": "http",
+                                "url": url
+                            }
+                        }
+                    }))?
+                );
                 return Ok(());
             }
             "--print-tools" => {
