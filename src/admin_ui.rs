@@ -52,11 +52,26 @@ fn extract_trycloudflare_url(line: &str) -> Option<String> {
     }
 }
 
+fn resolve_cloudflared_bin() -> String {
+    #[cfg(windows)]
+    {
+        for p in [
+            r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
+            r"C:\Program Files\cloudflared\cloudflared.exe",
+        ] {
+            if std::path::Path::new(p).exists() {
+                return p.to_string();
+            }
+        }
+    }
+    "cloudflared".to_string()
+}
+
 fn start_quick_tunnel(port: u16) -> Result<String, String> {
     if let Some(existing) = active_tunnel_url() {
         return Ok(existing);
     }
-    let mut cmd = Command::new("cloudflared");
+    let mut cmd = Command::new(resolve_cloudflared_bin());
     cmd.args([
         "tunnel",
         "--url",
