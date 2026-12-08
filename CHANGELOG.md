@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
+### Added & Redesigned
+- **Redesigned Native-Feel Control Center GUI (`src/admin_ui.rs`)**: Replaced the legacy admin page with a lightweight, zero-dependency, sidebar-driven Control Center featuring:
+  - **Agents & Working Links**: Per-agent color swatches, live full working URLs, 1-click **Copy URL**, live **Test Link** (`POST /api/admin/test-link` running a real MCP `initialize` handshake with latency readout), instant enable/pause switch, and **+ New Agent** provisioning.
+  - **Per-Agent 21-Tool Toggle Matrix**: Horizontal agent selector pills (with color dots) and all 21 tools grouped across Browser, Desktop, Filesystem, Shell & Terminal, and System & Orchestration — each with an instant ON/OFF switch, `RO` / `Scoped` / `Full` segmented control, category toggles, and instant auto-save.
+  - **Visual Indicators & Live Preview**: Master + sub-toggles for Chrome Tab Groups, Animated Agent Cursor, and Viewport Border, plus an interactive live preview stage and per-agent color pickers.
+  - **1-Click Public HTTPS Quick Tunnel (`POST /api/admin/tunnel/start|stop`)**: Spawns a headless `cloudflared` Quick Tunnel (`CREATE_NO_WINDOW` on Windows, zero console flash) or accepts a custom `public_base_url` in `policy.json` so every generated link works immediately in Gemini, Claude, Cursor, and VS Code.
+- **Zero-Weight Per-Agent Browser Tab Groups & Animated Cursor (`extension/background.js`, `extension/manifest.json`, `src/policy.rs`, `src/mcp.rs`)**:
+  - Added `"tabGroups"` permission and automatic color-coded Chrome Tab Groups (`⚡ <Agent Name>`) per agent.
+  - Added zero-overhead, pointer-events-none colored viewport frame, corner badge, and animated SVG cursor with click ripple ring in each agent's configured color (zero timers/polling; zero DOM nodes when disabled).
+  - Windows `--gui` now launches Chrome/Edge in `--app=` window mode with `CREATE_NO_WINDOW` (zero console flash).
+
 ## [0.7.1] - 2026-12-08
 
 ### Fixed

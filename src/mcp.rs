@@ -652,6 +652,7 @@ fn is_valid_jsonrpc_id(v: &Value) -> bool {
 async fn dispatch_single(
     state: &AppState,
     perms: &PermissionSet,
+    agent_id: Option<&str>,
     name: &str,
     args: &Value,
 ) -> anyhow::Result<Value> {
@@ -666,6 +667,19 @@ async fn dispatch_single(
             "tool": name,
             "reason": reason
         }));
+    }
+    if name.starts_with("browser_") {
+        if let Some(obj) = effective_args.as_object_mut() {
+            if let Some(aid) = agent_id {
+                obj.entry("agent_id".to_string())
+                    .or_insert_with(|| Value::String(aid.to_string()));
+            }
+            let effective_aid = obj.get("agent_id").and_then(|v| v.as_str()).or(agent_id);
+            obj.insert(
+                "_visual".to_string(),
+                state.policy.visual_identity(effective_aid),
+            );
+        }
     }
     let args = &effective_args;
     let res = match name {
@@ -752,6 +766,7 @@ fn hoist_batch_images(results: &mut [Value]) -> Vec<Value> {
 async fn dispatch_with_retries(
     state: &AppState,
     perms: &PermissionSet,
+    agent_id: Option<&str>,
     tool: &str,
     args: &Value,
     retries: u64,
@@ -762,7 +777,7 @@ async fn dispatch_with_retries(
     let mut attempt = 0u64;
     loop {
         attempt += 1;
-        let res = dispatch_single(state, perms, tool, args).await;
+        let res = dispatch_single(state, perms, agent_id, tool, args).await;
         let should_retry = match &res {
             Ok(v) => result_is_error(v) && !result_is_blocked(v),
             Err(_) => true,
@@ -777,6 +792,7 @@ async fn dispatch_with_retries(
 async fn handle_batch(
     state: &AppState,
     perms: &PermissionSet,
+    agent_id: Option<&str>,
     args: &Value,
 ) -> (Value, Vec<Value>, bool, bool) {
     let Some(calls) = args.get("calls").and_then(|v| v.as_array()).cloned() else {
@@ -840,7 +856,9 @@ async fn handle_batch(
                 .get("retry_delay_ms")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(250);
-            match dispatch_with_retries(state, perms, t, &a, retries, retry_delay_ms).await {
+            match dispatch_with_retries(state, perms, agent_id, t, &a, retries, retry_delay_ms)
+                .await
+            {
                 (Ok(v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
@@ -893,7 +911,9 @@ async fn handle_batch(
                 .get("retry_delay_ms")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(250);
-            match dispatch_with_retries(state, perms, t, &a, retries, retry_delay_ms).await {
+            match dispatch_with_retries(state, perms, agent_id, t, &a, retries, retry_delay_ms)
+                .await
+            {
                 (Ok(v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
@@ -1039,7 +1059,12 @@ fn parse_rpc_envelope(req: &Value) -> RpcEnvelope<'_> {
     RpcEnvelope::Request { id, method, params }
 }
 
-pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> Option<Value> {
+pub async fn handle_rpc_for_agent(
+    state: &AppState,
+    perms: &PermissionSet,
+    agent_id: Option<&str>,
+    req: Value,
+) -> Option<Value> {
     let (id, method, params) = match parse_rpc_envelope(&req) {
         RpcEnvelope::Notification => return None,
         RpcEnvelope::Error(err) => return Some(err),
@@ -1117,7 +1142,7 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
                     }));
                 }
                 let (val, hoisted_images, is_err, had_blocked) =
-                    handle_batch(state, perms, &batch_args).await;
+                    handle_batch(state, perms, agent_id, &batch_args).await;
                 state.metrics.record_call(
                     "batch",
                     !is_err,
@@ -1134,7 +1159,7 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
                     "isError": is_err
                 }))
             } else {
-                match dispatch_single(state, perms, name, &args).await {
+                match dispatch_single(state, perms, agent_id, name, &args).await {
                     Ok(mut val) => {
                         let is_blocked = result_is_blocked(&val);
                         if val.get("content").and_then(|c| c.as_array()).is_some() {

@@ -124,6 +124,7 @@ async fn read_body_bounded(body: Body) -> Result<axum::body::Bytes, Response> {
 
 async fn handle_mcp_request(
     State(state): State<Arc<mcp::AppState>>,
+    agent_id: Option<String>,
     perms: policy::PermissionSet,
     headers: HeaderMap,
     method: Method,
@@ -214,7 +215,9 @@ async fn handle_mcp_request(
         }
         let mut out = Vec::new();
         for item in arr {
-            if let Some(r) = mcp::handle_rpc(&state, &perms, item.clone()).await {
+            if let Some(r) =
+                mcp::handle_rpc_for_agent(&state, &perms, agent_id.as_deref(), item.clone()).await
+            {
                 out.push(r);
             }
         }
@@ -226,7 +229,7 @@ async fn handle_mcp_request(
         );
     }
 
-    match mcp::handle_rpc(&state, &perms, req_val).await {
+    match mcp::handle_rpc_for_agent(&state, &perms, agent_id.as_deref(), req_val).await {
         Some(r) => with_security_headers((StatusCode::OK, resp_headers, Json(r)).into_response()),
         None => with_security_headers((StatusCode::ACCEPTED, resp_headers).into_response()),
     }
@@ -419,23 +422,22 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
     }
 
     if path == "/ui" || path == "/ui/" || path.starts_with("/api/admin/") {
-        return admin_ui::handle_admin_request(
-            state,
-            req,
-            resolve_base_url(),
-            resolve_capability_url(),
-        )
-        .await;
+        let fallback_base = resolve_base_url();
+        let effective_base = admin_ui::active_tunnel_url()
+            .unwrap_or_else(|| state.policy.effective_base_url(&fallback_base));
+        let primary_url = format!("{effective_base}{}", state.secret_path);
+        return admin_ui::handle_admin_request(state, req, effective_base, primary_url).await;
     }
 
-    if let Some((_agent_id, perms)) = state.policy.resolve_for_request(&path, &state.secret_path) {
+    if let Some((agent_id, perms)) = state.policy.resolve_for_request(&path, &state.secret_path) {
         let method = req.method().clone();
         let headers = req.headers().clone();
         let body = match read_body_bounded(req.into_body()).await {
             Ok(b) => b,
             Err(resp) => return resp,
         };
-        return handle_mcp_request(State(state), perms, headers, method, body).await;
+        let opt_agent = (agent_id != "global").then_some(agent_id);
+        return handle_mcp_request(State(state), opt_agent, perms, headers, method, body).await;
     }
 
     // Preserve OAuth route (/mcp, /auth/*, /.well-known/*, /register, /token, /authorize)

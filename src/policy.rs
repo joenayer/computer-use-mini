@@ -224,6 +224,79 @@ impl Default for VirtualMonitorConfig {
     }
 }
 
+pub const AGENT_COLOR_PALETTE: &[&str] = &[
+    "#38bdf8", // Sky
+    "#10b981", // Emerald
+    "#a78bfa", // Violet
+    "#f59e0b", // Amber
+    "#f43f5e", // Rose
+    "#06b6d4", // Cyan
+    "#fb923c", // Orange
+    "#ec4899", // Pink
+];
+
+fn default_primary_color() -> String {
+    AGENT_COLOR_PALETTE[0].to_string()
+}
+
+fn default_primary_name() -> String {
+    "Primary".to_string()
+}
+
+fn default_agent_color() -> String {
+    AGENT_COLOR_PALETTE[1].to_string()
+}
+
+pub fn sanitize_hex_color(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        trimmed.to_ascii_lowercase()
+    } else {
+        fallback.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualIndicatorConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_primary_color")]
+    pub primary_color: String,
+    #[serde(default = "default_primary_name")]
+    pub primary_name: String,
+    #[serde(default = "default_true")]
+    pub show_tab_groups: bool,
+    #[serde(default = "default_true")]
+    pub show_cursor: bool,
+    #[serde(default = "default_true")]
+    pub show_border: bool,
+}
+
+impl Default for VisualIndicatorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            primary_color: default_primary_color(),
+            primary_name: default_primary_name(),
+            show_tab_groups: true,
+            show_cursor: true,
+            show_border: true,
+        }
+    }
+}
+
+impl VisualIndicatorConfig {
+    pub fn normalize(&mut self) {
+        self.primary_color = sanitize_hex_color(&self.primary_color, AGENT_COLOR_PALETTE[0]);
+        if self.primary_name.trim().is_empty() {
+            self.primary_name = default_primary_name();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentProfile {
     pub id: String,
@@ -232,6 +305,8 @@ pub struct AgentProfile {
     pub secret_path: String,
     pub created_at: String,
     pub preset: String,
+    #[serde(default = "default_agent_color")]
+    pub color: String,
     pub permissions: PermissionSet,
     #[serde(default)]
     pub input_seat: InputSeatConfig,
@@ -243,6 +318,10 @@ pub struct AgentProfile {
 pub struct PolicyConfig {
     #[serde(default = "default_schema_version")]
     pub version: u32,
+    #[serde(default)]
+    pub public_base_url: Option<String>,
+    #[serde(default)]
+    pub visual_indicators: VisualIndicatorConfig,
     #[serde(default)]
     pub global: PermissionSet,
     #[serde(default)]
@@ -257,6 +336,8 @@ impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
             version: 1,
+            public_base_url: None,
+            visual_indicators: VisualIndicatorConfig::default(),
             global: PermissionSet::default(),
             agents: Vec::new(),
         }
@@ -265,8 +346,21 @@ impl Default for PolicyConfig {
 
 impl PolicyConfig {
     pub fn normalize(&mut self) {
+        if let Some(ref mut u) = self.public_base_url {
+            let trimmed = u.trim().trim_end_matches('/').to_string();
+            if trimmed.is_empty()
+                || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
+            {
+                self.public_base_url = None;
+            } else {
+                *u = trimmed;
+            }
+        }
+        self.visual_indicators.normalize();
         self.global.normalize();
-        for a in &mut self.agents {
+        for (idx, a) in self.agents.iter_mut().enumerate() {
+            let fallback = AGENT_COLOR_PALETTE[(idx + 1) % AGENT_COLOR_PALETTE.len()];
+            a.color = sanitize_hex_color(&a.color, fallback);
             a.permissions.normalize();
         }
     }
@@ -401,6 +495,47 @@ impl PolicyStore {
         None
     }
 
+    pub fn effective_base_url(&self, fallback: &str) -> String {
+        let cfg = self.snapshot();
+        if let Some(u) = cfg.public_base_url {
+            let trimmed = u.trim().trim_end_matches('/');
+            if !trimmed.is_empty()
+                && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            {
+                return trimmed.to_string();
+            }
+        }
+        fallback.trim_end_matches('/').to_string()
+    }
+
+    pub fn visual_identity(&self, agent_id: Option<&str>) -> Value {
+        let cfg = self.snapshot();
+        let vi = &cfg.visual_indicators;
+        let (id, name, color) = match agent_id {
+            Some(aid) => {
+                if let Some(a) = cfg.agents.iter().find(|x| x.id == aid) {
+                    (a.id.clone(), a.name.clone(), a.color.clone())
+                } else {
+                    (aid.to_string(), aid.to_string(), vi.primary_color.clone())
+                }
+            }
+            None => (
+                "primary".to_string(),
+                vi.primary_name.clone(),
+                vi.primary_color.clone(),
+            ),
+        };
+        json!({
+            "id": id,
+            "name": name,
+            "color": color,
+            "enabled": vi.enabled,
+            "show_tab_groups": vi.show_tab_groups,
+            "show_cursor": vi.show_cursor,
+            "show_border": vi.show_border,
+        })
+    }
+
     pub fn create_agent(
         &self,
         name: String,
@@ -409,6 +544,28 @@ impl PolicyStore {
         enable_monitor: bool,
         mon_width: u32,
         mon_height: u32,
+    ) -> Result<AgentProfile> {
+        self.create_agent_with_color(
+            name,
+            preset,
+            enable_seat,
+            enable_monitor,
+            mon_width,
+            mon_height,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_agent_with_color(
+        &self,
+        name: String,
+        preset: String,
+        enable_seat: bool,
+        enable_monitor: bool,
+        mon_width: u32,
+        mon_height: u32,
+        color: Option<String>,
     ) -> Result<AgentProfile> {
         let clean_name = name.trim();
         if clean_name.is_empty() {
@@ -477,6 +634,12 @@ impl PolicyStore {
             }
         };
 
+        let default_color = AGENT_COLOR_PALETTE[(cfg.agents.len() + 1) % AGENT_COLOR_PALETTE.len()];
+        let chosen_color = color
+            .as_deref()
+            .map(|c| sanitize_hex_color(c, default_color))
+            .unwrap_or_else(|| default_color.to_string());
+
         let agent = AgentProfile {
             id,
             name: clean_name.to_string(),
@@ -484,6 +647,7 @@ impl PolicyStore {
             secret_path: generate_secret_path(),
             created_at: Utc::now().to_rfc3339(),
             preset: preset.clone(),
+            color: chosen_color,
             permissions: PermissionSet::from_preset(&preset),
             input_seat,
             virtual_monitor,

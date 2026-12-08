@@ -23,6 +23,135 @@ const lastSnapshots = new Map();
 const closingTabIds = new Set();
 /** @type {Map<number, Promise<void>>} tabId -> in-flight SoM overlay cleanup promise */
 const pendingSomCleanup = new Map();
+/** @type {Map<string, number>} agentId -> Chrome tabGroupId */
+const agentTabGroups = new Map();
+
+if (typeof chrome !== "undefined" && chrome.tabGroups && chrome.tabGroups.onRemoved) {
+  chrome.tabGroups.onRemoved.addListener((group) => {
+    for (const [k, gid] of agentTabGroups.entries()) {
+      if (gid === group.id) agentTabGroups.delete(k);
+    }
+  });
+}
+
+function hexToChromeGroupColor(hex) {
+  const h = String(hex || "#38bdf8").trim().toLowerCase();
+  const exact = {
+    "#38bdf8": "blue",
+    "#10b981": "green",
+    "#a78bfa": "purple",
+    "#f59e0b": "yellow",
+    "#f43f5e": "red",
+    "#06b6d4": "cyan",
+    "#fb923c": "orange",
+    "#ec4899": "pink",
+  };
+  if (exact[h]) return exact[h];
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/.exec(h);
+  if (!m) return "blue";
+  const r = parseInt(m[1], 16), g = parseInt(m[2], 16), b = parseInt(m[3], 16);
+  const refs = [
+    ["blue", 56, 189, 248], ["cyan", 6, 182, 212], ["green", 16, 185, 129],
+    ["purple", 167, 139, 250], ["yellow", 245, 158, 11], ["orange", 251, 146, 60],
+    ["pink", 236, 72, 153], ["red", 244, 63, 94], ["grey", 148, 163, 184],
+  ];
+  let best = "blue", bestDist = Infinity;
+  for (const [name, rr, gg, bb] of refs) {
+    const d = (r - rr) ** 2 + (g - gg) ** 2 + (b - bb) ** 2;
+    if (d < bestDist) { bestDist = d; best = name; }
+  }
+  return best;
+}
+
+function injectedUpdateVisualIndicator(visual, point) {
+  const ID = "__mini_mcp_ind__";
+  let root = document.getElementById(ID);
+  if (!visual || !visual.enabled || (!visual.show_border && !visual.show_cursor)) {
+    if (root) root.remove();
+    return;
+  }
+  const color = typeof visual.color === "string" && /^#[0-9a-f]{6}$/i.test(visual.color) ? visual.color : "#38bdf8";
+  const name = String(visual.name || "Primary").slice(0, 28);
+  if (!root) {
+    root = document.createElement("div");
+    root.id = ID;
+    root.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;";
+    document.documentElement.appendChild(root);
+  }
+  if (visual.show_border) {
+    root.style.boxShadow = `inset 0 0 0 2px ${color}`;
+    let badge = root.querySelector("[data-mini-badge]");
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.setAttribute("data-mini-badge", "1");
+      badge.style.cssText = "position:fixed;top:10px;right:12px;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font:600 11px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;letter-spacing:.01em;box-shadow:0 4px 14px rgba(0,0,0,.35);backdrop-filter:blur(8px);";
+      root.appendChild(badge);
+    }
+    badge.style.background = color;
+    badge.style.color = "#081018";
+    badge.textContent = `⚡ ${name}`;
+  } else {
+    root.style.boxShadow = "none";
+    const badge = root.querySelector("[data-mini-badge]");
+    if (badge) badge.remove();
+  }
+  if (visual.show_cursor && point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+    let cur = root.querySelector("[data-mini-cursor]");
+    if (!cur) {
+      cur = document.createElement("div");
+      cur.setAttribute("data-mini-cursor", "1");
+      cur.style.cssText = "position:fixed;top:0;left:0;will-change:transform;transition:transform 140ms cubic-bezier(.22,1,.36,1);pointer-events:none;";
+      cur.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 6px rgba(0,0,0,.45))"><path d="M4 3L19 11.2L12.2 13.1L9.6 19.8L4 3Z" fill="${color}" stroke="#081018" stroke-width="1.6" stroke-linejoin="round"/></svg><span data-mini-tag style="position:absolute;left:16px;top:16px;background:${color};color:#081018;padding:2px 6px;border-radius:6px;font:600 10px/1.1 system-ui,sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.35)"></span>`;
+      root.appendChild(cur);
+    }
+    const pathEl = cur.querySelector("path");
+    if (pathEl) pathEl.setAttribute("fill", color);
+    const tagEl = cur.querySelector("[data-mini-tag]");
+    if (tagEl) { tagEl.style.background = color; tagEl.textContent = name; }
+    cur.style.transform = `translate3d(${Math.round(point.x)}px,${Math.round(point.y)}px,0)`;
+    const ring = document.createElement("div");
+    ring.style.cssText = `position:fixed;left:${Math.round(point.x) - 10}px;top:${Math.round(point.y) - 10}px;width:20px;height:20px;border-radius:50%;border:2px solid ${color};opacity:.9;transform:scale(.4);transition:transform 320ms ease-out,opacity 320ms ease-out;pointer-events:none;`;
+    root.appendChild(ring);
+    requestAnimationFrame(() => { ring.style.transform = "scale(2.1)"; ring.style.opacity = "0"; });
+    setTimeout(() => ring.remove(), 350);
+  }
+}
+
+async function applyVisualIndicator(tab, visual, point = null) {
+  if (!tab || !tab.id || !visual) return;
+  try {
+    if (visual.enabled && visual.show_tab_groups && chrome.tabs && chrome.tabs.group && chrome.tabGroups) {
+      const key = `${visual.id || "primary"}:${tab.windowId}`;
+      const existingGroupId = agentTabGroups.get(key);
+      let groupId = null;
+      if (typeof existingGroupId === "number") {
+        try {
+          groupId = await chrome.tabs.group({ groupId: existingGroupId, tabIds: [tab.id] });
+        } catch (_) {
+          agentTabGroups.delete(key);
+        }
+      }
+      if (groupId === null) {
+        groupId = await chrome.tabs.group({ tabIds: [tab.id] });
+        agentTabGroups.set(key, groupId);
+      }
+      await chrome.tabGroups.update(groupId, {
+        title: `⚡ ${String(visual.name || "Primary").slice(0, 22)}`,
+        color: hexToChromeGroupColor(visual.color),
+      });
+    }
+  } catch (_) {}
+  try {
+    const u = String(tab.url || "");
+    if (u.startsWith("http://") || u.startsWith("https://")) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectedUpdateVisualIndicator,
+        args: [visual, point],
+      });
+    }
+  } catch (_) {}
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   lastSnapshots.delete(String(tabId));
@@ -523,6 +652,10 @@ async function rpcTabs(params = {}) {
         if (loaded) tab = loaded;
       }
 
+      if (params._visual) {
+        applyVisualIndicator(tab, params._visual, null).catch(() => {});
+      }
+
       return {
         action: "open",
         agent_id: isolatedKey,
@@ -541,6 +674,9 @@ async function rpcTabs(params = {}) {
       if (waitForLoad && url !== "about:blank") {
         const loaded = await waitForTabComplete(target.id, waitMs);
         if (loaded) updated = loaded;
+      }
+      if (params._visual) {
+        applyVisualIndicator(updated, params._visual, null).catch(() => {});
       }
       return {
         action: "navigate",
@@ -1592,6 +1728,22 @@ async function rpcAct(params = {}) {
     window_id: tab.windowId,
     ...mergedResult,
   };
+
+  if (params._visual) {
+    let pt = null;
+    if (Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))) {
+      pt = { x: Number(params.x), y: Number(params.y) };
+    } else if (Array.isArray(mergedResult?.results)) {
+      for (let i = mergedResult.results.length - 1; i >= 0; i--) {
+        const r = mergedResult.results[i];
+        if (r && Number.isFinite(Number(r.x)) && Number.isFinite(Number(r.y))) {
+          pt = { x: Number(r.x), y: Number(r.y) };
+          break;
+        }
+      }
+    }
+    applyVisualIndicator(tab, params._visual, pt).catch(() => {});
+  }
 
   const obs = params.observe;
   if (obs === true || (typeof obs === "string" && ["diff", "semantic", "hybrid"].includes(obs.trim().toLowerCase()))) {
