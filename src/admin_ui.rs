@@ -71,9 +71,15 @@ fn start_quick_tunnel(port: u16) -> Result<String, String> {
     if let Some(existing) = active_tunnel_url() {
         return Ok(existing);
     }
+    // Pass an explicit empty config file so cloudflared does not auto-load
+    // ~/.cloudflared/config.yml ingress rules (which cause trycloudflare.com 404s).
+    let empty_cfg = std::env::temp_dir().join("mini-mcpd-quick-tunnel.yml");
+    let _ = std::fs::write(&empty_cfg, "");
     let mut cmd = Command::new(resolve_cloudflared_bin());
     cmd.args([
         "tunnel",
+        "--config",
+        &empty_cfg.to_string_lossy(),
         "--url",
         &format!("http://127.0.0.1:{port}"),
         "--no-autoupdate",
