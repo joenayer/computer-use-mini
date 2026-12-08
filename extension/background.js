@@ -2,7 +2,12 @@
 // Zero-dependency loopback WebSocket bridge for mini-mcpd (ws://127.0.0.1:8790/ws/ext)
 
 const DEFAULT_WS_URL = "ws://127.0.0.1:8790/ws/ext";
-const EXTENSION_VERSION = "0.5.0";
+const EXTENSION_VERSION =
+  (typeof chrome !== "undefined" &&
+    chrome.runtime &&
+    typeof chrome.runtime.getManifest === "function" &&
+    chrome.runtime.getManifest().version) ||
+  "0.6.0";
 const KEEPALIVE_ALARM = "mcp-bridge-keepalive";
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const RECONNECT_BASE_MS = 1_000;
@@ -14,17 +19,24 @@ const agentWindows = new Map();
 const pendingAgentWindows = new Map();
 /** @type {Map<string, string[]>} tabId -> previous snapshot rows for since="latest" diff */
 const lastSnapshots = new Map();
+/** @type {Set<number>} tabIds with an async close in flight */
+const closingTabIds = new Set();
+/** @type {Map<number, Promise<void>>} tabId -> in-flight SoM overlay cleanup promise */
+const pendingSomCleanup = new Map();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   lastSnapshots.delete(String(tabId));
+  closingTabIds.delete(tabId);
+  pendingSomCleanup.delete(tabId);
 });
 
 // Chrome MV3 enforces MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec per extension).
 // Serialize and pace captureVisibleTab calls across concurrent agents to avoid quota errors.
 const CAPTURE_QUOTA_MAX = 2;
-const CAPTURE_QUOTA_WINDOW_MS = 1050;
+const CAPTURE_QUOTA_WINDOW_MS = 1010;
 const captureTimestamps = [];
 let captureChain = Promise.resolve();
+let captureQueuedCount = 0;
 
 let ws = null;
 let wsUrl = DEFAULT_WS_URL;
@@ -345,6 +357,9 @@ async function resolveTab(params = {}) {
     if (!Number.isFinite(numId)) {
       throw new Error(`Invalid tab_id: ${params.tab_id}`);
     }
+    if (closingTabIds.has(numId)) {
+      throw new Error(`Tab ${numId} is already closing`);
+    }
     return await chrome.tabs.get(numId);
   }
 
@@ -352,16 +367,22 @@ async function resolveTab(params = {}) {
   if (agentId) {
     const winId = await getValidAgentWindowId(agentId);
     if (winId !== null) {
-      const activeInAgent = await chrome.tabs.query({ windowId: winId, active: true });
+      const activeInAgent = (await chrome.tabs.query({ windowId: winId, active: true })).filter(
+        (t) => !closingTabIds.has(t.id)
+      );
       if (activeInAgent.length > 0) return activeInAgent[0];
-      const allInAgent = await chrome.tabs.query({ windowId: winId });
+      const allInAgent = (await chrome.tabs.query({ windowId: winId })).filter(
+        (t) => !closingTabIds.has(t.id)
+      );
       if (allInAgent.length > 0) return allInAgent[0];
     }
   }
 
-  const active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const active = (await chrome.tabs.query({ active: true, lastFocusedWindow: true })).filter(
+    (t) => !closingTabIds.has(t.id)
+  );
   if (active.length > 0) return active[0];
-  const anyTabs = await chrome.tabs.query({});
+  const anyTabs = (await chrome.tabs.query({})).filter((t) => !closingTabIds.has(t.id));
   if (anyTabs.length > 0) return anyTabs[0];
   throw new Error("No open browser tabs found");
 }
@@ -461,7 +482,7 @@ async function rpcTabs(params = {}) {
         scopedWindowId = Number(params.window_id);
         query.windowId = scopedWindowId;
       }
-      const tabs = await chrome.tabs.query(query);
+      const tabs = (await chrome.tabs.query(query)).filter((t) => !closingTabIds.has(t.id));
       return {
         action: "list",
         agent_id: agentId,
@@ -542,26 +563,58 @@ async function rpcTabs(params = {}) {
 
     case "close": {
       const target = await resolveTab(params);
-      await chrome.tabs.remove(target.id);
-      // Eagerly prune agentWindows if removing the last tab closed the agent window
-      let pruned = false;
+      const tabId = target.id;
+      const winId = target.windowId;
+      closingTabIds.add(tabId);
+      lastSnapshots.delete(String(tabId));
+      pendingSomCleanup.delete(tabId);
+
+      // Check if this tab belongs to a tracked agent window (O(1) in-memory scan)
+      let trackedAgentIds = null;
       for (const [aid, trackedWinId] of agentWindows.entries()) {
-        if (trackedWinId === target.windowId) {
-          try {
-            await chrome.windows.get(trackedWinId);
-          } catch (_) {
-            agentWindows.delete(aid);
-            pruned = true;
-          }
+        if (trackedWinId === winId) {
+          if (!trackedAgentIds) trackedAgentIds = [];
+          trackedAgentIds.push(aid);
         }
       }
-      if (pruned) {
-        await persistAgentWindows();
+
+      if (trackedAgentIds) {
+        // Preserve multi-agent concurrency safety: wait for tab removal and
+        // eagerly prune agentWindows if removing the last tab closed the window.
+        try {
+          await chrome.tabs.remove(tabId);
+        } finally {
+          closingTabIds.delete(tabId);
+        }
+        let pruned = false;
+        try {
+          await chrome.windows.get(winId);
+        } catch (_) {
+          for (const aid of trackedAgentIds) {
+            if (agentWindows.get(aid) === winId) {
+              agentWindows.delete(aid);
+              pruned = true;
+            }
+          }
+        }
+        if (pruned) {
+          await persistAgentWindows();
+        }
+      } else {
+        // Non-agent tab: dispatch close asynchronously (matching CDP Target.closeTarget)
+        // while closingTabIds hides it immediately from list/resolveTab until onRemoved fires.
+        chrome.tabs
+          .remove(tabId)
+          .catch(() => {})
+          .finally(() => {
+            closingTabIds.delete(tabId);
+          });
       }
+
       return {
         action: "close",
-        tab_id: String(target.id),
-        window_id: target.windowId,
+        tab_id: String(tabId),
+        window_id: winId,
         closed: true,
       };
     }
@@ -575,10 +628,14 @@ async function rpcTabs(params = {}) {
 // 2. RPC: "snapshot" (semantic | hybrid | visual + Set-of-Mark overlay)
 // ---------------------------------------------------------------------------
 
-function injectedSnapshotPass(queryStr, maxElements, viewportOnly, collectBoxes) {
+function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
+  const existingOverlay = document.getElementById("__mcp_som_overlay__");
+  if (existingOverlay) existingOverlay.remove();
+
   const q = (queryStr || "").toLowerCase();
   const maxEl = Number(maxElements) || 120;
   const vpOnly = Boolean(viewportOnly);
+  const wantSom = Boolean(renderSom);
   const sel =
     'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],' +
     '[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],' +
@@ -665,7 +722,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, collectBoxes)
             if (!q || line.toLowerCase().includes(q)) {
               if (rows.length < maxEl) {
                 rows.push(line);
-                if (collectBoxes && inViewport) {
+                if (wantSom && inViewport) {
                   boxes.push({
                     ref: refIdx,
                     left: Math.round(r.left),
@@ -684,7 +741,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, collectBoxes)
       if (el.shadowRoot) {
         walkRoot(el.shadowRoot, ox, oy, prefix + "(shadow)");
       }
-      if (el.tagName === "IFRAME") {
+      if (el.tagName && el.tagName.toUpperCase() === "IFRAME") {
         try {
           const fdoc = el.contentDocument;
           if (fdoc) {
@@ -702,6 +759,45 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, collectBoxes)
   for (const p of staleRefs) p.removeAttribute("data-mcp-ref");
   for (const [el, id] of toTag) el.setAttribute("data-mcp-ref", id);
 
+  // Render Set-of-Mark overlay in the same script execution (saves a full executeScript IPC round-trip)
+  let somRendered = false;
+  if (wantSom && boxes.length > 0) {
+    const host = document.createElement("div");
+    host.id = "__mcp_som_overlay__";
+    host.style.cssText =
+      "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;" +
+      "z-index:2147483647;overflow:hidden;contain:layout style size;";
+
+    const frag = document.createDocumentFragment();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    for (const b of boxes) {
+      const left = Math.max(0, Math.min(vw - 24, b.left));
+      const top = Math.max(0, Math.min(vh - 14, b.top));
+
+      const box = document.createElement("div");
+      box.style.cssText =
+        `position:fixed;left:${Math.max(0, b.left)}px;top:${Math.max(0, b.top)}px;` +
+        `width:${Math.max(2, b.width)}px;height:${Math.max(2, b.height)}px;` +
+        "border:1px solid #ff3b30;box-sizing:border-box;pointer-events:none;";
+      frag.appendChild(box);
+
+      const badge = document.createElement("div");
+      badge.textContent = `[${b.ref}]`;
+      badge.style.cssText =
+        `position:fixed;left:${left}px;top:${top}px;` +
+        "background:#111;color:#fff;border:1px solid #ff3b30;border-radius:2px;" +
+        "font:700 10px/11px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
+        "padding:1px 3px;white-space:nowrap;pointer-events:none;";
+      frag.appendChild(badge);
+    }
+
+    host.appendChild(frag);
+    (document.documentElement || document.body).appendChild(host);
+    somRendered = true;
+  }
+
   return {
     url: location.href,
     title: document.title,
@@ -712,48 +808,8 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, collectBoxes)
     },
     total_interactive: refIdx,
     rows,
-    boxes,
+    som_rendered: somRendered,
   };
-}
-
-function injectedRenderSomOverlay(boxes) {
-  const existing = document.getElementById("__mcp_som_overlay__");
-  if (existing) existing.remove();
-
-  const host = document.createElement("div");
-  host.id = "__mcp_som_overlay__";
-  host.style.cssText =
-    "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;" +
-    "z-index:2147483647;overflow:hidden;contain:layout style size;";
-
-  const frag = document.createDocumentFragment();
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-
-  for (const b of boxes) {
-    const left = Math.max(0, Math.min(vw - 24, b.left));
-    const top = Math.max(0, Math.min(vh - 14, b.top));
-
-    const box = document.createElement("div");
-    box.style.cssText =
-      `position:fixed;left:${Math.max(0, b.left)}px;top:${Math.max(0, b.top)}px;` +
-      `width:${Math.max(2, b.width)}px;height:${Math.max(2, b.height)}px;` +
-      "border:1px solid #ff3b30;box-sizing:border-box;pointer-events:none;";
-    frag.appendChild(box);
-
-    const badge = document.createElement("div");
-    badge.textContent = `[${b.ref}]`;
-    badge.style.cssText =
-      `position:fixed;left:${left}px;top:${top}px;` +
-      "background:#111;color:#fff;border:1px solid #ff3b30;border-radius:2px;" +
-      "font:700 10px/11px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
-      "padding:1px 3px;white-space:nowrap;pointer-events:none;";
-    frag.appendChild(badge);
-  }
-
-  host.appendChild(frag);
-  (document.documentElement || document.body).appendChild(host);
-  return boxes.length;
 }
 
 function injectedRemoveSomOverlay() {
@@ -781,41 +837,51 @@ async function waitForCaptureQuotaSlot() {
       captureTimestamps.push(now);
       return;
     }
-    const waitMs = Math.max(50, CAPTURE_QUOTA_WINDOW_MS - (now - captureTimestamps[0]) + 25);
+    const waitMs = Math.max(10, CAPTURE_QUOTA_WINDOW_MS - (now - captureTimestamps[0]) + 5);
     await sleepMs(waitMs);
   }
 }
 
-async function captureTabJpegBase64(tab, quality) {
-  return await enqueueCapture(async () => {
-    // Re-read tab state inside the serialized slot in case active status changed
-    const currentTab = await chrome.tabs.get(tab.id);
-    if (!currentTab.active) {
-      await chrome.tabs.update(currentTab.id, { active: true });
-    }
-    const q = Math.max(10, Math.min(100, Number(quality) || 55));
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await waitForCaptureQuotaSlot();
-      try {
-        const dataUrl = await chrome.tabs.captureVisibleTab(currentTab.windowId, {
-          format: "jpeg",
-          quality: q,
-        });
-        const commaIdx = dataUrl.indexOf(",");
-        return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-      } catch (err) {
-        lastErr = err;
-        const msg = err?.message || String(err);
-        if (/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/i.test(msg) && attempt < 3) {
-          await sleepMs(550);
-          continue;
+async function captureTabJpegBase64(tab, quality, knownActive = false) {
+  const contended = captureQueuedCount > 0;
+  captureQueuedCount += 1;
+  try {
+    return await enqueueCapture(async () => {
+      let windowId = tab.windowId;
+      // Re-read tab state inside the serialized slot if another capture was queued ahead or tab wasn't known active
+      if (contended || !knownActive) {
+        const currentTab = await chrome.tabs.get(tab.id);
+        windowId = currentTab.windowId;
+        if (!currentTab.active) {
+          await chrome.tabs.update(currentTab.id, { active: true });
         }
-        throw err;
       }
-    }
-    throw lastErr || new Error("captureVisibleTab failed");
-  });
+      const q = Math.max(10, Math.min(100, Number(quality) || 55));
+      let lastErr = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await waitForCaptureQuotaSlot();
+        try {
+          const dataUrl = await chrome.tabs.captureVisibleTab(windowId, {
+            format: "jpeg",
+            quality: q,
+          });
+          const commaIdx = dataUrl.indexOf(",");
+          return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        } catch (err) {
+          lastErr = err;
+          const msg = err?.message || String(err);
+          if (/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/i.test(msg) && attempt < 3) {
+            await sleepMs(520);
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr || new Error("captureVisibleTab failed");
+    });
+  } finally {
+    captureQueuedCount -= 1;
+  }
 }
 
 function stripRefPrefix(row) {
@@ -865,8 +931,8 @@ function diffSnapshotRows(prev, curr) {
   return diffLines.length === 0 ? "no change" : diffLines.join("\n");
 }
 
-async function rpcSnapshot(params = {}) {
-  const tab = await resolveTab(params);
+async function rpcSnapshot(params = {}, resolvedTab = null) {
+  const tab = resolvedTab || (await resolveTab(params));
   const mode = String(params.mode || "semantic").toLowerCase();
   const query = typeof params.query === "string" ? params.query : "";
   const maxElements = Number(params.max_elements) || 120;
@@ -878,7 +944,9 @@ async function rpcSnapshot(params = {}) {
   const wantSom = mode === "hybrid" || (params.include_screenshot === true && mode !== "visual");
 
   if (mode === "visual") {
-    const screenshot_jpeg_b64 = await captureTabJpegBase64(tab, quality);
+    const pendingCleanup = pendingSomCleanup.get(tab.id);
+    if (pendingCleanup) await pendingCleanup;
+    const screenshot_jpeg_b64 = await captureTabJpegBase64(tab, quality, Boolean(tab.active));
     return {
       tab_id: String(tab.id),
       window_id: tab.windowId,
@@ -892,11 +960,26 @@ async function rpcSnapshot(params = {}) {
     };
   }
 
-  const [{ result: snap }] = await chrome.scripting.executeScript({
+  // Overlap tab activation with DOM walk + fused SoM overlay render when capturing a background tab
+  const scriptPromise = chrome.scripting.executeScript({
     target: { tabId: tab.id },
     func: injectedSnapshotPass,
     args: [query, maxElements, viewportOnly, wantSom],
   });
+
+  let snap;
+  let tabIsActive = Boolean(tab.active);
+  if (wantScreenshot && !tabIsActive) {
+    const [[{ result }]] = await Promise.all([
+      scriptPromise,
+      chrome.tabs.update(tab.id, { active: true }),
+    ]);
+    snap = result;
+    tabIsActive = true;
+  } else {
+    const [{ result }] = await scriptPromise;
+    snap = result;
+  }
 
   const rows = Array.isArray(snap?.rows) ? snap.rows : [];
   const shouldCache = !query && !viewportOnly;
@@ -933,24 +1016,25 @@ async function rpcSnapshot(params = {}) {
   };
 
   if (wantScreenshot) {
-    const boxes = snap?.boxes || [];
+    const somRendered = Boolean(snap?.som_rendered);
     try {
-      if (wantSom && boxes.length > 0) {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: injectedRenderSomOverlay,
-          args: [boxes],
-        });
-      }
-      out.screenshot_jpeg_b64 = await captureTabJpegBase64(tab, quality);
+      out.screenshot_jpeg_b64 = await captureTabJpegBase64(tab, quality, tabIsActive);
     } finally {
-      if (wantSom) {
-        try {
-          await chrome.scripting.executeScript({
+      if (somRendered) {
+        // Non-blocking cleanup: screenshot is already captured; pendingSomCleanup ensures
+        // an immediate visual snapshot waits if needed, and injectedSnapshotPass strips any leftover.
+        const cleanupP = chrome.scripting
+          .executeScript({
             target: { tabId: tab.id },
             func: injectedRemoveSomOverlay,
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (pendingSomCleanup.get(tab.id) === cleanupP) {
+              pendingSomCleanup.delete(tab.id);
+            }
           });
-        } catch (_) {}
+        pendingSomCleanup.set(tab.id, cleanupP);
       }
     }
   }
@@ -989,9 +1073,59 @@ async function injectedExecuteSteps(steps) {
     return null;
   }
 
+  function deepElementFromPoint(x, y) {
+    let doc = document;
+    let cx = x;
+    let cy = y;
+    let el = null;
+    for (let depth = 0; depth < 12; depth++) {
+      const hit = doc && typeof doc.elementFromPoint === "function" ? doc.elementFromPoint(cx, cy) : null;
+      if (!hit || hit === el) break;
+      el = hit;
+      if (el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function") {
+        doc = el.shadowRoot;
+        continue;
+      }
+      if (el.tagName && el.tagName.toUpperCase() === "IFRAME") {
+        try {
+          if (el.contentDocument) {
+            const fr = el.getBoundingClientRect();
+            cx -= fr.left;
+            cy -= fr.top;
+            doc = el.contentDocument;
+            continue;
+          }
+        } catch (_) {}
+      }
+      break;
+    }
+    return el;
+  }
+
+  function deepContainsText(root, needleLower) {
+    if (!root) return false;
+    if (root === document && document.body && (document.body.innerText || "").toLowerCase().includes(needleLower)) {
+      return true;
+    }
+    if (root !== document && (root.textContent || "").toLowerCase().includes(needleLower)) {
+      return true;
+    }
+    const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (const el of all) {
+      if (el.shadowRoot && deepContainsText(el.shadowRoot, needleLower)) return true;
+      if (el.tagName && el.tagName.toUpperCase() === "IFRAME") {
+        try {
+          if (el.contentDocument && deepContainsText(el.contentDocument, needleLower)) return true;
+        } catch (_) {}
+      }
+    }
+    return false;
+  }
+
   function resolveTarget(step) {
     if (step.ref !== undefined && step.ref !== null) {
-      const refKey = Number(step.ref);
+      const cleanedRef = typeof step.ref === "string" ? step.ref.trim().replace(/^\[|\]$/g, "") : step.ref;
+      const refKey = Number(cleanedRef);
       if (!Number.isFinite(refKey)) {
         return { el: null, reason: `Invalid ref "${step.ref}". Pass a numeric [ref] from browser_snapshot.` };
       }
@@ -1030,7 +1164,7 @@ async function injectedExecuteSteps(steps) {
       };
     }
     if (typeof step.x === "number" && typeof step.y === "number") {
-      const found = document.elementFromPoint(step.x, step.y);
+      const found = deepElementFromPoint(step.x, step.y);
       if (found && found.isConnected) return { el: found, reason: null };
       return {
         el: null,
@@ -1043,14 +1177,19 @@ async function injectedExecuteSteps(steps) {
     };
   }
 
-  function setNativeValue(el, value) {
+  function setNativeValue(el, value, fireChange = true) {
     const strVal = String(value ?? "");
     const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     if (el.isContentEditable) {
       el.focus();
       el.textContent = strVal;
-      el.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
-      el.dispatchEvent(new win.Event("change", { bubbles: true, composed: true }));
+      const inputEv = typeof win.InputEvent === "function"
+        ? new win.InputEvent("input", { bubbles: true, cancelable: true, composed: true, data: strVal, inputType: "insertText" })
+        : new win.Event("input", { bubbles: true, cancelable: true, composed: true });
+      el.dispatchEvent(inputEv);
+      if (fireChange) {
+        el.dispatchEvent(new win.Event("change", { bubbles: true, composed: true }));
+      }
       return;
     }
     const tag = el.tagName;
@@ -1070,20 +1209,39 @@ async function injectedExecuteSteps(steps) {
     } else {
       el.textContent = strVal;
     }
-    el.dispatchEvent(
-      new win.Event("input", { bubbles: true, cancelable: true, composed: true })
-    );
-    el.dispatchEvent(
-      new win.Event("change", { bubbles: true, cancelable: true, composed: true })
-    );
+    const inputEv = typeof win.InputEvent === "function"
+      ? new win.InputEvent("input", { bubbles: true, cancelable: true, composed: true, data: strVal, inputType: "insertText" })
+      : new win.Event("input", { bubbles: true, cancelable: true, composed: true });
+    el.dispatchEvent(inputEv);
+    if (fireChange) {
+      el.dispatchEvent(
+        new win.Event("change", { bubbles: true, cancelable: true, composed: true })
+      );
+    }
   }
 
-  function dispatchPointerClick(el, step, dbl = false) {
+  function dispatchPointerClick(el, step, mode = "click") {
     const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     const rect = el.getBoundingClientRect();
-    const clientX = typeof step.x === "number" ? step.x : rect.left + rect.width / 2;
-    const clientY = typeof step.y === "number" ? step.y : rect.top + rect.height / 2;
+    let frameOx = 0;
+    let frameOy = 0;
+    if (typeof step.x === "number" || typeof step.y === "number") {
+      let w = win;
+      while (w && w !== window.top && w.frameElement) {
+        try {
+          const fr = w.frameElement.getBoundingClientRect();
+          frameOx += fr.left;
+          frameOy += fr.top;
+          w = w.parent;
+        } catch (_) {
+          break;
+        }
+      }
+    }
+    const clientX = typeof step.x === "number" ? step.x - frameOx : rect.left + rect.width / 2;
+    const clientY = typeof step.y === "number" ? step.y - frameOy : rect.top + rect.height / 2;
+    const isRight = mode === "right";
     const opts = {
       bubbles: true,
       cancelable: true,
@@ -1091,8 +1249,8 @@ async function injectedExecuteSteps(steps) {
       view: win,
       clientX,
       clientY,
-      button: 0,
-      buttons: 1,
+      button: isRight ? 2 : 0,
+      buttons: isRight ? 2 : 1,
     };
     el.dispatchEvent(new win.PointerEvent("pointerover", opts));
     el.dispatchEvent(new win.MouseEvent("mouseover", opts));
@@ -1101,12 +1259,16 @@ async function injectedExecuteSteps(steps) {
     if (typeof el.focus === "function") el.focus({ preventScroll: true });
     el.dispatchEvent(new win.PointerEvent("pointerup", { ...opts, buttons: 0 }));
     el.dispatchEvent(new win.MouseEvent("mouseup", { ...opts, buttons: 0 }));
+    if (isRight) {
+      el.dispatchEvent(new win.MouseEvent("contextmenu", { ...opts, buttons: 0 }));
+      return;
+    }
     if (typeof el.click === "function") {
       el.click();
     } else {
       el.dispatchEvent(new win.MouseEvent("click", { ...opts, buttons: 0 }));
     }
-    if (dbl) {
+    if (mode === "double") {
       el.dispatchEvent(new win.MouseEvent("dblclick", { ...opts, detail: 2, buttons: 0 }));
     }
   }
@@ -1154,11 +1316,17 @@ async function injectedExecuteSteps(steps) {
         const wantText = step.text ? String(step.text).toLowerCase() : null;
         let matched = false;
         while (Date.now() <= deadline) {
-          if (wantSel && deepQuerySelector(document, wantSel)) {
-            matched = true;
-            break;
+          if (wantSel) {
+            const matchedEl = deepQuerySelector(document, wantSel);
+            if (matchedEl && matchedEl.isConnected) {
+              const r = matchedEl.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                matched = true;
+                break;
+              }
+            }
           }
-          if (wantText && (document.body?.innerText || "").toLowerCase().includes(wantText)) {
+          if (wantText && deepContainsText(document, wantText)) {
             matched = true;
             break;
           }
@@ -1172,11 +1340,21 @@ async function injectedExecuteSteps(steps) {
       }
 
       if (action === "scroll") {
-        const { el } = resolveTarget(step);
-        const amount = Number(step.amount ?? 500);
+        const hasExplicitTarget =
+          (step.ref !== undefined && step.ref !== null) ||
+          (typeof step.selector === "string" && step.selector.length > 0) ||
+          (typeof step.x === "number" && typeof step.y === "number");
+        const { el, reason } = hasExplicitTarget ? resolveTarget(step) : { el: null, reason: null };
+        if (hasExplicitTarget && !el) {
+          throw new Error(`scroll failed: ${reason}`);
+        }
+        const rawAmount = Number(step.amount ?? 500);
+        const amount = Number.isFinite(rawAmount) ? rawAmount : 500;
         const dir = String(step.direction || "").toLowerCase();
-        let dx = Number(step.delta_x ?? step.dx ?? 0);
-        let dy = Number(step.delta_y ?? step.dy ?? 0);
+        const rawDx = Number(step.delta_x ?? step.dx ?? 0);
+        const rawDy = Number(step.delta_y ?? step.dy ?? 0);
+        let dx = Number.isFinite(rawDx) ? rawDx : 0;
+        let dy = Number.isFinite(rawDy) ? rawDy : 0;
         if (dx === 0 && dy === 0) {
           if (dir === "up") dy = -amount;
           else if (dir === "left") dx = -amount;
@@ -1197,7 +1375,8 @@ async function injectedExecuteSteps(steps) {
           index: i,
           action,
           ok: true,
-          scrollY: Math.round(window.scrollY),
+          scrollX: Math.round(el ? el.scrollLeft : window.scrollX),
+          scrollY: Math.round(el ? el.scrollTop : window.scrollY),
         });
         continue;
       }
@@ -1216,10 +1395,13 @@ async function injectedExecuteSteps(steps) {
       }
 
       if (action === "click") {
-        dispatchPointerClick(el, step, false);
+        dispatchPointerClick(el, step, "click");
         results.push({ index: i, action, ok: true });
       } else if (action === "double_click") {
-        dispatchPointerClick(el, step, true);
+        dispatchPointerClick(el, step, "double");
+        results.push({ index: i, action, ok: true });
+      } else if (action === "right_click") {
+        dispatchPointerClick(el, step, "right");
         results.push({ index: i, action, ok: true });
       } else if (action === "hover") {
         const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
@@ -1243,7 +1425,7 @@ async function injectedExecuteSteps(steps) {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
         const val = step.value ?? step.text ?? "";
-        setNativeValue(el, val);
+        setNativeValue(el, val, true);
         if (step.submit) {
           dispatchKey(el, "Enter", step);
         }
@@ -1257,13 +1439,16 @@ async function injectedExecuteSteps(steps) {
         for (const ch of text) {
           acc += ch;
           dispatchKey(el, ch, step);
-          setNativeValue(el, acc);
+          setNativeValue(el, acc, false);
         }
+        const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        el.dispatchEvent(new win.Event("change", { bubbles: true, cancelable: true, composed: true }));
         if (step.submit) {
           dispatchKey(el, "Enter", step);
         }
         results.push({ index: i, action, ok: true });
       } else if (action === "select") {
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const want = String(step.value ?? step.text ?? step.label ?? "");
         if (el.tagName !== "SELECT") {
           throw new Error(`select target is <${el.tagName.toLowerCase()}>, expected <select>`);
@@ -1280,7 +1465,7 @@ async function injectedExecuteSteps(steps) {
           throw new Error(`Option "${want}" not found in <select>`);
         }
         el.selectedIndex = matchedIdx;
-        setNativeValue(el, el.options[matchedIdx].value);
+        setNativeValue(el, el.options[matchedIdx].value, true);
         results.push({
           index: i,
           action,
@@ -1329,14 +1514,20 @@ async function rpcAct(params = {}) {
     ...result,
   };
 
-  if (params.observe === true) {
-    out.snapshot = await rpcSnapshot({
-      tab_id: String(tab.id),
-      mode: params.observe_mode || "semantic",
-      since: "latest",
-      max_elements: params.max_elements || 80,
-      viewport_only: params.viewport_only === true,
-    });
+  const obs = params.observe;
+  if (obs === true || (typeof obs === "string" && ["diff", "semantic", "hybrid"].includes(obs.trim().toLowerCase()))) {
+    const obsNorm = typeof obs === "string" ? obs.trim().toLowerCase() : "diff";
+    out.snapshot = await rpcSnapshot(
+      {
+        tab_id: String(tab.id),
+        mode: obsNorm === "diff" ? params.observe_mode || "semantic" : obsNorm,
+        since: obsNorm === "diff" ? "latest" : undefined,
+        quality: params.quality,
+        max_elements: params.max_elements || 80,
+        viewport_only: params.viewport_only === true,
+      },
+      tab
+    );
   }
 
   return out;

@@ -3,11 +3,11 @@
 <img src="docs/assets/hero.svg" alt="computer-use-mini" width="100%" />
 
 <p>
-  <a href="https://ci.example.com"><img src="https://img.shields.io/badge/CI-Woodpecker-4EAA25?style=flat-square&logo=woodpeckerci&logoColor=white" alt="Woodpecker CI" /></a>
+  <a href=".woodpecker/ci.yml"><img src="https://img.shields.io/badge/CI-Woodpecker-4EAA25?style=flat-square&logo=woodpeckerci&logoColor=white" alt="Woodpecker CI" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square" alt="unsafe_code = forbid" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.5.0-60A5FA?style=flat-square" alt="v0.5.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.6.0-60A5FA?style=flat-square" alt="v0.6.0" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -77,6 +77,22 @@ Full 4-arm execution-verified benchmark report, per-task breakdowns, and reprodu
 ```
 
 ## Quick Start
+
+### Quick Install (Prebuilt Binary + SHA256 Verification)
+
+```bash
+# Linux (x86_64) -> ~/.local/bin/mini-mcpd
+curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows (x86_64) -> %LOCALAPPDATA%\computer-use-mini\bin\mini-mcpd.exe
+irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
+```
+
+Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.6.0` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
+
+### Build from Source
 
 ```bash
 # 1. Build the release binary (LTO + strip + zero unsafe)

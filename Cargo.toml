@@ -7,10 +7,11 @@ description = "Single-binary native Rust Computer-Use and Dual-Profile Browser-U
 license = "MIT"
 repository = "https://github.com/joenayer/computer-use-mini"
 homepage = "https://github.com/joenayer/computer-use-mini"
+documentation = "https://github.com/joenayer/computer-use-mini#readme"
 readme = "README.md"
 keywords = ["mcp", "model-context-protocol", "computer-use", "browser-automation", "cdp"]
 categories = ["command-line-utilities", "web-programming::http-server"]
-exclude = ["logs/", "scripts/", "systemd/", "tests/"]
+exclude = ["benchmarks/", "dist/", "logs/", "scripts/", "systemd/", "tests/"]
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }

@@ -155,8 +155,8 @@ pub(super) fn target_entry_js(step: &Value) -> Result<String> {
         ))
     } else if let Some(sel) = step.get("selector").and_then(|v| v.as_str()) {
         Ok(format!(
-            "(() => {{ const el = document.querySelector({}); return el ? {{el, ox:0, oy:0}} : null; }})()",
-            serde_json::to_string(sel)?
+            "(() => {{ const s = {sel_json}; const direct = document.querySelector(s); if (direct) return {{el: direct, ox:0, oy:0}}; function findShadow(root) {{ for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{ if (n.shadowRoot) {{ const hit = n.shadowRoot.querySelector(s); if (hit) return hit; const deep = findShadow(n.shadowRoot); if (deep) return deep; }} }} return null; }} const el = findShadow(document); return el ? {{el, ox:0, oy:0}} : null; }})()",
+            sel_json = serde_json::to_string(sel)?
         ))
     } else {
         Ok("null".to_string())

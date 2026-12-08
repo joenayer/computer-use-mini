@@ -16,14 +16,15 @@ steps:
       - cargo test --locked
       - python3 -m json.tool server.json > /dev/null
       - python3 -m json.tool extension/manifest.json > /dev/null
-      - python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py
+      - bash -n scripts/install.sh
+      - test -x scripts/install.sh
+      - python3 -m py_compile benchmarks/bench_transport.py benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py
       - python3 benchmarks/run_mcp_bench.py --help > /dev/null
 
   - name: extension-check
     image: node:22-alpine
     commands:
-      - node --check extension/background.js
-      - node --check extension/popup.js
+      - for f in extension/*.js; do node --check "$f"; done
       - test -f extension/popup.html
 
   - name: release-build

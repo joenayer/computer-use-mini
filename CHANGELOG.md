@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added & Improved
+- **MV3 Extension Latency & Parity Optimizations**: Fused Set-of-Mark overlay injection and capture, made `tabs(close)` non-blocking, and brought Shadow DOM/iframe parity to `right_click` and `wait_for`.
+- **Rust Browser Engine Hardening**: Added extension and `steps` SPA auto-wait parity, RAII CDP `PendingGuard` cleanup on drop/cancel, IPv6 NAT64/6to4 SSRF hardening, and single-pass HTML entity/charset decoding.
+- **Cross-Platform Verified Installers**: Added SHA256-verified `scripts/install.sh` (Linux) and `scripts/install.ps1` (Windows) release installers.
+- **Expanded Live E2E Suite**: Expanded `tests/e2e_suite.py` to 30 live end-to-end checks.
 - **CLI Diagnostics & Client Config (`--doctor`, `--mcp-config --client`)**: Added `mini-mcpd --doctor` (with `--strict` exit-code mode) to verify binary, daemon health, policy permissions, browser detection, CUA driver, and systemd linger status; extended `--mcp-config` with `--client <claude|cursor|vscode|gemini>` for client-tailored JSON snippets.
 - **Browser `browser_act(observe="hybrid")` & SPA Auto-Wait**: Added hybrid Set-of-Mark observation mode on `browser_act` (hoisting the annotated image alongside compact ARIA/DOM state) and automatic selector wait for dynamic SPAs.
 - **Desktop `desktop_observe(mode="hybrid")` Auto-Targeting**: Automatically resolves the active focused application window when `window_id` is omitted, falling back cleanly to full-desktop capture when no window is available.

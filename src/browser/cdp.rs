@@ -27,7 +27,7 @@ fn is_cdp_disconnect_error(err: &anyhow::Error) -> bool {
 }
 
 fn truncate_text(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
+    if s.len() <= max_chars || s.chars().count() <= max_chars {
         return s.to_string();
     }
     if max_chars <= 3 {
@@ -36,6 +36,22 @@ fn truncate_text(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars - 3).collect();
     out.push_str("...");
     out
+}
+
+/// RAII guard that removes a pending CDP request ID on drop (timeout, dialog
+/// interrupt, disconnect, or future cancellation), preventing map leaks.
+struct PendingGuard<'a> {
+    pending: &'a Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    id: u64,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -118,7 +134,7 @@ impl TabSession {
                                             let _ = ch.send(v);
                                         }
                                     } else if let Some(method) = v.get("method").and_then(|m| m.as_str()) {
-                                        let params = v.get("params").cloned().unwrap_or(Value::Null);
+                                        let params = v.get("params").unwrap_or(&Value::Null);
                                         Self::record_event(
                                             method,
                                             params,
@@ -185,7 +201,7 @@ impl TabSession {
     #[allow(clippy::too_many_arguments)]
     fn record_event(
         method: &str,
-        params: Value,
+        params: &Value,
         console: &Arc<Mutex<VecDeque<Value>>>,
         network: &Arc<Mutex<VecDeque<Value>>>,
         dialog: &Arc<Mutex<Option<Value>>>,
@@ -221,10 +237,7 @@ impl TabSession {
                 Self::push_ring(console, json!({"level": kind, "text": text}));
             }
             "Runtime.exceptionThrown" => {
-                let details = params
-                    .get("exceptionDetails")
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                let details = params.get("exceptionDetails").unwrap_or(&Value::Null);
                 let raw_text = details
                     .pointer("/exception/description")
                     .or_else(|| details.get("text"))
@@ -405,13 +418,13 @@ impl TabSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, resp_tx);
+        let _guard = PendingGuard {
+            pending: &self.pending,
+            id,
+        };
 
         let payload = json!({"id": id, "method": method, "params": params}).to_string();
         if self.tx.send(payload).is_err() {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
             self.alive.store(false, Ordering::SeqCst);
             return Err(anyhow!("CDP session channel closed"));
         }
@@ -428,19 +441,15 @@ impl TabSession {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
             {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
                 return Ok(json!({"dialog_opened": dlg}));
+            }
+
+            if !self.is_alive() {
+                return Err(anyhow!("CDP WebSocket closed before response to {method}"));
             }
 
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
                 return Err(anyhow!("CDP {method} timed out after 25s"));
             }
 
@@ -453,10 +462,6 @@ impl TabSession {
                             return Err(anyhow!("CDP WebSocket closed before response to {method}"));
                         }
                         Err(_) => {
-                            self.pending
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .remove(&id);
                             return Err(anyhow!("CDP {method} timed out after 25s"));
                         }
                     };
@@ -472,17 +477,9 @@ impl TabSession {
                         .unwrap_or_else(|e| e.into_inner())
                         .clone()
                     {
-                        self.pending
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&id);
                         return Ok(json!({"dialog_opened": dlg}));
                     }
                     if !self.is_alive() {
-                        self.pending
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&id);
                         return Err(anyhow!("CDP WebSocket closed before response to {method}"));
                     }
                 }
@@ -500,13 +497,13 @@ impl TabSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, resp_tx);
+        let _guard = PendingGuard {
+            pending: &self.pending,
+            id,
+        };
 
         let payload = json!({"id": id, "method": method, "params": params}).to_string();
         if self.tx.send(payload).is_err() {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
             self.alive.store(false, Ordering::SeqCst);
             return Err(anyhow!("CDP session channel closed"));
         }
@@ -518,10 +515,6 @@ impl TabSession {
                 return Err(anyhow!("CDP WebSocket closed before response to {method}"));
             }
             Err(_) => {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
                 return Err(anyhow!("CDP {method} timed out after 25s"));
             }
         };
@@ -632,17 +625,25 @@ impl BrowserEngine {
         let resp_val = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(msg) = ws.next().await {
                 let msg = msg?;
-                if let Message::Text(txt) = msg {
-                    if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-                        if v.get("id").and_then(|i| i.as_u64()) == Some(1) {
-                            return Ok::<Value, anyhow::Error>(v);
+                match msg {
+                    Message::Text(txt) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                            if v.get("id").and_then(|i| i.as_u64()) == Some(1) {
+                                return Ok::<Value, anyhow::Error>(v);
+                            }
                         }
                     }
+                    Message::Ping(payload) => {
+                        let _ = ws.send(Message::Pong(payload)).await;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
                 }
             }
             Err(anyhow!("browser WS closed before response to {method}"))
         })
-        .await??;
+        .await
+        .map_err(|_| anyhow!("browser WS {method} timed out after 10s"))??;
 
         let _ = ws.close(None).await;
         if let Some(err) = resp_val.get("error") {
@@ -945,6 +946,38 @@ impl BrowserEngine {
         Ok(targets)
     }
 
+    async fn call_tab_cdp_inner(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        method: &str,
+        params: Value,
+        dialog_aware: bool,
+    ) -> Result<Value> {
+        let first = if dialog_aware {
+            sess.call_dialog_aware(method, params.clone()).await
+        } else {
+            sess.call(method, params.clone()).await
+        };
+        match first {
+            Ok(v) => Ok(v),
+            Err(e) if is_cdp_disconnect_error(&e) => {
+                self.invalidate_profile_cache().await;
+                let key = format!("{}:{tab_id}", profile.kind);
+                self.sessions.lock().await.remove(&key);
+                let (_, fresh) = self.get_tab_session(profile, Some(tab_id)).await?;
+                *sess = fresh;
+                if dialog_aware {
+                    sess.call_dialog_aware(method, params).await
+                } else {
+                    sess.call(method, params).await
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub(super) async fn call_tab_cdp(
         &self,
         profile: &ActiveProfile,
@@ -953,18 +986,8 @@ impl BrowserEngine {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        match sess.call(method, params.clone()).await {
-            Ok(v) => Ok(v),
-            Err(e) if is_cdp_disconnect_error(&e) => {
-                self.invalidate_profile_cache().await;
-                let key = format!("{}:{tab_id}", profile.kind);
-                self.sessions.lock().await.remove(&key);
-                let (_, fresh) = self.get_tab_session(profile, Some(tab_id)).await?;
-                *sess = fresh;
-                sess.call(method, params).await
-            }
-            Err(e) => Err(e),
-        }
+        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, false)
+            .await
     }
 
     pub(super) async fn call_tab_cdp_dialog_aware(
@@ -975,18 +998,8 @@ impl BrowserEngine {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        match sess.call_dialog_aware(method, params.clone()).await {
-            Ok(v) => Ok(v),
-            Err(e) if is_cdp_disconnect_error(&e) => {
-                self.invalidate_profile_cache().await;
-                let key = format!("{}:{tab_id}", profile.kind);
-                self.sessions.lock().await.remove(&key);
-                let (_, fresh) = self.get_tab_session(profile, Some(tab_id)).await?;
-                *sess = fresh;
-                sess.call_dialog_aware(method, params).await
-            }
-            Err(e) => Err(e),
-        }
+        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, true)
+            .await
     }
 
     pub(super) async fn get_tab_session(
@@ -1082,7 +1095,7 @@ mod tests {
         let long_url = format!("https://example.com/{}", "a".repeat(300));
         TabSession::record_event(
             "Network.requestWillBeSent",
-            json!({
+            &json!({
                 "requestId": "req-1",
                 "type": "XHR",
                 "request": {"method": "GET", "url": long_url}
@@ -1096,7 +1109,7 @@ mod tests {
         );
         TabSession::record_event(
             "Network.responseReceived",
-            json!({
+            &json!({
                 "requestId": "req-1",
                 "response": {
                     "url": long_url,
@@ -1114,7 +1127,7 @@ mod tests {
 
         TabSession::record_event(
             "Network.requestWillBeSent",
-            json!({
+            &json!({
                 "requestId": "req-2",
                 "type": "Fetch",
                 "request": {"method": "POST", "url": "https://example.com/fail"}
@@ -1128,7 +1141,7 @@ mod tests {
         );
         TabSession::record_event(
             "Network.loadingFailed",
-            json!({
+            &json!({
                 "requestId": "req-2",
                 "errorText": "net::ERR_FAILED",
                 "canceled": false
@@ -1174,7 +1187,7 @@ mod tests {
         let long_msg = "x".repeat(900);
         TabSession::record_event(
             "Runtime.consoleAPICalled",
-            json!({"type": "error", "args": [{"value": long_msg}]}),
+            &json!({"type": "error", "args": [{"value": long_msg}]}),
             &console,
             &network,
             &dialog,
@@ -1184,7 +1197,7 @@ mod tests {
         );
         TabSession::record_event(
             "Runtime.exceptionThrown",
-            json!({"exceptionDetails": {"text": "y".repeat(700)}}),
+            &json!({"exceptionDetails": {"text": "y".repeat(700)}}),
             &console,
             &network,
             &dialog,
@@ -1194,7 +1207,7 @@ mod tests {
         );
         TabSession::record_event(
             "Page.javascriptDialogOpening",
-            json!({"type": "confirm", "message": "Delete?", "defaultPrompt": "", "url": "https://example.com"}),
+            &json!({"type": "confirm", "message": "Delete?", "defaultPrompt": "", "url": "https://example.com"}),
             &console,
             &network,
             &dialog,
@@ -1204,7 +1217,7 @@ mod tests {
         );
         TabSession::record_event(
             "Page.domContentEventFired",
-            json!({}),
+            &json!({}),
             &console,
             &network,
             &dialog,
@@ -1214,7 +1227,7 @@ mod tests {
         );
         TabSession::record_event(
             "Page.loadEventFired",
-            json!({}),
+            &json!({}),
             &console,
             &network,
             &dialog,
@@ -1237,5 +1250,33 @@ mod tests {
             "Delete?"
         );
         assert_eq!(load_gen.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn pending_guard_removes_entry_on_drop() {
+        let pending: Mutex<HashMap<u64, oneshot::Sender<Value>>> = Mutex::new(HashMap::new());
+        {
+            let (tx, _rx) = oneshot::channel();
+            pending.lock().unwrap().insert(42, tx);
+            let _guard = PendingGuard {
+                pending: &pending,
+                id: 42,
+            };
+            assert!(pending.lock().unwrap().contains_key(&42));
+        }
+        assert!(
+            !pending.lock().unwrap().contains_key(&42),
+            "PendingGuard must remove pending entry when dropped (e.g. future cancelled)"
+        );
+    }
+
+    #[test]
+    fn truncate_text_handles_fast_path_and_multibyte_utf8() {
+        assert_eq!(truncate_text("hello", 10), "hello");
+        assert_eq!(truncate_text("hello", 5), "hello");
+        assert_eq!(truncate_text("hello world", 8), "hello...");
+        assert_eq!(truncate_text("🚀🔥✨🎉", 4), "🚀🔥✨🎉");
+        assert_eq!(truncate_text("🚀🔥✨🎉!", 4), "🚀...");
+        assert_eq!(truncate_text("abcdef", 3), "abc");
     }
 }

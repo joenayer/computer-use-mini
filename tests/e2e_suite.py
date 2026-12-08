@@ -776,8 +776,102 @@ def main() -> int:
                 runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None
 
+        def test_browser_act_observe_hybrid():
+            nonlocal opened_tab_id
+            html = (
+                "<!doctype html><html><head><title>Hybrid Act</title></head>"
+                "<body><h1>Act Hybrid</h1>"
+                "<button id='toggle' onclick=\"document.getElementById('state').textContent='CLICKED'\">Toggle</button>"
+                "<div id='state'>ready</div></body></html>"
+            )
+            data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
+            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": data_url})
+            assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
+                op.get("opened") is True or op.get("action") == "open"
+            ), txt
+            tid = op["tab_id"]
+            opened_tab_id = tid
+            try:
+                is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
+                    "browser_act",
+                    {
+                        "tab_id": tid,
+                        "action": "click",
+                        "selector": "#toggle",
+                        "observe": "hybrid",
+                    },
+                )
+                assert not is_err, raw_txt[:300]
+                text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
+                assert mime == "image/jpeg", f"expected image/jpeg, got {mime}"
+                assert img_bytes > 500, f"expected jpeg bytes > 500, got {img_bytes}"
+                assert "Toggle" in raw_txt or "CLICKED" in raw_txt or "Act Hybrid" in raw_txt, raw_txt[:300]
+                return f"text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
+            finally:
+                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
+                opened_tab_id = None
+
+        def test_browser_act_spa_autowait():
+            nonlocal opened_tab_id
+            html = (
+                "<!doctype html><html><head><title>SPA AutoWait</title></head>"
+                "<body><div id='spa-state'>pending</div></body></html>"
+            )
+            data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
+            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": data_url})
+            assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
+                op.get("opened") is True or op.get("action") == "open"
+            ), txt
+            tid = op["tab_id"]
+            opened_tab_id = tid
+            try:
+                inject_js = (
+                    "(() => {"
+                    "  setTimeout(() => {"
+                    "    const btn = document.createElement('button');"
+                    "    btn.id = 'delayed-spa-btn';"
+                    "    btn.textContent = 'Delayed CTA';"
+                    "    btn.onclick = () => { document.getElementById('spa-state').textContent = 'CLICKED_SPA'; };"
+                    "    document.body.appendChild(btn);"
+                    "  }, 250);"
+                    "  return 'scheduled';"
+                    "})()"
+                )
+                is_err, ev, txt, _ = runner.call_tool(
+                    "browser_eval", {"tab_id": tid, "expression": inject_js}
+                )
+                assert not is_err and isinstance(ev, dict) and ev.get("result") == "scheduled", txt
+
+                # Immediately click delayed selector without sleeping first
+                is_err, act_res, txt, dt_ms = runner.call_tool(
+                    "browser_act",
+                    {
+                        "tab_id": tid,
+                        "action": "click",
+                        "selector": "#delayed-spa-btn",
+                        "timeout_ms": 2000,
+                    },
+                )
+                assert not is_err and isinstance(act_res, dict), txt
+                if "steps" in act_res:
+                    assert all(s.get("ok") for s in act_res["steps"]), act_res
+                else:
+                    assert act_res.get("ok") is True, act_res
+
+                is_err, ev2, txt2, _ = runner.call_tool(
+                    "browser_eval",
+                    {"tab_id": tid, "expression": "document.getElementById('spa-state').textContent"},
+                )
+                assert not is_err and isinstance(ev2, dict) and ev2.get("result") == "CLICKED_SPA", txt2
+                return f"autowait_dt={dt_ms:.1f}ms, state=CLICKED_SPA"
+            finally:
+                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
+                opened_tab_id = None
+
         runner.run_test("tool.browser_tabs_snap_diff_act_eval_pdf", test_browser_full)
         runner.run_test("tool.browser_snapshot_hybrid", test_browser_snapshot_hybrid)
+        runner.run_test("tool.browser_act_observe_hybrid", test_browser_act_observe_hybrid)
+        runner.run_test("tool.browser_act_spa_autowait", test_browser_act_spa_autowait)
 
         # ------------------------------------------------------------------
         # 8. Desktop: observe (health, windows, apps, screen), act, clipboard, advanced
@@ -838,8 +932,18 @@ def main() -> int:
             text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
             return f"pid={pid}, text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
 
+        def test_desktop_observe_hybrid_auto_window():
+            is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
+                "desktop_observe", {"mode": "hybrid"}
+            )
+            assert not is_err, raw_txt[:300]
+            assert "[hybrid auto-target]" in raw_txt, f"missing [hybrid auto-target] in response: {raw_txt[:300]}"
+            text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
+            return f"auto-target text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
+
         runner.run_test("tool.desktop_observe_health_win_apps_screen", test_desktop_observe)
         runner.run_test("tool.desktop_observe_hybrid", test_desktop_observe_hybrid)
+        runner.run_test("tool.desktop_observe_hybrid_auto_window", test_desktop_observe_hybrid_auto_window)
         runner.run_test("tool.desktop_act_safe_and_error", test_desktop_act)
         runner.run_test("tool.desktop_clipboard_roundtrip", test_desktop_clipboard)
         runner.run_test("tool.desktop_advanced_config_and_error", test_desktop_advanced)
@@ -886,6 +990,46 @@ def main() -> int:
             return "5-domain batch + nested-batch stop ok"
 
         runner.run_test("tool.cross_domain_batch", test_cross_domain_batch)
+
+        # ------------------------------------------------------------------
+        # 9b. CLI: --doctor and --mcp-config (--client vscode / cursor)
+        # ------------------------------------------------------------------
+        def test_cli_doctor_and_mcp_config():
+            if not os.path.isfile(BINARY_PATH):
+                return f"skipped (binary not found at {BINARY_PATH})"
+
+            doc = subprocess.run(
+                [BINARY_PATH, "--doctor"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert doc.returncode == 0, f"--doctor exit={doc.returncode}: {doc.stdout} {doc.stderr}"
+            assert "[PASS] daemon /health" in doc.stdout, f"missing [PASS] daemon /health: {doc.stdout}"
+
+            vsc = subprocess.run(
+                [BINARY_PATH, "--mcp-config", "--client", "vscode"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert vsc.returncode == 0, f"--mcp-config vscode exit={vsc.returncode}: {vsc.stderr}"
+            vsc_json = json.loads(vsc.stdout)
+            assert isinstance(vsc_json, dict) and "servers" in vsc_json, f"missing 'servers' key: {vsc_json}"
+
+            cur = subprocess.run(
+                [BINARY_PATH, "--mcp-config", "--client", "cursor"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert cur.returncode == 0, f"--mcp-config cursor exit={cur.returncode}: {cur.stderr}"
+            cur_json = json.loads(cur.stdout)
+            assert isinstance(cur_json, dict) and "mcpServers" in cur_json, f"missing 'mcpServers' key: {cur_json}"
+
+            return "--doctor ok, vscode(servers) + cursor(mcpServers) JSON ok"
+
+        runner.run_test("cli.doctor_and_mcp_config", test_cli_doctor_and_mcp_config)
 
         # ------------------------------------------------------------------
         # 10. 20-Request Concurrent Burst Test + Latency & RSS Benchmark
