@@ -155,6 +155,421 @@ fn should_fallback_hybrid_to_desktop(args: &Value, err_msg: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct AutoHybridWindow {
+    pid: Option<u64>,
+    window_id: Option<Value>,
+    title: Option<String>,
+    app: Option<String>,
+    is_active: bool,
+}
+
+fn extract_windows_array(payload: &Value) -> Option<Vec<Value>> {
+    if is_mcp_tool_error(payload) {
+        return None;
+    }
+    if let Some(arr) = payload.as_array() {
+        return Some(arr.clone());
+    }
+    for key in ["windows", "items", "data"] {
+        if let Some(arr) = payload.get(key).and_then(|v| v.as_array()) {
+            return Some(arr.clone());
+        }
+    }
+    if let Some(structured) = payload.get("structuredContent") {
+        if let Some(arr) = extract_windows_array(structured) {
+            return Some(arr);
+        }
+    }
+    if let Some(content) = payload.get("content").and_then(|v| v.as_array()) {
+        for block in content {
+            if let Some(text) = block.get("text").and_then(|v| v.as_str()) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    if let Some(arr) = extract_windows_array(&parsed) {
+                        return Some(arr);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn get_non_empty_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(s) = obj.get(*key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn is_window_minimized_or_hidden(obj: &Value) -> bool {
+    for key in [
+        "minimized",
+        "is_minimized",
+        "isMinimized",
+        "iconic",
+        "is_iconic",
+        "hidden",
+        "is_hidden",
+        "isHidden",
+    ] {
+        if obj.get(key).and_then(|v| v.as_bool()) == Some(true) {
+            return true;
+        }
+    }
+    for key in [
+        "visible",
+        "is_visible",
+        "isVisible",
+        "on_screen",
+        "onScreen",
+        "is_on_screen",
+    ] {
+        if obj.get(key).and_then(|v| v.as_bool()) == Some(false) {
+            return true;
+        }
+    }
+    if let Some(state) = obj.get("state").and_then(|v| v.as_str()) {
+        let lower = state.to_ascii_lowercase();
+        if ["minimized", "iconic", "hidden", "withdrawn"]
+            .iter()
+            .any(|s| lower.contains(s))
+        {
+            return true;
+        }
+    }
+    if let Some(states) = obj.get("states").and_then(|v| v.as_array()) {
+        for st in states {
+            if let Some(s) = st.as_str() {
+                let lower = s.to_ascii_lowercase();
+                if ["minimized", "iconic", "hidden", "withdrawn"]
+                    .iter()
+                    .any(|bad| lower.contains(bad))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn check_rect_dimensions(rect: &Value) -> Option<bool> {
+    let w = rect
+        .get("width")
+        .or_else(|| rect.get("w"))
+        .and_then(|v| v.as_f64());
+    let h = rect
+        .get("height")
+        .or_else(|| rect.get("h"))
+        .and_then(|v| v.as_f64());
+    if let (Some(w), Some(h)) = (w, h) {
+        return Some(w > 0.0 && h > 0.0);
+    }
+    if let Some(w) = w {
+        if w <= 0.0 {
+            return Some(false);
+        }
+    }
+    if let Some(h) = h {
+        if h <= 0.0 {
+            return Some(false);
+        }
+    }
+    let left = rect.get("left").and_then(|v| v.as_f64());
+    let right = rect.get("right").and_then(|v| v.as_f64());
+    let top = rect.get("top").and_then(|v| v.as_f64());
+    let bottom = rect.get("bottom").and_then(|v| v.as_f64());
+    if let (Some(l), Some(r), Some(t), Some(b)) = (left, right, top, bottom) {
+        return Some((r - l) > 0.0 && (b - t) > 0.0);
+    }
+    None
+}
+
+fn has_valid_window_geometry(obj: &Value) -> bool {
+    if let Some(valid) = check_rect_dimensions(obj) {
+        return valid;
+    }
+    for key in ["bounds", "frame", "rect", "geometry", "size"] {
+        if let Some(nested) = obj.get(key) {
+            if let Some(valid) = check_rect_dimensions(nested) {
+                return valid;
+            }
+        }
+    }
+    true
+}
+
+fn is_desktop_shell_chrome(obj: &Value) -> bool {
+    for key in ["window_type", "windowType", "type", "role", "layer"] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            let lower = s.trim().to_ascii_lowercase();
+            if [
+                "desktop",
+                "dock",
+                "panel",
+                "wallpaper",
+                "notification",
+                "splash",
+                "tooltip",
+                "toolbar",
+                "popup",
+                "overlay",
+                "background",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle))
+            {
+                return true;
+            }
+        }
+    }
+
+    for key in [
+        "app",
+        "app_name",
+        "appName",
+        "application",
+        "process",
+        "process_name",
+        "processName",
+        "wm_class",
+        "wmClass",
+        "class",
+        "class_name",
+        "className",
+        "executable",
+        "bundle_id",
+    ] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            let lower = s.trim().to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "dock"
+                    | "panel"
+                    | "desktop"
+                    | "wallpaper"
+                    | "plasma"
+                    | "kwin"
+                    | "kwin_x11"
+                    | "kwin_wayland"
+                    | "plank"
+                    | "tint2"
+                    | "dunst"
+                    | "mako"
+                    | "waybar"
+                    | "polybar"
+                    | "krunner"
+                    | "plasmashell"
+                    | "kded5"
+                    | "kded6"
+                    | "ksmserver"
+                    | "ksplashqml"
+                    | "progman"
+            ) {
+                return true;
+            }
+            if [
+                "plasmashell",
+                "krunner",
+                "latte-dock",
+                "cairo-dock",
+                "xfce4-panel",
+                "gnome-shell",
+                "shellexperiencehost",
+                "searchhost",
+                "wallpaper",
+                "ksplash",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle))
+            {
+                return true;
+            }
+        }
+    }
+
+    if let Some(title) = get_non_empty_str(obj, &["title", "name", "window_title"]) {
+        let lower = title.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "desktop"
+                | "plasma"
+                | "desktop — plasma"
+                | "desktop - plasma"
+                | "panel"
+                | "dock"
+                | "wallpaper"
+                | "krunner"
+                | "program manager"
+                | "taskbar"
+                | "system tray"
+                | "top bar"
+        ) {
+            return true;
+        }
+        if [
+            "plasmashell",
+            "desktop — plasma",
+            "desktop - plasma",
+            "wallpaper",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn is_window_active(obj: &Value) -> bool {
+    for key in [
+        "active",
+        "is_active",
+        "isActive",
+        "focused",
+        "is_focused",
+        "isFocused",
+        "frontmost",
+        "is_frontmost",
+        "isFrontmost",
+        "has_focus",
+        "hasFocus",
+        "foreground",
+        "is_foreground",
+    ] {
+        if obj.get(key).and_then(|v| v.as_bool()) == Some(true) {
+            return true;
+        }
+    }
+    if let Some(state) = obj.get("state").and_then(|v| v.as_str()) {
+        let lower = state.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "active" | "focused" | "frontmost") {
+            return true;
+        }
+    }
+    false
+}
+
+fn select_auto_hybrid_window(payload: &Value) -> Option<AutoHybridWindow> {
+    let windows = extract_windows_array(payload)?;
+    let mut first_visible: Option<AutoHybridWindow> = None;
+
+    for win in &windows {
+        if !win.is_object() {
+            continue;
+        }
+        let pid = win
+            .get("pid")
+            .or_else(|| win.get("process_id"))
+            .or_else(|| win.get("processId"))
+            .and_then(|v| v.as_u64())
+            .filter(|&p| p > 0);
+        let window_id = win
+            .get("window_id")
+            .or_else(|| win.get("windowId"))
+            .or_else(|| win.get("id"))
+            .or_else(|| win.get("hwnd"))
+            .filter(|v| !v.is_null())
+            .cloned();
+        if pid.is_none() && window_id.is_none() {
+            continue;
+        }
+        if is_window_minimized_or_hidden(win)
+            || !has_valid_window_geometry(win)
+            || is_desktop_shell_chrome(win)
+        {
+            continue;
+        }
+
+        let is_active = is_window_active(win);
+        let candidate = AutoHybridWindow {
+            pid,
+            window_id,
+            title: get_non_empty_str(win, &["title", "name", "window_title"]).map(str::to_string),
+            app: get_non_empty_str(
+                win,
+                &[
+                    "app",
+                    "app_name",
+                    "appName",
+                    "application",
+                    "process",
+                    "process_name",
+                    "wm_class",
+                ],
+            )
+            .map(str::to_string),
+            is_active,
+        };
+
+        if is_active {
+            return Some(candidate);
+        }
+        if first_visible.is_none() {
+            first_visible = Some(candidate);
+        }
+    }
+
+    first_visible
+}
+
+fn format_auto_hybrid_header(target: &AutoHybridWindow) -> String {
+    let mut parts = Vec::new();
+    if let Some(ref title) = target.title {
+        parts.push(format!("title={title:?}"));
+    }
+    if let Some(ref app) = target.app {
+        parts.push(format!("app={app:?}"));
+    }
+    if let Some(pid) = target.pid {
+        parts.push(format!("pid={pid}"));
+    }
+    if let Some(ref wid) = target.window_id {
+        match wid {
+            Value::String(s) => parts.push(format!("window_id={s}")),
+            other => parts.push(format!("window_id={other}")),
+        }
+    }
+    let selection = if target.is_active {
+        "active"
+    } else {
+        "first_visible"
+    };
+    parts.push(format!("selection={selection}"));
+    format!("[hybrid auto-target] {}", parts.join(" | "))
+}
+
+fn prepend_hybrid_note(res: &mut Value, note: &str) {
+    if let Some(arr) = res.get_mut("content").and_then(|c| c.as_array_mut()) {
+        for block in arr.iter_mut() {
+            if block.get("type").and_then(|t| t.as_str()) == Some("text") {
+                if let Some(existing) = block.get("text").and_then(|t| t.as_str()) {
+                    let updated = if existing.is_empty() {
+                        note.to_string()
+                    } else {
+                        format!("{note}\n{existing}")
+                    };
+                    block["text"] = Value::String(updated);
+                    return;
+                }
+            }
+        }
+        arr.insert(0, json!({"type": "text", "text": note}));
+        return;
+    }
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("hybrid_note".into(), Value::String(note.to_string()));
+    }
+}
+
 fn should_retry_session(status_code: u16, body: &str) -> bool {
     if status_code == 404 {
         return true;
@@ -466,8 +881,66 @@ impl CuaClient {
                     }
                     Value::Object(dp)
                 };
+
+                let auto_resolve =
+                    !has_non_null_field(args, "pid") && !has_non_null_field(args, "window_id");
+                let mut auto_target: Option<AutoHybridWindow> = None;
+
+                if auto_resolve {
+                    let mut lw_params = serde_json::Map::new();
+                    lw_params.insert("on_screen_only".into(), json!(true));
+                    if let Some(v) = args.get("session").filter(|v| !v.is_null()) {
+                        lw_params.insert("session".into(), v.clone());
+                    }
+                    let fallback_reason =
+                        match self.call_tool("list_windows", Value::Object(lw_params)).await {
+                            Ok(lw_res) if !is_mcp_tool_error(&lw_res) => {
+                                if let Some(selected) = select_auto_hybrid_window(&lw_res) {
+                                    if let Some(pid) = selected.pid {
+                                        p.insert("pid".into(), json!(pid));
+                                    }
+                                    if let Some(ref wid) = selected.window_id {
+                                        p.insert("window_id".into(), wid.clone());
+                                    }
+                                    auto_target = Some(selected);
+                                    None
+                                } else {
+                                    Some("no suitable visible application window found".to_string())
+                                }
+                            }
+                            Ok(lw_res) => Some(format!(
+                                "list_windows returned error: {}",
+                                extract_mcp_error_text(&lw_res)
+                            )),
+                            Err(lw_err) => Some(format!("list_windows failed: {lw_err}")),
+                        };
+
+                    if let Some(reason) = fallback_reason {
+                        let mut desk_res = self
+                            .call_tool("get_desktop_state", build_desktop_params())
+                            .await
+                            .map_err(|desk_err| {
+                                anyhow!(
+                                    "hybrid auto-target failed ({reason}); desktop fallback failed ({desk_err})"
+                                )
+                            })?;
+                        prepend_hybrid_note(
+                            &mut desk_res,
+                            &format!(
+                                "[hybrid auto-target] Fell back to full desktop screenshot ({reason})."
+                            ),
+                        );
+                        return Ok(desk_res);
+                    }
+                }
+
                 match self.call_tool("get_window_state", Value::Object(p)).await {
-                    Ok(res) if !is_mcp_tool_error(&res) => Ok(res),
+                    Ok(mut res) if !is_mcp_tool_error(&res) => {
+                        if let Some(ref target) = auto_target {
+                            prepend_hybrid_note(&mut res, &format_auto_hybrid_header(target));
+                        }
+                        Ok(res)
+                    }
                     Ok(res) => {
                         let err_msg = extract_mcp_error_text(&res);
                         if should_fallback_hybrid_to_desktop(args, &err_msg) {
@@ -475,7 +948,17 @@ impl CuaClient {
                                 .call_tool("get_desktop_state", build_desktop_params())
                                 .await
                             {
-                                Ok(desk_res) if !is_mcp_tool_error(&desk_res) => Ok(desk_res),
+                                Ok(mut desk_res) if !is_mcp_tool_error(&desk_res) => {
+                                    if auto_resolve {
+                                        prepend_hybrid_note(
+                                            &mut desk_res,
+                                            &format!(
+                                                "[hybrid auto-target] Fell back to full desktop screenshot (get_window_state error: {err_msg})."
+                                            ),
+                                        );
+                                    }
+                                    Ok(desk_res)
+                                }
                                 _ => Ok(res),
                             }
                         } else {
@@ -484,13 +967,23 @@ impl CuaClient {
                     }
                     Err(win_err) => {
                         if should_fallback_hybrid_to_desktop(args, &win_err.to_string()) {
-                            self.call_tool("get_desktop_state", build_desktop_params())
+                            let mut desk_res = self
+                                .call_tool("get_desktop_state", build_desktop_params())
                                 .await
                                 .map_err(|desk_err| {
                                     anyhow!(
                                         "get_window_state failed ({win_err}); desktop fallback failed ({desk_err})"
                                     )
-                                })
+                                })?;
+                            if auto_resolve {
+                                prepend_hybrid_note(
+                                    &mut desk_res,
+                                    &format!(
+                                        "[hybrid auto-target] Fell back to full desktop screenshot (get_window_state failed: {win_err})."
+                                    ),
+                                );
+                            }
+                            Ok(desk_res)
                         } else {
                             Err(win_err)
                         }
@@ -730,7 +1223,11 @@ impl CuaClient {
 }
 
 fn effective_max_image_dimension_with_default(args: &Value, default_dim: u64) -> Option<u64> {
-    match args.get("max_image_dimension") {
+    match args
+        .get("max_image_dimension")
+        .or_else(|| args.get("max_dim"))
+        .or_else(|| args.get("max_width"))
+    {
         Some(v) => match v.as_u64() {
             Some(0) => None,
             other => other,
@@ -1125,5 +1622,399 @@ mod tests {
         assert_eq!(parsed["returned"], json!(1));
         assert_eq!(parsed["truncated"], json!(true));
         assert_eq!(parsed["apps"][0]["name"], json!("Chromium"));
+    }
+
+    #[test]
+    fn select_auto_hybrid_window_prefers_active_focused_window() {
+        let payload = json!({
+            "content": [{
+                "type": "text",
+                "text": json!({
+                    "windows": [
+                        {
+                            "pid": 1001,
+                            "window_id": 11,
+                            "title": "Background Terminal",
+                            "app": "konsole",
+                            "active": false,
+                            "width": 900,
+                            "height": 600
+                        },
+                        {
+                            "pid": 2002,
+                            "window_id": 22,
+                            "title": "Code - main.rs",
+                            "app": "code",
+                            "is_focused": true,
+                            "bounds": {"x": 0, "y": 0, "width": 1440, "height": 900}
+                        },
+                        {
+                            "pid": 3003,
+                            "window_id": 33,
+                            "title": "Firefox",
+                            "app": "firefox",
+                            "width": 1200,
+                            "height": 800
+                        }
+                    ]
+                }).to_string()
+            }],
+            "isError": false
+        });
+
+        let selected = select_auto_hybrid_window(&payload).expect("should select focused window");
+        assert_eq!(selected.pid, Some(2002));
+        assert_eq!(selected.window_id, Some(json!(22)));
+        assert_eq!(selected.title.as_deref(), Some("Code - main.rs"));
+        assert_eq!(selected.app.as_deref(), Some("code"));
+        assert!(selected.is_active);
+    }
+
+    #[test]
+    fn select_auto_hybrid_window_skips_shell_chrome_minimized_and_zero_size() {
+        let payload = json!({
+            "windows": [
+                {
+                    "pid": 100,
+                    "window_id": 1,
+                    "title": "Desktop — Plasma",
+                    "app": "plasmashell",
+                    "active": true,
+                    "width": 2560,
+                    "height": 1440
+                },
+                {
+                    "pid": 101,
+                    "window_id": 2,
+                    "title": "Top Panel",
+                    "app": "waybar",
+                    "window_type": "dock",
+                    "focused": true,
+                    "width": 2560,
+                    "height": 40
+                },
+                {
+                    "pid": 102,
+                    "window_id": 3,
+                    "title": "krunner",
+                    "app": "krunner",
+                    "is_active": true,
+                    "width": 600,
+                    "height": 80
+                },
+                {
+                    "pid": 103,
+                    "window_id": 4,
+                    "title": "Minimized Editor",
+                    "app": "kate",
+                    "active": true,
+                    "minimized": true,
+                    "width": 1000,
+                    "height": 700
+                },
+                {
+                    "pid": 104,
+                    "window_id": 5,
+                    "title": "Zero Width Helper",
+                    "app": "helper",
+                    "active": true,
+                    "bounds": {"x": 0, "y": 0, "width": 0, "height": 500}
+                },
+                {
+                    "pid": 105,
+                    "window_id": 6,
+                    "title": "Hidden App",
+                    "app": "slack",
+                    "visible": false,
+                    "width": 1000,
+                    "height": 700
+                },
+                {
+                    "pid": 505,
+                    "window_id": "0x04000009",
+                    "title": "Docker Desktop",
+                    "app": "docker-desktop",
+                    "bounds": {"x": 100, "y": 100, "width": 1280, "height": 720}
+                }
+            ]
+        });
+
+        let selected = select_auto_hybrid_window(&payload).expect("should pick real app window");
+        assert_eq!(selected.pid, Some(505));
+        assert_eq!(selected.window_id, Some(json!("0x04000009")));
+        assert_eq!(selected.title.as_deref(), Some("Docker Desktop"));
+        assert!(!selected.is_active);
+    }
+
+    #[test]
+    fn select_auto_hybrid_window_falls_back_to_first_visible_app_window() {
+        let payload = json!([
+            {
+                "pid": 700,
+                "window_id": 70,
+                "title": "Wallpaper",
+                "window_type": "desktop",
+                "width": 1920,
+                "height": 1080
+            },
+            {
+                "pid": 800,
+                "window_id": 80,
+                "title": "Firefox",
+                "app": "firefox",
+                "width": 1280,
+                "height": 800
+            },
+            {
+                "pid": 900,
+                "window_id": 90,
+                "title": "Konsole",
+                "app": "konsole",
+                "width": 800,
+                "height": 600
+            }
+        ]);
+
+        let selected =
+            select_auto_hybrid_window(&payload).expect("should fall back to first visible app");
+        assert_eq!(selected.pid, Some(800));
+        assert_eq!(selected.window_id, Some(json!(80)));
+        assert_eq!(selected.title.as_deref(), Some("Firefox"));
+        assert!(!selected.is_active);
+    }
+
+    #[test]
+    fn select_auto_hybrid_window_returns_none_on_empty_or_malformed_payloads() {
+        assert_eq!(select_auto_hybrid_window(&json!([])), None);
+        assert_eq!(select_auto_hybrid_window(&json!({"windows": []})), None);
+        assert_eq!(select_auto_hybrid_window(&json!(null)), None);
+        assert_eq!(
+            select_auto_hybrid_window(&json!({
+                "content": [{"type": "text", "text": "not valid json"}]
+            })),
+            None
+        );
+        assert_eq!(
+            select_auto_hybrid_window(&json!({
+                "isError": true,
+                "content": [{"type": "text", "text": "[{\"pid\": 1, \"window_id\": 2, \"width\": 800, \"height\": 600}]"}]
+            })),
+            None
+        );
+        assert_eq!(
+            select_auto_hybrid_window(&json!({
+                "windows": [
+                    {"title": "No IDs", "width": 800, "height": 600},
+                    {"pid": 1, "window_id": 2, "app": "plasmashell", "width": 1920, "height": 1080}
+                ]
+            })),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn hybrid_observe_auto_resolves_active_window_and_injects_header() {
+        use axum::{
+            extract::State,
+            http::{HeaderMap, HeaderValue, StatusCode},
+            response::IntoResponse,
+            routing::post,
+            Json, Router,
+        };
+
+        type CallLog = Arc<Mutex<Vec<(String, Value)>>>;
+
+        let captured: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let st = captured.clone();
+
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post(
+                    |State(log): State<CallLog>, Json(body): Json<Value>| async move {
+                        let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        if method == "initialize" {
+                            let mut h = HeaderMap::new();
+                            h.insert("mcp-session-id", HeaderValue::from_static("sid-auto"));
+                            return (
+                                StatusCode::OK,
+                                h,
+                                Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {}})),
+                            )
+                                .into_response();
+                        }
+                        if method == "notifications/initialized" {
+                            return StatusCode::ACCEPTED.into_response();
+                        }
+                        let tool = body["params"]["name"].as_str().unwrap_or("").to_string();
+                        let args = body["params"]["arguments"].clone();
+                        log.lock().await.push((tool.clone(), args));
+                        if tool == "list_windows" {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "content": [{
+                                            "type": "text",
+                                            "text": json!({
+                                                "windows": [
+                                                    {"pid": 10, "window_id": 1, "title": "Desktop — Plasma", "app": "plasmashell", "active": true, "width": 1920, "height": 1080},
+                                                    {"pid": 4242, "window_id": 99, "title": "Chromium", "app": "chromium", "focused": true, "width": 1280, "height": 800}
+                                                ]
+                                            }).to_string()
+                                        }]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        if tool == "get_window_state" {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "content": [
+                                            {"type": "text", "text": "button[1] Submit"},
+                                            {"type": "image", "data": "ZmFrZQ==", "mimeType": "image/png"}
+                                        ]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        StatusCode::NOT_FOUND.into_response()
+                    },
+                ),
+            )
+            .with_state(st);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = CuaClient::with_url(format!("http://{addr}/mcp"));
+        let res = client.observe(&json!({"mode": "hybrid"})).await.unwrap();
+
+        let calls = captured.lock().await;
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "list_windows");
+        assert_eq!(calls[0].1["on_screen_only"], json!(true));
+        assert_eq!(calls[1].0, "get_window_state");
+        assert_eq!(calls[1].1["pid"], json!(4242));
+        assert_eq!(calls[1].1["window_id"], json!(99));
+        assert_eq!(calls[1].1["max_image_dimension"], json!(1024));
+        assert_eq!(calls[1].1["include_accessibility_tree"], json!(true));
+        assert_eq!(calls[1].1["include_screenshot"], json!(true));
+
+        let text = res["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("[hybrid auto-target]"));
+        assert!(text.contains("title=\"Chromium\""));
+        assert!(text.contains("pid=4242"));
+        assert!(text.contains("window_id=99"));
+        assert!(text.contains("selection=active"));
+        assert!(text.contains("button[1] Submit"));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn hybrid_observe_auto_resolve_falls_back_to_desktop_with_note_when_no_window() {
+        use axum::{
+            extract::State,
+            http::{HeaderMap, HeaderValue, StatusCode},
+            response::IntoResponse,
+            routing::post,
+            Json, Router,
+        };
+
+        type CallLog = Arc<Mutex<Vec<(String, Value)>>>;
+
+        let captured: CallLog = Arc::new(Mutex::new(Vec::new()));
+        let st = captured.clone();
+
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post(
+                    |State(log): State<CallLog>, Json(body): Json<Value>| async move {
+                        let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        if method == "initialize" {
+                            let mut h = HeaderMap::new();
+                            h.insert("mcp-session-id", HeaderValue::from_static("sid-desk"));
+                            return (
+                                StatusCode::OK,
+                                h,
+                                Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {}})),
+                            )
+                                .into_response();
+                        }
+                        if method == "notifications/initialized" {
+                            return StatusCode::ACCEPTED.into_response();
+                        }
+                        let tool = body["params"]["name"].as_str().unwrap_or("").to_string();
+                        let args = body["params"]["arguments"].clone();
+                        log.lock().await.push((tool.clone(), args));
+                        if tool == "list_windows" {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "content": [{"type": "text", "text": "{\"windows\": []}"}]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        if tool == "get_desktop_state" {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "content": [
+                                            {"type": "image", "data": "ZGVza3RvcA==", "mimeType": "image/png"}
+                                        ]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        StatusCode::NOT_FOUND.into_response()
+                    },
+                ),
+            )
+            .with_state(st);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = CuaClient::with_url(format!("http://{addr}/mcp"));
+        let res = client.observe(&json!({"mode": "hybrid"})).await.unwrap();
+
+        let calls = captured.lock().await;
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "list_windows");
+        assert_eq!(calls[1].0, "get_desktop_state");
+        assert_eq!(calls[1].1["max_image_dimension"], json!(1024));
+
+        assert_eq!(res["content"][0]["type"], json!("text"));
+        let note = res["content"][0]["text"].as_str().unwrap();
+        assert!(note.contains("[hybrid auto-target] Fell back to full desktop screenshot"));
+        assert!(note.contains("no suitable visible application window found"));
+        assert_eq!(res["content"][1]["type"], json!("image"));
+
+        server.abort();
     }
 }

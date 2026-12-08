@@ -1,4 +1,4 @@
-.PHONY: verify test release bench-check ext-zip e2e-live
+.PHONY: verify test release bench-check bench-transport ext-zip e2e-live
 
 BIN := target/release/mini-mcpd
 
@@ -18,8 +18,12 @@ release:
 	./$(BIN) --check
 
 bench-check:
-	python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py
+	python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py benchmarks/bench_transport.py tests/e2e_suite.py
 	python3 benchmarks/run_mcp_bench.py --help > /dev/null
+	python3 benchmarks/bench_transport.py --help > /dev/null
+
+bench-transport:
+	python3 benchmarks/bench_transport.py --runs 5 --url http://127.0.0.1:8790 --fixture-url http://127.0.0.1:18925/signup
 
 ext-zip:
 	@mkdir -p dist

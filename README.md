@@ -44,7 +44,7 @@ Measured live on the same host (HP Z2 Mini G1a, AMD Ryzen AI Max+ 395, 128 GB RA
 | **Static Read (`fast_fetch` ×4)** | **87.4 ms, 0 MB browser RAM** | ~1,005 MB Chromium RAM | ~1,031 MB Chromium RAM | N/A | N/A |
 | **20-Req Burst (p50 / p95)** | **0.31 ms / 1.17 ms** | stdio | stdio | 1.9 ms (`list_windows`) | 78.66 ms / 152.46 ms |
 
-Full 4-arm execution-verified benchmark report, per-task breakdowns, and reproducibility steps: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+Full 4-arm execution-verified benchmark report, per-task breakdowns, and reproducibility steps: [benchmarks/RESULTS.md](benchmarks/RESULTS.md). Run the lightweight loopback transport benchmark directly with `make bench-transport`.
 
 ## How It Compares
 
@@ -68,8 +68,12 @@ Full 4-arm execution-verified benchmark report, per-task breakdowns, and reprodu
 # Print your ready-to-paste zero-step capability URL
 ./target/release/mini-mcpd --print-url
 
-# Print a ready-to-paste mcpServers JSON snippet for any MCP client
+# Print a ready-to-paste MCP config snippet (generic or client-tailored)
 ./target/release/mini-mcpd --mcp-config
+./target/release/mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>
+
+# Run fast self-diagnostic checks (add --strict to exit 1 if daemon is unreachable)
+./target/release/mini-mcpd --doctor
 ```
 
 ## Quick Start

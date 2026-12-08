@@ -293,7 +293,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_act",
-            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, wait_ms, wait_for, emulate, block_urls). Prefer passing a 'steps' array to batch multiple fill/select/click/wait actions in 1 call (with optional observe=true) to minimize agent turns.",
+            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, wait_ms, wait_for, emulate, block_urls). Prefer passing a 'steps' array to batch multiple fill/select/click/wait actions in 1 call (with optional observe=true|'diff'|'semantic'|'hybrid') to minimize agent turns.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
@@ -326,7 +326,7 @@ fn build_tool_definitions() -> Value {
                     "delta_x": {"type": "integer"},
                     "delta_y": {"type": "integer"},
                     "ms": {"type": "integer"},
-                    "timeout_ms": {"type": "integer", "description": "Timeout in ms for wait_for"},
+                    "timeout_ms": {"type": "integer", "description": "Timeout in ms for wait_for (default 5000) or CSS selector auto-wait (default 1500, max 10000)"},
                     "steps": {
                         "type": "array",
                         "description": "Batch multiple sequential actions (e.g. fill, select, click, wait_for) in a single call to minimize round-trips",
@@ -337,7 +337,14 @@ fn build_tool_definitions() -> Value {
                             "additionalProperties": true
                         }
                     },
-                    "observe": {"type": "boolean", "default": false}
+                    "observe": {
+                        "anyOf": [
+                            {"type": "boolean"},
+                            {"type": "string", "enum": ["diff", "semantic", "hybrid"]}
+                        ],
+                        "default": false,
+                        "description": "Post-action observation: false (none), true or 'diff' (semantic +/- diff), 'semantic' (full semantic map), or 'hybrid' (Set-of-Mark screenshot + semantic map)"
+                    }
                 }
             }
         },
@@ -1145,6 +1152,28 @@ mod tests {
         assert_eq!(out["unchanged"], "${{steps.missing.field}}");
     }
 
+    fn value_matches_schema_branch(val: &Value, schema: &Value) -> bool {
+        let Some(ty) = schema.get("type").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        let matches_type = match ty {
+            "string" => val.is_string(),
+            "boolean" => val.is_boolean(),
+            "integer" => val.is_i64() || val.is_u64(),
+            "number" => val.is_number(),
+            "array" => val.is_array(),
+            "object" => val.is_object(),
+            _ => false,
+        };
+        if !matches_type {
+            return false;
+        }
+        if let Some(en) = schema.get("enum").and_then(|v| v.as_array()) {
+            return en.contains(val);
+        }
+        true
+    }
+
     #[test]
     fn schemas_are_strict_and_annotated() {
         let defs = tool_definitions();
@@ -1152,8 +1181,19 @@ mod tests {
         assert_eq!(arr.len(), 21);
         for t in arr {
             assert!(t["annotations"].is_object());
-            for (_, prop) in t["inputSchema"]["properties"].as_object().unwrap() {
-                assert!(prop.get("type").is_some(), "untyped prop in {}", t["name"]);
+            for (pname, prop) in t["inputSchema"]["properties"].as_object().unwrap() {
+                let has_type = prop.get("type").is_some();
+                let has_valid_any_of =
+                    prop.get("anyOf")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|branches| {
+                            !branches.is_empty() && branches.iter().all(|b| b.get("type").is_some())
+                        });
+                assert!(
+                    has_type || has_valid_any_of,
+                    "untyped prop '{pname}' in {}",
+                    t["name"]
+                );
             }
         }
     }
@@ -1183,26 +1223,16 @@ mod tests {
             }
             for (pname, prop) in props {
                 if let Some(def) = prop.get("default") {
-                    let ty = prop["type"].as_str().unwrap();
-                    let matches_type = match ty {
-                        "string" => def.is_string(),
-                        "boolean" => def.is_boolean(),
-                        "integer" => def.is_i64() || def.is_u64(),
-                        "number" => def.is_number(),
-                        "array" => def.is_array(),
-                        "object" => def.is_object(),
-                        _ => false,
-                    };
+                    let valid_default =
+                        if let Some(branches) = prop.get("anyOf").and_then(|v| v.as_array()) {
+                            branches.iter().any(|b| value_matches_schema_branch(def, b))
+                        } else {
+                            value_matches_schema_branch(def, prop)
+                        };
                     assert!(
-                        matches_type,
-                        "default for '{tname}.{pname}' does not match type '{ty}'"
+                        valid_default,
+                        "default for '{tname}.{pname}' does not match schema"
                     );
-                    if let Some(en) = prop.get("enum").and_then(|v| v.as_array()) {
-                        assert!(
-                            en.contains(def),
-                            "default for '{tname}.{pname}' not in enum"
-                        );
-                    }
                 }
             }
         }
@@ -1219,6 +1249,45 @@ mod tests {
         assert!(!ro_names.contains(&"shell_exec"));
         assert!(!ro_names.contains(&"pty_start"));
         assert!(!ro_names.contains(&"fs_write"));
+    }
+
+    #[test]
+    fn browser_act_observe_schema_accepts_bool_or_mode_string() {
+        let defs = tool_definitions();
+        let browser_act = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "browser_act")
+            .expect("browser_act schema present");
+        let observe = &browser_act["inputSchema"]["properties"]["observe"];
+        assert_eq!(observe["default"], json!(false));
+        let branches = observe["anyOf"]
+            .as_array()
+            .expect("observe should use anyOf");
+        assert_eq!(branches.len(), 2);
+        assert!(branches
+            .iter()
+            .any(|b| value_matches_schema_branch(&json!(true), b)));
+        assert!(branches
+            .iter()
+            .any(|b| value_matches_schema_branch(&json!(false), b)));
+        for mode in ["diff", "semantic", "hybrid"] {
+            assert!(
+                branches
+                    .iter()
+                    .any(|b| value_matches_schema_branch(&json!(mode), b)),
+                "observe schema should accept '{mode}'"
+            );
+        }
+        for invalid in [json!("visual"), json!("invalid"), json!(123), json!([])] {
+            assert!(
+                !branches
+                    .iter()
+                    .any(|b| value_matches_schema_branch(&invalid, b)),
+                "observe schema should reject {invalid}"
+            );
+        }
     }
 
     #[test]

@@ -85,3 +85,22 @@ The numbers above come strictly from this repository's local 6-task deterministi
 
 - **Browser Use Tool-Efficiency Leaderboard:** Tracks end-to-end task success rate alongside token and step efficiency across real-world web workflows, highlighting how compact tool schemas and semantic DOM snapshots reduce context bloat.
 - **Hinaser Browser MCP Benchmark:** Evaluates popular browser MCP servers (including Playwright MCP and Chrome DevTools MCP) on standardized browser automation scenarios, illustrating the same schema-overhead vs. token-consumption trade-off observed in this suite.
+
+
+## MV3 Extension vs. Native CDP Transport Micro-Benchmark (`mini-mcpd` v0.6.0)
+
+Head-to-head transport round-trip latency and hybrid screenshot payload comparison between the **MV3 Browser Extension** (`transport="extension"`) and **Native CDP** (`transport="cdp"`) over 5 measured iterations of a 7-operation cycle against the local deterministic `/signup` fixture (`benchmarks/bench_transport.py`, `http://127.0.0.1:8790`, headless Chromium `1280x800`).
+
+| Operation | MV3 Extension p50 (ms) | MV3 Extension p95 (ms) | Native CDP p50 (ms) | Native CDP p95 (ms) | Speedup (CDP / Ext p50) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `browser_tabs(open)` | 47.9 | 134.7 | 89.6 | 123.1 | 1.87x |
+| `browser_snapshot(semantic)` | 13.3 | 15.8 | 9.1 | 17.4 | 0.69x |
+| `browser_snapshot(hybrid, q=55)` | 100.4 | 680.7 | 63.4 | 95.7 | 0.63x |
+| `browser_act(steps[3], observe)` | 16.6 | 38.1 | 70.9 | 101.8 | 4.27x |
+| `browser_eval(document.title)` | 4.4 | 5.7 | 3.0 | 15.7 | 0.68x |
+| `browser_inspect(text)` | 3.6 | 4.8 | 1.9 | 5.6 | 0.52x |
+| `browser_tabs(close)` | 51.3 | 57.1 | 2.0 | 4.7 | 0.04x |
+| **Total (7-op cycle)** | **237.5** | **936.9** | **239.9** | **363.8** | **1.01x** |
+
+- **Hybrid JPEG payload (`quality=55`, p50):** MV3 Extension `17,719` bytes (17.3 KiB) vs. Native CDP `20,745` bytes (20.3 KiB).
+- **Reproduce:** Start the fixture server (`python3 benchmarks/fixture_server.py 18925`), launch Chromium with `--load-extension=extension`, and run `make bench-transport`.

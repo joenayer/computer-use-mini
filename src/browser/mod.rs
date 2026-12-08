@@ -18,6 +18,98 @@ use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::Mutex as AsyncMutex;
 
+const SELECTOR_AUTOWAIT_DEFAULT_MS: u64 = 1500;
+const SELECTOR_AUTOWAIT_MAX_MS: u64 = 10_000;
+const SELECTOR_AUTOWAIT_POLL_MS: u64 = 50;
+
+pub(crate) fn parse_observe_mode(val: Option<&Value>) -> Option<&'static str> {
+    match val? {
+        Value::Bool(true) => Some("diff"),
+        Value::Bool(false) => None,
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "diff" => Some("diff"),
+            "semantic" => Some("semantic"),
+            "hybrid" => Some("hybrid"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn selector_autowait_timeout_ms(action: &str, step: &Value, top_args: &Value) -> Option<u64> {
+    if !matches!(
+        action,
+        "click" | "double_click" | "right_click" | "fill" | "type" | "select" | "hover"
+    ) {
+        return None;
+    }
+    if step.get("ref").and_then(|v| v.as_u64()).is_some() {
+        return None;
+    }
+    let has_selector = step
+        .get("selector")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty());
+    if !has_selector {
+        return None;
+    }
+    let ms = step
+        .get("timeout_ms")
+        .or_else(|| top_args.get("timeout_ms"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(SELECTOR_AUTOWAIT_DEFAULT_MS)
+        .min(SELECTOR_AUTOWAIT_MAX_MS);
+    Some(ms)
+}
+
+fn strip_redundant_snap_meta(val: &mut Value) {
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("profile");
+        obj.remove("attach_mode");
+        obj.remove("cdp_port");
+        obj.remove("tab_id");
+    }
+}
+
+fn merge_act_snapshot(mut out: Value, mut snap: Value) -> Value {
+    if let Some(blocks) = snap.get("content").and_then(|v| v.as_array()).cloned() {
+        let mut images = Vec::new();
+        let mut snap_meta: Option<Value> = None;
+        for b in blocks {
+            match b.get("type").and_then(|v| v.as_str()) {
+                Some("image") => images.push(b),
+                Some("text") if snap_meta.is_none() => {
+                    if let Some(txt) = b.get("text").and_then(|v| v.as_str()) {
+                        let mut parsed =
+                            serde_json::from_str::<Value>(txt).unwrap_or_else(|_| json!(txt));
+                        strip_redundant_snap_meta(&mut parsed);
+                        snap_meta = Some(parsed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(meta) = snap_meta {
+            out["snapshot"] = meta;
+        }
+        if !images.is_empty() {
+            let mut content = vec![json!({
+                "type": "text",
+                "text": out.to_string()
+            })];
+            content.extend(images);
+            return json!({
+                "content": content,
+                "isError": false
+            });
+        }
+        return out;
+    }
+    strip_redundant_snap_meta(&mut snap);
+    out["snapshot"] = snap;
+    out
+}
+
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -826,8 +918,44 @@ impl BrowserEngine {
 
     /// Tool: browser_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
+        let observe_mode = parse_observe_mode(args.get("observe"));
         if self.should_use_extension(args) {
-            return self.call_extension("act", args).await;
+            return match observe_mode {
+                Some("hybrid") | Some("semantic") => {
+                    let mut act_args = args.clone();
+                    if let Some(obj) = act_args.as_object_mut() {
+                        obj.insert("observe".to_string(), json!(false));
+                    }
+                    let act_res = self.call_extension("act", &act_args).await?;
+                    let mode = observe_mode.unwrap();
+                    let mut snap_args = json!({
+                        "mode": mode,
+                        "max_elements": args
+                            .get("max_elements")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(80)
+                    });
+                    for key in ["transport", "profile", "tab_id", "quality"] {
+                        if let Some(v) = args.get(key) {
+                            snap_args[key] = v.clone();
+                        }
+                    }
+                    let snap = self.snapshot(&snap_args).await?;
+                    Ok(merge_act_snapshot(act_res, snap))
+                }
+                Some("diff") => {
+                    if args.get("observe").and_then(|v| v.as_str()).is_some() {
+                        let mut act_args = args.clone();
+                        if let Some(obj) = act_args.as_object_mut() {
+                            obj.insert("observe".to_string(), json!(true));
+                        }
+                        self.call_extension("act", &act_args).await
+                    } else {
+                        self.call_extension("act", args).await
+                    }
+                }
+                _ => self.call_extension("act", args).await,
+            };
         }
         let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
@@ -856,6 +984,7 @@ impl BrowserEngine {
             last_action = Some(action);
 
             let target_entry_js = dom_js::target_entry_js(step)?;
+            let autowait_ms = selector_autowait_timeout_ms(action, step, args);
 
             match action {
                 "click" | "double_click" | "right_click" | "hover" => {
@@ -866,29 +995,43 @@ impl BrowserEngine {
                         Some((x, y))
                     } else {
                         let locate_js = dom_js::locate_element_center_js(&target_entry_js);
-                        let res = self
-                            .call_tab_cdp_dialog_aware(
-                                &profile,
-                                &tab_id,
-                                &mut sess,
-                                "Runtime.evaluate",
-                                json!({"expression": locate_js, "returnByValue": true}),
-                            )
-                            .await?;
-                        if res.get("dialog_opened").is_some() {
-                            None
-                        } else {
+                        let deadline = autowait_ms
+                            .filter(|&ms| ms > 0)
+                            .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+                        loop {
+                            let res = self
+                                .call_tab_cdp_dialog_aware(
+                                    &profile,
+                                    &tab_id,
+                                    &mut sess,
+                                    "Runtime.evaluate",
+                                    json!({"expression": locate_js, "returnByValue": true}),
+                                )
+                                .await?;
+                            if res.get("dialog_opened").is_some() {
+                                break None;
+                            }
                             if let Some(exc) = res.get("exceptionDetails") {
                                 return Err(anyhow!("locate failed: {exc}"));
                             }
-                            let pt = res
-                                .pointer("/result/value")
-                                .filter(|v| !v.is_null())
-                                .ok_or_else(|| anyhow!("target element not found for {action}"))?;
-                            Some((
-                                pt["x"].as_f64().unwrap_or(0.0),
-                                pt["y"].as_f64().unwrap_or(0.0),
-                            ))
+                            if let Some(pt) = res.pointer("/result/value").filter(|v| !v.is_null())
+                            {
+                                break Some((
+                                    pt["x"].as_f64().unwrap_or(0.0),
+                                    pt["y"].as_f64().unwrap_or(0.0),
+                                ));
+                            }
+                            match deadline {
+                                Some(dl) if tokio::time::Instant::now() < dl => {
+                                    tokio::time::sleep(Duration::from_millis(
+                                        SELECTOR_AUTOWAIT_POLL_MS,
+                                    ))
+                                    .await;
+                                }
+                                _ => {
+                                    return Err(anyhow!("target element not found for {action}"));
+                                }
+                            }
                         }
                     };
 
@@ -1001,21 +1144,38 @@ impl BrowserEngine {
                     if target_entry_js != "null" {
                         let focus_js =
                             dom_js::focus_and_clear_js(&target_entry_js, action == "fill");
-                        let res = self
-                            .call_tab_cdp_dialog_aware(
-                                &profile,
-                                &tab_id,
-                                &mut sess,
-                                "Runtime.evaluate",
-                                json!({"expression": focus_js, "returnByValue": true}),
-                            )
-                            .await?;
-                        if res.get("dialog_opened").is_some() {
-                            blocked_before_insert = true;
-                        } else if res.pointer("/result/value").and_then(|v| v.as_bool())
-                            != Some(true)
-                        {
-                            return Err(anyhow!("target element not found for {action}"));
+                        let deadline = autowait_ms
+                            .filter(|&ms| ms > 0)
+                            .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+                        loop {
+                            let res = self
+                                .call_tab_cdp_dialog_aware(
+                                    &profile,
+                                    &tab_id,
+                                    &mut sess,
+                                    "Runtime.evaluate",
+                                    json!({"expression": focus_js, "returnByValue": true}),
+                                )
+                                .await?;
+                            if res.get("dialog_opened").is_some() {
+                                blocked_before_insert = true;
+                                break;
+                            }
+                            if res.pointer("/result/value").and_then(|v| v.as_bool()) == Some(true)
+                            {
+                                break;
+                            }
+                            match deadline {
+                                Some(dl) if tokio::time::Instant::now() < dl => {
+                                    tokio::time::sleep(Duration::from_millis(
+                                        SELECTOR_AUTOWAIT_POLL_MS,
+                                    ))
+                                    .await;
+                                }
+                                _ => {
+                                    return Err(anyhow!("target element not found for {action}"));
+                                }
+                            }
                         }
                     }
                     if blocked_before_insert {
@@ -1077,33 +1237,49 @@ impl BrowserEngine {
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| anyhow!("missing 'value' for select"))?;
                     let sel_js = dom_js::select_option_js(&target_entry_js, value)?;
-                    let res = self
-                        .call_tab_cdp_dialog_aware(
-                            &profile,
-                            &tab_id,
-                            &mut sess,
-                            "Runtime.evaluate",
-                            json!({"expression": sel_js, "returnByValue": true}),
-                        )
-                        .await?;
-                    if res.get("dialog_opened").is_some() {
-                        step_results.push(json!({"action": "select", "ok": true}));
-                    } else {
+                    let deadline = autowait_ms
+                        .filter(|&ms| ms > 0)
+                        .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+                    loop {
+                        let res = self
+                            .call_tab_cdp_dialog_aware(
+                                &profile,
+                                &tab_id,
+                                &mut sess,
+                                "Runtime.evaluate",
+                                json!({"expression": sel_js, "returnByValue": true}),
+                            )
+                            .await?;
+                        if res.get("dialog_opened").is_some() {
+                            step_results.push(json!({"action": "select", "ok": true}));
+                            break;
+                        }
                         let out_v = res
                             .pointer("/result/value")
                             .cloned()
                             .unwrap_or_else(|| json!({}));
-                        if out_v.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                            return Err(anyhow!(
-                                "select failed: {}",
-                                out_v
-                                    .get("reason")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("unknown")
-                            ));
+                        if out_v.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                            step_results.push(
+                                json!({"action": "select", "value": out_v["value"], "ok": true}),
+                            );
+                            break;
                         }
-                        step_results
-                            .push(json!({"action": "select", "value": out_v["value"], "ok": true}));
+                        let reason = out_v
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown");
+                        if reason == "element not found" {
+                            if let Some(dl) = deadline {
+                                if tokio::time::Instant::now() < dl {
+                                    tokio::time::sleep(Duration::from_millis(
+                                        SELECTOR_AUTOWAIT_POLL_MS,
+                                    ))
+                                    .await;
+                                    continue;
+                                }
+                            }
+                        }
+                        return Err(anyhow!("select failed: {reason}"));
                     }
                 }
                 "upload" => {
@@ -1325,39 +1501,46 @@ impl BrowserEngine {
             }
         }
 
-        let mut out = json!({
+        let out = json!({
             "profile": profile.kind,
             "attach_mode": profile.attach_mode,
             "cdp_port": profile.cdp_port,
             "tab_id": tab_id,
             "steps": step_results
         });
-        if args
-            .get("observe")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
+        if let Some(obs_mode) = observe_mode {
             if !dialog_blocked && !matches!(last_action, Some("wait_ms") | Some("wait_for")) {
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
-            let mut snap = self
-                .snapshot_on_session(
-                    &profile,
-                    &tab_id,
-                    &mut sess,
-                    &json!({
-                        "since": "latest",
-                        "max_elements": 80
-                    }),
-                )
-                .await?;
-            if let Some(obj) = snap.as_object_mut() {
-                obj.remove("profile");
-                obj.remove("attach_mode");
-                obj.remove("cdp_port");
-                obj.remove("tab_id");
+            let max_elements = args
+                .get("max_elements")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(80);
+            let mut snap_args = match obs_mode {
+                "diff" => json!({
+                    "since": "latest",
+                    "max_elements": max_elements
+                }),
+                "semantic" => json!({
+                    "mode": "semantic",
+                    "max_elements": max_elements
+                }),
+                "hybrid" => json!({
+                    "mode": "hybrid",
+                    "max_elements": max_elements
+                }),
+                _ => json!({
+                    "since": "latest",
+                    "max_elements": max_elements
+                }),
+            };
+            if let Some(q) = args.get("quality") {
+                snap_args["quality"] = q.clone();
             }
-            out["snapshot"] = snap;
+            let snap = self
+                .snapshot_on_session(&profile, &tab_id, &mut sess, &snap_args)
+                .await?;
+            return Ok(merge_act_snapshot(out, snap));
         }
         Ok(out)
     }
@@ -1693,5 +1876,168 @@ impl BrowserEngine {
                 "unknown mode '{other}'; use text, fast_fetch, console, network, cookies, set_cookies, sync_cookies, perf, or pdf"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_observe_mode_handles_bool_strings_and_invalid() {
+        assert_eq!(parse_observe_mode(None), None);
+        assert_eq!(parse_observe_mode(Some(&json!(false))), None);
+        assert_eq!(parse_observe_mode(Some(&json!(true))), Some("diff"));
+        assert_eq!(parse_observe_mode(Some(&json!("diff"))), Some("diff"));
+        assert_eq!(
+            parse_observe_mode(Some(&json!("semantic"))),
+            Some("semantic")
+        );
+        assert_eq!(parse_observe_mode(Some(&json!("hybrid"))), Some("hybrid"));
+        assert_eq!(parse_observe_mode(Some(&json!(" HYBRID "))), Some("hybrid"));
+        assert_eq!(parse_observe_mode(Some(&json!("visual"))), None);
+        assert_eq!(parse_observe_mode(Some(&json!(""))), None);
+        assert_eq!(parse_observe_mode(Some(&json!(123))), None);
+        assert_eq!(parse_observe_mode(Some(&Value::Null)), None);
+    }
+
+    #[test]
+    fn selector_autowait_timeout_applies_only_to_selector_actions_without_ref() {
+        let top = json!({});
+        for action in [
+            "click",
+            "double_click",
+            "right_click",
+            "fill",
+            "type",
+            "select",
+            "hover",
+        ] {
+            let step = json!({"action": action, "selector": "#btn"});
+            assert_eq!(
+                selector_autowait_timeout_ms(action, &step, &top),
+                Some(1500)
+            );
+        }
+
+        // Ref present disables CSS selector auto-wait
+        assert_eq!(
+            selector_autowait_timeout_ms(
+                "click",
+                &json!({"action": "click", "ref": 3, "selector": "#btn"}),
+                &top
+            ),
+            None
+        );
+
+        // Missing or empty selector disables auto-wait
+        assert_eq!(
+            selector_autowait_timeout_ms("click", &json!({"action": "click"}), &top),
+            None
+        );
+        assert_eq!(
+            selector_autowait_timeout_ms(
+                "click",
+                &json!({"action": "click", "selector": ""}),
+                &top
+            ),
+            None
+        );
+
+        // Non-selector actions do not auto-wait
+        assert_eq!(
+            selector_autowait_timeout_ms(
+                "scroll",
+                &json!({"action": "scroll", "selector": "#btn"}),
+                &top
+            ),
+            None
+        );
+
+        // Respects step timeout_ms, falls back to top_args timeout_ms, and clamps to 10_000ms
+        assert_eq!(
+            selector_autowait_timeout_ms(
+                "click",
+                &json!({"action": "click", "selector": "#btn", "timeout_ms": 400}),
+                &json!({"timeout_ms": 2000})
+            ),
+            Some(400)
+        );
+        assert_eq!(
+            selector_autowait_timeout_ms(
+                "fill",
+                &json!({"action": "fill", "selector": "#in"}),
+                &json!({"timeout_ms": 3000})
+            ),
+            Some(3000)
+        );
+        assert_eq!(
+            selector_autowait_timeout_ms(
+                "select",
+                &json!({"action": "select", "selector": "#sel", "timeout_ms": 99_999}),
+                &top
+            ),
+            Some(10_000)
+        );
+    }
+
+    #[test]
+    fn merge_act_snapshot_hoists_hybrid_image_and_strips_redundant_meta() {
+        let out = json!({
+            "profile": "user",
+            "attach_mode": "cdp",
+            "cdp_port": 9222,
+            "tab_id": "t1",
+            "steps": [{"action": "click", "ok": true}]
+        });
+
+        // Diff / semantic plain JSON object
+        let diff_snap = json!({
+            "profile": "user",
+            "attach_mode": "cdp",
+            "cdp_port": 9222,
+            "tab_id": "t1",
+            "mode": "semantic",
+            "diff": true,
+            "tree": "+ [1] button \"Done\""
+        });
+        let merged_diff = merge_act_snapshot(out.clone(), diff_snap);
+        assert!(merged_diff.get("content").is_none());
+        assert_eq!(merged_diff["snapshot"]["tree"], "+ [1] button \"Done\"");
+        assert!(merged_diff["snapshot"].get("profile").is_none());
+        assert!(merged_diff["snapshot"].get("tab_id").is_none());
+
+        // Hybrid MCP content block with image/jpeg
+        let hybrid_meta = json!({
+            "profile": "user",
+            "attach_mode": "cdp",
+            "cdp_port": 9222,
+            "tab_id": "t1",
+            "mode": "hybrid",
+            "annotated": true,
+            "tree": "[1] button \"Submit\""
+        });
+        let hybrid_snap = json!({
+            "content": [
+                {"type": "text", "text": hybrid_meta.to_string()},
+                {"type": "image", "data": "QUJDRA==", "mimeType": "image/jpeg"}
+            ],
+            "isError": false
+        });
+        let merged_hybrid = merge_act_snapshot(out, hybrid_snap);
+        assert_eq!(merged_hybrid["isError"], false);
+        let content = merged_hybrid["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        let parsed_text: Value =
+            serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed_text["tab_id"], "t1");
+        assert_eq!(parsed_text["steps"][0]["ok"], true);
+        assert_eq!(parsed_text["snapshot"]["mode"], "hybrid");
+        assert_eq!(parsed_text["snapshot"]["tree"], "[1] button \"Submit\"");
+        assert!(parsed_text["snapshot"].get("profile").is_none());
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/jpeg");
+        assert_eq!(content[1]["data"], "QUJDRA==");
     }
 }

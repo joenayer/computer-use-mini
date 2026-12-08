@@ -3,6 +3,14 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added & Improved
+- **CLI Diagnostics & Client Config (`--doctor`, `--mcp-config --client`)**: Added `mini-mcpd --doctor` (with `--strict` exit-code mode) to verify binary, daemon health, policy permissions, browser detection, CUA driver, and systemd linger status; extended `--mcp-config` with `--client <claude|cursor|vscode|gemini>` for client-tailored JSON snippets.
+- **Browser `browser_act(observe="hybrid")` & SPA Auto-Wait**: Added hybrid Set-of-Mark observation mode on `browser_act` (hoisting the annotated image alongside compact ARIA/DOM state) and automatic selector wait for dynamic SPAs.
+- **Desktop `desktop_observe(mode="hybrid")` Auto-Targeting**: Automatically resolves the active focused application window when `window_id` is omitted, falling back cleanly to full-desktop capture when no window is available.
+- **Transport Micro-Benchmark (`benchmarks/bench_transport.py`)**: Added reproducible loopback MCP transport latency & payload benchmark wired into `make bench-transport`.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added & Improved
