@@ -332,6 +332,7 @@ async function deleteAgent(id){
   if(!confirm('Delete agent '+id+' and tear down its virtual seat/monitor?')) return;
   const r=await fetch('/api/admin/agents/'+encodeURIComponent(id),{method:'DELETE'});
   if(r.ok){ await loadState(); toast('Agent deleted & resources cleaned up'); }
+  else toast('Failed to delete agent');
 }
 loadState();
 setInterval(refreshExtStatus,5000);
@@ -355,9 +356,18 @@ fn is_local_host(host: &str) -> bool {
         return true;
     }
     if let Some(port) = rest.strip_prefix(':') {
-        return !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+        return port.parse::<u16>().is_ok_and(|p| p > 0);
     }
     false
+}
+
+fn single_host_header(headers: &HeaderMap) -> Option<&str> {
+    let mut iter = headers.get_all("host").iter();
+    let first = iter.next()?;
+    if iter.next().is_some() {
+        return None;
+    }
+    first.to_str().ok().map(str::trim).filter(|s| !s.is_empty())
 }
 
 pub fn is_local_admin_request(headers: &HeaderMap) -> bool {
@@ -366,26 +376,37 @@ pub fn is_local_admin_request(headers: &HeaderMap) -> bool {
         "cf-connecting-ip",
         "cf-ray",
         "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
         "x-real-ip",
+        "true-client-ip",
         "forwarded",
     ] {
         if headers.contains_key(forbidden) {
             return false;
         }
     }
-    let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+    let Some(host) = single_host_header(headers) else {
         return false;
     };
     is_local_host(host)
 }
 
 fn is_allowed_csrf(headers: &HeaderMap) -> bool {
-    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        if sfs.trim().eq_ignore_ascii_case("cross-site") {
+    if let Some(sfs) = headers.get("sec-fetch-site") {
+        let Ok(sfs_str) = sfs.to_str() else {
+            return false;
+        };
+        let v = sfs_str.trim();
+        if !v.eq_ignore_ascii_case("same-origin") && !v.eq_ignore_ascii_case("none") {
             return false;
         }
     }
-    if let Some(origin) = headers.get("origin") {
+    let mut origins = headers.get_all("origin").iter();
+    if let Some(origin) = origins.next() {
+        if origins.next().is_some() {
+            return false;
+        }
         let Ok(origin_str) = origin.to_str() else {
             return false;
         };
@@ -395,8 +416,69 @@ fn is_allowed_csrf(headers: &HeaderMap) -> bool {
         if !is_local_host(rest) {
             return false;
         }
+        // Require Origin host:port to match the request Host header (prevents cross-port localhost CSRF)
+        let Some(host) = single_host_header(headers) else {
+            return false;
+        };
+        if !rest.eq_ignore_ascii_case(host) {
+            return false;
+        }
     }
     true
+}
+
+fn with_admin_security_headers(mut resp: Response, is_html: bool) -> Response {
+    let h = resp.headers_mut();
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    h.insert("cache-control", HeaderValue::from_static("no-store"));
+    if is_html {
+        h.insert(
+            "content-security-policy",
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            ),
+        );
+    }
+    resp
+}
+
+async fn read_body_with_limit(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
+) -> Result<axum::body::Bytes, Response> {
+    if let Some(cl) = headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+    {
+        if cl > limit {
+            return Err(with_admin_security_headers(
+                (StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large").into_response(),
+                false,
+            ));
+        }
+    }
+    match axum::body::to_bytes(body, limit).await {
+        Ok(bytes) => Ok(bytes),
+        Err(e) => {
+            let msg = e.to_string().to_ascii_lowercase();
+            let status = if msg.contains("length limit") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            Err(with_admin_security_headers(
+                (status, "Invalid or oversized body").into_response(),
+                false,
+            ))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -436,22 +518,29 @@ pub async fn handle_admin_request(
     primary_url: String,
 ) -> Response {
     if !is_local_admin_request(req.headers()) {
-        return (
-            StatusCode::FORBIDDEN,
-            "Admin UI/API is strictly localhost-only",
-        )
-            .into_response();
+        return with_admin_security_headers(
+            (
+                StatusCode::FORBIDDEN,
+                "Admin UI/API is strictly localhost-only",
+            )
+                .into_response(),
+            false,
+        );
     }
 
     let path = req.uri().path().to_string();
     let method = req.method().clone();
+    let headers = req.headers().clone();
 
-    if path.starts_with("/api/admin/") && method != Method::GET && !is_allowed_csrf(req.headers()) {
-        return (
-            StatusCode::FORBIDDEN,
-            "CSRF protection: cross-site request rejected",
-        )
-            .into_response();
+    if path.starts_with("/api/admin/") && method != Method::GET && !is_allowed_csrf(&headers) {
+        return with_admin_security_headers(
+            (
+                StatusCode::FORBIDDEN,
+                "CSRF protection: cross-site request rejected",
+            )
+                .into_response(),
+            false,
+        );
     }
 
     if path == "/ui" || path == "/ui/" {
@@ -460,96 +549,143 @@ pub async fn handle_admin_request(
             "content-type",
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
-        return resp;
+        return with_admin_security_headers(resp, true);
     }
 
     if path == "/api/admin/state" && method == Method::GET {
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "version": env!("CARGO_PKG_VERSION"),
-                "base_url": base_url,
-                "primary_url": primary_url,
-                "policy_path": state.policy.path().to_string_lossy(),
-                "tools": ALL_TOOLS,
-                "policy": state.policy.snapshot(),
-                "extension": state.ext_bridge.status()
-            })),
-        )
-            .into_response();
+        return with_admin_security_headers(
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "base_url": base_url,
+                    "primary_url": primary_url,
+                    "policy_path": state.policy.path().to_string_lossy(),
+                    "tools": ALL_TOOLS,
+                    "policy": state.policy.snapshot(),
+                    "extension": state.ext_bridge.status()
+                })),
+            )
+                .into_response(),
+            false,
+        );
+    }
+
+    if path == "/api/admin/policy" && method == Method::GET {
+        return with_admin_security_headers(
+            (StatusCode::OK, Json(state.policy.snapshot())).into_response(),
+            false,
+        );
     }
 
     if path == "/api/admin/reload" && method == Method::POST {
-        return match state.policy.reload() {
-            Ok(cfg) => (StatusCode::OK, Json(cfg)).into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response(),
-        };
+        return with_admin_security_headers(
+            match state.policy.reload() {
+                Ok(cfg) => (StatusCode::OK, Json(cfg)).into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response(),
+            },
+            false,
+        );
     }
 
     if path == "/api/admin/preset" && method == Method::POST {
-        let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
-            return (StatusCode::BAD_REQUEST, "Invalid body").into_response();
+        let bytes = match read_body_with_limit(&headers, req.into_body(), 64 * 1024).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
         };
         let Ok(body) = serde_json::from_slice::<PresetReq>(&bytes) else {
-            return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
+            return with_admin_security_headers(
+                (StatusCode::BAD_REQUEST, "Invalid JSON").into_response(),
+                false,
+            );
         };
-        return (
-            StatusCode::OK,
-            Json(crate::policy::PermissionSet::from_preset(&body.preset)),
-        )
-            .into_response();
+        if !matches!(
+            body.preset.as_str(),
+            "full" | "coder" | "browser" | "readonly"
+        ) {
+            return with_admin_security_headers(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "unknown preset"})),
+                )
+                    .into_response(),
+                false,
+            );
+        }
+        return with_admin_security_headers(
+            (
+                StatusCode::OK,
+                Json(crate::policy::PermissionSet::from_preset(&body.preset)),
+            )
+                .into_response(),
+            false,
+        );
     }
 
     if path == "/api/admin/policy" && method == Method::PUT {
-        let Ok(bytes) = axum::body::to_bytes(req.into_body(), 1024 * 1024).await else {
-            return (StatusCode::BAD_REQUEST, "Invalid body").into_response();
+        let bytes = match read_body_with_limit(&headers, req.into_body(), 1024 * 1024).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
         };
         let Ok(cfg) = serde_json::from_slice::<PolicyConfig>(&bytes) else {
-            return (StatusCode::BAD_REQUEST, "Invalid policy JSON").into_response();
+            return with_admin_security_headers(
+                (StatusCode::BAD_REQUEST, "Invalid policy JSON").into_response(),
+                false,
+            );
         };
-        return match state.policy.save_config(cfg) {
-            Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response(),
-        };
+        return with_admin_security_headers(
+            match state.policy.save_config(cfg) {
+                Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": e.to_string()})),
+                )
+                    .into_response(),
+            },
+            false,
+        );
     }
 
     if path == "/api/admin/agents" && method == Method::POST {
-        let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
-            return (StatusCode::BAD_REQUEST, "Invalid body").into_response();
+        let bytes = match read_body_with_limit(&headers, req.into_body(), 64 * 1024).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
         };
         let Ok(body) = serde_json::from_slice::<CreateAgentReq>(&bytes) else {
-            return (StatusCode::BAD_REQUEST, "Invalid JSON").into_response();
+            return with_admin_security_headers(
+                (StatusCode::BAD_REQUEST, "Invalid JSON").into_response(),
+                false,
+            );
         };
-        return match state.policy.create_agent(
-            body.name,
-            body.preset,
-            body.enable_seat,
-            body.enable_monitor,
-            body.mon_width,
-            body.mon_height,
-        ) {
-            Ok(agent) => {
-                let url = format!("{base_url}{}", agent.secret_path);
-                (
-                    StatusCode::CREATED,
-                    Json(json!({"agent": agent, "url": url})),
+        return with_admin_security_headers(
+            match state.policy.create_agent(
+                body.name,
+                body.preset,
+                body.enable_seat,
+                body.enable_monitor,
+                body.mon_width,
+                body.mon_height,
+            ) {
+                Ok(agent) => {
+                    let url = format!("{base_url}{}", agent.secret_path);
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({"agent": agent, "url": url})),
+                    )
+                        .into_response()
+                }
+                Err(e) => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": e.to_string()})),
                 )
-                    .into_response()
-            }
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response(),
-        };
+                    .into_response(),
+            },
+            false,
+        );
     }
 
     if let Some(raw_agent_id) = path.strip_prefix("/api/admin/agents/") {
@@ -557,26 +693,192 @@ pub async fn handle_admin_request(
             let agent_id = percent_encoding::percent_decode_str(raw_agent_id)
                 .decode_utf8_lossy()
                 .into_owned();
-            if agent_id.is_empty() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": "empty agent id"})),
-                )
-                    .into_response();
+            if agent_id.trim().is_empty() {
+                return with_admin_security_headers(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": "empty agent id"})),
+                    )
+                        .into_response(),
+                    false,
+                );
             }
-            return match state.policy.delete_agent(&agent_id) {
-                Ok(true) => (StatusCode::OK, Json(json!({"deleted": true}))).into_response(),
-                Ok(false) => {
-                    (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
-                }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response(),
-            };
+            return with_admin_security_headers(
+                match state.policy.delete_agent(&agent_id) {
+                    Ok(true) => (StatusCode::OK, Json(json!({"deleted": true}))).into_response(),
+                    Ok(false) => {
+                        (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
+                    }
+                    Err(e) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": e.to_string()})),
+                    )
+                        .into_response(),
+                },
+                false,
+            );
         }
     }
 
-    (StatusCode::NOT_FOUND, "Not Found").into_response()
+    with_admin_security_headers((StatusCode::NOT_FOUND, "Not Found").into_response(), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::header::{HeaderName, HOST, ORIGIN};
+
+    fn hdrs(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        m
+    }
+
+    #[test]
+    fn localhost_enforcement_blocks_remote_hosts_proxies_and_duplicate_host() {
+        assert!(is_local_admin_request(&hdrs(&[(
+            "host",
+            "127.0.0.1:18960"
+        )])));
+        assert!(is_local_admin_request(&hdrs(&[("host", "localhost:8790")])));
+        assert!(is_local_admin_request(&hdrs(&[("host", "[::1]:8790")])));
+        assert!(is_local_admin_request(&hdrs(&[("host", "localhost")])));
+
+        // Non-local hosts & invalid ports rejected
+        assert!(!is_local_admin_request(&hdrs(&[("host", "evil.com")])));
+        assert!(!is_local_admin_request(&hdrs(&[(
+            "host",
+            "localhost.evil.com"
+        )])));
+        assert!(!is_local_admin_request(&hdrs(&[("host", "127.0.0.1:0")])));
+        assert!(!is_local_admin_request(&hdrs(&[(
+            "host",
+            "127.0.0.1:99999"
+        )])));
+        assert!(!is_local_admin_request(&hdrs(&[])));
+
+        // Duplicate Host headers rejected
+        let mut dup = HeaderMap::new();
+        dup.append(HOST, HeaderValue::from_static("127.0.0.1:18960"));
+        dup.append(HOST, HeaderValue::from_static("evil.com"));
+        assert!(!is_local_admin_request(&dup));
+
+        // Reverse-proxy & tunnel headers rejected
+        for proxy_hdr in [
+            "x-forwarded-for",
+            "forwarded",
+            "cf-connecting-ip",
+            "cf-ray",
+            "x-real-ip",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "true-client-ip",
+        ] {
+            assert!(
+                !is_local_admin_request(&hdrs(&[
+                    ("host", "127.0.0.1:18960"),
+                    (proxy_hdr, "1.2.3.4"),
+                ])),
+                "proxy header {proxy_hdr} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn csrf_blocks_cross_origin_cross_port_and_bad_sec_fetch_site() {
+        // Same-origin valid
+        assert!(is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("origin", "http://127.0.0.1:18960"),
+            ("sec-fetch-site", "same-origin"),
+        ])));
+        // CLI curl without Origin or Sec-Fetch-Site is allowed
+        assert!(is_allowed_csrf(&hdrs(&[("host", "127.0.0.1:18960")])));
+        assert!(is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("sec-fetch-site", "none"),
+        ])));
+
+        // Cross-site Origin & https Origin & null Origin rejected
+        assert!(!is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("origin", "https://evil.com"),
+        ])));
+        assert!(!is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("origin", "https://127.0.0.1:18960"),
+        ])));
+        assert!(!is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("origin", "null"),
+        ])));
+
+        // Cross-port localhost CSRF rejected
+        assert!(!is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("origin", "http://127.0.0.1:3000"),
+        ])));
+        assert!(!is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("origin", "http://localhost:18960"),
+        ])));
+
+        // Duplicate Origin headers rejected
+        let mut dup = hdrs(&[("host", "127.0.0.1:18960")]);
+        dup.append(ORIGIN, HeaderValue::from_static("http://127.0.0.1:18960"));
+        dup.append(ORIGIN, HeaderValue::from_static("https://evil.com"));
+        assert!(!is_allowed_csrf(&dup));
+
+        // Sec-Fetch-Site cross-site and same-site rejected
+        assert!(!is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("sec-fetch-site", "cross-site"),
+        ])));
+        assert!(!is_allowed_csrf(&hdrs(&[
+            ("host", "127.0.0.1:18960"),
+            ("sec-fetch-site", "same-site"),
+        ])));
+    }
+
+    #[tokio::test]
+    async fn body_size_limit_returns_413_payload_too_large() {
+        let oversized = vec![b'a'; 128];
+        let res = read_body_with_limit(&HeaderMap::new(), Body::from(oversized), 64).await;
+        let resp = res.expect_err("oversized body must be rejected");
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let cl_hdrs = hdrs(&[("content-length", "9999999")]);
+        let res2 = read_body_with_limit(&cl_hdrs, Body::empty(), 64).await;
+        let resp2 = res2.expect_err("oversized content-length must be rejected");
+        assert_eq!(resp2.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn admin_ui_sets_security_headers_and_escapes_html() {
+        let resp = with_admin_security_headers((StatusCode::OK, ADMIN_HTML).into_response(), true);
+        assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(
+            resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(resp.headers().get("cache-control").unwrap(), "no-store");
+        assert!(resp
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'"));
+
+        // Verify XSS helper is present and dynamic agent fields use esc()
+        assert!(ADMIN_HTML.contains("function esc(s)"));
+        assert!(ADMIN_HTML.contains("${esc(a.name)}"));
+        assert!(ADMIN_HTML.contains("${esc(a.id)}"));
+        assert!(ADMIN_HTML.contains("${esc(url)}"));
+    }
 }

@@ -68,15 +68,26 @@ impl SysMonitor {
     }
 }
 
-async fn run_quick_async(cmd: &str, args: &[&str]) -> String {
+const QUICK_CMD_TIMEOUT: Duration = Duration::from_secs(3);
+const HW_DISK_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn run_quick_async_with_timeout(cmd: &str, args: &[&str], timeout: Duration) -> String {
     let mut c = Command::new(cmd);
-    c.args(args).kill_on_drop(true);
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
-    match tokio::time::timeout(Duration::from_secs(3), c.output()).await {
-        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    match tokio::time::timeout(timeout, c.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
         _ => String::new(),
     }
+}
+
+async fn run_quick_async(cmd: &str, args: &[&str]) -> String {
+    run_quick_async_with_timeout(cmd, args, QUICK_CMD_TIMEOUT).await
 }
 
 pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>) -> Value {
@@ -94,9 +105,17 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     let want_services = want("services") || want("service");
     let want_docker = want("docker");
     let want_tailscale = want("tailscale");
+    let any_valid_section =
+        want_hw || want_disks || want_ports || want_services || want_docker || want_tailscale;
 
     let sys_arc = monitor.sys.clone();
-    let hw_disk_fut = tokio::task::spawn_blocking(move || {
+    let hw_disk_fut = async move {
+        if !want_hw && !want_disks {
+            return Ok(Ok((None, None)));
+        }
+        tokio::time::timeout(
+            HW_DISK_TIMEOUT,
+            tokio::task::spawn_blocking(move || {
         let hw = if want_hw {
             let mut sys = sys_arc.lock().unwrap_or_else(|e| e.into_inner());
             sys.refresh_memory();
@@ -153,7 +172,10 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
             None
         };
         (hw, disks)
-    });
+            }),
+        )
+        .await
+    };
 
     let ports_fut = async {
         if !want_ports {
@@ -240,19 +262,38 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
             return None;
         }
         let ts = run_quick_async("tailscale", &["ip", "-4"]).await;
-        Some(json!(ts))
+        let first_line = ts
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        Some(json!(first_line))
     };
 
     let (hw_disk_res, ports, svcs, docker, ts) =
         tokio::join!(hw_disk_fut, ports_fut, svcs_fut, docker_fut, ts_fut);
 
     let mut out = serde_json::Map::new();
-    if let Ok((hw, disks)) = hw_disk_res {
-        if let Some(v) = hw {
-            out.insert("hardware".into(), v);
+    match hw_disk_res {
+        Ok(Ok((hw, disks))) => {
+            if let Some(v) = hw {
+                out.insert("hardware".into(), v);
+            }
+            if let Some(v) = disks {
+                out.insert("disks".into(), v);
+            }
         }
-        if let Some(v) = disks {
-            out.insert("disks".into(), v);
+        Ok(Err(_)) => {
+            out.insert(
+                "hardware_disks_warning".into(),
+                json!("Failed to collect hardware/disk metrics"),
+            );
+        }
+        Err(_) => {
+            out.insert(
+                "hardware_disks_warning".into(),
+                json!("Timed out collecting hardware/disk metrics"),
+            );
         }
     }
     if let Some(v) = ports {
@@ -267,11 +308,56 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     if let Some(v) = ts {
         out.insert("tailscale_ipv4".into(), v);
     }
-    if out.is_empty() {
+    if !any_valid_section {
         out.insert(
             "hint".into(),
             json!("Unrecognized section(s). Valid sections: hardware, os, cpu, memory, disks, ports, services, docker, tailscale"),
         );
     }
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn run_quick_async_returns_empty_on_nonzero_exit_and_timeout() {
+        #[cfg(unix)]
+        {
+            // Non-zero exit with stdout must NOT leak error text as valid data
+            let err_out = run_quick_async_with_timeout(
+                "sh",
+                &["-c", "echo error-text; exit 1"],
+                Duration::from_secs(2),
+            )
+            .await;
+            assert!(err_out.is_empty());
+
+            // Timeout must bound execution and return empty string
+            let timed_out =
+                run_quick_async_with_timeout("sleep", &["5"], Duration::from_millis(100)).await;
+            assert!(timed_out.is_empty());
+
+            // Success returns trimmed stdout
+            let ok_out = run_quick_async_with_timeout(
+                "sh",
+                &["-c", "echo '  hello  '"],
+                Duration::from_secs(2),
+            )
+            .await;
+            assert_eq!(ok_out, "hello");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_system_info_returns_hint_for_unknown_sections_and_hardware_for_known() {
+        let mon = SysMonitor::new();
+        let unknown = get_system_info(&mon, Some(vec!["nonexistent".into()])).await;
+        assert!(unknown.get("hint").and_then(|v| v.as_str()).is_some());
+
+        let hw = get_system_info(&mon, Some(vec!["hardware".into()])).await;
+        assert!(hw.get("hardware").is_some());
+        assert!(hw.get("hint").is_none());
+    }
 }

@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 const MAX_BATCH_CALLS: usize = 32;
+const MAX_INTERPOLATED_BYTES: usize = 256 * 1024;
+const MAX_INTERPOLATE_DEPTH: usize = 32;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -73,7 +75,7 @@ fn build_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sections": {"type": "array", "items": {"type": "string"}, "description": "Optional filter: hardware, disks, ports, services, docker, tailscale"}
+                    "sections": {"type": "array", "items": {"type": "string"}, "description": "Optional filter: hardware, disks, ports, services, docker, tailscale, mcp"}
                 }
             }
         },
@@ -114,7 +116,7 @@ fn build_tool_definitions() -> Value {
         {
             "name": "pty_io",
             "description": "Send input to and/or read ANSI-cleaned output from a persistent PTY session.",
-            "annotations": ann(false, false, false, false),
+            "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -358,7 +360,7 @@ fn build_tool_definitions() -> Value {
         {
             "name": "browser_inspect",
             "description": "Extract clean page text, fast_fetch a URL without launching a browser, inspect live console/network events, read cookies, or print tab to PDF.",
-            "annotations": ann(true, false, false, true),
+            "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -493,8 +495,14 @@ fn build_tool_definitions() -> Value {
 }
 
 fn lookup_dot_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
+    if path.is_empty() {
+        return None;
+    }
     let mut cur = val;
     for part in path.split('.') {
+        if part.is_empty() {
+            return None;
+        }
         if cur.is_array() {
             let idx = part.parse::<usize>().ok()?;
             cur = cur.get(idx)?;
@@ -505,7 +513,42 @@ fn lookup_dot_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
+fn push_capped_utf8(out: &mut String, piece: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(out.len());
+    if remaining == 0 {
+        return;
+    }
+    if piece.len() <= remaining {
+        out.push_str(piece);
+    } else {
+        let mut end = remaining;
+        while end > 0 && !piece.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push_str(&piece[..end]);
+    }
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 fn interpolate_value(v: &Value, ctx: &HashMap<String, Value>) -> Value {
+    interpolate_value_depth(v, ctx, 0)
+}
+
+fn interpolate_value_depth(v: &Value, ctx: &HashMap<String, Value>, depth: usize) -> Value {
+    if depth >= MAX_INTERPOLATE_DEPTH {
+        return v.clone();
+    }
+
     static RE: OnceLock<Regex> = OnceLock::new();
     static EXACT_RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"\$\{\{steps\.([a-zA-Z0-9_-]+)\.([^}]+)\}\}").unwrap());
@@ -520,35 +563,79 @@ fn interpolate_value(v: &Value, ctx: &HashMap<String, Value>) -> Value {
             if let Some(caps) = exact_re.captures(s) {
                 if let Some(step_val) = ctx.get(&caps[1]) {
                     if let Some(found) = lookup_dot_path(step_val, &caps[2]) {
-                        return found.clone();
-                    }
-                }
-            }
-            let replaced = re.replace_all(s, |caps: &regex::Captures| {
-                let step_id = &caps[1];
-                let field_path = &caps[2];
-                if let Some(step_val) = ctx.get(step_id) {
-                    if let Some(found) = lookup_dot_path(step_val, field_path) {
                         return match found {
-                            Value::String(st) => st.clone(),
-                            other => other.to_string(),
+                            Value::String(st) if st.len() > MAX_INTERPOLATED_BYTES => {
+                                Value::String(truncate_utf8(st, MAX_INTERPOLATED_BYTES))
+                            }
+                            other => other.clone(),
                         };
                     }
                 }
-                caps[0].to_string()
-            });
-            Value::String(replaced.into_owned())
+            }
+            let mut out = String::with_capacity(s.len().min(MAX_INTERPOLATED_BYTES));
+            let mut last_end = 0;
+            for caps in re.captures_iter(s) {
+                let m = caps.get(0).unwrap();
+                push_capped_utf8(&mut out, &s[last_end..m.start()], MAX_INTERPOLATED_BYTES);
+                if out.len() >= MAX_INTERPOLATED_BYTES {
+                    last_end = s.len();
+                    break;
+                }
+                let step_id = &caps[1];
+                let field_path = &caps[2];
+                let replacement = ctx
+                    .get(step_id)
+                    .and_then(|step_val| lookup_dot_path(step_val, field_path))
+                    .map(|found| match found {
+                        Value::String(st) => st.clone(),
+                        other => other.to_string(),
+                    });
+                match replacement {
+                    Some(rep) => push_capped_utf8(&mut out, &rep, MAX_INTERPOLATED_BYTES),
+                    None => push_capped_utf8(&mut out, m.as_str(), MAX_INTERPOLATED_BYTES),
+                }
+                last_end = m.end();
+                if out.len() >= MAX_INTERPOLATED_BYTES {
+                    last_end = s.len();
+                    break;
+                }
+            }
+            if last_end < s.len() && out.len() < MAX_INTERPOLATED_BYTES {
+                push_capped_utf8(&mut out, &s[last_end..], MAX_INTERPOLATED_BYTES);
+            }
+            Value::String(out)
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(|x| interpolate_value(x, ctx)).collect()),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|x| interpolate_value_depth(x, ctx, depth + 1))
+                .collect(),
+        ),
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (k, val) in map {
-                out.insert(k.clone(), interpolate_value(val, ctx));
+                out.insert(k.clone(), interpolate_value_depth(val, ctx, depth + 1));
             }
             Value::Object(out)
         }
         other => other.clone(),
     }
+}
+
+fn result_is_blocked(v: &Value) -> bool {
+    v.get("blocked").and_then(|b| b.as_bool()) == Some(true)
+        || v.get("policy_denied").and_then(|b| b.as_bool()) == Some(true)
+}
+
+fn result_is_error(v: &Value) -> bool {
+    result_is_blocked(v) || v.get("isError").and_then(|b| b.as_bool()) == Some(true)
+}
+
+fn batch_should_set_is_error(had_error: bool, had_blocked: bool, continue_on_error: bool) -> bool {
+    had_blocked || (had_error && !continue_on_error)
+}
+
+fn is_valid_jsonrpc_id(v: &Value) -> bool {
+    v.is_string() || v.is_number() || v.is_null()
 }
 
 async fn dispatch_single(
@@ -655,17 +742,26 @@ async fn handle_batch(
     state: &AppState,
     perms: &PermissionSet,
     args: &Value,
-) -> (Value, Vec<Value>, bool) {
-    let calls = args
-        .get("calls")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+) -> (Value, Vec<Value>, bool, bool) {
+    let Some(calls) = args.get("calls").and_then(|v| v.as_array()).cloned() else {
+        return (
+            json!({
+                "batch_results": [],
+                "had_error": true,
+                "had_blocked": false,
+                "error": "missing or invalid 'calls' array"
+            }),
+            Vec::new(),
+            true,
+            false,
+        );
+    };
     if calls.len() > MAX_BATCH_CALLS {
         return (
             json!({
                 "batch_results": [],
                 "had_error": true,
+                "had_blocked": false,
                 "error": format!(
                     "batch exceeds maximum of {MAX_BATCH_CALLS} calls (got {})",
                     calls.len()
@@ -673,6 +769,7 @@ async fn handle_batch(
             }),
             Vec::new(),
             true,
+            false,
         );
     }
     let parallel = args
@@ -689,6 +786,7 @@ async fn handle_batch(
         .unwrap_or("all");
 
     let mut had_error = false;
+    let mut had_blocked = false;
     let results: Vec<Value> = if parallel {
         let futs = calls.iter().enumerate().map(|(i, c)| async move {
             let t = c.get("tool").and_then(|v| v.as_str()).unwrap_or("");
@@ -698,27 +796,34 @@ async fn handle_batch(
                 return (
                     json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": "nested batch not allowed"}),
                     true,
+                    false,
                 );
             }
             match dispatch_single(state, perms, t, &a).await {
                 Ok(v) => {
-                    let is_blocked = v.get("blocked").and_then(|b| b.as_bool()) == Some(true);
+                    let is_blocked = result_is_blocked(&v);
+                    let is_err = result_is_error(&v);
                     (
-                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_blocked, "result": v}),
+                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v}),
+                        is_err,
                         is_blocked,
                     )
                 }
                 Err(e) => (
                     json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()}),
                     true,
+                    false,
                 ),
             }
         });
         let joined = join_all(futs).await;
         let mut out = Vec::with_capacity(joined.len());
-        for (val, err) in joined {
+        for (val, err, blocked) in joined {
             if err {
                 had_error = true;
+            }
+            if blocked {
+                had_blocked = true;
             }
             out.push(val);
         }
@@ -742,26 +847,31 @@ async fn handle_batch(
             }
             match dispatch_single(state, perms, t, &a).await {
                 Ok(v) => {
-                    let is_blocked = v.get("blocked").and_then(|b| b.as_bool()) == Some(true);
-                    if is_blocked {
+                    let is_blocked = result_is_blocked(&v);
+                    let is_err = result_is_error(&v);
+                    if is_err {
                         had_error = true;
                     }
+                    if is_blocked {
+                        had_blocked = true;
+                    }
+                    let ctx_val = v
+                        .get("content")
+                        .and_then(|c| c.as_array())
+                        .and_then(|arr| arr.first())
+                        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                        .and_then(|b| b.get("text").and_then(|t| t.as_str()))
+                        .and_then(|txt| serde_json::from_str::<Value>(txt).ok())
+                        .filter(|parsed| parsed.is_object())
+                        .unwrap_or_else(|| v.clone());
+                    ctx.entry(i.to_string()).or_insert_with(|| ctx_val.clone());
                     if let Some(ref sid) = step_id {
-                        let ctx_val = v
-                            .get("content")
-                            .and_then(|c| c.as_array())
-                            .and_then(|arr| arr.first())
-                            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-                            .and_then(|b| b.get("text").and_then(|t| t.as_str()))
-                            .and_then(|txt| serde_json::from_str::<Value>(txt).ok())
-                            .filter(|parsed| parsed.is_object())
-                            .unwrap_or_else(|| v.clone());
                         ctx.insert(sid.clone(), ctx_val);
                     }
                     out.push(
-                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_blocked, "result": v}),
+                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v}),
                     );
-                    if is_blocked && !cont {
+                    if is_err && !cont {
                         break;
                     }
                 }
@@ -787,46 +897,101 @@ async fn handle_batch(
     };
 
     let hoisted_images = hoist_batch_images(&mut filtered);
+    let is_err = batch_should_set_is_error(had_error, had_blocked, cont);
 
     (
-        json!({"batch_results": filtered, "had_error": had_error}),
+        json!({"batch_results": filtered, "had_error": had_error, "had_blocked": had_blocked}),
         hoisted_images,
-        had_error && !cont,
+        is_err,
+        had_blocked,
     )
 }
 
-pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> Option<Value> {
+enum RpcEnvelope<'a> {
+    Notification,
+    Error(Value),
+    Request {
+        id: Value,
+        method: &'a str,
+        params: Value,
+    },
+}
+
+fn parse_rpc_envelope(req: &Value) -> RpcEnvelope<'_> {
     if !req.is_object() {
-        return Some(json!({
+        return RpcEnvelope::Error(json!({
             "jsonrpc": "2.0",
             "id": Value::Null,
             "error": {"code": -32600, "message": "Invalid Request: expected JSON object"}
         }));
     }
 
-    let id = req.get("id").cloned();
+    let raw_id = req.get("id");
+    if let Some(id_val) = raw_id {
+        if !is_valid_jsonrpc_id(id_val) {
+            return RpcEnvelope::Error(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {"code": -32600, "message": "Invalid Request: 'id' must be string, number, or null"}
+            }));
+        }
+    }
+    let id_for_err = raw_id.cloned().unwrap_or(Value::Null);
+
     if req.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
-        return Some(json!({
+        return RpcEnvelope::Error(json!({
             "jsonrpc": "2.0",
-            "id": id.unwrap_or(Value::Null),
+            "id": id_for_err,
             "error": {"code": -32600, "message": "Invalid Request: jsonrpc must be '2.0'"}
         }));
     }
 
     let Some(method) = req.get("method").and_then(|v| v.as_str()) else {
-        return Some(json!({
+        return RpcEnvelope::Error(json!({
             "jsonrpc": "2.0",
-            "id": id.unwrap_or(Value::Null),
+            "id": id_for_err,
             "error": {"code": -32600, "message": "Invalid Request: missing 'method'"}
         }));
     };
 
-    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+    if let Some(p) = req.get("params") {
+        if !p.is_object() && !p.is_array() && !p.is_null() {
+            return RpcEnvelope::Error(json!({
+                "jsonrpc": "2.0",
+                "id": id_for_err,
+                "error": {"code": -32600, "message": "Invalid Request: 'params' must be structured"}
+            }));
+        }
+    }
 
-    // JSON-RPC 2.0 §4.1: any request object without an `id` is a notification.
-    id.as_ref()?;
+    // JSON-RPC 2.0 §4.1: any valid request object without an `id` is a notification.
+    let Some(id) = raw_id.cloned() else {
+        return RpcEnvelope::Notification;
+    };
 
-    let result = match method {
+    let params = match req.get("params") {
+        None | Some(Value::Null) => json!({}),
+        Some(p) if p.is_object() => p.clone(),
+        Some(_) => {
+            return RpcEnvelope::Error(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32602, "message": "Invalid params: expected JSON object"}
+            }));
+        }
+    };
+
+    RpcEnvelope::Request { id, method, params }
+}
+
+pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> Option<Value> {
+    let (id, method, params) = match parse_rpc_envelope(&req) {
+        RpcEnvelope::Notification => return None,
+        RpcEnvelope::Error(err) => return Some(err),
+        RpcEnvelope::Request { id, method, params } => (id, method.to_string(), params),
+    };
+
+    let result = match method.as_str() {
         "initialize" => {
             let client_ver = params
                 .get("protocolVersion")
@@ -861,14 +1026,21 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
             else {
                 return Some(json!({
                     "jsonrpc": "2.0",
-                    "id": id.unwrap_or(Value::Null),
+                    "id": id,
                     "error": {"code": -32602, "message": "Invalid params: missing tool 'name'"}
                 }));
             };
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let args = match params.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(v) if v.is_object() => v.clone(),
+                Some(_) => {
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32602, "message": "Invalid params: 'arguments' must be a JSON object"}
+                    }));
+                }
+            };
 
             if name == "batch" {
                 let t0 = Instant::now();
@@ -889,10 +1061,14 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
                         }
                     }));
                 }
-                let (val, hoisted_images, is_err) = handle_batch(state, perms, &batch_args).await;
-                state
-                    .metrics
-                    .record_call("batch", !is_err, false, t0.elapsed().as_micros() as u64);
+                let (val, hoisted_images, is_err, had_blocked) =
+                    handle_batch(state, perms, &batch_args).await;
+                state.metrics.record_call(
+                    "batch",
+                    !is_err,
+                    had_blocked,
+                    t0.elapsed().as_micros() as u64,
+                );
                 let mut content = vec![json!({
                     "type": "text",
                     "text": serde_json::to_string(&val).unwrap_or_default()
@@ -904,9 +1080,14 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
                 }))
             } else {
                 match dispatch_single(state, perms, name, &args).await {
-                    Ok(val) => {
-                        let is_blocked = val.get("blocked").and_then(|b| b.as_bool()) == Some(true);
+                    Ok(mut val) => {
+                        let is_blocked = result_is_blocked(&val);
                         if val.get("content").and_then(|c| c.as_array()).is_some() {
+                            if is_blocked {
+                                if let Some(obj) = val.as_object_mut() {
+                                    obj.insert("isError".to_string(), json!(true));
+                                }
+                            }
                             Ok(val)
                         } else {
                             let text = match val {
@@ -932,7 +1113,7 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
     let resp = match result {
         Ok(res) => json!({"jsonrpc": "2.0", "id": id, "result": res}),
         Err((code, msg)) => {
-            json!({"jsonrpc": "2.0", "id": id.unwrap_or(Value::Null), "error": {"code": code, "message": msg}})
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}})
         }
     };
     Some(resp)
@@ -974,6 +1155,214 @@ mod tests {
             for (_, prop) in t["inputSchema"]["properties"].as_object().unwrap() {
                 assert!(prop.get("type").is_some(), "untyped prop in {}", t["name"]);
             }
+        }
+    }
+
+    #[test]
+    fn schemas_match_policy_all_tools_and_valid_defaults() {
+        let defs = tool_definitions();
+        let arr = defs.as_array().unwrap();
+        let mut names: Vec<&str> = arr.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let mut expected: Vec<&str> = policy::ALL_TOOLS.to_vec();
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected, "tool_definitions drifted from ALL_TOOLS");
+
+        for t in arr {
+            let tname = t["name"].as_str().unwrap();
+            let schema = &t["inputSchema"];
+            let props = schema["properties"].as_object().unwrap();
+            if let Some(req) = schema.get("required").and_then(|v| v.as_array()) {
+                for r in req {
+                    let key = r.as_str().unwrap();
+                    assert!(
+                        props.contains_key(key),
+                        "required field '{key}' missing from properties in '{tname}'"
+                    );
+                }
+            }
+            for (pname, prop) in props {
+                if let Some(def) = prop.get("default") {
+                    let ty = prop["type"].as_str().unwrap();
+                    let matches_type = match ty {
+                        "string" => def.is_string(),
+                        "boolean" => def.is_boolean(),
+                        "integer" => def.is_i64() || def.is_u64(),
+                        "number" => def.is_number(),
+                        "array" => def.is_array(),
+                        "object" => def.is_object(),
+                        _ => false,
+                    };
+                    assert!(
+                        matches_type,
+                        "default for '{tname}.{pname}' does not match type '{ty}'"
+                    );
+                    if let Some(en) = prop.get("enum").and_then(|v| v.as_array()) {
+                        assert!(
+                            en.contains(def),
+                            "default for '{tname}.{pname}' not in enum"
+                        );
+                    }
+                }
+            }
+        }
+
+        let ro = PermissionSet::from_preset("readonly");
+        let ro_defs = filtered_tool_definitions(&ro);
+        let ro_names: Vec<&str> = ro_defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(ro_names.contains(&"fs_read"));
+        assert!(!ro_names.contains(&"shell_exec"));
+        assert!(!ro_names.contains(&"pty_start"));
+        assert!(!ro_names.contains(&"fs_write"));
+    }
+
+    #[test]
+    fn interpolates_step_templates_edge_cases() {
+        let mut ctx = HashMap::new();
+        ctx.insert(
+            "0".to_string(),
+            json!({
+                "stdout": "${{steps.s2.secret}}",
+                "self_ref": "${{steps.0.self_ref}}",
+                "items": ["alpha", "beta"]
+            }),
+        );
+        ctx.insert(
+            "s2".to_string(),
+            json!({"secret": "TOP_SECRET", "key": "items"}),
+        );
+
+        let input = json!({
+            "by_idx": "${{steps.0.items.1}}",
+            "oob": "${{steps.0.items.99}}",
+            "neg": "${{steps.0.items.-1}}",
+            "missing_idx": "${{steps.99.stdout}}",
+            "empty_seg": "${{steps.0..items}}",
+            "trailing_dot": "${{steps.0.items.}}",
+            "second_order": "val=${{steps.0.stdout}}",
+            "cyclic": "val=${{steps.0.self_ref}}",
+            "nested": "${{steps.0.${{steps.s2.key}}}}"
+        });
+
+        let out = interpolate_value(&input, &ctx);
+        assert_eq!(out["by_idx"], "beta");
+        assert_eq!(out["oob"], "${{steps.0.items.99}}");
+        assert_eq!(out["neg"], "${{steps.0.items.-1}}");
+        assert_eq!(out["missing_idx"], "${{steps.99.stdout}}");
+        assert_eq!(out["empty_seg"], "${{steps.0..items}}");
+        assert_eq!(out["trailing_dot"], "${{steps.0.items.}}");
+        // Single-pass: must NOT re-expand template syntax inside a step's output
+        assert_eq!(out["second_order"], "val=${{steps.s2.secret}}");
+        assert_eq!(out["cyclic"], "val=${{steps.0.self_ref}}");
+        assert_eq!(out["nested"], "${{steps.0.${{steps.s2.key}}}}");
+    }
+
+    #[test]
+    fn interpolates_oversized_multibyte_payload_without_oom_or_panic() {
+        let mut ctx = HashMap::new();
+        // ~100 KiB of 4-byte emoji
+        let big = "🚀".repeat(25_000);
+        ctx.insert("s1".to_string(), json!({"blob": big}));
+
+        // Amplification attempt: 20x 100 KiB = 2 MiB
+        let repeated = "${{steps.s1.blob}}".repeat(20);
+        let out = interpolate_value(&json!({"data": repeated}), &ctx);
+        let s = out["data"].as_str().unwrap();
+        assert!(s.len() <= MAX_INTERPOLATED_BYTES);
+        assert!(std::str::from_utf8(s.as_bytes()).is_ok());
+
+        // Exact match on oversized string (> MAX_INTERPOLATED_BYTES)
+        let huge = "日".repeat(MAX_INTERPOLATED_BYTES); // 3x limit
+        ctx.insert("s2".to_string(), json!({"huge": huge}));
+        let out_exact = interpolate_value(&json!({"data": "${{steps.s2.huge}}"}), &ctx);
+        let s_exact = out_exact["data"].as_str().unwrap();
+        assert!(s_exact.len() <= MAX_INTERPOLATED_BYTES);
+        assert!(std::str::from_utf8(s_exact.as_bytes()).is_ok());
+
+        // Deeply nested JSON does not stack overflow
+        let mut deep = json!("${{steps.s1.blob}}");
+        for _ in 0..64 {
+            deep = json!([deep]);
+        }
+        let _ = interpolate_value(&deep, &ctx);
+    }
+
+    #[test]
+    fn batch_is_error_propagates_blocked_and_policy_denied() {
+        assert!(result_is_blocked(&json!({"blocked": true})));
+        assert!(result_is_blocked(&json!({"policy_denied": true})));
+        assert!(!result_is_blocked(&json!({"ok": true})));
+        assert!(result_is_error(&json!({"isError": true})));
+        assert!(result_is_error(&json!({"blocked": true})));
+
+        // Blocked / policy-denied step MUST propagate isError even when continue_on_error=true
+        assert!(batch_should_set_is_error(true, true, true));
+        assert!(batch_should_set_is_error(true, true, false));
+        // Non-blocked step error respects continue_on_error
+        assert!(!batch_should_set_is_error(true, false, true));
+        assert!(batch_should_set_is_error(true, false, false));
+        assert!(!batch_should_set_is_error(false, false, false));
+    }
+
+    #[test]
+    fn jsonrpc_envelope_validation_handles_spec_edge_cases() {
+        // Non-object -> -32600
+        match parse_rpc_envelope(&json!([1, 2, 3])) {
+            RpcEnvelope::Error(e) => {
+                assert_eq!(e["error"]["code"], -32600);
+                assert_eq!(e["id"], Value::Null);
+            }
+            _ => panic!("expected -32600 for non-object"),
+        }
+
+        // Invalid id types -> -32600 with id=null
+        for bad_id in [json!({"a": 1}), json!([1]), json!(true)] {
+            match parse_rpc_envelope(&json!({"jsonrpc": "2.0", "id": bad_id, "method": "ping"})) {
+                RpcEnvelope::Error(e) => {
+                    assert_eq!(e["error"]["code"], -32600);
+                    assert_eq!(e["id"], Value::Null);
+                }
+                _ => panic!("expected -32600 for invalid id"),
+            }
+        }
+
+        // Notification (missing id)
+        assert!(matches!(
+            parse_rpc_envelope(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})),
+            RpcEnvelope::Notification
+        ));
+
+        // Explicit id=null is a Request, not a Notification
+        match parse_rpc_envelope(&json!({"jsonrpc": "2.0", "id": null, "method": "ping"})) {
+            RpcEnvelope::Request { id, method, .. } => {
+                assert_eq!(id, Value::Null);
+                assert_eq!(method, "ping");
+            }
+            _ => panic!("expected Request for explicit id=null"),
+        }
+
+        // Scalar params -> -32600
+        match parse_rpc_envelope(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": 42}),
+        ) {
+            RpcEnvelope::Error(e) => assert_eq!(e["error"]["code"], -32600),
+            _ => panic!("expected -32600 for scalar params"),
+        }
+
+        // Array params -> -32602 (MCP methods expect object params)
+        match parse_rpc_envelope(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": [1, 2]}),
+        ) {
+            RpcEnvelope::Error(e) => {
+                assert_eq!(e["error"]["code"], -32602);
+                assert_eq!(e["id"], 2);
+            }
+            _ => panic!("expected -32602 for array params"),
         }
     }
 }

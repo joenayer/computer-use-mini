@@ -334,6 +334,7 @@ impl PolicyStore {
     }
 
     pub fn reload(&self) -> Result<PolicyConfig> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = if self.path.exists() {
             let s = fs::read_to_string(&self.path)?;
             serde_json::from_str::<PolicyConfig>(&s)?
@@ -362,7 +363,15 @@ impl PolicyStore {
             .unwrap_or_else(|| "policy.json".to_string());
         let tmp = self.path.with_file_name(format!("{fname}.tmp.{pid}-{seq}"));
         fs::write(&tmp, body.as_bytes())?;
-        fs::rename(&tmp, &self.path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        if let Err(e) = fs::rename(&tmp, &self.path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         *self.inner.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         Ok(cfg)
     }
@@ -405,11 +414,20 @@ impl PolicyStore {
         if clean_name.is_empty() {
             return Err(anyhow!("agent name cannot be empty"));
         }
+        if clean_name.len() > 128 {
+            return Err(anyhow!("agent name cannot exceed 128 characters"));
+        }
+        if !matches!(preset.as_str(), "full" | "coder" | "browser" | "readonly") {
+            return Err(anyhow!(
+                "unknown preset '{preset}'; expected one of: full, coder, browser, readonly"
+            ));
+        }
         let short_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let slug: String = clean_name
             .to_lowercase()
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .take(32)
             .collect::<String>()
             .trim_matches('-')
             .to_string();
@@ -771,11 +789,21 @@ fn norm_path_str(raw: &str) -> String {
     }
 }
 
+fn path_within(target: &str, prefix: &str) -> bool {
+    if prefix == "/" {
+        return target.starts_with('/');
+    }
+    target == prefix || target.starts_with(&format!("{prefix}/"))
+}
+
 fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String> {
+    if raw_path.contains('\0') {
+        return Err("Policy denied path containing NUL byte".to_string());
+    }
     let target = norm_path_str(raw_path);
     for denied in &perms.denied_paths {
         let d = norm_path_str(denied);
-        if target == d || target.starts_with(&format!("{d}/")) {
+        if path_within(&target, &d) {
             return Err(format!(
                 "Policy denied path '{raw_path}' (matches denied prefix '{denied}')"
             ));
@@ -784,7 +812,7 @@ fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String>
     if !perms.allowed_paths.is_empty() {
         let ok = perms.allowed_paths.iter().any(|allowed| {
             let a = norm_path_str(allowed);
-            target == a || target.starts_with(&format!("{a}/"))
+            path_within(&target, &a)
         });
         if !ok {
             return Err(format!(
@@ -795,11 +823,31 @@ fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String>
     Ok(())
 }
 
+fn check_path_scope_ctx(
+    perms: &PermissionSet,
+    raw_path: &str,
+    allow_batch_template: bool,
+) -> Result<(), String> {
+    if allow_batch_template && raw_path.contains("${{") {
+        return Ok(());
+    }
+    check_path_scope(perms, raw_path)
+}
+
 /// Enforce policy permissions on a single tool call, optionally clamping depth or injecting defaults.
 pub fn enforce_tool_policy(
     perms: &PermissionSet,
     tool: &str,
     args: &mut Value,
+) -> Result<(), String> {
+    enforce_tool_policy_inner(perms, tool, args, false)
+}
+
+fn enforce_tool_policy_inner(
+    perms: &PermissionSet,
+    tool: &str,
+    args: &mut Value,
+    in_batch: bool,
 ) -> Result<(), String> {
     let level = perms.level_for(tool);
     if level == ToolLevel::Off {
@@ -828,16 +876,58 @@ pub fn enforce_tool_policy(
                     .unwrap_or("list");
                 matches!(a, "list" | "processes")
             }
-            "fs_edit" => args
-                .get("dry_run")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            "fs_edit" => {
+                args.get("rollback_id").is_none()
+                    && args
+                        .get("dry_run")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            }
             _ => false,
         };
         if !allowed_ro {
             return Err(format!(
                 "Policy blocked: tool '{tool}' is restricted to READ_ONLY"
             ));
+        }
+    }
+
+    // Enforce nested calls inside `batch` up front (fail-closed)
+    if tool == "batch" {
+        if let Some(calls) = args.get_mut("calls").and_then(|v| v.as_array_mut()) {
+            for (idx, call) in calls.iter_mut().enumerate() {
+                let sub_tool = call
+                    .get("tool")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if sub_tool == "batch" {
+                    return Err(format!(
+                        "Policy blocked: nested 'batch' call at calls[{idx}] is not allowed"
+                    ));
+                }
+                if !sub_tool.is_empty() {
+                    let capped_perms;
+                    let sub_perms = if level == ToolLevel::ReadOnly
+                        && perms.level_for(&sub_tool) != ToolLevel::Off
+                    {
+                        let mut p = perms.clone();
+                        p.tools.insert(sub_tool.clone(), ToolLevel::ReadOnly);
+                        capped_perms = p;
+                        &capped_perms
+                    } else {
+                        perms
+                    };
+                    if let Some(sub_args) = call.get_mut("args") {
+                        enforce_tool_policy_inner(sub_perms, &sub_tool, sub_args, true)
+                            .map_err(|e| format!("batch calls[{idx}] ({sub_tool}): {e}"))?;
+                    } else {
+                        let mut empty = json!({});
+                        enforce_tool_policy_inner(sub_perms, &sub_tool, &mut empty, true)
+                            .map_err(|e| format!("batch calls[{idx}] ({sub_tool}): {e}"))?;
+                    }
+                }
+            }
         }
     }
 
@@ -892,29 +982,36 @@ pub fn enforce_tool_policy(
         "fs_read" | "fs_write" | "fs_edit" | "fs_search" | "fs_list"
     ) {
         if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
-            check_path_scope(perms, p)?;
+            check_path_scope_ctx(perms, p, in_batch)?;
+        } else if matches!(tool, "fs_search" | "fs_list") {
+            check_path_scope_ctx(perms, ".", in_batch)?;
         }
         if let Some(dest) = args.get("destination").and_then(|v| v.as_str()) {
-            check_path_scope(perms, dest)?;
+            check_path_scope_ctx(perms, dest, in_batch)?;
         }
         if let Some(paths) = args.get("paths").and_then(|v| v.as_array()) {
             for item in paths {
                 if let Some(p) = item.as_str() {
-                    check_path_scope(perms, p)?;
+                    check_path_scope_ctx(perms, p, in_batch)?;
                 }
             }
         }
         if let Some(edits) = args.get("edits").and_then(|v| v.as_array()) {
             for item in edits {
                 if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
-                    check_path_scope(perms, p)?;
+                    check_path_scope_ctx(perms, p, in_batch)?;
                 }
             }
         }
     }
+    if tool == "browser_inspect" {
+        if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+            check_path_scope_ctx(perms, p, in_batch)?;
+        }
+    }
     if matches!(tool, "shell_exec" | "pty_start") {
         if let Some(cwd) = args.get("cwd").and_then(|v| v.as_str()) {
-            check_path_scope(perms, cwd)?;
+            check_path_scope_ctx(perms, cwd, in_batch)?;
         }
     }
     for key in [
@@ -924,13 +1021,27 @@ pub fn enforce_tool_policy(
         "screenshot_out_file",
     ] {
         if let Some(p) = args.get(key).and_then(|v| v.as_str()) {
-            check_path_scope(perms, p)?;
+            check_path_scope_ctx(perms, p, in_batch)?;
+        }
+    }
+    if let Some(params) = args.get("params").and_then(|v| v.as_object()) {
+        for key in [
+            "path",
+            "destination",
+            "output_path",
+            "image_path",
+            "file_path",
+            "screenshot_out_file",
+        ] {
+            if let Some(p) = params.get(key).and_then(|v| v.as_str()) {
+                check_path_scope_ctx(perms, p, in_batch)?;
+            }
         }
     }
     if let Some(files) = args.get("files").and_then(|v| v.as_array()) {
         for item in files {
             if let Some(p) = item.as_str() {
-                check_path_scope(perms, p)?;
+                check_path_scope_ctx(perms, p, in_batch)?;
             }
         }
     }
@@ -939,7 +1050,7 @@ pub fn enforce_tool_policy(
             if let Some(files) = step.get("files").and_then(|v| v.as_array()) {
                 for item in files {
                     if let Some(p) = item.as_str() {
-                        check_path_scope(perms, p)?;
+                        check_path_scope_ctx(perms, p, in_batch)?;
                     }
                 }
             }
@@ -1036,5 +1147,205 @@ mod tests {
         assert!(p1.starts_with("/mcp-"));
         assert!(p1.len() >= 53);
         assert_ne!(p1, p2);
+    }
+
+    #[test]
+    fn policy_enforces_nested_batch_calls() {
+        let mut ro = PermissionSet::from_preset("readonly");
+        ro.allowed_paths = vec!["/tmp/workspace".to_string()];
+
+        // Nested batch is blocked
+        let mut nested_batch = json!({
+            "calls": [{"tool": "batch", "args": {"calls": []}}]
+        });
+        assert!(enforce_tool_policy(&ro, "batch", &mut nested_batch).is_err());
+
+        // Disabled sub-tool inside batch is blocked upfront
+        let mut write_in_batch = json!({
+            "calls": [{"tool": "fs_write", "args": {"path": "/tmp/workspace/a.txt", "content": "x"}}]
+        });
+        assert!(enforce_tool_policy(&ro, "batch", &mut write_in_batch).is_err());
+
+        // Path scope inside batch is enforced upfront
+        let mut outside_in_batch = json!({
+            "calls": [{"tool": "fs_read", "args": {"path": "/etc/passwd"}}]
+        });
+        assert!(enforce_tool_policy(&ro, "batch", &mut outside_in_batch).is_err());
+
+        // Read-only batch caps even Full sub-tools to ReadOnly
+        let mut custom = PermissionSet::from_preset("full");
+        custom.tools.insert("batch".into(), ToolLevel::ReadOnly);
+        let mut mutating_in_ro_batch = json!({
+            "calls": [{"tool": "fs_write", "args": {"path": "/tmp/a.txt", "content": "x"}}]
+        });
+        assert!(enforce_tool_policy(&custom, "batch", &mut mutating_in_ro_batch).is_err());
+
+        // Valid read + template interpolation passes batch pre-flight
+        let mut ok_batch = json!({
+            "calls": [
+                {"id": "s1", "tool": "fs_list", "args": {"path": "/tmp/workspace", "depth": 9}},
+                {"id": "s2", "tool": "fs_read", "args": {"path": "${{steps.s1.first_file}}"}}
+            ]
+        });
+        assert!(enforce_tool_policy(&ro, "batch", &mut ok_batch).is_ok());
+        assert_eq!(ok_batch["calls"][0]["args"]["depth"], json!(4));
+    }
+
+    #[test]
+    fn policy_enforces_fs_edit_multifile_and_readonly_rollback_guard() {
+        let mut perms = PermissionSet::from_preset("full");
+        perms.allowed_paths = vec!["/tmp/workspace".to_string()];
+        perms.denied_paths = vec!["/tmp/workspace/secrets".to_string()];
+
+        let mut bad_multi = json!({
+            "edits": [
+                {"path": "/tmp/workspace/ok.txt", "old_string": "a", "new_string": "b"},
+                {"path": "/tmp/workspace/secrets/env", "old_string": "a", "new_string": "b"}
+            ]
+        });
+        assert!(enforce_tool_policy(&perms, "fs_edit", &mut bad_multi).is_err());
+
+        let mut escape_multi = json!({
+            "edits": [
+                {"path": "/tmp/workspace/ok.txt", "old_string": "a", "new_string": "b"},
+                {"path": "/etc/hosts", "old_string": "a", "new_string": "b"}
+            ]
+        });
+        assert!(enforce_tool_policy(&perms, "fs_edit", &mut escape_multi).is_err());
+
+        // ReadOnly fs_edit allows dry_run without rollback_id, blocks dry_run + rollback_id
+        let mut ro_edit = PermissionSet::from_preset("readonly");
+        ro_edit.tools.insert("fs_edit".into(), ToolLevel::ReadOnly);
+        let mut dry = json!({"path": "/tmp/a.txt", "dry_run": true});
+        assert!(enforce_tool_policy(&ro_edit, "fs_edit", &mut dry).is_ok());
+        let mut rollback_bypass = json!({"dry_run": true, "rollback_id": "rb-deadbeef"});
+        assert!(enforce_tool_policy(&ro_edit, "fs_edit", &mut rollback_bypass).is_err());
+    }
+
+    #[test]
+    fn policy_enforces_fs_write_move_destination_and_browser_inspect_pdf_and_root_scope() {
+        let mut perms = PermissionSet::from_preset("full");
+        perms.allowed_paths = vec!["/tmp/workspace".to_string()];
+        perms.denied_paths = vec!["/tmp/workspace/secrets".to_string()];
+
+        // fs_write move/rename destination outside allowed_paths or inside denied_paths
+        let mut move_out = json!({
+            "action": "move",
+            "path": "/tmp/workspace/a.txt",
+            "destination": "/tmp/outside.txt"
+        });
+        assert!(enforce_tool_policy(&perms, "fs_write", &mut move_out).is_err());
+
+        let mut rename_denied = json!({
+            "action": "rename",
+            "path": "/tmp/workspace/a.txt",
+            "destination": "/tmp/workspace/secrets/a.txt"
+        });
+        assert!(enforce_tool_policy(&perms, "fs_write", &mut rename_denied).is_err());
+
+        let mut move_ok = json!({
+            "action": "move",
+            "path": "/tmp/workspace/a.txt",
+            "destination": "/tmp/workspace/b.txt"
+        });
+        assert!(enforce_tool_policy(&perms, "fs_write", &mut move_ok).is_ok());
+
+        // browser_inspect mode=pdf checks output_path and path
+        let mut pdf_out = json!({"mode": "pdf", "output_path": "/tmp/outside.pdf"});
+        assert!(enforce_tool_policy(&perms, "browser_inspect", &mut pdf_out).is_err());
+        let mut pdf_path = json!({"mode": "pdf", "path": "/tmp/outside.pdf"});
+        assert!(enforce_tool_policy(&perms, "browser_inspect", &mut pdf_path).is_err());
+        let mut pdf_ok = json!({"mode": "pdf", "output_path": "/tmp/workspace/out.pdf"});
+        assert!(enforce_tool_policy(&perms, "browser_inspect", &mut pdf_ok).is_ok());
+
+        // ReadOnly blocks browser_inspect mode=pdf
+        let ro = PermissionSet::from_preset("readonly");
+        let mut pdf_ro = json!({"mode": "pdf", "output_path": "/tmp/workspace/out.pdf"});
+        assert!(enforce_tool_policy(&ro, "browser_inspect", &mut pdf_ro).is_err());
+
+        // Omitted path on fs_list/fs_search checks CWD against allowed_paths
+        let mut no_path_list = json!({});
+        assert!(enforce_tool_policy(&perms, "fs_list", &mut no_path_list).is_err());
+
+        // Root "/" in denied_paths blocks all paths, and NUL byte is rejected
+        let mut deny_all = PermissionSet::from_preset("full");
+        deny_all.denied_paths = vec!["/".to_string()];
+        let mut any_file = json!({"path": "/tmp/anything"});
+        assert!(enforce_tool_policy(&deny_all, "fs_read", &mut any_file).is_err());
+
+        let mut nul_path = json!({"path": "/tmp/workspace/a\0b"});
+        assert!(enforce_tool_policy(&perms, "fs_read", &mut nul_path).is_err());
+    }
+
+    #[test]
+    fn policy_agent_capability_revocation_and_concurrent_hot_reload() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "mini_mcp_policy_test_{}.json",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = PolicyStore::load_from(tmp_path.clone());
+        let primary = "/mcp-primary-secret-0000000000000000000000000000000000";
+
+        // Unknown preset must be rejected rather than silently escalating to Full
+        assert!(store
+            .create_agent(
+                "Bad Preset".into(),
+                "read_only".into(),
+                false,
+                false,
+                1920,
+                1080
+            )
+            .is_err());
+
+        let agent = store
+            .create_agent(
+                "Audit Agent".into(),
+                "readonly".into(),
+                false,
+                false,
+                1920,
+                1080,
+            )
+            .expect("create agent");
+        assert!(store
+            .resolve_for_request(&agent.secret_path, primary)
+            .is_some());
+
+        // Disabling agent revokes its capability URL immediately
+        let mut cfg = store.snapshot();
+        cfg.agents[0].enabled = false;
+        store.save_config(cfg).expect("save disabled");
+        assert!(store
+            .resolve_for_request(&agent.secret_path, primary)
+            .is_none());
+
+        // Deleting agent removes and revokes it permanently
+        assert!(store.delete_agent(&agent.id).expect("delete agent"));
+        assert!(!store.delete_agent(&agent.id).expect("delete missing"));
+        assert!(store
+            .resolve_for_request(&agent.secret_path, primary)
+            .is_none());
+
+        // Concurrent save + reload stress test: must never panic or corrupt policy.json
+        let s1 = store.clone();
+        let s2 = store.clone();
+        let h1 = std::thread::spawn(move || {
+            for i in 0..15 {
+                let mut c = s1.snapshot();
+                c.global.max_fs_depth = (i % 10) + 1;
+                s1.save_config(c).expect("concurrent save");
+            }
+        });
+        let h2 = std::thread::spawn(move || {
+            for _ in 0..15 {
+                s2.reload().expect("concurrent reload");
+            }
+        });
+        h1.join().unwrap();
+        h2.join().unwrap();
+        assert!(store.reload().is_ok());
+
+        let _ = fs::remove_file(&tmp_path);
     }
 }

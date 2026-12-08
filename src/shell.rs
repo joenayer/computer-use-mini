@@ -13,7 +13,8 @@ use tokio::process::Command;
 
 const MAX_PTY_BUFFER: usize = 512 * 1024;
 const MAX_STREAM_CAPTURE: u64 = 2 * 1024 * 1024;
-const MAX_PTY_SESSIONS_BEFORE_PRUNE: usize = 32;
+const MAX_PTY_SESSIONS: usize = 32;
+const MAX_PENDING_LINE_BYTES: usize = 4096;
 
 pub fn strip_ansi_str(s: &str) -> String {
     let bytes = strip_ansi_escapes::strip(s.as_bytes());
@@ -24,7 +25,7 @@ pub fn fold_output(s: &str, max_chars: usize) -> (String, bool) {
     if s.len() <= max_chars {
         return (s.to_string(), false);
     }
-    let head = max_chars * 2 / 3;
+    let head = max_chars.saturating_mul(2) / 3;
     let tail = max_chars - head;
     let mut h_end = head;
     while h_end > 0 && !s.is_char_boundary(h_end) {
@@ -56,6 +57,9 @@ fn contains_sudo_word(s: &str) -> bool {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn kill_process_group(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
     #[cfg(unix)]
     {
         let _ = std::process::Command::new("/bin/kill")
@@ -92,12 +96,21 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         .and_then(|v| v.as_u64())
         .unwrap_or(30_000)
         .clamp(100, 600_000);
-    let max_chars = args
+    let max_chars = (args
         .get("max_output_chars")
         .and_then(|v| v.as_u64())
-        .unwrap_or(24_000) as usize;
+        .unwrap_or(24_000) as usize)
+        .min(MAX_STREAM_CAPTURE as usize);
 
     if let Some(reason) = guard::check_command_guard(command, confirm) {
+        guard::log_audit(
+            "shell_exec_blocked",
+            json!({
+                "command": command,
+                "reason": reason,
+                "cwd": cwd
+            }),
+        );
         return Ok(json!({
             "blocked": true,
             "reason": reason,
@@ -222,10 +235,10 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         Ok(Err(e)) => Err(anyhow!("failed to execute command: {e}")),
         Err(_) => {
             if let Some(pid) = child_pid {
-                kill_process_group(pid);
+                let _ = tokio::task::spawn_blocking(move || kill_process_group(pid)).await;
             }
             let _ = child.kill().await;
-            let _ = child.wait().await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
             Ok(json!({
                 "timed_out": true,
                 "timeout_ms": timeout_ms,
@@ -234,6 +247,14 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
             }))
         }
     }
+}
+
+fn skip_utf8_cont_bytes(slice: &[u8]) -> usize {
+    let mut i = 0;
+    while i < slice.len() && i < 3 && (slice[i] & 0xC0) == 0x80 {
+        i += 1;
+    }
+    i
 }
 
 struct PtyRing {
@@ -271,12 +292,16 @@ impl PtyRing {
         self.total_written = self.total_written.saturating_add(data.len());
         if data.len() >= self.max_bytes {
             self.buf.clear();
-            let start = data.len() - self.max_bytes;
+            let mut start = data.len() - self.max_bytes;
+            if start > 0 {
+                start += skip_utf8_cont_bytes(&data[start..]);
+            }
             self.buf.extend_from_slice(&data[start..]);
         } else {
             self.buf.extend_from_slice(data);
             if self.buf.len() > self.max_bytes {
-                let excess = self.buf.len() - self.max_bytes;
+                let mut excess = self.buf.len() - self.max_bytes;
+                excess += skip_utf8_cont_bytes(&self.buf[excess..]);
                 self.buf.drain(0..excess);
             }
         }
@@ -300,7 +325,10 @@ impl PtyRing {
     }
 
     fn read_tail(&self, max_bytes: usize) -> Vec<u8> {
-        let start = self.buf.len().saturating_sub(max_bytes);
+        let mut start = self.buf.len().saturating_sub(max_bytes);
+        if start > 0 {
+            start += skip_utf8_cont_bytes(&self.buf[start..]);
+        }
         self.buf[start..].to_vec()
     }
 
@@ -322,22 +350,63 @@ struct PtySession {
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     ring: Arc<Mutex<PtyRing>>,
+    pending_line: Mutex<String>,
+}
+
+fn check_split_line_guard(pending: &str, input: &str, confirm: bool) -> Option<String> {
+    if let Some(reason) = guard::check_command_guard(input, confirm) {
+        return Some(reason);
+    }
+    if pending.is_empty() {
+        return None;
+    }
+    let combined = format!("{pending}{input}");
+    if let Some(reason) = guard::check_command_guard(&combined, confirm) {
+        return Some(reason);
+    }
+    for line in combined.split(['\n', '\r']) {
+        if !line.is_empty() {
+            if let Some(reason) = guard::check_command_guard(line, confirm) {
+                return Some(reason);
+            }
+        }
+    }
+    None
+}
+
+fn update_pending_line(pending: &mut String, input: &str, send_enter: bool) {
+    if send_enter {
+        pending.clear();
+        return;
+    }
+    if let Some(pos) = input.rfind(['\n', '\r']) {
+        pending.clear();
+        pending.push_str(&input[pos + 1..]);
+    } else {
+        pending.push_str(input);
+    }
+    if pending.len() > MAX_PENDING_LINE_BYTES {
+        let mut start = pending.len() - MAX_PENDING_LINE_BYTES;
+        while start < pending.len() && !pending.is_char_boundary(start) {
+            start += 1;
+        }
+        pending.drain(0..start);
+    }
 }
 
 fn terminate_and_reap_session(sess: Arc<PtySession>) {
-    if let Some(pid) = sess.pid {
-        kill_process_group(pid);
-    }
     let mut ch = sess.child.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = ch.kill();
-    let _ = ch.wait();
+    let still_running = matches!(ch.try_wait(), Ok(None));
+    if still_running {
+        if let Some(pid) = sess.pid {
+            kill_process_group(pid);
+        }
+        let _ = ch.kill();
+        let _ = ch.wait();
+    }
 }
 
-fn prune_exited_sessions(sessions: &Mutex<HashMap<String, Arc<PtySession>>>) {
-    let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
-    if map.len() <= MAX_PTY_SESSIONS_BEFORE_PRUNE {
-        return;
-    }
+fn prune_exited_sessions_locked(map: &mut HashMap<String, Arc<PtySession>>) {
     map.retain(|_, sess| {
         sess.child
             .lock()
@@ -346,6 +415,14 @@ fn prune_exited_sessions(sessions: &Mutex<HashMap<String, Arc<PtySession>>>) {
             .map(|st| st.is_none())
             .unwrap_or(false)
     });
+}
+
+fn prune_exited_sessions(sessions: &Mutex<HashMap<String, Arc<PtySession>>>) {
+    let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() < MAX_PTY_SESSIONS {
+        return;
+    }
+    prune_exited_sessions_locked(&mut map);
 }
 
 #[derive(Clone, Default)]
@@ -407,8 +484,16 @@ impl PtyManager {
             .get("cwd")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        let cols = args.get("cols").and_then(|v| v.as_u64()).unwrap_or(120) as u16;
-        let rows = args.get("rows").and_then(|v| v.as_u64()).unwrap_or(40) as u16;
+        let cols = args
+            .get("cols")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(120)
+            .clamp(10, 500) as u16;
+        let rows = args
+            .get("rows")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(40)
+            .clamp(2, 200) as u16;
         let wait_ms = args
             .get("wait_ms")
             .and_then(|v| v.as_u64())
@@ -420,6 +505,14 @@ impl PtyManager {
             .unwrap_or(false);
 
         if let Some(reason) = guard::check_command_guard(&command, confirm) {
+            guard::log_audit(
+                "pty_start_blocked",
+                json!({
+                    "command": command,
+                    "reason": reason,
+                    "cwd": cwd
+                }),
+            );
             return Ok(json!({"blocked": true, "reason": reason}));
         }
 
@@ -439,7 +532,17 @@ impl PtyManager {
         let cmd_clone = command.clone();
 
         let (id, pid) = tokio::task::spawn_blocking(move || -> Result<(String, Option<u32>)> {
-            prune_exited_sessions(&sessions);
+            {
+                let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if map.len() >= MAX_PTY_SESSIONS {
+                    prune_exited_sessions_locked(&mut map);
+                    if map.len() >= MAX_PTY_SESSIONS {
+                        return Err(anyhow!(
+                            "maximum active PTY sessions ({MAX_PTY_SESSIONS}) reached; terminate an existing session via pty_manage(action='kill')"
+                        ));
+                    }
+                }
+            }
 
             let pty_system = native_pty_system();
             let pair = pty_system.openpty(PtySize {
@@ -502,12 +605,23 @@ impl PtyManager {
                 master: Mutex::new(pair.master),
                 child: Mutex::new(child),
                 ring,
+                pending_line: Mutex::new(String::new()),
             });
 
-            sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id.clone(), sess);
+            {
+                let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                if map.len() >= MAX_PTY_SESSIONS {
+                    prune_exited_sessions_locked(&mut map);
+                    if map.len() >= MAX_PTY_SESSIONS {
+                        drop(map);
+                        terminate_and_reap_session(sess);
+                        return Err(anyhow!(
+                            "maximum active PTY sessions ({MAX_PTY_SESSIONS}) reached; terminate an existing session via pty_manage(action='kill')"
+                        ));
+                    }
+                }
+                map.insert(id.clone(), sess);
+            }
             Ok((id, pid))
         })
         .await??;
@@ -570,10 +684,11 @@ impl PtyManager {
                 0
             })
             .min(30_000);
-        let max_chars = args
+        let max_chars = (args
             .get("max_output_chars")
             .and_then(|v| v.as_u64())
-            .unwrap_or(16_000) as usize;
+            .unwrap_or(16_000) as usize)
+            .min(MAX_PTY_BUFFER);
 
         if let Some(ref sig) = signal {
             if !matches!(sig.as_str(), "SIGINT" | "SIGTERM" | "EOF") {
@@ -586,6 +701,50 @@ impl PtyManager {
         if let Some(ref text) = input {
             if !text.is_empty() {
                 if let Some(reason) = guard::check_command_guard(text, confirm) {
+                    let (preview, _) = fold_output(text, 1024);
+                    guard::log_audit(
+                        "pty_io_blocked",
+                        json!({
+                            "session_id": session_id,
+                            "input": preview,
+                            "reason": reason
+                        }),
+                    );
+                    return Ok(json!({
+                        "blocked": true,
+                        "reason": reason,
+                        "session_id": session_id
+                    }));
+                }
+            }
+        }
+
+        let sess = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown PTY session '{session_id}'"))?;
+
+        if let Some(ref text) = input {
+            if !text.is_empty() {
+                let pending_snapshot = sess
+                    .pending_line
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(reason) = check_split_line_guard(&pending_snapshot, text, confirm) {
+                    let (preview, _) = fold_output(&format!("{pending_snapshot}{text}"), 1024);
+                    guard::log_audit(
+                        "pty_io_blocked",
+                        json!({
+                            "session_id": session_id,
+                            "input": preview,
+                            "reason": reason,
+                            "split_line": true
+                        }),
+                    );
                     return Ok(json!({
                         "blocked": true,
                         "reason": reason,
@@ -606,14 +765,6 @@ impl PtyManager {
             }
         }
 
-        let sess = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("unknown PTY session '{session_id}'"))?;
-
         if let Some(ref sig) = signal {
             guard::log_audit(
                 "pty_signal",
@@ -621,6 +772,10 @@ impl PtyManager {
             );
             match sig.as_str() {
                 "SIGINT" => {
+                    sess.pending_line
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
                     let sess_w = sess.clone();
                     tokio::task::spawn_blocking(move || -> Result<()> {
                         let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -631,6 +786,10 @@ impl PtyManager {
                     .await??;
                 }
                 "EOF" => {
+                    sess.pending_line
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
                     let sess_w = sess.clone();
                     tokio::task::spawn_blocking(move || -> Result<()> {
                         let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -641,30 +800,47 @@ impl PtyManager {
                     .await??;
                 }
                 "SIGTERM" => {
-                    if let Some(pid) = sess.pid {
-                        #[cfg(unix)]
-                        {
-                            let _ = std::process::Command::new("kill")
-                                .args(["-TERM", &pid.to_string()])
-                                .status();
+                    let sess_sig = sess.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let mut ch = sess_sig.child.lock().unwrap_or_else(|e| e.into_inner());
+                        if !matches!(ch.try_wait(), Ok(None)) {
+                            return;
                         }
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::process::CommandExt;
-                            let _ = std::process::Command::new("taskkill")
-                                .args(["/T", "/PID", &pid.to_string()])
-                                .creation_flags(CREATE_NO_WINDOW)
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .status();
+                        if let Some(pid) = sess_sig.pid {
+                            if pid <= 1 {
+                                return;
+                            }
+                            #[cfg(unix)]
+                            {
+                                let _ = std::process::Command::new("/bin/kill")
+                                    .args(["-TERM", &pid.to_string()])
+                                    .stdout(Stdio::null())
+                                    .stderr(Stdio::null())
+                                    .status();
+                            }
+                            #[cfg(windows)]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                let _ = std::process::Command::new("taskkill")
+                                    .args(["/T", "/PID", &pid.to_string()])
+                                    .creation_flags(CREATE_NO_WINDOW)
+                                    .stdout(Stdio::null())
+                                    .stderr(Stdio::null())
+                                    .status();
+                            }
                         }
-                    }
+                    })
+                    .await;
                 }
                 _ => {}
             }
         }
 
         if let Some(text) = input {
+            {
+                let mut pending = sess.pending_line.lock().unwrap_or_else(|e| e.into_inner());
+                update_pending_line(&mut pending, &text, send_enter);
+            }
             let sess_w = sess.clone();
             tokio::task::spawn_blocking(move || -> Result<()> {
                 let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -672,6 +848,43 @@ impl PtyManager {
                 if send_enter {
                     w.write_all(b"\n")?;
                 }
+                w.flush()?;
+                Ok(())
+            })
+            .await??;
+        } else if send_enter {
+            let pending_snapshot = sess
+                .pending_line
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if !pending_snapshot.is_empty() {
+                if let Some(reason) = guard::check_command_guard(&pending_snapshot, confirm) {
+                    let (preview, _) = fold_output(&pending_snapshot, 1024);
+                    guard::log_audit(
+                        "pty_io_blocked",
+                        json!({
+                            "session_id": session_id,
+                            "input": preview,
+                            "reason": reason,
+                            "split_line": true
+                        }),
+                    );
+                    return Ok(json!({
+                        "blocked": true,
+                        "reason": reason,
+                        "session_id": session_id
+                    }));
+                }
+            }
+            sess.pending_line
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            let sess_w = sess.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
+                w.write_all(b"\n")?;
                 w.flush()?;
                 Ok(())
             })
@@ -687,8 +900,8 @@ impl PtyManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .resize(PtySize {
-                    rows: rows as u16,
-                    cols: cols as u16,
+                    rows: rows.clamp(2, 200) as u16,
+                    cols: cols.clamp(10, 500) as u16,
                     pixel_width: 0,
                     pixel_height: 0,
                 });
@@ -862,7 +1075,29 @@ impl PtyManager {
                     }
                     return Err(anyhow!("unknown PTY session '{sid}'"));
                 }
-                if let Some(pid_u32) = args.get("pid").and_then(|v| v.as_u64()).map(|p| p as u32) {
+                if let Some(pid_raw) = args.get("pid").and_then(|v| v.as_u64()) {
+                    let pid_u32 = u32::try_from(pid_raw)
+                        .map_err(|_| anyhow!("invalid pid {pid_raw}: exceeds u32::MAX"))?;
+                    if pid_u32 <= 1 {
+                        guard::log_audit(
+                            "pid_kill_blocked",
+                            json!({"pid": pid_u32, "reason": "refusing to kill PID <= 1"}),
+                        );
+                        return Ok(json!({
+                            "blocked": true,
+                            "reason": format!("Refusing to kill system PID {pid_u32}.")
+                        }));
+                    }
+                    if !confirm && pid_u32 == std::process::id() {
+                        guard::log_audit(
+                            "pid_kill_blocked",
+                            json!({"pid": pid_u32, "reason": "self-protection"}),
+                        );
+                        return Ok(json!({
+                            "blocked": true,
+                            "reason": format!("Process {pid_u32} is the active MCP daemon. Pass confirm_destructive=true to kill.")
+                        }));
+                    }
                     return tokio::task::spawn_blocking(move || -> Result<Value> {
                         let mut sys = System::new();
                         let pid = Pid::from_u32(pid_u32);
@@ -878,9 +1113,14 @@ impl PtyManager {
                                     .iter()
                                     .any(|s| name.contains(s))
                             {
+                                let reason = format!("Process {pid_u32} ('{name}') matches protected infrastructure. Pass confirm_destructive=true to kill.");
+                                guard::log_audit(
+                                    "pid_kill_blocked",
+                                    json!({"pid": pid_u32, "name": name, "reason": reason}),
+                                );
                                 return Ok(json!({
                                     "blocked": true,
-                                    "reason": format!("Process {pid_u32} ('{name}') matches protected infrastructure. Pass confirm_destructive=true to kill.")
+                                    "reason": reason
                                 }));
                             }
                             let ok = proc.kill();
@@ -898,7 +1138,8 @@ impl PtyManager {
                     .get("filter")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_lowercase());
-                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
+                let limit =
+                    (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize).min(500);
                 tokio::task::spawn_blocking(move || -> Result<Value> {
                     let mut sys = System::new();
                     sys.refresh_processes_specifics(
@@ -1013,5 +1254,161 @@ mod tests {
         assert!(truncated);
         assert!(folded.contains("bytes omitted"));
         assert!(std::str::from_utf8(folded.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn fold_output_handles_zero_and_tiny_limits_on_multibyte_utf8() {
+        let text = "🚀日本語テスト";
+        for max_chars in [0, 1, 2, 3, 5] {
+            let (folded, truncated) = fold_output(text, max_chars);
+            assert!(truncated);
+            assert!(std::str::from_utf8(folded.as_bytes()).is_ok());
+        }
+        let (exact, truncated) = fold_output(text, text.len());
+        assert!(!truncated);
+        assert_eq!(exact, text);
+    }
+
+    #[test]
+    fn pty_ring_wraparound_and_tail_preserve_utf8_boundaries() {
+        // 4-byte emoji with non-multiple-of-4 ring capacity (19 bytes)
+        let mut ring = PtyRing::new(19);
+        let chunk = "🚀".repeat(10); // 40 bytes
+        ring.push(chunk.as_bytes());
+        let all = ring.read_all();
+        assert!(
+            std::str::from_utf8(&all).is_ok(),
+            "oversized push must align to UTF-8 boundary"
+        );
+        assert!(all.len() <= 19);
+
+        // Incremental push causing drain mid-character
+        ring.push("日本語".as_bytes()); // 9 bytes
+        let all2 = ring.read_all();
+        assert!(
+            std::str::from_utf8(&all2).is_ok(),
+            "incremental drain must align to UTF-8 boundary"
+        );
+        assert!(all2.len() <= 19);
+
+        // read_tail with cut landing mid-multibyte char
+        let tail = ring.read_tail(5);
+        assert!(
+            std::str::from_utf8(&tail).is_ok(),
+            "read_tail must align to UTF-8 boundary"
+        );
+        assert!(tail.len() <= 5);
+    }
+
+    #[test]
+    fn split_line_guard_blocks_fragmented_destructive_commands() {
+        let mut pending = String::new();
+        let part1 = "system";
+        let part2 = "ctl stop mini-mcpd";
+        assert!(guard::check_command_guard(part1, false).is_none());
+        assert!(guard::check_command_guard(part2, false).is_none());
+        assert!(check_split_line_guard(&pending, part1, false).is_none());
+        update_pending_line(&mut pending, part1, false);
+        assert_eq!(pending, part1);
+
+        // Second fragment completes a guarded command
+        assert!(
+            check_split_line_guard(&pending, part2, false).is_some(),
+            "split command across pty_io chunks must be blocked"
+        );
+        // Allowed when explicitly confirmed
+        assert!(check_split_line_guard(&pending, part2, true).is_none());
+
+        // Enter clears pending buffer
+        update_pending_line(&mut pending, "echo ok", true);
+        assert!(pending.is_empty());
+
+        // Pending buffer caps memory safely on multibyte UTF-8
+        let huge = "🚀".repeat(2000); // 8000 bytes > MAX_PENDING_LINE_BYTES
+        update_pending_line(&mut pending, &huge, false);
+        assert!(pending.len() <= MAX_PENDING_LINE_BYTES);
+        assert!(std::str::from_utf8(pending.as_bytes()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn pty_manage_blocks_system_and_self_pid_and_rejects_overflow() {
+        let mgr = PtyManager::new();
+
+        let res0 = mgr
+            .manage(&json!({"action": "kill", "pid": 0}))
+            .await
+            .unwrap();
+        assert_eq!(res0["blocked"], true);
+
+        let res1 = mgr
+            .manage(&json!({"action": "kill", "pid": 1}))
+            .await
+            .unwrap();
+        assert_eq!(res1["blocked"], true);
+
+        let res_self = mgr
+            .manage(&json!({"action": "kill", "pid": std::process::id()}))
+            .await
+            .unwrap();
+        assert_eq!(res_self["blocked"], true);
+
+        let res_overflow = mgr
+            .manage(&json!({"action": "kill", "pid": u64::MAX}))
+            .await;
+        assert!(res_overflow.is_err());
+    }
+
+    #[tokio::test]
+    async fn shell_exec_timeout_reaps_child_cleanly() {
+        let res = shell_exec(&json!({
+            "command": "sleep 30",
+            "timeout_ms": 150
+        }))
+        .await
+        .unwrap();
+        assert_eq!(res["timed_out"], true);
+    }
+
+    #[tokio::test]
+    async fn pty_io_blocks_split_destructive_input_and_kill_reaps() {
+        let mgr = PtyManager::new();
+        let started = mgr
+            .start(&json!({
+                "command": "cat",
+                "wait_ms": 50
+            }))
+            .await
+            .unwrap();
+        let sid = started["session_id"].as_str().unwrap().to_string();
+        assert_eq!(mgr.active_count(), 1);
+
+        let r1 = mgr
+            .io(&json!({
+                "session_id": sid,
+                "input": "system",
+                "send_enter": false,
+                "wait_ms": 20
+            }))
+            .await
+            .unwrap();
+        assert!(r1.get("blocked").is_none());
+
+        let r2 = mgr
+            .io(&json!({
+                "session_id": sid,
+                "input": "ctl stop mini-mcpd",
+                "send_enter": true,
+                "wait_ms": 20
+            }))
+            .await
+            .unwrap();
+        assert_eq!(r2["blocked"], true);
+
+        let killed = mgr
+            .manage(&json!({"action": "kill", "session_id": sid}))
+            .await
+            .unwrap();
+        assert_eq!(killed["killed"], true);
+        assert_eq!(mgr.active_count(), 0);
     }
 }

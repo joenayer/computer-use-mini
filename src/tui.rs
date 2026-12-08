@@ -11,6 +11,45 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
+fn is_reload_http_ok(resp: &str) -> bool {
+    let status_line = resp.lines().next().unwrap_or("").trim();
+    let Some(proto) = status_line.split_whitespace().next() else {
+        return false;
+    };
+    if !proto.starts_with("HTTP/") {
+        return false;
+    }
+    matches!(status_line.split_whitespace().nth(1), Some("200" | "204"))
+}
+
+struct TerminalGuard {
+    entered_alt_screen: bool,
+}
+
+impl TerminalGuard {
+    fn enter(out: &mut io::Stdout) -> Result<Self> {
+        terminal::enable_raw_mode()?;
+        let mut guard = Self {
+            entered_alt_screen: false,
+        };
+        execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
+        guard.entered_alt_screen = true;
+        Ok(guard)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let mut out = io::stdout();
+        let _ = execute!(out, ResetColor, cursor::Show);
+        if self.entered_alt_screen {
+            let _ = execute!(out, terminal::LeaveAlternateScreen);
+        }
+        let _ = out.flush();
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
 fn notify_daemon_reload(port: u16) -> Result<()> {
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
@@ -24,7 +63,7 @@ fn notify_daemon_reload(port: u16) -> Result<()> {
     let n = stream.read(&mut buf)?;
     let resp = String::from_utf8_lossy(&buf[..n]);
     let status_line = resp.lines().next().unwrap_or("").trim();
-    if status_line.contains(" 200 ") || status_line.contains(" 204 ") {
+    if is_reload_http_ok(&resp) {
         Ok(())
     } else {
         Err(anyhow!(
@@ -48,174 +87,170 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
         store.path().display()
     );
 
-    terminal::enable_raw_mode()?;
     let mut out = io::stdout();
-    execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
+    let _term_guard = TerminalGuard::enter(&mut out)?;
 
-    let res = (|| -> Result<()> {
-        loop {
-            draw(&mut out, &cfg, tab, cursor_idx, base_url, &status)?;
-            if let Event::Key(k) = event::read()? {
-                if k.kind != KeyEventKind::Press {
-                    continue;
+    loop {
+        draw(&mut out, &cfg, tab, cursor_idx, base_url, &status)?;
+        if let Event::Key(k) = event::read()? {
+            if k.kind != KeyEventKind::Press {
+                continue;
+            }
+            if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                break;
+            }
+            match k.code {
+                KeyCode::Char('q') | KeyCode::Esc => break,
+                KeyCode::Tab => {
+                    tab = (tab + 1) % 3;
+                    cursor_idx = 0;
                 }
-                if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
-                    break;
+                KeyCode::BackTab => {
+                    tab = (tab + 2) % 3;
+                    cursor_idx = 0;
                 }
-                match k.code {
-                    KeyCode::Char('q') | KeyCode::Esc => break,
-                    KeyCode::Tab => {
-                        tab = (tab + 1) % 3;
-                        cursor_idx = 0;
+                KeyCode::Up | KeyCode::Char('k') => {
+                    cursor_idx = cursor_idx.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let max_len = match tab {
+                        0 => ALL_TOOLS.len().saturating_sub(1),
+                        1 => 4,
+                        _ => cfg.agents.len().saturating_sub(1),
+                    };
+                    if cursor_idx < max_len {
+                        cursor_idx += 1;
                     }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        cursor_idx = cursor_idx.saturating_sub(1);
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        let max_len = match tab {
-                            0 => ALL_TOOLS.len().saturating_sub(1),
-                            1 => 4,
-                            _ => cfg.agents.len().saturating_sub(1),
-                        };
-                        if cursor_idx < max_len {
-                            cursor_idx += 1;
-                        }
-                    }
-                    KeyCode::Char(' ') | KeyCode::Enter => match tab {
-                        0 => {
-                            let tool = ALL_TOOLS[cursor_idx];
+                }
+                KeyCode::Char(' ') | KeyCode::Enter => match tab {
+                    0 => {
+                        if let Some(&tool) = ALL_TOOLS.get(cursor_idx) {
                             let next = cfg.global.level_for(tool).next();
                             cfg.global.tools.insert(tool.to_string(), next);
                             status = format!("{tool} -> {}", next.label());
                         }
-                        1 => match cursor_idx {
-                            0 => {
-                                cfg.global.max_fs_depth = (cfg.global.max_fs_depth % 12) + 1;
-                                status = format!("max_fs_depth = {}", cfg.global.max_fs_depth);
-                            }
-                            1 => {
-                                cfg.global.allow_sudo = !cfg.global.allow_sudo;
-                                status = format!("allow_sudo = {}", cfg.global.allow_sudo);
-                            }
-                            2 => {
-                                cfg.global.allow_destructive = !cfg.global.allow_destructive;
-                                status =
-                                    format!("allow_destructive = {}", cfg.global.allow_destructive);
-                            }
-                            3 => {
-                                cfg.global.allow_network_fetch = !cfg.global.allow_network_fetch;
-                                status = format!(
-                                    "allow_network_fetch = {}",
-                                    cfg.global.allow_network_fetch
-                                );
-                            }
-                            4 => {
-                                cfg.global.default_browser_profile =
-                                    match cfg.global.default_browser_profile.as_str() {
-                                        "auto" => "agent".into(),
-                                        "agent" => "user".into(),
-                                        _ => "auto".into(),
-                                    };
-                                status = format!(
-                                    "default_browser_profile = {}",
-                                    cfg.global.default_browser_profile
-                                );
-                            }
-                            _ => {}
-                        },
+                    }
+                    1 => match cursor_idx {
+                        0 => {
+                            cfg.global.max_fs_depth = (cfg.global.max_fs_depth % 12) + 1;
+                            status = format!("max_fs_depth = {}", cfg.global.max_fs_depth);
+                        }
+                        1 => {
+                            cfg.global.allow_sudo = !cfg.global.allow_sudo;
+                            status = format!("allow_sudo = {}", cfg.global.allow_sudo);
+                        }
                         2 => {
-                            if let Some(a) = cfg.agents.get_mut(cursor_idx) {
-                                a.enabled = !a.enabled;
-                                status = format!(
-                                    "Agent '{}' -> {}",
-                                    a.name,
-                                    if a.enabled { "ENABLED" } else { "DISABLED" }
-                                );
-                            }
+                            cfg.global.allow_destructive = !cfg.global.allow_destructive;
+                            status =
+                                format!("allow_destructive = {}", cfg.global.allow_destructive);
+                        }
+                        3 => {
+                            cfg.global.allow_network_fetch = !cfg.global.allow_network_fetch;
+                            status =
+                                format!("allow_network_fetch = {}", cfg.global.allow_network_fetch);
+                        }
+                        4 => {
+                            cfg.global.default_browser_profile =
+                                match cfg.global.default_browser_profile.as_str() {
+                                    "auto" => "agent".into(),
+                                    "agent" => "user".into(),
+                                    _ => "auto".into(),
+                                };
+                            status = format!(
+                                "default_browser_profile = {}",
+                                cfg.global.default_browser_profile
+                            );
                         }
                         _ => {}
                     },
-                    KeyCode::Char('a') if tab == 0 => {
-                        cfg.global = PermissionSet::from_preset("full");
-                        status = "Applied FULL preset to all 21 tools".into();
-                    }
-                    KeyCode::Char('r') if tab == 0 => {
-                        cfg.global = PermissionSet::from_preset("readonly");
-                        status = "Applied READ_ONLY preset".into();
-                    }
-                    KeyCode::Char('n') => {
-                        let idx = cfg.agents.len() + 1;
-                        let name = format!("Agent-{idx}");
-                        match store.create_agent(name, "coder".into(), true, false, 1920, 1080) {
-                            Ok(agent) => {
-                                cfg.agents.push(agent.clone());
-                                tab = 2;
-                                cursor_idx = cfg.agents.len().saturating_sub(1);
-                                status = match notify_daemon_reload(port) {
-                                    Ok(()) => format!(
-                                        "Created {} | URL: {base_url}{}",
-                                        agent.name, agent.secret_path
-                                    ),
-                                    Err(e) => format!(
-                                        "Created {} | URL: {base_url}{} (daemon reload failed: {e})",
-                                        agent.name, agent.secret_path
-                                    ),
-                                };
-                            }
-                            Err(e) => status = format!("Create failed: {e}"),
+                    2 => {
+                        if let Some(a) = cfg.agents.get_mut(cursor_idx) {
+                            a.enabled = !a.enabled;
+                            status = format!(
+                                "Agent '{}' -> {}",
+                                a.name,
+                                if a.enabled { "ENABLED" } else { "DISABLED" }
+                            );
                         }
                     }
-                    KeyCode::Char('d') if tab == 2 => {
-                        if let Some(a) = cfg.agents.get(cursor_idx) {
-                            let id = a.id.clone();
-                            match store.delete_agent(&id) {
-                                Ok(true) => {
-                                    cfg.agents.retain(|x| x.id != id);
-                                    cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
-                                    status = match notify_daemon_reload(port) {
-                                        Ok(()) => {
-                                            format!("Deleted agent '{id}' & tore down seat/monitor")
-                                        }
-                                        Err(e) => format!(
-                                            "Deleted agent '{id}' (daemon reload failed: {e})"
-                                        ),
-                                    };
-                                }
-                                Ok(false) => {
-                                    cfg.agents.retain(|x| x.id != id);
-                                    cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
-                                    status = format!(
-                                        "Agent '{id}' was not found on disk; removed from view"
-                                    );
-                                }
-                                Err(e) => {
-                                    status = format!("Delete failed for '{id}': {e}");
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Char('s') => match store.save_config(cfg.clone()) {
-                        Ok(saved) => {
-                            cfg = saved;
+                    _ => {}
+                },
+                KeyCode::Char('a') if tab == 0 => {
+                    cfg.global = PermissionSet::from_preset("full");
+                    status = "Applied FULL preset to all 21 tools".into();
+                }
+                KeyCode::Char('r') if tab == 0 => {
+                    cfg.global = PermissionSet::from_preset("readonly");
+                    status = "Applied READ_ONLY preset".into();
+                }
+                KeyCode::Char('n') => {
+                    let idx = cfg.agents.len() + 1;
+                    let name = format!("Agent-{idx}");
+                    match store.create_agent(name, "coder".into(), true, false, 1920, 1080) {
+                        Ok(agent) => {
+                            cfg.agents.push(agent.clone());
+                            tab = 2;
+                            cursor_idx = cfg.agents.len().saturating_sub(1);
                             status = match notify_daemon_reload(port) {
-                                Ok(()) => "Saved policy.json & hot-reloaded live daemon!".into(),
-                                Err(e) => {
-                                    format!("Saved policy.json, but daemon reload failed: {e}")
-                                }
+                                Ok(()) => format!(
+                                    "Created {} | URL: {base_url}{}",
+                                    agent.name, agent.secret_path
+                                ),
+                                Err(e) => format!(
+                                    "Created {} | URL: {base_url}{} (daemon reload failed: {e})",
+                                    agent.name, agent.secret_path
+                                ),
                             };
                         }
-                        Err(e) => status = format!("Save error: {e}"),
-                    },
-                    _ => {}
+                        Err(e) => status = format!("Create failed: {e}"),
+                    }
                 }
+                KeyCode::Char('d') if tab == 2 => {
+                    if let Some(a) = cfg.agents.get(cursor_idx) {
+                        let id = a.id.clone();
+                        match store.delete_agent(&id) {
+                            Ok(true) => {
+                                cfg.agents.retain(|x| x.id != id);
+                                cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
+                                status = match notify_daemon_reload(port) {
+                                    Ok(()) => {
+                                        format!("Deleted agent '{id}' & tore down seat/monitor")
+                                    }
+                                    Err(e) => {
+                                        format!("Deleted agent '{id}' (daemon reload failed: {e})")
+                                    }
+                                };
+                            }
+                            Ok(false) => {
+                                cfg.agents.retain(|x| x.id != id);
+                                cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
+                                status = format!(
+                                    "Agent '{id}' was not found on disk; removed from view"
+                                );
+                            }
+                            Err(e) => {
+                                status = format!("Delete failed for '{id}': {e}");
+                            }
+                        }
+                    }
+                }
+                KeyCode::Char('s') => match store.save_config(cfg.clone()) {
+                    Ok(saved) => {
+                        cfg = saved;
+                        status = match notify_daemon_reload(port) {
+                            Ok(()) => "Saved policy.json & hot-reloaded live daemon!".into(),
+                            Err(e) => {
+                                format!("Saved policy.json, but daemon reload failed: {e}")
+                            }
+                        };
+                    }
+                    Err(e) => status = format!("Save error: {e}"),
+                },
+                _ => {}
             }
         }
-        Ok(())
-    })();
-
-    let _ = execute!(out, cursor::Show, terminal::LeaveAlternateScreen);
-    let _ = terminal::disable_raw_mode();
-    res
+    }
+    Ok(())
 }
 
 fn draw(
@@ -325,4 +360,25 @@ fn draw(
     execute!(out, ResetColor)?;
     out.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reload_http_status_parser_handles_standard_and_minimal_responses() {
+        assert!(is_reload_http_ok(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+        ));
+        assert!(is_reload_http_ok("HTTP/1.1 200\r\n\r\n"));
+        assert!(is_reload_http_ok("HTTP/1.1 204 No Content\r\n\r\n"));
+        assert!(is_reload_http_ok("HTTP/1.1 204\r\n\r\n"));
+        assert!(!is_reload_http_ok("HTTP/1.1 403 Forbidden\r\n\r\n"));
+        assert!(!is_reload_http_ok(
+            "HTTP/1.1 500 Internal Server Error\r\n\r\n"
+        ));
+        assert!(!is_reload_http_ok(""));
+        assert!(!is_reload_http_ok("garbage 200 OK"));
+    }
 }

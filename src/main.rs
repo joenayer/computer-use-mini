@@ -15,7 +15,7 @@ mod tui;
 
 use axum::{
     body::Body,
-    extract::{ws::WebSocketUpgrade, State},
+    extract::{ws::WebSocketUpgrade, ConnectInfo, State},
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, get},
@@ -29,16 +29,45 @@ use std::time::Duration;
 use tracing::info;
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+const MAX_RPC_BATCH_SIZE: usize = 64;
 const DEFAULT_MCP_PORT: u16 = 8790;
+
+fn normalize_secret_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('/') {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("/{trimmed}"))
+    }
+}
+
+/// Split a full capability URL such as `https://host/prefix/mcp-abc` into
+/// `(base_url, secret_path)` without ever splitting inside the `http(s)://` scheme.
+fn split_capability_url(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let scheme_pos = trimmed.find("://")?;
+    let scheme = &trimmed[..scheme_pos];
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let after_scheme = scheme_pos + 3;
+    let rel_slash = trimmed[after_scheme..].rfind('/')?;
+    let slash_idx = after_scheme + rel_slash;
+    let base = &trimmed[..slash_idx];
+    let seg = &trimmed[slash_idx + 1..];
+    if base.len() <= after_scheme || seg.is_empty() {
+        return None;
+    }
+    Some((base.to_string(), format!("/{seg}")))
+}
 
 fn read_secret_path() -> String {
     if let Ok(p) = std::env::var("MINI_MCP_SECRET_PATH") {
-        if !p.is_empty() {
-            return if p.starts_with('/') {
-                p
-            } else {
-                format!("/{p}")
-            };
+        if let Some(norm) = normalize_secret_path(&p) {
+            return norm;
         }
     }
     let path = guard::user_home_dir()
@@ -46,11 +75,8 @@ fn read_secret_path() -> String {
         .join("secrets")
         .join("gemini-url.txt");
     if let Ok(content) = fs::read_to_string(&path) {
-        let trimmed = content.trim().trim_end_matches('/');
-        if let Some((_, seg)) = trimmed.rsplit_once('/') {
-            if !seg.is_empty() {
-                return format!("/{seg}");
-            }
+        if let Some((_, seg)) = split_capability_url(&content) {
+            return seg;
         }
     }
     "/mcp-staging".to_string()
@@ -169,6 +195,23 @@ async fn handle_mcp_request(
                     .into_response(),
             );
         }
+        if arr.len() > MAX_RPC_BATCH_SIZE {
+            return with_security_headers(
+                (
+                    StatusCode::BAD_REQUEST,
+                    resp_headers,
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32600,
+                            "message": format!("Invalid Request: batch size {} exceeds limit {}", arr.len(), MAX_RPC_BATCH_SIZE)
+                        }
+                    })),
+                )
+                    .into_response(),
+            );
+        }
         let mut out = Vec::new();
         for item in arr {
             if let Some(r) = mcp::handle_rpc(&state, &perms, item.clone()).await {
@@ -219,8 +262,11 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
             let status = resp.status();
             let mut out_headers = HeaderMap::new();
             for (k, v) in resp.headers() {
-                if !k.as_str().eq_ignore_ascii_case("transfer-encoding") {
-                    out_headers.insert(k.clone(), v.clone());
+                let name = k.as_str();
+                if !name.eq_ignore_ascii_case("transfer-encoding")
+                    && !name.eq_ignore_ascii_case("connection")
+                {
+                    out_headers.append(k.clone(), v.clone());
                 }
             }
             match resp.bytes().await {
@@ -244,12 +290,83 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
     }
 }
 
+fn is_allowed_ws_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("chrome-extension://")
+        || lower.starts_with("moz-extension://")
+        || lower.starts_with("extension://")
+    {
+        return true;
+    }
+    let rest = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"));
+    let Some(host_port) = rest else {
+        return false;
+    };
+    let host_port = host_port.split('/').next().unwrap_or("");
+    if let Some(v6) = host_port.strip_prefix("[::1]") {
+        return v6.is_empty()
+            || (v6.starts_with(':') && v6[1..].chars().all(|c| c.is_ascii_digit()));
+    }
+    let (host, port) = match host_port.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host_port, None),
+    };
+    if let Some(p) = port {
+        if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    host == "127.0.0.1" || host == "localhost"
+}
+
+fn is_allowed_ws_ext_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
+    if let Some(addr) = peer {
+        if !addr.ip().is_loopback() {
+            return false;
+        }
+    }
+    if !admin_ui::is_local_admin_request(headers) {
+        return false;
+    }
+    const PROXY_HEADERS: &[&str] = &[
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+        "forwarded",
+        "cf-connecting-ip",
+        "true-client-ip",
+        "via",
+    ];
+    for h in PROXY_HEADERS {
+        if headers.contains_key(*h) {
+            return false;
+        }
+    }
+    if let Some(origin_val) = headers.get("origin") {
+        let Ok(origin_str) = origin_val.to_str() else {
+            return false;
+        };
+        if !is_allowed_ws_origin(origin_str) {
+            return false;
+        }
+    }
+    true
+}
+
 async fn ws_ext_handler(
     State(state): State<Arc<mcp::AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !admin_ui::is_local_admin_request(&headers) {
+    if !is_allowed_ws_ext_request(&headers, Some(peer)) {
         return with_security_headers(
             (
                 StatusCode::FORBIDDEN,
@@ -325,6 +442,16 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
     proxy_to_oauth(&state, req).await
 }
 
+fn format_client_host(host: &str) -> String {
+    let trimmed = host.trim();
+    match trimmed {
+        "" | "0.0.0.0" => "127.0.0.1".to_string(),
+        "::" | "[::]" => "[::1]".to_string(),
+        h if h.contains(':') && !h.starts_with('[') => format!("[{h}]"),
+        h => h.to_string(),
+    }
+}
+
 fn resolve_base_url() -> String {
     if let Ok(pub_url) = std::env::var("MINI_MCP_PUBLIC_URL") {
         let trimmed = pub_url.trim().trim_end_matches('/');
@@ -337,40 +464,18 @@ fn resolve_base_url() -> String {
         .join("secrets")
         .join("gemini-url.txt");
     if let Ok(content) = fs::read_to_string(&path) {
-        let trimmed = content.trim().trim_end_matches('/');
-        if let Some((base, _)) = trimmed.rsplit_once('/') {
-            if base.starts_with("http://") || base.starts_with("https://") {
-                return base.to_string();
-            }
+        if let Some((base, _)) = split_capability_url(&content) {
+            return base;
         }
     }
-    let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let host =
+        format_client_host(&std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into()));
     let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| DEFAULT_MCP_PORT.to_string());
     format!("http://{host}:{port}")
 }
 
 fn resolve_capability_url() -> String {
-    if let Ok(pub_url) = std::env::var("MINI_MCP_PUBLIC_URL") {
-        let trimmed = pub_url.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            let sp = read_secret_path();
-            return format!("{trimmed}{sp}");
-        }
-    }
-    let path = guard::user_home_dir()
-        .join("computer-use-mini")
-        .join("secrets")
-        .join("gemini-url.txt");
-    if let Ok(content) = fs::read_to_string(&path) {
-        let trimmed = content.trim();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            return trimmed.to_string();
-        }
-    }
-    let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| DEFAULT_MCP_PORT.to_string());
-    let sp = read_secret_path();
-    format!("http://{host}:{port}{sp}")
+    format!("{}{}", resolve_base_url(), read_secret_path())
 }
 
 #[tokio::main]
@@ -474,7 +579,9 @@ async fn main() -> anyhow::Result<()> {
                 );
                 return Ok(());
             }
-            _ => {}
+            other => {
+                anyhow::bail!("unknown argument '{other}'. Run 'mini-mcpd --help' for usage.");
+            }
         }
     }
 
@@ -528,33 +635,35 @@ async fn main() -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION")
     );
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let ctrl_c = async {
-                let _ = tokio::signal::ctrl_c().await;
-            };
-            #[cfg(unix)]
-            let terminate = async {
-                if let Ok(mut sig) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                {
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut sig) => {
                     sig.recv().await;
                 }
-            };
-            #[cfg(not(unix))]
-            let terminate = std::future::pending::<()>();
-            tokio::select! {
-                _ = ctrl_c => {},
-                _ = terminate => {},
+                Err(_) => std::future::pending::<()>().await,
             }
-            info!(
-                "Shutting down mini-mcpd gracefully; cleaning up PTYs, browser, and audit log..."
-            );
-            pty_cleanup.shutdown_all();
-            browser_cleanup.shutdown().await;
-            guard::flush_audit();
-        })
-        .await?;
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = terminate => {},
+        }
+        info!("Shutting down mini-mcpd gracefully; cleaning up PTYs, browser, and audit log...");
+        pty_cleanup.shutdown_all();
+        let _ = tokio::time::timeout(Duration::from_secs(5), browser_cleanup.shutdown()).await;
+        guard::flush_audit();
+    })
+    .await?;
     Ok(())
 }
 
@@ -570,5 +679,118 @@ mod tests {
         assert!(!policy::path_matches_ct("/s3cr3t2", "/s3cr3t"));
         assert!(!policy::path_matches_ct("/s3cr3", "/s3cr3t"));
         assert!(!policy::path_matches_ct("/mcp", "/s3cr3t"));
+    }
+
+    #[test]
+    fn split_and_normalize_secret_path_handles_edge_cases() {
+        assert_eq!(
+            split_capability_url("https://mini.example.com/mcp-abc123/"),
+            Some((
+                "https://mini.example.com".to_string(),
+                "/mcp-abc123".to_string()
+            ))
+        );
+        assert_eq!(
+            split_capability_url("https://mini.example.com/prefix/mcp-abc123"),
+            Some((
+                "https://mini.example.com/prefix".to_string(),
+                "/mcp-abc123".to_string()
+            ))
+        );
+        // Must never split inside `https://` when no path segment exists.
+        assert_eq!(split_capability_url("https://mini.example.com"), None);
+        assert_eq!(split_capability_url("https://mini.example.com/"), None);
+        assert_eq!(split_capability_url("ftp://mini.example.com/mcp"), None);
+
+        assert_eq!(
+            normalize_secret_path("  mcp-xyz/ "),
+            Some("/mcp-xyz".into())
+        );
+        assert_eq!(normalize_secret_path("/mcp-xyz/"), Some("/mcp-xyz".into()));
+        assert_eq!(normalize_secret_path("   "), None);
+        assert_eq!(normalize_secret_path("/"), None);
+
+        assert_eq!(format_client_host("0.0.0.0"), "127.0.0.1");
+        assert_eq!(format_client_host("::"), "[::1]");
+        assert_eq!(format_client_host("::1"), "[::1]");
+        assert_eq!(format_client_host("127.0.0.1"), "127.0.0.1");
+    }
+
+    #[test]
+    fn ws_ext_allows_localhost_and_extension_origins_and_blocks_cswsh_and_proxies() {
+        let local_peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let remote_peer: SocketAddr = "192.168.1.50:54321".parse().unwrap();
+
+        let mut base = HeaderMap::new();
+        base.insert("host", HeaderValue::from_static("127.0.0.1:8790"));
+
+        // Direct local connection with no Origin (native/test client)
+        assert!(is_allowed_ws_ext_request(&base, Some(local_peer)));
+        // Remote TCP peer rejected even with localhost Host header
+        assert!(!is_allowed_ws_ext_request(&base, Some(remote_peer)));
+
+        // Chrome MV3 extension origin allowed
+        let mut ext_hdrs = base.clone();
+        ext_hdrs.insert(
+            "origin",
+            HeaderValue::from_static("chrome-extension://abcdefghijklmnop"),
+        );
+        assert!(is_allowed_ws_ext_request(&ext_hdrs, Some(local_peer)));
+
+        // Localhost origin allowed
+        let mut local_origin = base.clone();
+        local_origin.insert("origin", HeaderValue::from_static("http://127.0.0.1:8790"));
+        assert!(is_allowed_ws_ext_request(&local_origin, Some(local_peer)));
+
+        // Cross-site website origin blocked (prevents CSWSH)
+        for evil in [
+            "https://evil.com",
+            "http://localhost.evil.com",
+            "null",
+            "http://192.168.1.5:8790",
+        ] {
+            let mut h = base.clone();
+            h.insert("origin", HeaderValue::from_str(evil).unwrap());
+            assert!(
+                !is_allowed_ws_ext_request(&h, Some(local_peer)),
+                "origin '{evil}' must be rejected"
+            );
+        }
+
+        // Proxy headers rejected
+        for proxy_hdr in [
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "forwarded",
+            "cf-connecting-ip",
+            "via",
+        ] {
+            let mut h = base.clone();
+            h.insert(proxy_hdr, HeaderValue::from_static("1.2.3.4"));
+            assert!(
+                !is_allowed_ws_ext_request(&h, Some(local_peer)),
+                "proxy header '{proxy_hdr}' must be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn read_body_bounded_enforces_limit_with_413() {
+        let small = Body::from(vec![b'a'; 1024]);
+        let bytes = read_body_bounded(small).await.expect("small body ok");
+        assert_eq!(bytes.len(), 1024);
+
+        let oversized = Body::from(vec![b'a'; MAX_BODY_BYTES + 1]);
+        let err_resp = read_body_bounded(oversized)
+            .await
+            .expect_err("oversized body must fail");
+        assert_eq!(err_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            err_resp
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
     }
 }

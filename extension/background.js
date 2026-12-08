@@ -12,6 +12,12 @@ const RECONNECT_MAX_MS = 15_000;
 const agentWindows = new Map();
 /** @type {Map<string, Promise<number>>} agentId -> in-flight window creation promise */
 const pendingAgentWindows = new Map();
+/** @type {Map<string, string[]>} tabId -> previous snapshot rows for since="latest" diff */
+const lastSnapshots = new Map();
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  lastSnapshots.delete(String(tabId));
+});
 
 // Chrome MV3 enforces MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec per extension).
 // Serialize and pace captureVisibleTab calls across concurrent agents to avoid quota errors.
@@ -812,12 +818,60 @@ async function captureTabJpegBase64(tab, quality) {
   });
 }
 
+function stripRefPrefix(row) {
+  if (typeof row !== "string" || !row.startsWith("[")) return String(row || "");
+  const close = row.indexOf("]");
+  if (close > 1) {
+    const inner = row.slice(1, close);
+    if (/^\d+$/.test(inner)) {
+      const after = row.slice(close + 1);
+      return after.startsWith(" ") ? after.slice(1) : after;
+    }
+  }
+  return row;
+}
+
+function diffSnapshotRows(prev, curr) {
+  const remainingPrev = new Map();
+  for (const p of prev) {
+    const key = stripRefPrefix(p);
+    remainingPrev.set(key, (remainingPrev.get(key) || 0) + 1);
+  }
+  const remainingCurr = new Map();
+  for (const c of curr) {
+    const key = stripRefPrefix(c);
+    remainingCurr.set(key, (remainingCurr.get(key) || 0) + 1);
+  }
+
+  const diffLines = [];
+  for (const r of curr) {
+    const key = stripRefPrefix(r);
+    const cnt = remainingPrev.get(key) || 0;
+    if (cnt > 0) {
+      remainingPrev.set(key, cnt - 1);
+      continue;
+    }
+    diffLines.push(`+ ${r}`);
+  }
+  for (const p of prev) {
+    const key = stripRefPrefix(p);
+    const cnt = remainingCurr.get(key) || 0;
+    if (cnt > 0) {
+      remainingCurr.set(key, cnt - 1);
+      continue;
+    }
+    diffLines.push(`- ${p}`);
+  }
+  return diffLines.length === 0 ? "no change" : diffLines.join("\n");
+}
+
 async function rpcSnapshot(params = {}) {
   const tab = await resolveTab(params);
   const mode = String(params.mode || "semantic").toLowerCase();
   const query = typeof params.query === "string" ? params.query : "";
   const maxElements = Number(params.max_elements) || 120;
   const viewportOnly = Boolean(params.viewport_only);
+  const diffMode = params.since === "latest";
   const quality = Number(params.quality) || 55;
   const wantScreenshot =
     mode === "hybrid" || mode === "visual" || params.include_screenshot === true;
@@ -831,6 +885,8 @@ async function rpcSnapshot(params = {}) {
       url: tab.url || "",
       title: tab.title || "",
       mode: "visual",
+      diff: false,
+      tree: "",
       rows: [],
       screenshot_jpeg_b64,
     };
@@ -842,6 +898,27 @@ async function rpcSnapshot(params = {}) {
     args: [query, maxElements, viewportOnly, wantSom],
   });
 
+  const rows = Array.isArray(snap?.rows) ? snap.rows : [];
+  const shouldCache = !query && !viewportOnly;
+  const cacheKey = String(tab.id);
+  let renderedTree;
+  let outRows;
+
+  if (diffMode) {
+    const prev = lastSnapshots.get(cacheKey) || [];
+    renderedTree = diffSnapshotRows(prev, rows);
+    if (shouldCache) {
+      lastSnapshots.set(cacheKey, rows);
+    }
+    outRows = renderedTree === "no change" ? [] : renderedTree.split("\n");
+  } else {
+    if (shouldCache) {
+      lastSnapshots.set(cacheKey, rows);
+    }
+    renderedTree = rows.join("\n");
+    outRows = rows;
+  }
+
   const out = {
     tab_id: String(tab.id),
     window_id: tab.windowId,
@@ -850,7 +927,9 @@ async function rpcSnapshot(params = {}) {
     title: snap?.title || tab.title || "",
     viewport: snap?.viewport || null,
     total_interactive: snap?.total_interactive || 0,
-    rows: snap?.rows || [],
+    diff: diffMode,
+    tree: renderedTree,
+    rows: outRows,
   };
 
   if (wantScreenshot) {
@@ -913,26 +992,60 @@ async function injectedExecuteSteps(steps) {
   function resolveTarget(step) {
     if (step.ref !== undefined && step.ref !== null) {
       const refKey = Number(step.ref);
-      const cached = window.__mcpRefMap && window.__mcpRefMap[refKey];
-      if (cached && cached.el && cached.el.isConnected) {
-        return cached.el;
+      if (!Number.isFinite(refKey)) {
+        return { el: null, reason: `Invalid ref "${step.ref}". Pass a numeric [ref] from browser_snapshot.` };
+      }
+      const refMap = window.__mcpRefMap;
+      const cached = refMap && refMap[refKey];
+      if (cached && cached.el) {
+        if (cached.el.isConnected) {
+          return { el: cached.el, reason: null };
+        }
+        const byAttr = deepQuerySelector(document, `[data-mcp-ref="${refKey}"]`);
+        if (byAttr && byAttr.isConnected) return { el: byAttr, reason: null };
+        return {
+          el: null,
+          reason: `Stale ref [${refKey}]: element is detached from the DOM. Call browser_snapshot to refresh refs.`,
+        };
       }
       const byAttr = deepQuerySelector(document, `[data-mcp-ref="${refKey}"]`);
-      if (byAttr) return byAttr;
-      return null;
+      if (byAttr && byAttr.isConnected) return { el: byAttr, reason: null };
+      if (!refMap) {
+        return {
+          el: null,
+          reason: `Ref [${refKey}] unavailable: no snapshot has been captured on this page yet. Call browser_snapshot first.`,
+        };
+      }
+      return {
+        el: null,
+        reason: `Stale or unknown ref [${refKey}]: not found in current DOM. Call browser_snapshot to refresh refs.`,
+      };
     }
     if (typeof step.selector === "string" && step.selector) {
-      return deepQuerySelector(document, step.selector);
+      const found = deepQuerySelector(document, step.selector);
+      if (found && found.isConnected) return { el: found, reason: null };
+      return {
+        el: null,
+        reason: `Selector "${step.selector}" matched no connected element. Call browser_snapshot to inspect current DOM.`,
+      };
     }
     if (typeof step.x === "number" && typeof step.y === "number") {
-      return document.elementFromPoint(step.x, step.y);
+      const found = document.elementFromPoint(step.x, step.y);
+      if (found && found.isConnected) return { el: found, reason: null };
+      return {
+        el: null,
+        reason: `No element found at coordinates (${step.x}, ${step.y}).`,
+      };
     }
-    return null;
+    return {
+      el: null,
+      reason: "No target specified (provide ref, selector, or x/y coordinates).",
+    };
   }
 
   function setNativeValue(el, value) {
     const strVal = String(value ?? "");
-    const win = el.ownerDocument.defaultView || window;
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     if (el.isContentEditable) {
       el.focus();
       el.textContent = strVal;
@@ -946,12 +1059,16 @@ async function injectedExecuteSteps(steps) {
         ? win.HTMLTextAreaElement.prototype
         : tag === "SELECT"
         ? win.HTMLSelectElement.prototype
-        : win.HTMLInputElement.prototype;
-    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+        : tag === "INPUT"
+        ? win.HTMLInputElement.prototype
+        : null;
+    const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
     if (descriptor && typeof descriptor.set === "function") {
       descriptor.set.call(el, strVal);
-    } else {
+    } else if ("value" in el) {
       el.value = strVal;
+    } else {
+      el.textContent = strVal;
     }
     el.dispatchEvent(
       new win.Event("input", { bubbles: true, cancelable: true, composed: true })
@@ -962,7 +1079,7 @@ async function injectedExecuteSteps(steps) {
   }
 
   function dispatchPointerClick(el, step, dbl = false) {
-    const win = el.ownerDocument.defaultView || window;
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     const rect = el.getBoundingClientRect();
     const clientX = typeof step.x === "number" ? step.x : rect.left + rect.width / 2;
@@ -1055,11 +1172,11 @@ async function injectedExecuteSteps(steps) {
       }
 
       if (action === "scroll") {
-        const el = resolveTarget(step);
+        const { el } = resolveTarget(step);
         const amount = Number(step.amount ?? 500);
         const dir = String(step.direction || "").toLowerCase();
-        let dx = Number(step.dx ?? 0);
-        let dy = Number(step.dy ?? 0);
+        let dx = Number(step.delta_x ?? step.dx ?? 0);
+        let dy = Number(step.delta_y ?? step.dy ?? 0);
         if (dx === 0 && dy === 0) {
           if (dir === "up") dy = -amount;
           else if (dir === "left") dx = -amount;
@@ -1086,18 +1203,16 @@ async function injectedExecuteSteps(steps) {
       }
 
       if (action === "press_key") {
-        const el = resolveTarget(step);
+        const { el } = resolveTarget(step);
         if (el && typeof el.focus === "function") el.focus();
         dispatchKey(el, step.key || "Enter", step);
         results.push({ index: i, action, ok: true, key: step.key || "Enter" });
         continue;
       }
 
-      const el = resolveTarget(step);
+      const { el, reason } = resolveTarget(step);
       if (!el) {
-        throw new Error(
-          `Element not found for ${action} (ref=${step.ref ?? "none"}, selector=${step.selector ?? "none"})`
-        );
+        throw new Error(`${action} failed: ${reason}`);
       }
 
       if (action === "click") {
@@ -1107,7 +1222,7 @@ async function injectedExecuteSteps(steps) {
         dispatchPointerClick(el, step, true);
         results.push({ index: i, action, ok: true });
       } else if (action === "hover") {
-        const win = el.ownerDocument.defaultView || window;
+        const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const rect = el.getBoundingClientRect();
         const opts = {
@@ -1218,6 +1333,7 @@ async function rpcAct(params = {}) {
     out.snapshot = await rpcSnapshot({
       tab_id: String(tab.id),
       mode: params.observe_mode || "semantic",
+      since: "latest",
       max_elements: params.max_elements || 80,
       viewport_only: params.viewport_only === true,
     });

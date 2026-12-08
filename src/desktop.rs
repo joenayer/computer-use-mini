@@ -90,13 +90,90 @@ fn check_kill_app_guard(obj: &Value, confirm: bool) -> Option<String> {
     None
 }
 
+const MIN_OBSERVE_TIMEOUT_MS: u64 = 100;
+const MAX_OBSERVE_TIMEOUT_MS: u64 = 55_000;
+
+fn clamp_timeout_ms(val: &Value) -> Option<u64> {
+    if let Some(u) = val.as_u64() {
+        return Some(u.clamp(MIN_OBSERVE_TIMEOUT_MS, MAX_OBSERVE_TIMEOUT_MS));
+    }
+    if let Some(i) = val.as_i64() {
+        let clamped = if i <= 0 {
+            MIN_OBSERVE_TIMEOUT_MS
+        } else {
+            (i as u64).clamp(MIN_OBSERVE_TIMEOUT_MS, MAX_OBSERVE_TIMEOUT_MS)
+        };
+        return Some(clamped);
+    }
+    None
+}
+
+fn is_mcp_tool_error(val: &Value) -> bool {
+    val.get("isError").and_then(|v| v.as_bool()) == Some(true)
+}
+
+fn extract_mcp_error_text(val: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(arr) = val.get("content").and_then(|c| c.as_array()) {
+        for block in arr {
+            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                if !text.trim().is_empty() {
+                    parts.push(text.trim());
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        val.to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+fn has_non_null_field(args: &Value, key: &str) -> bool {
+    matches!(args.get(key), Some(v) if !v.is_null())
+}
+
+fn should_fallback_hybrid_to_desktop(args: &Value, err_msg: &str) -> bool {
+    if !has_non_null_field(args, "pid") && !has_non_null_field(args, "window_id") {
+        return true;
+    }
+    let lower = err_msg.to_ascii_lowercase();
+    [
+        "not found",
+        "no window",
+        "no active window",
+        "no focused window",
+        "no matching window",
+        "window closed",
+        "disappeared",
+        "invalid window",
+        "no such window",
+        "does not exist",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn should_retry_session(status_code: u16, body: &str) -> bool {
     if status_code == 404 {
         return true;
     }
     if status_code == 400 {
-        let lower = body.to_lowercase();
-        return lower.contains("session") || lower.contains("mcp-session-id");
+        let lower = body.to_ascii_lowercase();
+        return [
+            "mcp-session-id",
+            "session id",
+            "session_id",
+            "invalid session",
+            "missing session",
+            "unknown session",
+            "session not found",
+            "session expired",
+            "no session",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle));
     }
     false
 }
@@ -133,11 +210,29 @@ impl CuaClient {
                 .no_proxy()
                 .tcp_nodelay(true)
                 .pool_max_idle_per_host(8)
+                .connect_timeout(std::time::Duration::from_secs(5))
                 .timeout(std::time::Duration::from_secs(60))
                 .build()
-                .unwrap(),
+                .unwrap_or_else(|_| Client::new()),
             url,
             token,
+            session_id: Arc::new(Mutex::new(None)),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_url(url: String) -> Self {
+        Self {
+            http: Client::builder()
+                .no_proxy()
+                .tcp_nodelay(true)
+                .connect_timeout(std::time::Duration::from_secs(2))
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap_or_else(|_| Client::new()),
+            url,
+            token: String::new(),
             session_id: Arc::new(Mutex::new(None)),
             next_id: Arc::new(AtomicU64::new(1)),
         }
@@ -303,7 +398,7 @@ impl CuaClient {
             "windows" => {
                 let mut p = serde_json::Map::new();
                 for k in ["app", "pid", "on_screen_only", "session"] {
-                    if let Some(v) = args.get(k) {
+                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                         p.insert(k.into(), v.clone());
                     }
                 }
@@ -320,13 +415,15 @@ impl CuaClient {
                     "max_depth",
                     "include_screenshot",
                     "include_accessibility_tree",
-                    "timeout_ms",
                     "tree_format",
                     "session",
                 ] {
-                    if let Some(v) = args.get(k) {
+                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                         p.insert(k.into(), v.clone());
                     }
+                }
+                if let Some(tm) = args.get("timeout_ms").and_then(clamp_timeout_ms) {
+                    p.insert("timeout_ms".into(), json!(tm));
                 }
                 if let Some(dim) = effective_max_image_dimension(args) {
                     p.insert("max_image_dimension".into(), json!(dim));
@@ -342,44 +439,68 @@ impl CuaClient {
                     "since",
                     "max_elements",
                     "max_depth",
-                    "timeout_ms",
                     "tree_format",
                     "session",
                 ] {
-                    if let Some(v) = args.get(k) {
+                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                         p.insert(k.into(), v.clone());
                     }
+                }
+                if let Some(tm) = args.get("timeout_ms").and_then(clamp_timeout_ms) {
+                    p.insert("timeout_ms".into(), json!(tm));
                 }
                 p.insert("include_accessibility_tree".into(), json!(true));
                 p.insert("include_screenshot".into(), json!(true));
                 if let Some(dim) = effective_max_image_dimension_with_default(args, 1024) {
                     p.insert("max_image_dimension".into(), json!(dim));
                 }
-                match self.call_tool("get_window_state", Value::Object(p)).await {
-                    Ok(res) => Ok(res),
-                    Err(win_err)
-                        if args.get("pid").is_none() && args.get("window_id").is_none() =>
-                    {
-                        let mut dp = serde_json::Map::new();
-                        for k in ["screenshot_out_file", "session"] {
-                            if let Some(v) = args.get(k) {
-                                dp.insert(k.into(), v.clone());
-                            }
+                let build_desktop_params = || {
+                    let mut dp = serde_json::Map::new();
+                    for k in ["screenshot_out_file", "session"] {
+                        if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
+                            dp.insert(k.into(), v.clone());
                         }
-                        if let Some(dim) = effective_max_image_dimension_with_default(args, 1024) {
-                            dp.insert("max_image_dimension".into(), json!(dim));
-                        }
-                        self.call_tool("get_desktop_state", Value::Object(dp))
-                            .await
-                            .map_err(|_| win_err)
                     }
-                    Err(err) => Err(err),
+                    if let Some(dim) = effective_max_image_dimension_with_default(args, 1024) {
+                        dp.insert("max_image_dimension".into(), json!(dim));
+                    }
+                    Value::Object(dp)
+                };
+                match self.call_tool("get_window_state", Value::Object(p)).await {
+                    Ok(res) if !is_mcp_tool_error(&res) => Ok(res),
+                    Ok(res) => {
+                        let err_msg = extract_mcp_error_text(&res);
+                        if should_fallback_hybrid_to_desktop(args, &err_msg) {
+                            match self
+                                .call_tool("get_desktop_state", build_desktop_params())
+                                .await
+                            {
+                                Ok(desk_res) if !is_mcp_tool_error(&desk_res) => Ok(desk_res),
+                                _ => Ok(res),
+                            }
+                        } else {
+                            Ok(res)
+                        }
+                    }
+                    Err(win_err) => {
+                        if should_fallback_hybrid_to_desktop(args, &win_err.to_string()) {
+                            self.call_tool("get_desktop_state", build_desktop_params())
+                                .await
+                                .map_err(|desk_err| {
+                                    anyhow!(
+                                        "get_window_state failed ({win_err}); desktop fallback failed ({desk_err})"
+                                    )
+                                })
+                        } else {
+                            Err(win_err)
+                        }
+                    }
                 }
             }
             "desktop" => {
                 let mut p = serde_json::Map::new();
                 for k in ["screenshot_out_file", "session"] {
-                    if let Some(v) = args.get(k) {
+                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                         p.insert(k.into(), v.clone());
                     }
                 }
@@ -391,7 +512,7 @@ impl CuaClient {
             "zoom" => {
                 let mut p = serde_json::Map::new();
                 for k in ["pid", "window_id", "x1", "y1", "x2", "y2", "session"] {
-                    if let Some(v) = args.get(k) {
+                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
                         p.insert(k.into(), v.clone());
                     }
                 }
@@ -686,7 +807,7 @@ fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Val
                 lines.truncate(limit);
                 lines.push("... (truncated; pass filter or higher limit)");
             }
-            if filter_lc.is_some() || total_matched > limit {
+            if filter_lc.is_some() || (limit > 0 && total_matched > limit) {
                 block["text"] = Value::String(lines.join("\n"));
                 if let Some(obj) = res.as_object_mut() {
                     obj.remove("structuredContent");
@@ -738,11 +859,236 @@ mod tests {
         assert!(should_retry_session(404, "not found"));
         assert!(should_retry_session(400, "Missing mcp-session-id header"));
         assert!(should_retry_session(400, "Invalid Session ID"));
+        assert!(should_retry_session(400, "session expired"));
+        assert!(!should_retry_session(400, "invalid parameter 'session'"));
         assert!(!should_retry_session(400, "invalid coordinate x=-1"));
         assert!(!should_retry_session(400, "unknown argument 'foo'"));
         assert!(!should_retry_session(400, ""));
         assert!(!should_retry_session(500, "session expired"));
         assert!(!should_retry_session(200, "ok"));
+    }
+
+    #[test]
+    fn clamp_timeout_ms_bounds_extremes() {
+        assert_eq!(clamp_timeout_ms(&json!(0)), Some(MIN_OBSERVE_TIMEOUT_MS));
+        assert_eq!(clamp_timeout_ms(&json!(-50)), Some(MIN_OBSERVE_TIMEOUT_MS));
+        assert_eq!(clamp_timeout_ms(&json!(50)), Some(MIN_OBSERVE_TIMEOUT_MS));
+        assert_eq!(clamp_timeout_ms(&json!(2500)), Some(2500));
+        assert_eq!(
+            clamp_timeout_ms(&json!(999_999)),
+            Some(MAX_OBSERVE_TIMEOUT_MS)
+        );
+        assert_eq!(clamp_timeout_ms(&json!(null)), None);
+        assert_eq!(clamp_timeout_ms(&json!("fast")), None);
+    }
+
+    #[test]
+    fn hybrid_fallback_decision_handles_omitted_null_and_disappeared_window() {
+        assert!(should_fallback_hybrid_to_desktop(&json!({}), "any error"));
+        assert!(should_fallback_hybrid_to_desktop(
+            &json!({"pid": null, "window_id": null}),
+            "any error"
+        ));
+        assert!(should_fallback_hybrid_to_desktop(
+            &json!({"pid": 1234}),
+            "Window not found for pid 1234"
+        ));
+        assert!(should_fallback_hybrid_to_desktop(
+            &json!({"window_id": 42}),
+            "target window closed mid-call"
+        ));
+        assert!(!should_fallback_hybrid_to_desktop(
+            &json!({"pid": 1234}),
+            "permission denied by compositor"
+        ));
+    }
+
+    #[tokio::test]
+    async fn cua_client_retries_once_on_expired_session_and_not_on_bad_arg() {
+        use axum::{
+            extract::State,
+            http::{HeaderMap, HeaderValue, StatusCode},
+            response::IntoResponse,
+            routing::post,
+            Json, Router,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Clone)]
+        struct MockState {
+            init_count: Arc<AtomicUsize>,
+            call_count: Arc<AtomicUsize>,
+        }
+
+        let st = MockState {
+            init_count: Arc::new(AtomicUsize::new(0)),
+            call_count: Arc::new(AtomicUsize::new(0)),
+        };
+
+        let app =
+            Router::new()
+                .route(
+                    "/mcp",
+                    post(
+                        |State(st): State<MockState>,
+                         headers: HeaderMap,
+                         Json(body): Json<Value>| async move {
+                            let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                            if method == "initialize" {
+                                let n = st.init_count.fetch_add(1, Ordering::SeqCst) + 1;
+                                let mut h = HeaderMap::new();
+                                h.insert(
+                                    "mcp-session-id",
+                                    HeaderValue::from_str(&format!("sid-{n}")).unwrap(),
+                                );
+                                return (
+                                    StatusCode::OK,
+                                    h,
+                                    Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {}})),
+                                )
+                                    .into_response();
+                            }
+                            if method == "notifications/initialized" {
+                                return StatusCode::ACCEPTED.into_response();
+                            }
+                            let sid = headers
+                                .get("mcp-session-id")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            let tool = body["params"]["name"].as_str().unwrap_or("");
+                            let c = st.call_count.fetch_add(1, Ordering::SeqCst) + 1;
+                            if tool == "bad_arg" {
+                                return (StatusCode::BAD_REQUEST, "invalid parameter 'session'")
+                                    .into_response();
+                            }
+                            // Expire sid-1 on first call to force one re-init + retry
+                            if sid == "sid-1" {
+                                return (StatusCode::NOT_FOUND, "session not found")
+                                    .into_response();
+                            }
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {"ok": true, "sid": sid, "call": c}
+                                })),
+                            )
+                                .into_response()
+                        },
+                    ),
+                )
+                .with_state(st.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = CuaClient::with_url(format!("http://{addr}/mcp"));
+        let res = client.call_tool("ping", json!({})).await.unwrap();
+        assert_eq!(res["sid"], json!("sid-2"));
+        assert_eq!(st.init_count.load(Ordering::SeqCst), 2);
+        assert_eq!(st.call_count.load(Ordering::SeqCst), 2);
+
+        // Non-session 400 error must NOT tear down or re-initialize the session
+        let err = client.call_tool("bad_arg", json!({})).await.unwrap_err();
+        assert!(err.to_string().contains("invalid parameter 'session'"));
+        assert_eq!(st.init_count.load(Ordering::SeqCst), 2);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn hybrid_observe_falls_back_to_desktop_on_tool_is_error_and_clamps_timeout() {
+        use axum::{
+            extract::State,
+            http::{HeaderMap, HeaderValue, StatusCode},
+            response::IntoResponse,
+            routing::post,
+            Json, Router,
+        };
+
+        let seen_timeout = Arc::new(Mutex::new(None::<u64>));
+        let st = seen_timeout.clone();
+
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post(
+                    |State(seen): State<Arc<Mutex<Option<u64>>>>, Json(body): Json<Value>| async move {
+                        let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                        if method == "initialize" {
+                            let mut h = HeaderMap::new();
+                            h.insert("mcp-session-id", HeaderValue::from_static("sid-1"));
+                            return (
+                                StatusCode::OK,
+                                h,
+                                Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {}})),
+                            )
+                                .into_response();
+                        }
+                        if method == "notifications/initialized" {
+                            return StatusCode::ACCEPTED.into_response();
+                        }
+                        let tool = body["params"]["name"].as_str().unwrap_or("");
+                        if tool == "get_window_state" {
+                            *seen.lock().await =
+                                body["params"]["arguments"]["timeout_ms"].as_u64();
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "isError": true,
+                                        "content": [{"type": "text", "text": "Window not found"}]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        if tool == "get_desktop_state" {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "fallback": "desktop",
+                                        "max_image_dimension": body["params"]["arguments"]["max_image_dimension"]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        StatusCode::NOT_FOUND.into_response()
+                    },
+                ),
+            )
+            .with_state(st);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = CuaClient::with_url(format!("http://{addr}/mcp"));
+        let res = client
+            .observe(&json!({
+                "mode": "hybrid",
+                "pid": 99999,
+                "timeout_ms": 999_999
+            }))
+            .await
+            .unwrap();
+        assert_eq!(res["fallback"], json!("desktop"));
+        assert_eq!(res["max_image_dimension"], json!(1024));
+        assert_eq!(*seen_timeout.lock().await, Some(MAX_OBSERVE_TIMEOUT_MS));
+
+        server.abort();
     }
 
     #[test]
