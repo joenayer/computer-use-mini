@@ -866,8 +866,8 @@ def main() -> int:
             results = val.get("batch_results", [])
             assert len(results) == 5 and all(r.get("ok") is True for r in results), results
 
-            # Error path: nested batch rejected & stops on error
-            _, val2, txt2, _ = runner.call_tool(
+            # Error path: nested batch rejected fail-closed (policy pre-flight or batch handler)
+            is_err2, val2, txt2, _ = runner.call_tool(
                 "batch",
                 {
                     "calls": [
@@ -877,8 +877,12 @@ def main() -> int:
                     "continue_on_error": False,
                 },
             )
-            assert isinstance(val2, dict) and len(val2.get("batch_results", [])) == 1, txt2
-            assert "nested batch" in str(val2["batch_results"][0]).lower(), val2
+            assert isinstance(val2, dict), txt2
+            if val2.get("blocked") and val2.get("policy_denied"):
+                assert is_err2 and "nested" in str(val2.get("reason", "")).lower(), txt2
+            else:
+                assert len(val2.get("batch_results", [])) == 1, txt2
+                assert "nested batch" in str(val2["batch_results"][0]).lower(), val2
             return "5-domain batch + nested-batch stop ok"
 
         runner.run_test("tool.cross_domain_batch", test_cross_domain_batch)
