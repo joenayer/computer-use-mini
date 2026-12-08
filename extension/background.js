@@ -10,6 +10,15 @@ const RECONNECT_MAX_MS = 15_000;
 
 /** @type {Map<string, number>} agentId -> windowId */
 const agentWindows = new Map();
+/** @type {Map<string, Promise<number>>} agentId -> in-flight window creation promise */
+const pendingAgentWindows = new Map();
+
+// Chrome MV3 enforces MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec per extension).
+// Serialize and pace captureVisibleTab calls across concurrent agents to avoid quota errors.
+const CAPTURE_QUOTA_MAX = 2;
+const CAPTURE_QUOTA_WINDOW_MS = 1050;
+const captureTimestamps = [];
+let captureChain = Promise.resolve();
 
 let ws = null;
 let wsUrl = DEFAULT_WS_URL;
@@ -287,19 +296,41 @@ async function ensureAgentWindow(agentId, initialUrl) {
   if (existingId !== null) {
     return { windowId: existingId, created: false, initialTab: null };
   }
-  const win = await chrome.windows.create({
-    url: initialUrl || "about:blank",
-    focused: false,
-    width: 1280,
-    height: 840,
-  });
-  agentWindows.set(agentId, win.id);
-  await persistAgentWindows();
-  return {
-    windowId: win.id,
-    created: true,
-    initialTab: Array.isArray(win.tabs) && win.tabs.length > 0 ? win.tabs[0] : null,
-  };
+
+  // Deduplicate concurrent window creation for the same agentId
+  const inflight = pendingAgentWindows.get(agentId);
+  if (inflight) {
+    const windowId = await inflight;
+    return { windowId, created: false, initialTab: null };
+  }
+
+  let initialTab = null;
+  const createPromise = (async () => {
+    const win = await chrome.windows.create({
+      url: initialUrl || "about:blank",
+      focused: false,
+      width: 1280,
+      height: 840,
+    });
+    initialTab = Array.isArray(win.tabs) && win.tabs.length > 0 ? win.tabs[0] : null;
+    agentWindows.set(agentId, win.id);
+    await persistAgentWindows();
+    return win.id;
+  })();
+
+  pendingAgentWindows.set(agentId, createPromise);
+  try {
+    const windowId = await createPromise;
+    return {
+      windowId,
+      created: true,
+      initialTab,
+    };
+  } finally {
+    if (pendingAgentWindows.get(agentId) === createPromise) {
+      pendingAgentWindows.delete(agentId);
+    }
+  }
 }
 
 async function resolveTab(params = {}) {
@@ -506,6 +537,21 @@ async function rpcTabs(params = {}) {
     case "close": {
       const target = await resolveTab(params);
       await chrome.tabs.remove(target.id);
+      // Eagerly prune agentWindows if removing the last tab closed the agent window
+      let pruned = false;
+      for (const [aid, trackedWinId] of agentWindows.entries()) {
+        if (trackedWinId === target.windowId) {
+          try {
+            await chrome.windows.get(trackedWinId);
+          } catch (_) {
+            agentWindows.delete(aid);
+            pruned = true;
+          }
+        }
+      }
+      if (pruned) {
+        await persistAgentWindows();
+      }
       return {
         action: "close",
         tab_id: String(target.id),
@@ -709,18 +755,61 @@ function injectedRemoveSomOverlay() {
   if (el) el.remove();
 }
 
-async function captureTabJpegBase64(tab, quality) {
-  // captureVisibleTab captures the active tab of the given window without focusing the window
-  if (!tab.active) {
-    await chrome.tabs.update(tab.id, { active: true });
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function enqueueCapture(fn) {
+  const run = captureChain.then(fn, fn);
+  captureChain = run.catch(() => {});
+  return run;
+}
+
+async function waitForCaptureQuotaSlot() {
+  while (true) {
+    const now = Date.now();
+    while (captureTimestamps.length > 0 && now - captureTimestamps[0] >= CAPTURE_QUOTA_WINDOW_MS) {
+      captureTimestamps.shift();
+    }
+    if (captureTimestamps.length < CAPTURE_QUOTA_MAX) {
+      captureTimestamps.push(now);
+      return;
+    }
+    const waitMs = Math.max(50, CAPTURE_QUOTA_WINDOW_MS - (now - captureTimestamps[0]) + 25);
+    await sleepMs(waitMs);
   }
-  const q = Math.max(10, Math.min(100, Number(quality) || 55));
-  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
-    format: "jpeg",
-    quality: q,
+}
+
+async function captureTabJpegBase64(tab, quality) {
+  return await enqueueCapture(async () => {
+    // Re-read tab state inside the serialized slot in case active status changed
+    const currentTab = await chrome.tabs.get(tab.id);
+    if (!currentTab.active) {
+      await chrome.tabs.update(currentTab.id, { active: true });
+    }
+    const q = Math.max(10, Math.min(100, Number(quality) || 55));
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await waitForCaptureQuotaSlot();
+      try {
+        const dataUrl = await chrome.tabs.captureVisibleTab(currentTab.windowId, {
+          format: "jpeg",
+          quality: q,
+        });
+        const commaIdx = dataUrl.indexOf(",");
+        return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      } catch (err) {
+        lastErr = err;
+        const msg = err?.message || String(err);
+        if (/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/i.test(msg) && attempt < 3) {
+          await sleepMs(550);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr || new Error("captureVisibleTab failed");
   });
-  const commaIdx = dataUrl.indexOf(",");
-  return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
 }
 
 async function rpcSnapshot(params = {}) {

@@ -3,6 +3,14 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-08
+
+### Added & Improved
+- **Modularized Core Engines (`src/browser/` + `src/fs_ops/`)**: Split monolithic browser and filesystem modules into focused submodules — `src/browser/{mod,cdp,dom_js,fetch}.rs` and `src/fs_ops/{mod,read,edit,search}.rs` — preserving zero `unsafe` Rust and full API parity.
+- **MV3 Extension Live E2E & 162× Tab-Open Race Fix**: Eliminated the tab-open load-event race in the MV3 extension bridge, verified live at `61.8 ms` isolated tab open, `7.4 ms` semantic snapshot, and `29.3 ms` Set-of-Mark hybrid JPEG.
+- **Full Systemd Resilience**: Hardened daemon service units with `StartLimitIntervalSec=0` and `Restart=always` for continuous self-healing without restart-burst lockouts.
+- **Upgraded Live Hybrid E2E Suite & Packaging**: Added `make e2e-live` (running `tests/e2e_suite.py --live-url http://127.0.0.1:8790`), `make ext-zip` (packaging `extension/` cleanly into `dist/computer-use-mini-extension.zip`), and the reproducible 4-arm benchmark report in `benchmarks/RESULTS.md`.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

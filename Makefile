@@ -1,4 +1,4 @@
-.PHONY: verify test release bench-check
+.PHONY: verify test release bench-check ext-zip e2e-live
 
 BIN := target/release/mini-mcpd
 
@@ -20,3 +20,10 @@ release:
 bench-check:
 	python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py
 	python3 benchmarks/run_mcp_bench.py --help > /dev/null
+
+ext-zip:
+	@mkdir -p dist
+	@python3 -c 'import pathlib, zipfile; root = pathlib.Path("extension"); out = pathlib.Path("dist/computer-use-mini-extension.zip"); skip = {"__pycache__"}; zf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and not any(part.startswith(".") or part in skip for part in p.relative_to(root).parts) and not p.name.endswith(("~", ".tmp", ".swp", ".bak"))]; zf.close(); print(f"Built {out} ({out.stat().st_size} bytes)")'
+
+e2e-live:
+	python3 tests/e2e_suite.py --live-url http://127.0.0.1:8790

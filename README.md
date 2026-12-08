@@ -44,6 +44,8 @@ Measured live on the same host (HP Z2 Mini G1a, AMD Ryzen AI Max+ 395, 128 GB RA
 | **Static Read (`fast_fetch` ×4)** | **87.4 ms, 0 MB browser RAM** | ~1,005 MB Chromium RAM | ~1,031 MB Chromium RAM | N/A | N/A |
 | **20-Req Burst (p50 / p95)** | **0.31 ms / 1.17 ms** | stdio | stdio | 1.9 ms (`list_windows`) | 78.66 ms / 152.46 ms |
 
+Full 4-arm execution-verified benchmark report, per-task breakdowns, and reproducibility steps: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+
 ## How It Compares
 
 | Capability | `computer-use-mini` | Anthropic CUA | Playwright / Chrome DevTools MCP | Desktop Commander |
@@ -139,6 +141,6 @@ Same model (`gpt-6.2-sol`), same 5 browser tasks + 1 hybrid task (`benchmarks/ru
 
 ## Extension-First Per-Agent Windows & Hybrid Set-of-Mark Grounding
 
-- **MV3 Browser Extension (`extension/`)**: Load unpacked in Chrome, Chromium, Brave, Helium, or Edge — connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`) with zero `--remote-debugging-port` flags and gives each agent an isolated unfocused browser window.
+- **MV3 Browser Extension (`extension/`)**: Load `extension/` unpacked (or package a clean bundle with `make ext-zip` → `dist/computer-use-mini-extension.zip`) in Chrome, Chromium, Brave, Helium, or Edge — connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`) with zero `--remote-debugging-port` flags and gives each agent an isolated unfocused browser window. Verified live latencies: **`61.8 ms`** isolated tab open, **`7.4 ms`** semantic snapshot, **`29.3 ms`** Set-of-Mark hybrid JPEG.
 - **Hybrid Semantic + Visual (`mode="hybrid"`)**: Returns a compact `[1]..[N]` ARIA/DOM (browser) or AT-SPI2 (desktop) map **plus** a lightweight Set-of-Mark annotated JPEG (`quality=55`) in a single tool call.
 - **Control Center (`--gui` / `--tui`)**: Hot-reloaded `policy.json` permissions per tool, directory scopes, and one-click multi-agent provisioning (`/mcp-<48-hex>` + X11 MPX seat + optional `xrandr` virtual monitor).

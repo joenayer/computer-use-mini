@@ -1,0 +1,305 @@
+mod edit;
+mod read;
+mod search;
+
+pub use edit::fs_edit;
+pub use read::fs_read;
+pub use search::{fs_list, fs_search};
+
+use crate::browser::BrowserEngine;
+use crate::guard;
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const MAX_ROLLBACK_ENTRIES: usize = 100;
+const MAX_ROLLBACK_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct RollbackInner {
+    snapshots: HashMap<String, (Vec<(PathBuf, String)>, usize)>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+#[derive(Clone, Default)]
+pub struct RollbackStore {
+    inner: Arc<Mutex<RollbackInner>>,
+}
+
+impl RollbackStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn save(&self, items: Vec<(PathBuf, String)>) -> String {
+        self.save_with_limits(items, MAX_ROLLBACK_ENTRIES, MAX_ROLLBACK_BYTES)
+    }
+
+    fn save_with_limits(
+        &self,
+        items: Vec<(PathBuf, String)>,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> String {
+        let id = format!("rb-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let item_bytes: usize = items.iter().map(|(_, s)| s.len()).sum();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.snapshots.insert(id.clone(), (items, item_bytes));
+        inner.order.push_back(id.clone());
+        inner.total_bytes = inner.total_bytes.saturating_add(item_bytes);
+
+        while inner.snapshots.len() > max_entries || inner.total_bytes > max_bytes {
+            let Some(oldest_id) = inner.order.pop_front() else {
+                break;
+            };
+            if let Some((_, bytes)) = inner.snapshots.remove(&oldest_id) {
+                inner.total_bytes = inner.total_bytes.saturating_sub(bytes);
+            }
+        }
+        id
+    }
+
+    pub fn restore(&self, id: &str, confirm_destructive: bool) -> Result<Vec<String>> {
+        let items = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner
+                .snapshots
+                .get(id)
+                .map(|(v, _)| v.clone())
+                .ok_or_else(|| anyhow!("unknown rollback_id '{id}'"))?
+        };
+        for (path, _) in &items {
+            if let Some(reason) =
+                guard::check_path_guard(&path.to_string_lossy(), confirm_destructive)
+            {
+                return Err(anyhow!(reason));
+            }
+        }
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, bytes)) = inner.snapshots.remove(id) {
+                inner.total_bytes = inner.total_bytes.saturating_sub(bytes);
+            }
+            inner.order.retain(|k| k != id);
+        }
+        let mut restored = Vec::new();
+        for (path, content) in items {
+            atomic_write(&path, content.as_bytes())?;
+            restored.push(path.to_string_lossy().to_string());
+        }
+        Ok(restored)
+    }
+}
+
+pub fn expand_path(p: &str) -> PathBuf {
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
+        guard::user_home_dir().join(rest)
+    } else if p == "~" {
+        guard::user_home_dir()
+    } else {
+        PathBuf::from(p)
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("mcp"),
+        &uuid::Uuid::new_v4().to_string()[..8]
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    match fs::write(&tmp_path, bytes) {
+        Ok(()) => {
+            if let Ok(meta) = fs::metadata(path) {
+                let _ = fs::set_permissions(&tmp_path, meta.permissions());
+            }
+            if fs::rename(&tmp_path, path).is_ok() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(&tmp_path);
+            fs::write(path, bytes)?;
+            Ok(())
+        }
+        Err(_) => {
+            fs::write(path, bytes)?;
+            Ok(())
+        }
+    }
+}
+
+pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("write")
+        .to_string();
+    let confirm = args
+        .get("confirm_destructive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let path_str = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing 'path'"))?
+        .to_string();
+    let path = expand_path(&path_str);
+
+    if action == "write_pdf" {
+        if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
+            return Ok(json!({"blocked": true, "reason": reason}));
+        }
+        let content = args
+            .get("content")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("missing 'content' for write_pdf"))?;
+        let bytes = browser.print_html_to_pdf(content).await?;
+        let path_out = path.clone();
+        let len = bytes.len();
+        tokio::task::spawn_blocking(move || atomic_write(&path_out, &bytes)).await??;
+        return Ok(json!({
+            "written_pdf": true,
+            "path": path.to_string_lossy(),
+            "bytes": len
+        }));
+    }
+
+    let content_opt = args
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let dest_opt = args
+        .get("destination")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    tokio::task::spawn_blocking(move || -> Result<Value> {
+        if matches!(action.as_str(), "delete" | "remove") {
+            if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
+                return Ok(json!({"blocked": true, "reason": reason}));
+            }
+            let meta = path
+                .symlink_metadata()
+                .map_err(|_| anyhow!("path does not exist: {}", path.display()))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                fs::remove_file(&path)?;
+            } else {
+                fs::remove_dir_all(&path)?;
+            }
+            guard::log_audit("fs_delete", json!({"path": path.to_string_lossy()}));
+            return Ok(json!({"deleted": true, "path": path.to_string_lossy()}));
+        }
+
+        match action.as_str() {
+            "mkdir" => {
+                if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
+                    return Ok(json!({"blocked": true, "reason": reason}));
+                }
+                fs::create_dir_all(&path)?;
+                Ok(json!({"created_dir": path.to_string_lossy()}))
+            }
+            "move" | "rename" => {
+                let dest_str = dest_opt.ok_or_else(|| anyhow!("missing 'destination' for move"))?;
+                let dest = expand_path(&dest_str);
+                if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
+                    return Ok(json!({"blocked": true, "reason": reason}));
+                }
+                if let Some(reason) = guard::check_path_guard(&dest.to_string_lossy(), confirm) {
+                    return Ok(json!({"blocked": true, "reason": reason}));
+                }
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                if let Err(e) = fs::rename(&path, &dest) {
+                    if e.raw_os_error() == Some(18) {
+                        fs::copy(&path, &dest)?;
+                        fs::remove_file(&path)?;
+                    } else {
+                        return Err(e.into());
+                    }
+                }
+                Ok(json!({
+                    "moved": true,
+                    "source": path.to_string_lossy(),
+                    "destination": dest.to_string_lossy()
+                }))
+            }
+            "append" => {
+                if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
+                    return Ok(json!({"blocked": true, "reason": reason}));
+                }
+                let content = content_opt.ok_or_else(|| anyhow!("missing 'content'"))?;
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut f = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)?;
+                f.write_all(content.as_bytes())?;
+                Ok(json!({
+                    "appended": true,
+                    "path": path.to_string_lossy(),
+                    "bytes": content.len()
+                }))
+            }
+            _ => {
+                if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
+                    return Ok(json!({"blocked": true, "reason": reason}));
+                }
+                let content = content_opt.ok_or_else(|| anyhow!("missing 'content'"))?;
+                atomic_write(&path, content.as_bytes())?;
+                Ok(json!({
+                    "written": true,
+                    "path": path.to_string_lossy(),
+                    "bytes": content.len(),
+                    "lines": content.lines().count()
+                }))
+            }
+        }
+    })
+    .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollback_store_fifo_and_byte_cap() {
+        let store = RollbackStore::new();
+        let mut ids = Vec::new();
+        for i in 0..105 {
+            let id = store.save(vec![(PathBuf::from(format!("/tmp/f{i}")), "x".to_string())]);
+            ids.push(id);
+        }
+        {
+            let inner = store.inner.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(inner.snapshots.len(), 100);
+            assert!(!inner.snapshots.contains_key(&ids[0]));
+            assert!(!inner.snapshots.contains_key(&ids[4]));
+            assert!(inner.snapshots.contains_key(&ids[5]));
+            assert!(inner.snapshots.contains_key(&ids[104]));
+        }
+
+        // Test byte cap eviction in FIFO order
+        let byte_store = RollbackStore::new();
+        let id1 =
+            byte_store.save_with_limits(vec![(PathBuf::from("/tmp/b1"), "a".repeat(60))], 100, 100);
+        let id2 =
+            byte_store.save_with_limits(vec![(PathBuf::from("/tmp/b2"), "b".repeat(60))], 100, 100);
+        let inner = byte_store.inner.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!inner.snapshots.contains_key(&id1));
+        assert!(inner.snapshots.contains_key(&id2));
+        assert_eq!(inner.total_bytes, 60);
+    }
+}

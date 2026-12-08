@@ -9,6 +9,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tracing::{info, warn};
 
+const MAX_INBOUND_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Default, Clone)]
 struct ExtMeta {
     browser: Option<String>,
@@ -17,13 +19,21 @@ struct ExtMeta {
     connected_since: Option<String>,
 }
 
-type PendingRpcMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
+struct ActiveConn {
+    conn_id: u64,
+    tx: mpsc::UnboundedSender<String>,
+    shutdown: Option<oneshot::Sender<()>>,
+}
+
+type PendingRpcMap = HashMap<u64, (u64, oneshot::Sender<Result<Value, String>>)>;
 
 #[derive(Clone)]
 pub struct ExtensionBridge {
-    sender: Arc<RwLock<Option<mpsc::UnboundedSender<String>>>>,
+    active: Arc<RwLock<Option<ActiveConn>>>,
     pending: Arc<Mutex<PendingRpcMap>>,
     next_id: Arc<AtomicU64>,
+    next_conn_id: Arc<AtomicU64>,
+    current_conn_id: Arc<AtomicU64>,
     connected: Arc<AtomicBool>,
     meta: Arc<Mutex<ExtMeta>>,
 }
@@ -37,9 +47,11 @@ impl Default for ExtensionBridge {
 impl ExtensionBridge {
     pub fn new() -> Self {
         Self {
-            sender: Arc::new(RwLock::new(None)),
+            active: Arc::new(RwLock::new(None)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: Arc::new(AtomicU64::new(1)),
+            next_conn_id: Arc::new(AtomicU64::new(1)),
+            current_conn_id: Arc::new(AtomicU64::new(0)),
             connected: Arc::new(AtomicBool::new(false)),
             meta: Arc::new(Mutex::new(ExtMeta::default())),
         }
@@ -51,6 +63,15 @@ impl ExtensionBridge {
 
     pub fn status(&self) -> Value {
         let connected = self.is_connected();
+        if !connected {
+            return json!({
+                "connected": false,
+                "browser": null,
+                "version": null,
+                "agent_windows": 0,
+                "connected_since": null,
+            });
+        }
         let (browser, version, agent_windows, connected_since) = match self.meta.lock() {
             Ok(m) => (
                 m.browser.clone(),
@@ -75,24 +96,8 @@ impl ExtensionBridge {
         params: Value,
         timeout_ms: u64,
     ) -> anyhow::Result<Value> {
-        let tx = {
-            let guard = self.sender.read().await;
-            guard.clone()
-        };
-        let Some(tx) = tx else {
-            anyhow::bail!("Browser extension is not connected");
-        };
-
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (resp_tx, resp_rx) = oneshot::channel();
-        {
-            let mut map = self
-                .pending
-                .lock()
-                .map_err(|_| anyhow::anyhow!("pending RPC map lock poisoned"))?;
-            map.insert(id, resp_tx);
-        }
-
         let payload = json!({
             "id": id,
             "method": method,
@@ -100,11 +105,27 @@ impl ExtensionBridge {
         })
         .to_string();
 
-        if tx.send(payload).is_err() {
-            if let Ok(mut map) = self.pending.lock() {
-                map.remove(&id);
+        // Hold active.read() across pending registration and channel send so a concurrent
+        // disconnect or reconnection replacement (which acquires active.write()) cannot
+        // miss this request in `fail_pending_for_conn`.
+        {
+            let guard = self.active.read().await;
+            let Some(conn) = guard.as_ref() else {
+                anyhow::bail!("Browser extension is not connected");
+            };
+            {
+                let mut map = self
+                    .pending
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("pending RPC map lock poisoned"))?;
+                map.insert(id, (conn.conn_id, resp_tx));
             }
-            anyhow::bail!("extension disconnected");
+            if conn.tx.send(payload).is_err() {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                anyhow::bail!("extension disconnected");
+            }
         }
 
         let dur = Duration::from_millis(timeout_ms.max(1));
@@ -121,51 +142,63 @@ impl ExtensionBridge {
         }
     }
 
-    pub async fn handle_ws(socket: WebSocket, bridge: ExtensionBridge) {
-        let (mut ws_tx, mut ws_rx) = socket.split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    async fn register_connection(
+        &self,
+    ) -> (
+        u64,
+        mpsc::UnboundedSender<String>,
+        mpsc::UnboundedReceiver<String>,
+        oneshot::Receiver<()>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
 
-        {
-            let mut guard = bridge.sender.write().await;
-            *guard = Some(tx.clone());
-        }
-        bridge.connected.store(true, Ordering::SeqCst);
-        if let Ok(mut meta) = bridge.meta.lock() {
-            meta.browser = None;
-            meta.version = None;
-            meta.agent_windows = 0;
-            meta.connected_since = Some(Utc::now().to_rfc3339());
-        }
-        info!("Browser extension WebSocket connected");
-
-        let writer = tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                if ws_tx.send(Message::Text(msg.into())).await.is_err() {
-                    break;
-                }
+        let old_conn = {
+            let mut guard = self.active.write().await;
+            let prev = guard.replace(ActiveConn {
+                conn_id,
+                tx: tx.clone(),
+                shutdown: Some(shutdown_tx),
+            });
+            if let Ok(mut meta) = self.meta.lock() {
+                meta.browser = None;
+                meta.version = None;
+                meta.agent_windows = 0;
+                meta.connected_since = Some(Utc::now().to_rfc3339());
             }
-        });
-
-        while let Some(frame) = ws_rx.next().await {
-            match frame {
-                Ok(Message::Text(text)) => {
-                    bridge.handle_inbound(&text, &tx);
-                }
-                Ok(Message::Close(_)) => break,
-                Ok(_) => {}
-                Err(e) => {
-                    warn!("Browser extension WebSocket read error: {e}");
-                    break;
-                }
+            self.current_conn_id.store(conn_id, Ordering::SeqCst);
+            self.connected.store(true, Ordering::SeqCst);
+            if let Some(ref prev_conn) = prev {
+                self.fail_pending_for_conn(prev_conn.conn_id, "extension reconnected");
             }
+            prev
+        };
+
+        if let Some(mut old) = old_conn {
+            if let Some(sh) = old.shutdown.take() {
+                let _ = sh.send(());
+            }
+            info!("Replaced previous browser extension WebSocket connection");
         }
 
-        writer.abort();
+        (conn_id, tx, rx, shutdown_rx)
+    }
 
+    async fn disconnect_connection(&self, conn_id: u64, reason: &str) {
         let is_current = {
-            let mut guard = bridge.sender.write().await;
-            if guard.as_ref().is_some_and(|s| s.same_channel(&tx)) {
+            let mut guard = self.active.write().await;
+            self.fail_pending_for_conn(conn_id, reason);
+            if guard.as_ref().is_some_and(|c| c.conn_id == conn_id) {
                 *guard = None;
+                self.current_conn_id.store(0, Ordering::SeqCst);
+                self.connected.store(false, Ordering::SeqCst);
+                if let Ok(mut meta) = self.meta.lock() {
+                    meta.browser = None;
+                    meta.version = None;
+                    meta.agent_windows = 0;
+                    meta.connected_since = None;
+                }
                 true
             } else {
                 false
@@ -173,19 +206,68 @@ impl ExtensionBridge {
         };
 
         if is_current {
-            bridge.connected.store(false, Ordering::SeqCst);
-            if let Ok(mut meta) = bridge.meta.lock() {
-                meta.browser = None;
-                meta.version = None;
-                meta.agent_windows = 0;
-                meta.connected_since = None;
-            }
-            bridge.fail_all_pending("extension disconnected");
             info!("Browser extension WebSocket disconnected");
         }
     }
 
-    fn handle_inbound(&self, text: &str, tx: &mpsc::UnboundedSender<String>) {
+    pub async fn handle_ws(socket: WebSocket, bridge: ExtensionBridge) {
+        let (mut ws_tx, mut ws_rx) = socket.split();
+        let (conn_id, tx, mut rx, mut shutdown_rx) = bridge.register_connection().await;
+        info!("Browser extension WebSocket connected");
+
+        let mut writer = tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if ws_tx.send(Message::Text(msg.into())).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut shutdown_rx => {
+                    break;
+                }
+                _ = &mut writer => {
+                    warn!("Browser extension WebSocket writer exited");
+                    break;
+                }
+                frame = ws_rx.next() => {
+                    match frame {
+                        Some(Ok(Message::Text(text))) => {
+                            bridge.handle_inbound(conn_id, &text, &tx);
+                        }
+                        Some(Ok(Message::Close(_))) | None => break,
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => {
+                            warn!("Browser extension WebSocket read error: {e}");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        writer.abort();
+        bridge
+            .disconnect_connection(conn_id, "extension disconnected")
+            .await;
+    }
+
+    fn handle_inbound(&self, conn_id: u64, text: &str, tx: &mpsc::UnboundedSender<String>) {
+        if self.current_conn_id.load(Ordering::SeqCst) != conn_id {
+            return;
+        }
+        if text.len() > MAX_INBOUND_FRAME_BYTES {
+            warn!(
+                "Ignoring oversized JSON frame from browser extension ({} bytes > {} max)",
+                text.len(),
+                MAX_INBOUND_FRAME_BYTES
+            );
+            return;
+        }
+
         let Ok(val) = serde_json::from_str::<Value>(text) else {
             warn!("Ignoring invalid JSON frame from browser extension");
             return;
@@ -202,7 +284,7 @@ impl ExtensionBridge {
                             meta.version = Some(version.to_string());
                         }
                         if let Some(windows) = val.get("agent_windows").and_then(|v| v.as_u64()) {
-                            meta.agent_windows = windows as usize;
+                            meta.agent_windows = usize::try_from(windows).unwrap_or(usize::MAX);
                         }
                         info!(
                             "Browser extension hello: browser={:?} version={:?} agent_windows={}",
@@ -214,7 +296,7 @@ impl ExtensionBridge {
                 "status" => {
                     if let Some(windows) = val.get("agent_windows").and_then(|v| v.as_u64()) {
                         if let Ok(mut meta) = self.meta.lock() {
-                            meta.agent_windows = windows as usize;
+                            meta.agent_windows = usize::try_from(windows).unwrap_or(usize::MAX);
                         }
                     }
                     return;
@@ -228,7 +310,13 @@ impl ExtensionBridge {
         }
 
         if let Some(id) = val.get("id").and_then(|v| v.as_u64()) {
-            let waiter = self.pending.lock().ok().and_then(|mut map| map.remove(&id));
+            let waiter = self.pending.lock().ok().and_then(|mut map| {
+                if map.get(&id).is_some_and(|(cid, _)| *cid == conn_id) {
+                    map.remove(&id).map(|(_, resp_tx)| resp_tx)
+                } else {
+                    None
+                }
+            });
             if let Some(resp_tx) = waiter {
                 if let Some(err) = val.get("error") {
                     if !err.is_null() {
@@ -251,10 +339,16 @@ impl ExtensionBridge {
         }
     }
 
-    fn fail_all_pending(&self, reason: &str) {
+    fn fail_pending_for_conn(&self, conn_id: u64, reason: &str) {
         if let Ok(mut map) = self.pending.lock() {
-            for (_, tx) in map.drain() {
-                let _ = tx.send(Err(reason.to_string()));
+            let ids: Vec<u64> = map
+                .iter()
+                .filter_map(|(&id, (cid, _))| if *cid == conn_id { Some(id) } else { None })
+                .collect();
+            for id in ids {
+                if let Some((_, tx)) = map.remove(&id) {
+                    let _ = tx.send(Err(reason.to_string()));
+                }
             }
         }
     }
@@ -288,5 +382,264 @@ mod tests {
             .await
             .expect_err("expected call to fail when disconnected");
         assert!(err.to_string().contains("not connected"));
+    }
+
+    #[tokio::test]
+    async fn disconnect_mid_flight_fails_pending_callers_immediately() {
+        let bridge = ExtensionBridge::new();
+        let (conn_id, _tx, mut rx, _shutdown_rx) = bridge.register_connection().await;
+
+        let bridge_call = bridge.clone();
+        let call_task =
+            tokio::spawn(async move { bridge_call.call("tabs.list", json!({}), 30_000).await });
+
+        // Wait until the request is actually sent out on the channel.
+        let outbound = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("timed out waiting for outbound RPC")
+            .expect("outbound channel closed");
+        let parsed: Value = serde_json::from_str(&outbound).unwrap();
+        assert_eq!(parsed["method"], "tabs.list");
+
+        let start = std::time::Instant::now();
+        bridge
+            .disconnect_connection(conn_id, "extension disconnected")
+            .await;
+
+        let err = tokio::time::timeout(Duration::from_secs(2), call_task)
+            .await
+            .expect("pending call hung instead of failing fast on disconnect")
+            .expect("call task panicked")
+            .expect_err("expected pending call to fail on disconnect");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "disconnect fail-fast took too long: {:?}",
+            start.elapsed()
+        );
+        assert!(err.to_string().contains("extension disconnected"));
+        assert!(!bridge.is_connected());
+        assert!(bridge.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reconnection_replaces_stale_connection_without_leaking_pending() {
+        let bridge = ExtensionBridge::new();
+        let (conn1, tx1, mut rx1, mut shutdown1) = bridge.register_connection().await;
+        bridge.handle_inbound(
+            conn1,
+            &json!({"type": "hello", "browser": "Chrome", "version": "1.0", "agent_windows": 3})
+                .to_string(),
+            &tx1,
+        );
+        assert_eq!(bridge.status()["agent_windows"], 3);
+
+        let b1 = bridge.clone();
+        let pending_on_conn1 =
+            tokio::spawn(async move { b1.call("tabs.list", json!({}), 30_000).await });
+        let _ = rx1.recv().await.expect("expected request on conn1");
+
+        // New extension connection replaces conn1.
+        let (conn2, tx2, mut rx2, _shutdown2) = bridge.register_connection().await;
+
+        // Conn1 must be signaled to shut down and its pending RPC must fail fast.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut shutdown1)
+                .await
+                .is_ok(),
+            "stale connection shutdown signal did not fire"
+        );
+        let err = tokio::time::timeout(Duration::from_secs(1), pending_on_conn1)
+            .await
+            .expect("old pending RPC hung across reconnection")
+            .expect("task panicked")
+            .expect_err("expected old pending RPC to fail on reconnect");
+        assert!(err.to_string().contains("extension reconnected"));
+        assert!(bridge.pending.lock().unwrap().is_empty());
+
+        // Conn2 hello sets fresh metadata; stale frame from conn1 must be ignored.
+        bridge.handle_inbound(
+            conn2,
+            &json!({"type": "hello", "browser": "Edge", "version": "2.0", "agent_windows": 2})
+                .to_string(),
+            &tx2,
+        );
+        bridge.handle_inbound(
+            conn1,
+            &json!({"type": "status", "agent_windows": 99}).to_string(),
+            &tx1,
+        );
+        assert_eq!(bridge.status()["agent_windows"], 2);
+        assert_eq!(bridge.status()["browser"], "Edge");
+
+        // Late disconnect of conn1 must NOT tear down conn2.
+        bridge
+            .disconnect_connection(conn1, "extension disconnected")
+            .await;
+        assert!(bridge.is_connected());
+        assert_eq!(bridge.status()["agent_windows"], 2);
+
+        // New RPC on conn2 succeeds cleanly.
+        let b2 = bridge.clone();
+        let call2 = tokio::spawn(async move { b2.call("tabs.list", json!({}), 5_000).await });
+        let req2 = rx2.recv().await.expect("expected request on conn2");
+        let req2_val: Value = serde_json::from_str(&req2).unwrap();
+        let req2_id = req2_val["id"].as_u64().unwrap();
+        bridge.handle_inbound(
+            conn2,
+            &json!({"id": req2_id, "result": {"ok": true}}).to_string(),
+            &tx2,
+        );
+        let res = call2.await.unwrap().expect("expected conn2 RPC to succeed");
+        assert_eq!(res, json!({"ok": true}));
+    }
+
+    #[tokio::test]
+    async fn malformed_and_oversized_frames_are_safely_ignored() {
+        let bridge = ExtensionBridge::new();
+        let (conn_id, tx, mut rx, _shutdown_rx) = bridge.register_connection().await;
+
+        bridge.handle_inbound(
+            conn_id,
+            &json!({"type": "hello", "browser": "Chrome", "version": "0.5", "agent_windows": 2})
+                .to_string(),
+            &tx,
+        );
+
+        // Invalid JSON, non-object JSON, negative counters, unknown IDs, oversized frame.
+        bridge.handle_inbound(conn_id, "{not valid json", &tx);
+        bridge.handle_inbound(conn_id, "", &tx);
+        bridge.handle_inbound(conn_id, "null", &tx);
+        bridge.handle_inbound(conn_id, "[1, 2, 3]", &tx);
+        bridge.handle_inbound(conn_id, "42", &tx);
+        bridge.handle_inbound(
+            conn_id,
+            &json!({"type": "status", "agent_windows": -5}).to_string(),
+            &tx,
+        );
+        bridge.handle_inbound(
+            conn_id,
+            &json!({"id": 999_999, "result": {"ghost": true}}).to_string(),
+            &tx,
+        );
+        let oversized = "a".repeat(MAX_INBOUND_FRAME_BYTES + 1);
+        bridge.handle_inbound(conn_id, &oversized, &tx);
+
+        // Bridge state remains intact and responsive.
+        assert_eq!(bridge.status()["agent_windows"], 2);
+        bridge.handle_inbound(conn_id, &json!({"type": "ping"}).to_string(), &tx);
+        let pong = rx.recv().await.expect("expected pong response");
+        assert_eq!(
+            serde_json::from_str::<Value>(&pong).unwrap()["type"],
+            "pong"
+        );
+    }
+
+    #[tokio::test]
+    async fn status_and_agent_windows_lifecycle_accuracy() {
+        let bridge = ExtensionBridge::new();
+        let (conn_id, tx, _rx, _shutdown_rx) = bridge.register_connection().await;
+
+        let st = bridge.status();
+        assert_eq!(st["connected"], true);
+        assert_eq!(st["agent_windows"], 0);
+        assert!(st["connected_since"].is_string());
+
+        bridge.handle_inbound(
+            conn_id,
+            &json!({"type": "hello", "browser": "Chrome", "version": "0.5.0", "agent_windows": 1})
+                .to_string(),
+            &tx,
+        );
+        let st = bridge.status();
+        assert_eq!(st["browser"], "Chrome");
+        assert_eq!(st["version"], "0.5.0");
+        assert_eq!(st["agent_windows"], 1);
+
+        bridge.handle_inbound(
+            conn_id,
+            &json!({"type": "status", "agent_windows": 4}).to_string(),
+            &tx,
+        );
+        assert_eq!(bridge.status()["agent_windows"], 4);
+
+        bridge
+            .disconnect_connection(conn_id, "extension disconnected")
+            .await;
+        assert_eq!(
+            bridge.status(),
+            json!({
+                "connected": false,
+                "browser": null,
+                "version": null,
+                "agent_windows": 0,
+                "connected_since": null,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn websocket_end_to_end_disconnect_failfast() {
+        use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let bridge = ExtensionBridge::new();
+        let router_bridge = bridge.clone();
+        let app = Router::new().route(
+            "/ws",
+            get(move |ws: WebSocketUpgrade| {
+                let b = router_bridge.clone();
+                async move { ws.on_upgrade(move |sock| ExtensionBridge::handle_ws(sock, b)) }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+
+        // Send hello and wait briefly for bridge to process it.
+        client
+            .send(WsMsg::Text(
+                json!({"type": "hello", "browser": "Chrome", "version": "1.0", "agent_windows": 1})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+
+        for _ in 0..50 {
+            if bridge.status()["browser"] == "Chrome" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(bridge.is_connected());
+        assert_eq!(bridge.status()["agent_windows"], 1);
+
+        // Start a long-timeout call, wait for it to reach the WS client, then abruptly drop client.
+        let b_call = bridge.clone();
+        let call_task =
+            tokio::spawn(async move { b_call.call("tabs.list", json!({}), 30_000).await });
+        let _ = tokio::time::timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("client did not receive RPC frame");
+
+        let start = std::time::Instant::now();
+        drop(client);
+
+        let err = tokio::time::timeout(Duration::from_secs(2), call_task)
+            .await
+            .expect("in-flight WS call hung after client disconnect")
+            .expect("call task panicked")
+            .expect_err("expected RPC error on WS disconnect");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(err.to_string().contains("extension disconnected"));
+
+        server.abort();
     }
 }
