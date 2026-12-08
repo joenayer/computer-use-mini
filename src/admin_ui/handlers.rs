@@ -630,6 +630,50 @@ pub(super) async fn handle_browser_tabs(state: &Arc<AppState>) -> Response {
     )
 }
 
+pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> Response {
+    if !state.ext_bridge.is_connected() {
+        return with_admin_security_headers(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": "extension not connected"})),
+            )
+                .into_response(),
+            false,
+        );
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        state.ext_bridge.call("reload_extension", json!({}), 3000),
+    )
+    .await
+    {
+        Ok(Ok(_)) => with_admin_security_headers(
+            (StatusCode::OK, Json(json!({"ok": true, "reloading": true}))).into_response(),
+            false,
+        ),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let status = if msg.to_ascii_lowercase().contains("not connected") {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            with_admin_security_headers(
+                (status, Json(json!({"error": msg}))).into_response(),
+                false,
+            )
+        }
+        Err(_) => with_admin_security_headers(
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({"error": "extension reload timed out"})),
+            )
+                .into_response(),
+            false,
+        ),
+    }
+}
+
 pub(super) fn handle_mcp_config(
     state: &Arc<AppState>,
     query_str: Option<&str>,

@@ -768,3 +768,12 @@ async fn admin_guard_test_windows_path_returns_clean_normalized_resolved_path() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_reload_extension_returns_503_when_disconnected() {
+    let (state, dir) = make_test_state();
+    let (st, val) = call_admin(state, Method::POST, "/api/admin/reload-extension", None).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(val["error"], json!("extension not connected"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

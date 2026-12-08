@@ -447,6 +447,10 @@ pub async fn handle_admin_request(
         return handlers::handle_browser_tabs(&state).await;
     }
 
+    if path == "/api/admin/reload-extension" && method == Method::POST {
+        return handlers::handle_reload_extension(&state).await;
+    }
+
     if path == "/api/admin/mcp-config" && method == Method::GET {
         return handlers::handle_mcp_config(&state, query_str.as_deref(), &base_url, &primary_url);
     }

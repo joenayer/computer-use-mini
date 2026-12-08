@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.3] - 2026-12-08
+
+### Added & Improved
+- **Auto-Reload Stale `/ui` Tabs on Daemon Upgrade (`src/admin_ui/ui.html`)**: Tracks the initially observed `state.version` (`bootedVer`) during `/api/admin/state` polling and automatically calls `location.reload()` when a newer daemon version is detected, keeping open Control Center tabs seamlessly upgraded across restarts.
+- **Programmatic Chrome Extension Self-Reload (`extension/background.js`, `src/admin_ui/mod.rs`, `src/admin_ui/handlers.rs`)**: Added a `reload_extension` WebSocket RPC command (responds `{ok: true, reloading: true}` then triggers `chrome.runtime.reload()` after 150 ms) exposed via loopback-only `POST /api/admin/reload-extension` (returns HTTP `200` when connected or HTTP `503` when disconnected), covered by unit tests in `src/admin_ui/tests.rs`.
+- **Light-Mode-by-Default Extension Popup (`extension/popup.html`)**: Refreshed the Chrome MV3 extension popup CSS tokens to match the crisp Light-Mode-by-Default Control Center (`#ffffff` background, `#f7f7f8` surface, `#e5e7eb` borders, `#111827` primary ink, `#6b7280` muted ink, `#2563eb` accent) with `@media (prefers-color-scheme: dark)` support while preserving all element IDs and `popup.js` behavior.
+
 ## [0.9.2] - 2026-12-08
 
 ### Fixed & Hardened

@@ -407,6 +407,16 @@ async function handleSocketMessage(raw) {
       case "eval":
         result = await rpcEval(params);
         break;
+      case "reload_extension":
+        result = { ok: true, reloading: true };
+        setTimeout(() => {
+          try {
+            chrome.runtime.reload();
+          } catch (_) {
+            // ignore reload errors
+          }
+        }, 150);
+        break;
       default:
         throw new Error(`Unknown RPC method: ${String(method)}`);
     }
