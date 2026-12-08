@@ -2,6 +2,7 @@ use crate::browser::BrowserEngine;
 use crate::desktop::CuaClient;
 use crate::fs_ops::{self, RollbackStore};
 use crate::metrics::Metrics;
+use crate::policy::{self, PermissionSet, PolicyStore, ToolLevel};
 use crate::shell::{self, PtyManager};
 use crate::sysinfo_mod::{self, SysMonitor};
 use futures_util::future::join_all;
@@ -19,6 +20,7 @@ pub struct AppState {
     pub desktop: CuaClient,
     pub sysmon: SysMonitor,
     pub metrics: Metrics,
+    pub policy: PolicyStore,
     pub secret_path: String,
     pub oauth_upstream: Option<String>,
     pub http_client: reqwest::Client,
@@ -36,6 +38,21 @@ fn ann(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -
 pub fn tool_definitions() -> Value {
     static DEFS: OnceLock<Value> = OnceLock::new();
     DEFS.get_or_init(build_tool_definitions).clone()
+}
+
+pub fn filtered_tool_definitions(perms: &PermissionSet) -> Value {
+    let all = tool_definitions();
+    let filtered: Vec<Value> = all
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| {
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            perms.level_for(name) != ToolLevel::Off
+        })
+        .collect();
+    Value::Array(filtered)
 }
 
 fn build_tool_definitions() -> Value {
@@ -121,7 +138,7 @@ fn build_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "kill", "processes"], "default": "list"},
+                    "action": {"type": "string", "enum": ["list", "kill", "close", "processes"], "default": "list"},
                     "session_id": {"type": "string"},
                     "pid": {"type": "integer"},
                     "filter": {"type": "string"},
@@ -523,8 +540,25 @@ fn interpolate_value(v: &Value, ctx: &HashMap<String, Value>) -> Value {
     }
 }
 
-async fn dispatch_single(state: &AppState, name: &str, args: &Value) -> anyhow::Result<Value> {
+async fn dispatch_single(
+    state: &AppState,
+    perms: &PermissionSet,
+    name: &str,
+    args: &Value,
+) -> anyhow::Result<Value> {
     let t0 = Instant::now();
+    let mut effective_args = args.clone();
+    if let Err(reason) = policy::enforce_tool_policy(perms, name, &mut effective_args) {
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        state.metrics.record_call(name, false, true, elapsed_us);
+        return Ok(json!({
+            "blocked": true,
+            "policy_denied": true,
+            "tool": name,
+            "reason": reason
+        }));
+    }
+    let args = &effective_args;
     let res = match name {
         "about_this_machine" => Ok(Value::String(sysinfo_mod::ABOUT_TEXT.to_string())),
         "system_info" => {
@@ -606,7 +640,11 @@ fn hoist_batch_images(results: &mut [Value]) -> Vec<Value> {
     hoisted
 }
 
-async fn handle_batch(state: &AppState, args: &Value) -> (Value, Vec<Value>, bool) {
+async fn handle_batch(
+    state: &AppState,
+    perms: &PermissionSet,
+    args: &Value,
+) -> (Value, Vec<Value>, bool) {
     let calls = args
         .get("calls")
         .and_then(|v| v.as_array())
@@ -637,11 +675,14 @@ async fn handle_batch(state: &AppState, args: &Value) -> (Value, Vec<Value>, boo
                     true,
                 );
             }
-            match dispatch_single(state, t, &a).await {
-                Ok(v) => (
-                    json!({"index": i, "id": step_id, "tool": t, "ok": true, "result": v}),
-                    false,
-                ),
+            match dispatch_single(state, perms, t, &a).await {
+                Ok(v) => {
+                    let is_blocked = v.get("blocked").and_then(|b| b.as_bool()) == Some(true);
+                    (
+                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_blocked, "result": v}),
+                        is_blocked,
+                    )
+                }
                 Err(e) => (
                     json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()}),
                     true,
@@ -674,14 +715,21 @@ async fn handle_batch(state: &AppState, args: &Value) -> (Value, Vec<Value>, boo
                 }
                 continue;
             }
-            match dispatch_single(state, t, &a).await {
+            match dispatch_single(state, perms, t, &a).await {
                 Ok(v) => {
+                    let is_blocked = v.get("blocked").and_then(|b| b.as_bool()) == Some(true);
+                    if is_blocked {
+                        had_error = true;
+                    }
                     if let Some(ref sid) = step_id {
                         ctx.insert(sid.clone(), v.clone());
                     }
                     out.push(
-                        json!({"index": i, "id": step_id, "tool": t, "ok": true, "result": v}),
+                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_blocked, "result": v}),
                     );
+                    if is_blocked && !cont {
+                        break;
+                    }
                 }
                 Err(e) => {
                     had_error = true;
@@ -713,7 +761,7 @@ async fn handle_batch(state: &AppState, args: &Value) -> (Value, Vec<Value>, boo
     )
 }
 
-pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
+pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> Option<Value> {
     if !req.is_object() {
         return Some(json!({
             "jsonrpc": "2.0",
@@ -770,7 +818,7 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tool_definitions()})),
+        "tools/list" => Ok(json!({"tools": filtered_tool_definitions(perms)})),
         "tools/call" => {
             let Some(name) = params
                 .get("name")
@@ -789,8 +837,19 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
                 .unwrap_or_else(|| json!({}));
 
             if name == "batch" {
+                let mut batch_args = args.clone();
+                if let Err(reason) = policy::enforce_tool_policy(perms, "batch", &mut batch_args) {
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{"type": "text", "text": json!({"blocked": true, "policy_denied": true, "tool": "batch", "reason": reason}).to_string()}],
+                            "isError": true
+                        }
+                    }));
+                }
                 let t0 = Instant::now();
-                let (val, hoisted_images, is_err) = handle_batch(state, &args).await;
+                let (val, hoisted_images, is_err) = handle_batch(state, perms, &batch_args).await;
                 state
                     .metrics
                     .record_call("batch", !is_err, false, t0.elapsed().as_micros() as u64);
@@ -804,8 +863,9 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
                     "isError": is_err
                 }))
             } else {
-                match dispatch_single(state, name, &args).await {
+                match dispatch_single(state, perms, name, &args).await {
                     Ok(val) => {
+                        let is_blocked = val.get("blocked").and_then(|b| b.as_bool()) == Some(true);
                         if val.get("content").and_then(|c| c.as_array()).is_some() {
                             Ok(val)
                         } else {
@@ -815,7 +875,7 @@ pub async fn handle_rpc(state: &AppState, req: Value) -> Option<Value> {
                             };
                             Ok(json!({
                                 "content": [{"type": "text", "text": text}],
-                                "isError": false
+                                "isError": is_blocked
                             }))
                         }
                     }

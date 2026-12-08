@@ -66,10 +66,10 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
         }
     };
 
-    let want_hw = want("hardware") || want("os");
-    let want_disks = want("disks");
-    let want_ports = want("ports");
-    let want_services = want("services");
+    let want_hw = want("hardware") || want("os") || want("cpu") || want("memory") || want("ram");
+    let want_disks = want("disks") || want("disk");
+    let want_ports = want("ports") || want("port");
+    let want_services = want("services") || want("service");
     let want_docker = want("docker");
     let want_tailscale = want("tailscale");
 
@@ -244,6 +244,12 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     }
     if let Some(v) = ts {
         out.insert("tailscale_ipv4".into(), v);
+    }
+    if out.is_empty() {
+        out.insert(
+            "hint".into(),
+            json!("Unrecognized section(s). Valid sections: hardware, os, cpu, memory, disks, ports, services, docker, tailscale"),
+        );
     }
     Value::Object(out)
 }

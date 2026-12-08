@@ -1,13 +1,16 @@
 #![recursion_limit = "256"]
 
+mod admin_ui;
 mod browser;
 mod desktop;
 mod fs_ops;
 mod guard;
 mod mcp;
 mod metrics;
+mod policy;
 mod shell;
 mod sysinfo_mod;
+mod tui;
 
 use axum::{
     body::Body,
@@ -22,7 +25,6 @@ use std::fs;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use subtle::ConstantTimeEq;
 use tracing::info;
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
@@ -50,20 +52,6 @@ fn read_secret_path() -> String {
         }
     }
     "/mcp-staging".to_string()
-}
-
-fn secret_path_matches(req_path: &str, secret_path: &str) -> bool {
-    let trimmed = req_path.trim_end_matches('/');
-    let target = secret_path.trim_end_matches('/');
-    if trimmed.len() == target.len() && bool::from(trimmed.as_bytes().ct_eq(target.as_bytes())) {
-        return true;
-    }
-    let t_bytes = target.as_bytes();
-    let r_bytes = req_path.as_bytes();
-    if r_bytes.len() > t_bytes.len() && r_bytes[t_bytes.len()] == b'/' {
-        return bool::from(r_bytes[..t_bytes.len()].ct_eq(t_bytes));
-    }
-    false
 }
 
 fn with_security_headers(mut resp: Response) -> Response {
@@ -108,6 +96,7 @@ async fn read_body_bounded(body: Body) -> Result<axum::body::Bytes, Response> {
 
 async fn handle_mcp_request(
     State(state): State<Arc<mcp::AppState>>,
+    perms: policy::PermissionSet,
     headers: HeaderMap,
     method: Method,
     body: axum::body::Bytes,
@@ -180,7 +169,7 @@ async fn handle_mcp_request(
         }
         let mut out = Vec::new();
         for item in arr {
-            if let Some(r) = mcp::handle_rpc(&state, item.clone()).await {
+            if let Some(r) = mcp::handle_rpc(&state, &perms, item.clone()).await {
                 out.push(r);
             }
         }
@@ -192,7 +181,7 @@ async fn handle_mcp_request(
         );
     }
 
-    match mcp::handle_rpc(&state, req_val).await {
+    match mcp::handle_rpc(&state, &perms, req_val).await {
         Some(r) => with_security_headers((StatusCode::OK, resp_headers, Json(r)).into_response()),
         None => with_security_headers((StatusCode::ACCEPTED, resp_headers).into_response()),
     }
@@ -291,18 +280,52 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    if secret_path_matches(&path, &state.secret_path) {
+    if path == "/ui" || path == "/ui/" || path.starts_with("/api/admin/") {
+        return admin_ui::handle_admin_request(
+            state,
+            req,
+            resolve_base_url(),
+            resolve_capability_url(),
+        )
+        .await;
+    }
+
+    if let Some((_agent_id, perms)) = state.policy.resolve_for_request(&path, &state.secret_path) {
         let method = req.method().clone();
         let headers = req.headers().clone();
         let body = match read_body_bounded(req.into_body()).await {
             Ok(b) => b,
             Err(resp) => return resp,
         };
-        return handle_mcp_request(State(state), headers, method, body).await;
+        return handle_mcp_request(State(state), perms, headers, method, body).await;
     }
 
     // Preserve OAuth route (/mcp, /auth/*, /.well-known/*, /register, /token, /authorize)
     proxy_to_oauth(&state, req).await
+}
+
+fn resolve_base_url() -> String {
+    if let Ok(pub_url) = std::env::var("MINI_MCP_PUBLIC_URL") {
+        let trimmed = pub_url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let path = guard::user_home_dir()
+        .join("computer-use-mini")
+        .join("secrets")
+        .join("gemini-url.txt");
+    if let Ok(content) = fs::read_to_string(&path) {
+        let trimmed = content.trim().trim_end_matches('/');
+        if let Some((base, _)) = trimmed.rsplit_once('/') {
+            if base.starts_with("http://") || base.starts_with("https://") {
+                return base.to_string();
+            }
+        }
+    }
+    let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| "8790".into());
+    format!("http://{host}:{port}")
 }
 
 fn resolve_capability_url() -> String {
@@ -336,9 +359,52 @@ async fn main() -> anyhow::Result<()> {
         match flag {
             "--help" | "-h" => {
                 println!(
-                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version      Print version\n      --check        Print schema/token budget JSON\n      --print-tools  Print full 21-tool JSON schema\n      --print-url    Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config   Print ready-to-paste JSON config for MCP clients\n  -h, --help         Print this help message",
+                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version      Print version\n      --check        Print schema/token budget JSON\n      --print-tools  Print full 21-tool JSON schema\n      --print-url    Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config   Print ready-to-paste JSON config for MCP clients\n      --tui          Launch native terminal Control Center (tools, scope, agents)\n      --gui          Open localhost Web Control Center in app window\n  -h, --help         Print this help message",
                     env!("CARGO_PKG_VERSION")
                 );
+                return Ok(());
+            }
+            "--tui" | "tui" => {
+                let port: u16 = std::env::var("MINI_MCP_PORT")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(8790);
+                tui::run_tui(&resolve_base_url(), port)?;
+                return Ok(());
+            }
+            "--gui" | "gui" => {
+                let port: u16 = std::env::var("MINI_MCP_PORT")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(8790);
+                let url = format!("http://127.0.0.1:{port}/ui");
+                #[cfg(unix)]
+                {
+                    let launched = std::process::Command::new("google-chrome")
+                        .arg(format!("--app={url}"))
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .or_else(|_| {
+                            std::process::Command::new("xdg-open")
+                                .arg(&url)
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn()
+                        });
+                    if launched.is_err() {
+                        println!("Open {url} in your browser.");
+                    } else {
+                        println!("Opened Control Center GUI at {url}");
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", &url])
+                        .spawn();
+                    println!("Opened Control Center GUI at {url}");
+                }
                 return Ok(());
             }
             "--version" | "-V" => {
@@ -415,6 +481,7 @@ async fn main() -> anyhow::Result<()> {
         desktop: desktop::CuaClient::new(),
         sysmon: sysinfo_mod::SysMonitor::new(),
         metrics: metrics::Metrics::new(),
+        policy: policy::PolicyStore::load_default(),
         secret_path,
         oauth_upstream,
         http_client: reqwest::Client::builder()
@@ -473,11 +540,11 @@ mod tests {
 
     #[test]
     fn secret_path_matching_is_exact_and_collision_free() {
-        assert!(secret_path_matches("/s3cr3t", "/s3cr3t"));
-        assert!(secret_path_matches("/s3cr3t/", "/s3cr3t"));
-        assert!(secret_path_matches("/s3cr3t/mcp", "/s3cr3t"));
-        assert!(!secret_path_matches("/s3cr3t2", "/s3cr3t"));
-        assert!(!secret_path_matches("/s3cr3", "/s3cr3t"));
-        assert!(!secret_path_matches("/mcp", "/s3cr3t"));
+        assert!(policy::path_matches_ct("/s3cr3t", "/s3cr3t"));
+        assert!(policy::path_matches_ct("/s3cr3t/", "/s3cr3t"));
+        assert!(policy::path_matches_ct("/s3cr3t/mcp", "/s3cr3t"));
+        assert!(!policy::path_matches_ct("/s3cr3t2", "/s3cr3t"));
+        assert!(!policy::path_matches_ct("/s3cr3", "/s3cr3t"));
+        assert!(!policy::path_matches_ct("/mcp", "/s3cr3t"));
     }
 }

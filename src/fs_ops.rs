@@ -627,17 +627,23 @@ fn read_single_file(
     let end = effective_start + collected.len();
     let joined = collected.join("\n");
     let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
-    let truncated = has_more || end < total || char_trunc;
+    let actual_end = if char_trunc {
+        let emitted = content.lines().count().max(1);
+        (effective_start + emitted).min(end)
+    } else {
+        end
+    };
+    let truncated = has_more || actual_end < total || char_trunc;
     let mut res = json!({
         "path": path.to_string_lossy(),
         "total_lines": total,
         "start_line": effective_start,
-        "end_line": end,
+        "end_line": actual_end,
         "truncated": truncated,
         "content": content
     });
-    if has_more || end < total {
-        res["next_offset"] = json!(end);
+    if truncated && actual_end < total {
+        res["next_offset"] = json!(actual_end);
     }
     if partial_scan {
         res["partial_scan"] = json!(true);

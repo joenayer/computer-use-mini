@@ -1,6 +1,6 @@
 [package]
 name = "mini-mcpd"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Single-binary native Rust Computer-Use and Dual-Profile Browser-Use MCP server"
@@ -34,6 +34,7 @@ anyhow = "1"
 strip-ansi-escapes = "0.2"
 subtle = "2"
 percent-encoding = "2"
+crossterm = "0.28"
 
 [lints.rust]
 unsafe_code = "forbid"

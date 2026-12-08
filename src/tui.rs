@@ -1,0 +1,287 @@
+use crate::policy::{PermissionSet, PolicyConfig, PolicyStore, ALL_TOOLS};
+use anyhow::Result;
+use crossterm::{
+    cursor,
+    event::{self, Event, KeyCode, KeyEventKind},
+    execute,
+    style::{Color, ResetColor, SetForegroundColor},
+    terminal::{self, ClearType},
+};
+use std::io::{self, Write};
+
+fn notify_daemon_reload(port: u16) {
+    let url = format!("http://127.0.0.1:{port}/api/admin/reload");
+    let _ = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let Ok(rt) = rt {
+            let _ = rt.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(2))
+                    .build()
+                    .ok()?;
+                client.post(url).send().await.ok()
+            });
+        }
+    })
+    .join();
+}
+
+pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
+    let store = PolicyStore::load_default();
+    let mut cfg: PolicyConfig = store.snapshot();
+    let mut tab: usize = 0; // 0=Tools, 1=Scope, 2=Agents
+    let mut cursor_idx: usize = 0;
+    let mut status = format!(
+        "Loaded {}  |  Tab: switch  Space: toggle  n: new agent  s: save+reload  q: quit",
+        store.path().display()
+    );
+
+    terminal::enable_raw_mode()?;
+    let mut out = io::stdout();
+    execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
+
+    let res = (|| -> Result<()> {
+        loop {
+            draw(&mut out, &cfg, tab, cursor_idx, base_url, &status)?;
+            if let Event::Key(k) = event::read()? {
+                if k.kind != KeyEventKind::Press {
+                    continue;
+                }
+                match k.code {
+                    KeyCode::Char('q') | KeyCode::Esc => break,
+                    KeyCode::Tab => {
+                        tab = (tab + 1) % 3;
+                        cursor_idx = 0;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        cursor_idx = cursor_idx.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        let max_len = match tab {
+                            0 => ALL_TOOLS.len().saturating_sub(1),
+                            1 => 4,
+                            _ => cfg.agents.len().saturating_sub(1),
+                        };
+                        if cursor_idx < max_len {
+                            cursor_idx += 1;
+                        }
+                    }
+                    KeyCode::Char(' ') | KeyCode::Enter => match tab {
+                        0 => {
+                            let tool = ALL_TOOLS[cursor_idx];
+                            let next = cfg.global.level_for(tool).next();
+                            cfg.global.tools.insert(tool.to_string(), next);
+                            status = format!("{tool} -> {}", next.label());
+                        }
+                        1 => match cursor_idx {
+                            0 => {
+                                cfg.global.max_fs_depth = (cfg.global.max_fs_depth % 12) + 1;
+                                status = format!("max_fs_depth = {}", cfg.global.max_fs_depth);
+                            }
+                            1 => {
+                                cfg.global.allow_sudo = !cfg.global.allow_sudo;
+                                status = format!("allow_sudo = {}", cfg.global.allow_sudo);
+                            }
+                            2 => {
+                                cfg.global.allow_destructive = !cfg.global.allow_destructive;
+                                status =
+                                    format!("allow_destructive = {}", cfg.global.allow_destructive);
+                            }
+                            3 => {
+                                cfg.global.allow_network_fetch = !cfg.global.allow_network_fetch;
+                                status = format!(
+                                    "allow_network_fetch = {}",
+                                    cfg.global.allow_network_fetch
+                                );
+                            }
+                            4 => {
+                                cfg.global.default_browser_profile =
+                                    match cfg.global.default_browser_profile.as_str() {
+                                        "auto" => "agent".into(),
+                                        "agent" => "user".into(),
+                                        _ => "auto".into(),
+                                    };
+                                status = format!(
+                                    "default_browser_profile = {}",
+                                    cfg.global.default_browser_profile
+                                );
+                            }
+                            _ => {}
+                        },
+                        2 => {
+                            if let Some(a) = cfg.agents.get_mut(cursor_idx) {
+                                a.enabled = !a.enabled;
+                                status = format!(
+                                    "Agent '{}' -> {}",
+                                    a.name,
+                                    if a.enabled { "ENABLED" } else { "DISABLED" }
+                                );
+                            }
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Char('a') if tab == 0 => {
+                        cfg.global = PermissionSet::from_preset("full");
+                        status = "Applied FULL preset to all 21 tools".into();
+                    }
+                    KeyCode::Char('r') if tab == 0 => {
+                        cfg.global = PermissionSet::from_preset("readonly");
+                        status = "Applied READ_ONLY preset".into();
+                    }
+                    KeyCode::Char('n') => {
+                        let idx = cfg.agents.len() + 1;
+                        let name = format!("Agent-{idx}");
+                        match store.create_agent(name, "coder".into(), true, false, 1920, 1080) {
+                            Ok(agent) => {
+                                cfg = store.snapshot();
+                                notify_daemon_reload(port);
+                                tab = 2;
+                                cursor_idx = cfg.agents.len().saturating_sub(1);
+                                status = format!(
+                                    "Created {} | URL: {base_url}{}",
+                                    agent.name, agent.secret_path
+                                );
+                            }
+                            Err(e) => status = format!("Create failed: {e}"),
+                        }
+                    }
+                    KeyCode::Char('d') if tab == 2 => {
+                        if let Some(a) = cfg.agents.get(cursor_idx) {
+                            let id = a.id.clone();
+                            let _ = store.delete_agent(&id);
+                            cfg = store.snapshot();
+                            notify_daemon_reload(port);
+                            cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
+                            status = format!("Deleted agent '{id}' & tore down seat/monitor");
+                        }
+                    }
+                    KeyCode::Char('s') => match store.save_config(cfg.clone()) {
+                        Ok(saved) => {
+                            cfg = saved;
+                            notify_daemon_reload(port);
+                            status = "Saved policy.json & hot-reloaded live daemon!".into();
+                        }
+                        Err(e) => status = format!("Save error: {e}"),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    let _ = execute!(out, cursor::Show, terminal::LeaveAlternateScreen);
+    let _ = terminal::disable_raw_mode();
+    res
+}
+
+fn draw(
+    out: &mut io::Stdout,
+    cfg: &PolicyConfig,
+    tab: usize,
+    cursor_idx: usize,
+    base_url: &str,
+    status: &str,
+) -> Result<()> {
+    execute!(
+        out,
+        terminal::Clear(ClearType::All),
+        cursor::MoveTo(0, 0),
+        SetForegroundColor(Color::Cyan)
+    )?;
+    write!(
+        out,
+        "⚡ computer-use-mini v{} — TUI Control Center\r\n",
+        env!("CARGO_PKG_VERSION")
+    )?;
+    execute!(out, ResetColor)?;
+
+    let tabs = ["[1] Tools (21)", "[2] Scope & Depth", "[3] Agents & Seats"];
+    for (i, label) in tabs.iter().enumerate() {
+        if i == tab {
+            execute!(out, SetForegroundColor(Color::Green))?;
+            write!(out, " > {label} <  ")?;
+            execute!(out, ResetColor)?;
+        } else {
+            write!(out, "   {label}    ")?;
+        }
+    }
+    write!(
+        out,
+        "\r\n────────────────────────────────────────────────────────────────────────\r\n"
+    )?;
+
+    match tab {
+        0 => {
+            for (i, &tool) in ALL_TOOLS.iter().enumerate() {
+                let lvl = cfg.global.level_for(tool);
+                let marker = if i == cursor_idx { "▶" } else { " " };
+                let color = match lvl.label() {
+                    "FULL" => Color::Green,
+                    "SCOPED" => Color::Cyan,
+                    "READ_ONLY" => Color::Yellow,
+                    _ => Color::Red,
+                };
+                write!(out, " {marker} {tool:<22} ")?;
+                execute!(out, SetForegroundColor(color))?;
+                write!(out, "[{:^9}]\r\n", lvl.label())?;
+                execute!(out, ResetColor)?;
+            }
+        }
+        1 => {
+            let rows = [
+                format!("max_fs_depth            : {}", cfg.global.max_fs_depth),
+                format!("allow_sudo              : {}", cfg.global.allow_sudo),
+                format!("allow_destructive       : {}", cfg.global.allow_destructive),
+                format!(
+                    "allow_network_fetch     : {}",
+                    cfg.global.allow_network_fetch
+                ),
+                format!(
+                    "default_browser_profile : {}",
+                    cfg.global.default_browser_profile
+                ),
+            ];
+            for (i, r) in rows.iter().enumerate() {
+                let marker = if i == cursor_idx { "▶" } else { " " };
+                write!(out, " {marker} {r}\r\n")?;
+            }
+            write!(
+                out,
+                "\r\n allowed_paths: {:?}\r\n denied_paths : {:?}\r\n",
+                cfg.global.allowed_paths, cfg.global.denied_paths
+            )?;
+        }
+        _ => {
+            if cfg.agents.is_empty() {
+                write!(
+                    out,
+                    " No extra agents yet. Press 'n' to provision a new agent + URL + MPX seat.\r\n"
+                )?;
+            } else {
+                for (i, a) in cfg.agents.iter().enumerate() {
+                    let marker = if i == cursor_idx { "▶" } else { " " };
+                    let st = if a.enabled { "ON " } else { "OFF" };
+                    write!(
+                        out,
+                        " {marker} [{st}] {} ({}) | seat: {} | mon: {}\r\n",
+                        a.name, a.preset, a.input_seat.status, a.virtual_monitor.status
+                    )?;
+                    write!(out, "     URL: {base_url}{}\r\n", a.secret_path)?;
+                }
+            }
+        }
+    }
+
+    write!(
+        out,
+        "────────────────────────────────────────────────────────────────────────\r\n"
+    )?;
+    execute!(out, SetForegroundColor(Color::Yellow))?;
+    write!(out, " {status}\r\n")?;
+    execute!(out, ResetColor)?;
+    out.flush()?;
+    Ok(())
+}

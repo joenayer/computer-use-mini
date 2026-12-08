@@ -3,6 +3,20 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-08
+
+### Added & Improved
+- **Live Policy & Permission Engine (`policy.json`)**: Per-tool toggles and permission levels (`off`, `read_only`, `scoped`, `full`) for all 21 tools, plus configurable `allowed_paths`, `denied_paths`, `max_fs_depth`, `allow_sudo`, `allow_destructive`, `allow_network_fetch`, and `default_browser_profile` with sub-millisecond hot-reload and zero restart.
+- **Lightweight GUI & TUI Control Center**:
+  - **Localhost Web GUI (`mini-mcpd --gui` / `http://127.0.0.1:8790/ui`)**: Embedded zero-bloat dark-mode settings app strictly bound to loopback (rejects any Cloudflare/proxy forwarded headers), with live tool matrix, scope/depth controls, and one-click agent provisioning.
+  - **Native Terminal TUI (`mini-mcpd --tui`)**: Cross-platform safe-Rust (`crossterm`) 3-tab terminal UI for toggling tools, tuning scope/depth, creating/deleting agents, and hot-reloading the live daemon.
+- **One-Click Multi-Agent Provisioner**: Creating an agent generates a unique 192-bit zero-step capability URL (`/mcp-<48-hex>`), binds custom or preset permissions (`full`, `coder`, `browser`, `readonly`), provisions an isolated **X11 MPX virtual keyboard & mouse seat** (`xinput create-master`), and optionally creates a **dedicated virtual monitor** (`xrandr --setmonitor`) with clean teardown on delete.
+- **Long-Workflow Benchmark Gap Fixes**:
+  - Stripped unfiltered `structuredContent` from filtered/limited `desktop_observe(mode="apps")` responses (eliminating a 79 KB token leak).
+  - Fixed `fs_read(max_chars=...)` to compute exact `end_line` and emit `next_offset` when truncated mid-file.
+  - Set MCP `isError: true` (and halted `batch(continue_on_error=false)`) whenever a guard or policy blocks a tool call.
+  - Aliased `pty_manage(action="close")` → `"kill"`, aliased `system_info` sections (`cpu`/`memory`/`ram` → `hardware`) with a valid-sections hint on unknown keys, and capped `browser_act(observe=true)` snapshot elements to 80.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added & Improved

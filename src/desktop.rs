@@ -562,6 +562,9 @@ fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Val
                 parsed["returned"] = json!(returned);
                 parsed["truncated"] = json!(returned < total_matched);
                 block["text"] = Value::String(parsed.to_string());
+                if let Some(obj) = res.as_object_mut() {
+                    obj.remove("structuredContent");
+                }
                 return res;
             }
         } else {
@@ -576,6 +579,9 @@ fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Val
             }
             if filter_lc.is_some() || total_matched > limit {
                 block["text"] = Value::String(lines.join("\n"));
+                if let Some(obj) = res.as_object_mut() {
+                    obj.remove("structuredContent");
+                }
             }
             return res;
         }

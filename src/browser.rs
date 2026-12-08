@@ -2105,7 +2105,8 @@ impl BrowserEngine {
                 .snapshot(&json!({
                     "profile": profile.kind,
                     "tab_id": tab_id,
-                    "since": "latest"
+                    "since": "latest",
+                    "max_elements": 80
                 }))
                 .await?;
         }

@@ -840,7 +840,7 @@ impl PtyManager {
                     .collect();
                 Ok(json!({"sessions": list}))
             }
-            "kill" => {
+            "kill" | "close" => {
                 if let Some(sid) = args.get("session_id").and_then(|v| v.as_str()) {
                     let removed = self
                         .sessions
