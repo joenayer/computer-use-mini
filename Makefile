@@ -1,13 +1,19 @@
-.PHONY: verify test release bench-check bench-transport ext-zip e2e-live
+.PHONY: verify verify-win test release bench-check bench-transport ext-zip e2e-live
 
 BIN := target/release/mini-mcpd
 
 verify:
+	test ! -d .github/workflows
 	cargo fmt --all -- --check
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
 	python3 -m json.tool server.json > /dev/null
+	python3 -m json.tool extension/manifest.json > /dev/null
+	bash -n scripts/install.sh
 	$(MAKE) bench-check
+
+verify-win:
+	cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
 test:
 	cargo test --locked

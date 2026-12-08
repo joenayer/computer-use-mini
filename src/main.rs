@@ -1055,9 +1055,34 @@ async fn main() -> anyhow::Result<()> {
                 }
                 #[cfg(windows)]
                 {
-                    let _ = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", &url])
-                        .spawn();
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let app_arg = format!("--app={url}");
+                    let candidates = [
+                        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                    ];
+                    let mut launched = false;
+                    for bin in candidates {
+                        if std::path::Path::new(bin).exists()
+                            && std::process::Command::new(bin)
+                                .arg(&app_arg)
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .spawn()
+                                .is_ok()
+                        {
+                            launched = true;
+                            break;
+                        }
+                    }
+                    if !launched {
+                        let _ = std::process::Command::new("cmd")
+                            .args(["/C", "start", "", &url])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .spawn();
+                    }
                     println!("Opened Control Center GUI at {url}");
                 }
                 return Ok(());
@@ -1465,5 +1490,25 @@ mod tests {
         assert_eq!(parse_linger_output("Linger=yes\n"), Some(true));
         assert_eq!(parse_linger_output("Linger=no\n"), Some(false));
         assert_eq!(parse_linger_output("Other=yes\n"), None);
+    }
+
+    #[test]
+    fn version_parity_across_manifests() {
+        let pkg = env!("CARGO_PKG_VERSION");
+        let server_json: serde_json::Value =
+            serde_json::from_str(include_str!("../server.json")).expect("valid server.json");
+        let ext_manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../extension/manifest.json"))
+                .expect("valid extension/manifest.json");
+        assert_eq!(
+            server_json["version"].as_str(),
+            Some(pkg),
+            "server.json version must match Cargo.toml ({pkg})"
+        );
+        assert_eq!(
+            ext_manifest["version"].as_str(),
+            Some(pkg),
+            "extension/manifest.json version must match Cargo.toml ({pkg})"
+        );
     }
 }

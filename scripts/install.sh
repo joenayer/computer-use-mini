@@ -58,10 +58,13 @@ if [ -z "${TAG}" ] || [ "${TAG}" = "latest" ]; then
     curl -fsSL \
       -H "Accept: application/vnd.github+json" \
       -H "User-Agent: computer-use-mini-installer" \
-      "${API_URL}" \
-      | awk -F'"' '/"tag_name"[[:space:]]*:/ { print $4; exit }'
+      "${API_URL}" 2>/dev/null \
+      | awk -F'"' '/"tag_name"[[:space:]]*:/ { print $4; exit }' || true
   )"
-  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.6.0 to pin a version)"
+  if [ -z "${TAG}" ] && command -v gh >/dev/null 2>&1; then
+    TAG="$(gh release view -R "${REPO}" --json tagName -q '.tagName' 2>/dev/null || true)"
+  fi
+  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.7.1 to pin a version)"
 else
   case "${TAG}" in
     v*) ;;
@@ -76,8 +79,16 @@ TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
 printf 'Downloading %s (%s)...\n' "${BIN_NAME}" "${TAG}"
-curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-curl -fsSL -o "${TMPDIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"
+if ! (curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}" \
+  && curl -fsSL -o "${TMPDIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"); then
+  if command -v gh >/dev/null 2>&1; then
+    printf 'Direct download failed; falling back to authenticated GitHub CLI (gh)...\n'
+    gh release download "${TAG}" -R "${REPO}" -D "${TMPDIR}" --clobber \
+      -p "${ARCHIVE}" -p "SHA256SUMS.txt"
+  else
+    err "failed to download ${ARCHIVE} from ${BASE_URL}"
+  fi
+fi
 
 awk -v file="${ARCHIVE}" '$2 == file || $2 == "*" file { print; found=1 } END { exit !found }' \
   "${TMPDIR}/SHA256SUMS.txt" > "${TMPDIR}/expected.sha256" \
@@ -112,6 +123,23 @@ else
 fi
 
 printf 'Installed %s to %s/%s\n' "${TAG}" "${INSTALL_DIR}" "${BIN_NAME}"
+
+if [ "${MINI_MCP_INSTALL_DESKTOP:-0}" = "1" ]; then
+  APP_DIR="${HOME}/.local/share/applications"
+  mkdir -p "${APP_DIR}"
+  cat > "${APP_DIR}/computer-use-mini.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=computer-use-mini Control Center
+Comment=Localhost Control Center for mini-mcpd
+Exec=${INSTALL_DIR}/${BIN_NAME} --gui
+Icon=computer-use-mini
+Terminal=false
+Categories=Development;Utility;
+EOF
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${APP_DIR}" >/dev/null 2>&1 || true
+  printf 'Installed desktop launcher at %s/computer-use-mini.desktop\n' "${APP_DIR}"
+fi
 
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;

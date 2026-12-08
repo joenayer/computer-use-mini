@@ -29,19 +29,26 @@ $InstallDir = if ($env:MINI_MCP_INSTALL_DIR) {
 $Tag = $env:MINI_MCP_VERSION
 if ([string]::IsNullOrWhiteSpace($Tag) -or $Tag -eq 'latest') {
     $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
-    $Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{
-        Accept       = 'application/vnd.github+json'
-        'User-Agent' = 'computer-use-mini-installer'
+    try {
+        $Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{
+            Accept       = 'application/vnd.github+json'
+            'User-Agent' = 'computer-use-mini-installer'
+        }
+        $Tag = $Release.tag_name
+    } catch {
+        if (Get-Command gh -ErrorAction SilentlyContinue) {
+            $Tag = (& gh release view -R $Repo --json tagName -q '.tagName' 2>$null).Trim()
+        }
     }
-    $Tag = $Release.tag_name
     if ([string]::IsNullOrWhiteSpace($Tag)) {
-        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.6.0' to pin a version)."
+        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.7.1' to pin a version)."
     }
 } elseif (-not $Tag.StartsWith('v')) {
     $Tag = "v$Tag"
 }
 
 $Archive = "mini-mcpd-$Tag-windows-x86_64.zip"
+$ExtArchive = 'computer-use-mini-extension.zip'
 $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mini-mcpd-install-" + [System.Guid]::NewGuid().ToString('N'))
@@ -49,30 +56,39 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
 try {
     $ArchivePath = Join-Path $TmpDir $Archive
+    $ExtArchivePath = Join-Path $TmpDir $ExtArchive
     $SumsPath = Join-Path $TmpDir 'SHA256SUMS.txt'
     $ExtractDir = Join-Path $TmpDir 'extract'
 
     Write-Host "Downloading mini-mcpd ($Tag)..."
-    Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath -UseBasicParsing
-    Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
+    try {
+        Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath -UseBasicParsing
+        Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
+        try {
+            Invoke-WebRequest -Uri "$BaseUrl/$ExtArchive" -OutFile $ExtArchivePath -UseBasicParsing
+        } catch {
+            # Extension archive is optional on older releases.
+        }
+    } catch {
+        if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw }
+        Write-Host 'Direct download failed; falling back to authenticated GitHub CLI (gh)...'
+        & gh release download $Tag -R $Repo -D $TmpDir --clobber -p $Archive -p 'SHA256SUMS.txt' -p $ExtArchive
+    }
 
-    $ExpectedHash = $null
+    $Checksums = @{}
     foreach ($Line in (Get-Content -Path $SumsPath)) {
         if ($Line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
-            if ($Matches[2] -eq $Archive) {
-                $ExpectedHash = $Matches[1].ToLowerInvariant()
-                break
-            }
+            $Checksums[$Matches[2]] = $Matches[1].ToLowerInvariant()
         }
     }
-    if (-not $ExpectedHash) {
+    if (-not $Checksums.ContainsKey($Archive)) {
         throw "Checksum entry for $Archive not found in SHA256SUMS.txt."
     }
 
     Write-Host 'Verifying SHA256 checksum...'
     $ActualHash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($ActualHash -ne $ExpectedHash) {
-        throw "SHA256 mismatch for $Archive (expected $ExpectedHash, got $ActualHash)."
+    if ($ActualHash -ne $Checksums[$Archive]) {
+        throw "SHA256 mismatch for $Archive (expected $($Checksums[$Archive]), got $ActualHash)."
     }
 
     Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
@@ -84,6 +100,36 @@ try {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $DestPath = Join-Path $InstallDir $BinName
     Copy-Item -Path $BinSrc.FullName -Destination $DestPath -Force
+
+    $InstallRoot = Split-Path -Path $InstallDir -Parent
+    if ((Test-Path $ExtArchivePath) -and $Checksums.ContainsKey($ExtArchive)) {
+        $ActualExtHash = (Get-FileHash -Path $ExtArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($ActualExtHash -ne $Checksums[$ExtArchive]) {
+            throw "SHA256 mismatch for $ExtArchive (expected $($Checksums[$ExtArchive]), got $ActualExtHash)."
+        }
+        $ExtDest = Join-Path $InstallRoot 'extension'
+        New-Item -ItemType Directory -Path $ExtDest -Force | Out-Null
+        Expand-Archive -Path $ExtArchivePath -DestinationPath $ExtDest -Force
+        Write-Host "Extracted MV3 extension to $ExtDest"
+    }
+
+    if ($env:MINI_MCP_INSTALL_SERVICE -eq '1') {
+        $VbsPath = Join-Path $InstallRoot 'launch-headless.vbs'
+        $VbsBody = @"
+Set sh = CreateObject("WScript.Shell")
+sh.CurrentDirectory = "$InstallRoot"
+sh.Run """$DestPath""", 0, False
+"@
+        Set-Content -Path $VbsPath -Value $VbsBody -Encoding ASCII
+        $Action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //NoLogo `"$VbsPath`"" -WorkingDirectory $InstallRoot
+        $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+        $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName 'ComputerUseMiniMcp' -Action $Action -Trigger $Trigger -Settings $Settings -Description 'computer-use-mini (mini-mcpd) headless MCP server' -Force | Out-Null
+        $StartMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+        $UrlFile = Join-Path $StartMenu 'Computer Use Mini Control Center.url'
+        Set-Content -Path $UrlFile -Value "[InternetShortcut]`r`nURL=http://127.0.0.1:8790/ui`r`n" -Encoding ASCII
+        Write-Host "Registered 100% headless Scheduled Task 'ComputerUseMiniMcp' and Start Menu GUI shortcut."
+    }
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $PathEntries = @()

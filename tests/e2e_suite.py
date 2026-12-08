@@ -343,14 +343,19 @@ def main() -> int:
             return f"status=ok, version={j['version']}, tools={j['tools']}, ext_connected={ext['connected']}"
 
         def test_ui_localhost_and_host_guard():
+            st_h, _, data_h, _ = runner.http_request(f"{base_url}/health")
+            assert st_h == 200
+            live_ver = json.loads(data_h.decode())["version"]
             st_ok, _, body_ok, _ = runner.http_request(f"{base_url}/ui")
             assert st_ok == 200, f"expected 200 on localhost /ui, got {st_ok}"
             assert len(body_ok) > 100, f"unexpectedly small /ui body: {len(body_ok)}B"
+            expected_pill = f'id="verPill">v{live_ver}'.encode()
+            assert expected_pill in body_ok, f"/ui SSR version pill missing {expected_pill!r}"
             st_evil, _, body_evil, _ = runner.http_request(
                 f"{base_url}/ui", headers={"Host": "evil.com"}
             )
             assert st_evil == 403, f"expected 403 for spoofed Host: evil.com, got {st_evil}: {body_evil[:120]!r}"
-            return f"localhost=200 ({len(body_ok)}B), spoofed_host=403"
+            return f"localhost=200 ({len(body_ok)}B, verPill=v{live_ver}), spoofed_host=403"
 
         def test_icon_png():
             st, hdrs, data, _ = runner.http_request(f"{base_url}/icon.png")
