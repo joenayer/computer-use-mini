@@ -557,7 +557,8 @@ async fn router_handler(
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    if path == "/ui" || path == "/ui/" || path.starts_with("/api/admin/") {
+    if path == "/ui" || path == "/ui/" || path == "/favicon.ico" || path.starts_with("/api/admin/")
+    {
         let fallback_base = resolve_base_url();
         let effective_base = admin_ui::active_tunnel_url()
             .unwrap_or_else(|| state.policy.effective_base_url(&fallback_base));

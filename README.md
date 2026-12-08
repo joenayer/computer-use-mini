@@ -7,7 +7,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.1-60A5FA?style=flat-square" alt="v0.9.1" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.2-60A5FA?style=flat-square" alt="v0.9.2" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -126,7 +126,7 @@ curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scr
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.0` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
+Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.2` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
 
 ### Headless Windows 11 Deployment
 

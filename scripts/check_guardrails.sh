@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Automated CI & local engineering guardrails for computer-use-mini (mini-mcpd).
-# Enforces all 9 non-negotiable repository invariants.
+# Enforces all 10 non-negotiable repository invariants.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,20 +14,20 @@ fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 # 1. Woodpecker CI only (no .github/workflows/)
 # -----------------------------------------------------------------------------
 if [ -d .github/workflows ]; then
-  fail "1/9: .github/workflows/ directory must not exist (Woodpecker CI only)"
+  fail "1/10: .github/workflows/ directory must not exist (Woodpecker CI only)"
 elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && [ -n "$(git ls-files .github/workflows)" ]; then
-  fail "1/9: tracked files found under .github/workflows/"
+  fail "1/10: tracked files found under .github/workflows/"
 elif [ ! -f .woodpecker/ci.yml ]; then
-  fail "1/9: .woodpecker/ci.yml is missing"
+  fail "1/10: .woodpecker/ci.yml is missing"
 else
-  pass "1/9: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
+  pass "1/10: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
 fi
 
 # -----------------------------------------------------------------------------
 # 2. Zero unsafe Rust
 # -----------------------------------------------------------------------------
 if ! grep -Eq '^[[:space:]]*unsafe_code[[:space:]]*=[[:space:]]*"forbid"' Cargo.toml; then
-  fail "2/9: Cargo.toml must declare unsafe_code = \"forbid\""
+  fail "2/10: Cargo.toml must declare unsafe_code = \"forbid\""
 else
   UNSAFE_HITS="$(python3 - <<'PY'
 import pathlib, re
@@ -61,9 +61,9 @@ print("\n".join(hits))
 PY
 )"
   if [ -n "$UNSAFE_HITS" ]; then
-    fail "2/9: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
+    fail "2/10: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
   else
-    pass "2/9: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
+    pass "2/10: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
   fi
 fi
 
@@ -103,9 +103,9 @@ if not any('env!("CARGO_PKG_VERSION")' in p.read_text(encoding="utf-8") for p in
 print(f"v{cargo_ver}")
 PY
 )"; then
-  pass "3/9: 3-way manifest version parity ($PARITY_OUT) and compile-time admin_ui version"
+  pass "3/10: 3-way manifest version parity ($PARITY_OUT) and compile-time admin_ui version"
 else
-  fail "3/9: manifest version parity / admin_ui version check failed"
+  fail "3/10: manifest version parity / admin_ui version check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -178,9 +178,9 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "4/9: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
+  pass "4/10: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
 else
-  fail "4/9: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
+  fail "4/10: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -189,12 +189,12 @@ fi
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   CLUTTER="$(git ls-files | grep -E '^(dist|logs|target|secrets)/|\.(pyc|zip|tar\.gz|exe)$|(^|/)policy\.json$' || true)"
   if [ -n "$CLUTTER" ]; then
-    fail "5/9: tracked build/log/secret clutter detected:\n$CLUTTER"
+    fail "5/10: tracked build/log/secret clutter detected:\n$CLUTTER"
   else
-    pass "5/9: Zero tracked build/log/secret clutter"
+    pass "5/10: Zero tracked build/log/secret clutter"
   fi
 else
-  pass "5/9: Skipped git tracked clutter check (not a git work tree)"
+  pass "5/10: Skipped git tracked clutter check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -225,12 +225,12 @@ if hits:
 PY
 )"
   if [ -n "$PERSONAL_HITS" ]; then
-    fail "6/9: personal paths/domains/forbidden refs found in tracked files:\n$PERSONAL_HITS"
+    fail "6/10: personal paths/domains/forbidden refs found in tracked files:\n$PERSONAL_HITS"
   else
-    pass "6/9: Zero personal paths, domains, or forbidden references in tracked files"
+    pass "6/10: Zero personal paths, domains, or forbidden references in tracked files"
   fi
 else
-  pass "6/9: Skipped git tracked personal-ref check (not a git work tree)"
+  pass "6/10: Skipped git tracked personal-ref check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -239,20 +239,20 @@ fi
 SYNTAX_OK=1
 for shf in scripts/*.sh; do
   if ! bash -n "$shf"; then
-    fail "7/9: bash -n failed on $shf"
+    fail "7/10: bash -n failed on $shf"
     SYNTAX_OK=0
   fi
 done
 if [ ! -x scripts/install.sh ]; then
-  fail "7/9: scripts/install.sh is not executable"
+  fail "7/10: scripts/install.sh is not executable"
   SYNTAX_OK=0
 fi
 if ! python3 -m py_compile benchmarks/*.py tests/*.py; then
-  fail "7/9: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
+  fail "7/10: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
   SYNTAX_OK=0
 fi
 if [ "$SYNTAX_OK" -eq 1 ]; then
-  pass "7/9: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
+  pass "7/10: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
 fi
 
 # -----------------------------------------------------------------------------
@@ -263,11 +263,11 @@ import pathlib, sys
 
 MAX_NEW = 1000
 CEILINGS = {
-    "src/policy.rs": 1600,
-    "src/mcp.rs": 1600,
+    "src/policy.rs": 1350,
+    "src/mcp.rs": 1320,
     "src/shell.rs": 1550,
     "src/browser/cdp.rs": 1350,
-    "src/guard.rs": 1120,
+    "src/guard.rs": 900,
     "src/desktop/mod.rs": 1050,
 }
 
@@ -284,9 +284,9 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "8/9: All src/**/*.rs files within file-size ratchet ceilings"
+  pass "8/10: All src/**/*.rs files within file-size ratchet ceilings"
 else
-  fail "8/9: src/ file-size ratchet exceeded"
+  fail "8/10: src/ file-size ratchet exceeded"
 fi
 
 # -----------------------------------------------------------------------------
@@ -349,13 +349,71 @@ if errors:
 print(f"{size} bytes, zero external CDNs, {js_note}")
 PY
 )"; then
-  pass "9/9: src/admin_ui/ui.html valid ($UI_OUT)"
+  pass "9/10: src/admin_ui/ui.html valid ($UI_OUT)"
 else
-  fail "9/9: src/admin_ui/ui.html guardrail failed"
+  fail "9/10: src/admin_ui/ui.html guardrail failed"
+fi
+
+# -----------------------------------------------------------------------------
+# 10. README version pin parity + Admin UI favicon declaration
+# -----------------------------------------------------------------------------
+if DOCS_UI_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+cargo_txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+m = re.search(r'(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"', cargo_txt)
+if not m:
+    errors.append("Could not parse [package].version from Cargo.toml")
+    cargo_ver = None
+else:
+    cargo_ver = m.group(1)
+
+readme_path = pathlib.Path("README.md")
+if not readme_path.is_file():
+    errors.append("README.md is missing")
+    pins = []
+else:
+    readme_txt = readme_path.read_text(encoding="utf-8")
+    pins = re.findall(r'MINI_MCP_VERSION=(v\d+\.\d+\.\d+(?:-[A-Za-z0-9._-]+)?)', readme_txt)
+    if cargo_ver is not None:
+        expected = f"v{cargo_ver}"
+        for pin in pins:
+            if pin != expected:
+                errors.append(f"README.md MINI_MCP_VERSION={pin} does not match Cargo.toml {expected}")
+
+ui_path = pathlib.Path("src/admin_ui/ui.html")
+if not ui_path.is_file():
+    errors.append("src/admin_ui/ui.html is missing")
+else:
+    ui_html = ui_path.read_text(encoding="utf-8")
+    if '<link rel="icon"' not in ui_html:
+        errors.append('src/admin_ui/ui.html missing <link rel="icon" declaration')
+
+main_path = pathlib.Path("src/main.rs")
+if not main_path.is_file():
+    errors.append("src/main.rs is missing")
+else:
+    main_rs = main_path.read_text(encoding="utf-8")
+    if 'path == "/favicon.ico"' not in main_rs:
+        errors.append('src/main.rs missing /favicon.ico route to admin_ui')
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+pin_summary = f"{len(pins)} README pin(s) match v{cargo_ver}" if pins else f"0 README pins (Cargo.toml v{cargo_ver})"
+print(f"{pin_summary}, ui.html favicon link & src/main.rs /favicon.ico route present")
+PY
+)"; then
+  pass "10/10: README version pin parity and ui.html favicon link ($DOCS_UI_OUT)"
+else
+  fail "10/10: README version pin parity / ui.html favicon check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 9 guardrails PASSED."
+echo "All 10 guardrails PASSED."

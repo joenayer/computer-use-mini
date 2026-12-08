@@ -1,4 +1,4 @@
-use super::handlers::{read_audit_entries, read_audit_entries_with_cap};
+use super::handlers::{read_audit_entries, read_audit_entries_with_cap, summarize_browser_ua};
 use super::*;
 use crate::policy::{AgentProfile, InputSeatConfig, PermissionSet, VirtualMonitorConfig};
 use axum::http::header::{HeaderName, HOST, ORIGIN};
@@ -612,6 +612,159 @@ async fn admin_state_includes_enriched_fields_and_audit_filter_works() {
     let capped = read_audit_entries_with_cap(&audit_file, 10, "", 120);
     assert_eq!(capped.len(), 1);
     assert_eq!(capped[0]["ts"], json!("3"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_favicon_returns_svg_with_cache_and_security_headers() {
+    let (state, dir) = make_test_state();
+    let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/favicon.ico")
+        .header("host", "127.0.0.1:8790")
+        .body(Body::empty())
+        .unwrap();
+    let resp = handle_admin_request(
+        state.clone(),
+        peer,
+        req,
+        "https://mini.example.com".to_string(),
+        "https://mini.example.com/mcp-primary-test".to_string(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml; charset=utf-8")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=86400")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let svg = std::str::from_utf8(&bytes).unwrap();
+    assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>"));
+    assert!(!svg.contains("href=") && !svg.contains("url("));
+
+    let head_req = Request::builder()
+        .method(Method::HEAD)
+        .uri("/favicon.ico")
+        .header("host", "127.0.0.1:8790")
+        .body(Body::empty())
+        .unwrap();
+    let head_resp = handle_admin_request(
+        state,
+        peer,
+        head_req,
+        "https://mini.example.com".to_string(),
+        "https://mini.example.com/mcp-primary-test".to_string(),
+    )
+    .await;
+    assert_eq!(head_resp.status(), StatusCode::OK);
+    assert_eq!(
+        head_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml; charset=utf-8")
+    );
+    let head_bytes = axum::body::to_bytes(head_resp.into_body(), 1024)
+        .await
+        .unwrap();
+    assert!(head_bytes.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn summarize_browser_ua_condenses_common_browsers_and_truncates_fallback() {
+    assert_eq!(
+        summarize_browser_ua(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+        ),
+        "Chrome 156"
+    );
+    assert_eq!(
+        summarize_browser_ua(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+        ),
+        "Edge 131"
+    );
+    assert_eq!(
+        summarize_browser_ua(
+            "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+        ),
+        "Firefox 133"
+    );
+    let fallback = summarize_browser_ua(
+        "  CustomHeadlessBrowserEngine/9.9.9 (Extended Diagnostic Metadata String)  ",
+    );
+    assert!(fallback.chars().count() <= 32);
+    assert_eq!(fallback, "CustomHeadlessBrowserEngine/9.9.");
+    assert_eq!(summarize_browser_ua("   "), "Browser");
+}
+
+#[tokio::test]
+async fn admin_guard_test_windows_path_returns_clean_normalized_resolved_path() {
+    let (state, dir) = make_test_state();
+
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "path", "value": r"C:\Windows\System32"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(false));
+    #[cfg(not(windows))]
+    {
+        let resolved = val["resolved_path"].as_str().unwrap();
+        assert_eq!(resolved, "c:/windows/system32");
+        assert!(!resolved.starts_with('/'));
+    }
+
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "path", "value": r"C:\Users\joel"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(false));
+    #[cfg(not(windows))]
+    assert_eq!(val["resolved_path"], json!("c:/users/joel"));
+
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "path", "value": r"C:\Temp\demo.txt"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(true));
+    #[cfg(not(windows))]
+    {
+        let resolved = val["resolved_path"].as_str().unwrap();
+        assert_eq!(resolved, "c:/temp/demo.txt");
+        assert!(!resolved.starts_with('/'));
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

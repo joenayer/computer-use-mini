@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ADMIN_HTML: &str = include_str!("ui.html");
+const ADMIN_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0f172a"/><rect x="6" y="6" width="8" height="8" rx="2" fill="#38bdf8"/><rect x="18" y="6" width="8" height="8" rx="2" fill="#818cf8"/><rect x="6" y="18" width="20" height="8" rx="2" fill="#e2e8f0"/></svg>"##;
 
 fn is_local_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
@@ -336,6 +337,24 @@ pub async fn handle_admin_request(
         );
     }
 
+    if path == "/favicon.ico" && (method == Method::GET || method == Method::HEAD) {
+        let body = if method == Method::HEAD {
+            ""
+        } else {
+            ADMIN_FAVICON_SVG
+        };
+        let mut resp = with_admin_security_headers((StatusCode::OK, body).into_response(), false);
+        resp.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+        );
+        resp.headers_mut().insert(
+            "cache-control",
+            HeaderValue::from_static("public, max-age=86400"),
+        );
+        return resp;
+    }
+
     if path == "/ui" || path == "/ui/" {
         let mut resp = (StatusCode::OK, render_admin_html()).into_response();
         resp.headers_mut().insert(
@@ -350,7 +369,10 @@ pub async fn handle_admin_request(
         let active_ptys = state.pty.active_count();
         let active_cdp_sessions = state.browser.active_session_count().await;
         let metrics_snap = state.metrics.snapshot(active_ptys, active_cdp_sessions);
-        let (rss_mb, cpu_pct) = state.sysmon.self_process_stats();
+        let sysmon = state.sysmon.clone();
+        let (rss_mb, cpu_pct) = tokio::task::spawn_blocking(move || sysmon.self_process_stats())
+            .await
+            .unwrap_or((0.0, 0.0));
         let (prot_paths, prot_services) = guard::protected_lists();
         return with_admin_security_headers(
             (

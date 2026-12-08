@@ -118,6 +118,51 @@ pub(super) fn read_audit_entries_with_cap(
     entries
 }
 
+fn extract_ua_major<'a>(ua: &'a str, token: &str) -> Option<&'a str> {
+    let idx = ua.find(token)?;
+    let rest = &ua[idx + token.len()..];
+    let major_end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let major = &rest[..major_end];
+    if major.is_empty() {
+        None
+    } else {
+        Some(major)
+    }
+}
+
+pub(super) fn summarize_browser_ua(ua: &str) -> String {
+    let trimmed = ua.trim();
+    if trimmed.is_empty() {
+        return "Browser".to_string();
+    }
+    for (token, label) in [
+        ("Edg/", "Edge"),
+        ("Edge/", "Edge"),
+        ("OPR/", "Opera"),
+        ("Chromium/", "Chromium"),
+        ("Chrome/", "Chrome"),
+        ("Firefox/", "Firefox"),
+    ] {
+        if let Some(major) = extract_ua_major(trimmed, token) {
+            return format!("{label} {major}");
+        }
+    }
+    if trimmed.contains("Safari/") {
+        if let Some(major) = extract_ua_major(trimmed, "Version/") {
+            return format!("Safari {major}");
+        }
+        return "Safari".to_string();
+    }
+    trimmed
+        .chars()
+        .take(32)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 pub(super) fn evaluate_guard_test(
     mode: &str,
     value: &str,
@@ -149,6 +194,13 @@ pub(super) fn evaluate_guard_test(
         "path" => {
             let expanded = crate::fs_ops::expand_path(value);
             let expanded_str = expanded.to_string_lossy().to_string();
+            #[cfg(not(windows))]
+            let resolved_path = guard::normalize_windows_path(&expanded_str).or_else(|| {
+                guard::resolve_canonical_path(&expanded_str)
+                    .ok()
+                    .map(|p| p.to_string_lossy().to_string())
+            });
+            #[cfg(windows)]
             let resolved_path = guard::resolve_canonical_path(&expanded_str)
                 .ok()
                 .map(|p| p.to_string_lossy().to_string());
@@ -221,10 +273,11 @@ pub(super) fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> V
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let ext_check = if ext_connected {
-        let browser = ext
-            .get("browser")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Chrome");
+        let browser = summarize_browser_ua(
+            ext.get("browser")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Chrome"),
+        );
         let version = ext
             .get("version")
             .and_then(|v| v.as_str())

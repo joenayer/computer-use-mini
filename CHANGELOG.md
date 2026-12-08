@@ -3,6 +3,17 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.2] - 2026-12-08
+
+### Fixed & Hardened
+- **Live `/favicon.ico` Routing**: Added `path == "/favicon.ico"` to the admin UI router dispatch in `src/main.rs` so browsers receive the embedded SVG favicon (`image/svg+xml; charset=utf-8`, `public, max-age=86400`, `nosniff`) directly on loopback.
+- **Cross-Platform Guard Test Normalization**: Updated `evaluate_guard_test` in `src/admin_ui/handlers.rs` so non-Windows hosts normalize both allowed and blocked Windows drive paths via `guard::normalize_windows_path` instead of prepending the Linux working directory.
+- **Admin UI Diagnostics & Polish**: Condensed browser User-Agent strings in `/api/admin/doctor` and added inline `<link rel="icon">` declaration in `src/admin_ui/ui.html`.
+
+### Maintainability & CI Guardrails
+- **Test Module Extraction**: Split unit tests out of `src/guard.rs`, `src/policy.rs`, and `src/mcp.rs` into dedicated `src/guard_tests.rs`, `src/policy_tests.rs`, and `src/mcp_tests.rs` modules.
+- **10/10 Automated Guardrails**: Tightened Guardrail #8 file-size ceilings (`src/guard.rs` <= 900, `src/policy.rs` <= 1350, `src/mcp.rs` <= 1320) and added Guardrail #10 enforcing `README.md` `MINI_MCP_VERSION` parity, `ui.html` favicon declaration, and `src/main.rs` `/favicon.ico` routing.
+
 ## [0.9.1] - 2026-12-08
 
 ### Control Center & Admin API
