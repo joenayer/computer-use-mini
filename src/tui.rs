@@ -1,31 +1,41 @@
 use crate::policy::{PermissionSet, PolicyConfig, PolicyStore, ALL_TOOLS};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use crossterm::{
     cursor,
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     style::{Color, ResetColor, SetForegroundColor},
     terminal::{self, ClearType},
 };
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
 
-fn notify_daemon_reload(port: u16) {
-    let url = format!("http://127.0.0.1:{port}/api/admin/reload");
-    let _ = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        if let Ok(rt) = rt {
-            let _ = rt.block_on(async {
-                let client = reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_secs(2))
-                    .build()
-                    .ok()?;
-                client.post(url).send().await.ok()
-            });
-        }
-    })
-    .join();
+fn notify_daemon_reload(port: u16) -> Result<()> {
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let req = format!(
+        "POST /api/admin/reload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes())?;
+    let mut buf = [0u8; 256];
+    let n = stream.read(&mut buf)?;
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    let status_line = resp.lines().next().unwrap_or("").trim();
+    if status_line.contains(" 200 ") || status_line.contains(" 204 ") {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "unexpected response: {}",
+            if status_line.is_empty() {
+                "empty reply"
+            } else {
+                status_line
+            }
+        ))
+    }
 }
 
 pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
@@ -48,6 +58,9 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
             if let Event::Key(k) = event::read()? {
                 if k.kind != KeyEventKind::Press {
                     continue;
+                }
+                if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                    break;
                 }
                 match k.code {
                     KeyCode::Char('q') | KeyCode::Esc => break,
@@ -135,14 +148,19 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                         let name = format!("Agent-{idx}");
                         match store.create_agent(name, "coder".into(), true, false, 1920, 1080) {
                             Ok(agent) => {
-                                cfg = store.snapshot();
-                                notify_daemon_reload(port);
+                                cfg.agents.push(agent.clone());
                                 tab = 2;
                                 cursor_idx = cfg.agents.len().saturating_sub(1);
-                                status = format!(
-                                    "Created {} | URL: {base_url}{}",
-                                    agent.name, agent.secret_path
-                                );
+                                status = match notify_daemon_reload(port) {
+                                    Ok(()) => format!(
+                                        "Created {} | URL: {base_url}{}",
+                                        agent.name, agent.secret_path
+                                    ),
+                                    Err(e) => format!(
+                                        "Created {} | URL: {base_url}{} (daemon reload failed: {e})",
+                                        agent.name, agent.secret_path
+                                    ),
+                                };
                             }
                             Err(e) => status = format!("Create failed: {e}"),
                         }
@@ -150,18 +168,41 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                     KeyCode::Char('d') if tab == 2 => {
                         if let Some(a) = cfg.agents.get(cursor_idx) {
                             let id = a.id.clone();
-                            let _ = store.delete_agent(&id);
-                            cfg = store.snapshot();
-                            notify_daemon_reload(port);
-                            cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
-                            status = format!("Deleted agent '{id}' & tore down seat/monitor");
+                            match store.delete_agent(&id) {
+                                Ok(true) => {
+                                    cfg.agents.retain(|x| x.id != id);
+                                    cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
+                                    status = match notify_daemon_reload(port) {
+                                        Ok(()) => {
+                                            format!("Deleted agent '{id}' & tore down seat/monitor")
+                                        }
+                                        Err(e) => format!(
+                                            "Deleted agent '{id}' (daemon reload failed: {e})"
+                                        ),
+                                    };
+                                }
+                                Ok(false) => {
+                                    cfg.agents.retain(|x| x.id != id);
+                                    cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
+                                    status = format!(
+                                        "Agent '{id}' was not found on disk; removed from view"
+                                    );
+                                }
+                                Err(e) => {
+                                    status = format!("Delete failed for '{id}': {e}");
+                                }
+                            }
                         }
                     }
                     KeyCode::Char('s') => match store.save_config(cfg.clone()) {
                         Ok(saved) => {
                             cfg = saved;
-                            notify_daemon_reload(port);
-                            status = "Saved policy.json & hot-reloaded live daemon!".into();
+                            status = match notify_daemon_reload(port) {
+                                Ok(()) => "Saved policy.json & hot-reloaded live daemon!".into(),
+                                Err(e) => {
+                                    format!("Saved policy.json, but daemon reload failed: {e}")
+                                }
+                            };
                         }
                         Err(e) => status = format!("Save error: {e}"),
                     },

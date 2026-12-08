@@ -4,11 +4,15 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use subtle::ConstantTimeEq;
+
+static POLICY_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const ALL_TOOLS: &[&str] = &[
     "about_this_machine",
@@ -289,6 +293,7 @@ pub fn generate_secret_path() -> String {
 pub struct PolicyStore {
     path: PathBuf,
     inner: Arc<RwLock<PolicyConfig>>,
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl PolicyStore {
@@ -297,14 +302,25 @@ impl PolicyStore {
     }
 
     pub fn load_from(path: PathBuf) -> Self {
-        let mut cfg = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<PolicyConfig>(&s).ok())
-            .unwrap_or_default();
+        let mut cfg = match fs::read_to_string(&path) {
+            Ok(s) => match serde_json::from_str::<PolicyConfig>(&s) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %e,
+                        "Failed to parse existing policy.json; falling back to default policy"
+                    );
+                    PolicyConfig::default()
+                }
+            },
+            Err(_) => PolicyConfig::default(),
+        };
         cfg.normalize();
         Self {
             path,
             inner: Arc::new(RwLock::new(cfg)),
+            write_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -328,7 +344,7 @@ impl PolicyStore {
         Ok(cfg)
     }
 
-    pub fn save_config(&self, mut cfg: PolicyConfig) -> Result<PolicyConfig> {
+    fn save_config_locked(&self, mut cfg: PolicyConfig) -> Result<PolicyConfig> {
         cfg.normalize();
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -336,11 +352,23 @@ impl PolicyStore {
             }
         }
         let body = serde_json::to_string_pretty(&cfg)?;
-        let tmp = self.path.with_extension("json.tmp");
+        let seq = POLICY_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let fname = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "policy.json".to_string());
+        let tmp = self.path.with_file_name(format!("{fname}.tmp.{pid}-{seq}"));
         fs::write(&tmp, body.as_bytes())?;
         fs::rename(&tmp, &self.path)?;
         *self.inner.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         Ok(cfg)
+    }
+
+    pub fn save_config(&self, cfg: PolicyConfig) -> Result<PolicyConfig> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_config_locked(cfg)
     }
 
     /// Resolve which agent's PermissionSet applies to `req_path` using constant-time path matching.
@@ -390,6 +418,7 @@ impl PolicyStore {
             format!("{slug}-{}", &short_id[..4])
         };
 
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = self.snapshot();
         let seat_name = format!("mcp-{id}");
         let input_seat = if enable_seat {
@@ -405,7 +434,16 @@ impl PolicyStore {
         };
 
         let mon_name = format!("mcp-mon-{}", &short_id[..4]);
-        let offset_x = 3440 + (cfg.agents.len() as i32 * mon_width as i32);
+        let offset_x = cfg
+            .agents
+            .iter()
+            .map(|a| {
+                a.virtual_monitor
+                    .offset_x
+                    .saturating_add(a.virtual_monitor.width as i32)
+            })
+            .max()
+            .unwrap_or(default_mon_offset_x());
         let virtual_monitor = if enable_monitor {
             provision_virtual_monitor(&mon_name, mon_width, mon_height, offset_x, 0)
         } else {
@@ -433,7 +471,8 @@ impl PolicyStore {
         };
 
         cfg.agents.push(agent.clone());
-        self.save_config(cfg)?;
+        self.save_config_locked(cfg)?;
+        drop(_guard);
         guard::log_audit(
             "agent_created",
             json!({
@@ -448,6 +487,7 @@ impl PolicyStore {
     }
 
     pub fn delete_agent(&self, agent_id: &str) -> Result<bool> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = self.snapshot();
         let Some(pos) = cfg.agents.iter().position(|a| a.id == agent_id) else {
             return Ok(false);
@@ -459,7 +499,8 @@ impl PolicyStore {
         if removed.virtual_monitor.enabled {
             teardown_virtual_monitor(&removed.virtual_monitor);
         }
-        self.save_config(cfg)?;
+        self.save_config_locked(cfg)?;
+        drop(_guard);
         guard::log_audit("agent_deleted", json!({"id": agent_id}));
         Ok(true)
     }
@@ -471,6 +512,9 @@ pub fn path_matches_ct(req_path: &str, secret_path: &str) -> bool {
     }
     let trimmed = req_path.trim_end_matches('/');
     let target = secret_path.trim_end_matches('/');
+    if target.is_empty() {
+        return false;
+    }
     if trimmed.len() == target.len() && bool::from(trimmed.as_bytes().ct_eq(target.as_bytes())) {
         return true;
     }
@@ -664,6 +708,26 @@ pub fn teardown_virtual_monitor(mon: &VirtualMonitorConfig) {
     }
 }
 
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut norm = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => norm.push(p.as_os_str()),
+            Component::RootDir => norm.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                norm.pop();
+            }
+            Component::Normal(seg) => norm.push(seg),
+        }
+    }
+    if norm.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        norm
+    }
+}
+
 fn norm_path_str(raw: &str) -> String {
     let p = crate::fs_ops::expand_path(raw);
     let abs = if p.is_absolute() {
@@ -673,7 +737,31 @@ fn norm_path_str(raw: &str) -> String {
             .unwrap_or_else(|_| PathBuf::from("/"))
             .join(p)
     };
-    let s = abs.to_string_lossy().replace('\\', "/");
+    let lex = lexical_normalize(&abs);
+    let resolved = if let Ok(canon) = fs::canonicalize(&lex) {
+        canon
+    } else {
+        let mut cur = lex.clone();
+        let mut tail: Vec<OsString> = Vec::new();
+        let mut found = lex;
+        while let Some(name) = cur.file_name().map(|n| n.to_os_string()) {
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            tail.push(name);
+            cur = parent.to_path_buf();
+            if let Ok(canon_parent) = fs::canonicalize(&cur) {
+                let mut rebuilt = canon_parent;
+                for part in tail.into_iter().rev() {
+                    rebuilt.push(part);
+                }
+                found = lexical_normalize(&rebuilt);
+                break;
+            }
+        }
+        found
+    };
+    let s = resolved.to_string_lossy().replace('\\', "/");
     let trimmed = s.trim_end_matches('/');
     if trimmed.is_empty() {
         "/".to_string()
@@ -762,7 +850,23 @@ pub fn enforce_tool_policy(
     let want_destructive = args
         .get("confirm_destructive")
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || args
+            .get("params")
+            .and_then(|p| p.get("confirm_destructive"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        || args
+            .get("steps")
+            .and_then(|s| s.as_array())
+            .map(|steps| {
+                steps.iter().any(|step| {
+                    step.get("confirm_destructive")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
     if want_destructive && (!perms.allow_destructive || level == ToolLevel::Scoped) {
         return Err(
             "Policy blocked: confirm_destructive override is disabled for this agent".to_string(),
@@ -810,6 +914,34 @@ pub fn enforce_tool_policy(
     if matches!(tool, "shell_exec" | "pty_start") {
         if let Some(cwd) = args.get("cwd").and_then(|v| v.as_str()) {
             check_path_scope(perms, cwd)?;
+        }
+    }
+    for key in [
+        "output_path",
+        "image_path",
+        "file_path",
+        "screenshot_out_file",
+    ] {
+        if let Some(p) = args.get(key).and_then(|v| v.as_str()) {
+            check_path_scope(perms, p)?;
+        }
+    }
+    if let Some(files) = args.get("files").and_then(|v| v.as_array()) {
+        for item in files {
+            if let Some(p) = item.as_str() {
+                check_path_scope(perms, p)?;
+            }
+        }
+    }
+    if let Some(steps) = args.get("steps").and_then(|v| v.as_array()) {
+        for step in steps {
+            if let Some(files) = step.get("files").and_then(|v| v.as_array()) {
+                for item in files {
+                    if let Some(p) = item.as_str() {
+                        check_path_scope(perms, p)?;
+                    }
+                }
+            }
         }
     }
 
@@ -871,8 +1003,29 @@ mod tests {
         let mut denied_args = json!({"path": "/tmp/workspace/secrets/key.pem"});
         assert!(enforce_tool_policy(&perms, "fs_read", &mut denied_args).is_err());
 
-        let mut outside_args = json!({"path": "/home/user/.bashrc"});
+        let mut outside_args = json!({"path": "/tmp/other/.bashrc"});
         assert!(enforce_tool_policy(&perms, "fs_read", &mut outside_args).is_err());
+    }
+
+    #[test]
+    fn policy_rejects_dotdot_traversal() {
+        let mut perms = PermissionSet::from_preset("full");
+        perms.allowed_paths = vec!["/tmp/workspace".to_string()];
+        perms.denied_paths = vec!["/tmp/workspace/secrets".to_string()];
+
+        let mut escape_allowed = json!({"path": "/tmp/workspace/../etc/passwd"});
+        assert!(enforce_tool_policy(&perms, "fs_read", &mut escape_allowed).is_err());
+
+        let mut enter_denied = json!({"path": "/tmp/workspace/app/../secrets/key.pem"});
+        assert!(enforce_tool_policy(&perms, "fs_read", &mut enter_denied).is_err());
+    }
+
+    #[test]
+    fn path_matches_ct_rejects_empty_target() {
+        assert!(!path_matches_ct("/anything", ""));
+        assert!(!path_matches_ct("/anything", "/"));
+        assert!(!path_matches_ct("/anything", "///"));
+        assert!(!path_matches_ct("/", "/"));
     }
 
     #[test]

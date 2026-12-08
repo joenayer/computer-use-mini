@@ -6,3 +6,5 @@
 .DS_Store
 dist/
 **/*.rs.bk
+.playwright-mcp/
+__pycache__/

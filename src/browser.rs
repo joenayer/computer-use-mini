@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 use tokio_tungstenite::tungstenite::Message;
 
 const DEFAULT_CDP_PORT: u16 = 9222;
@@ -23,6 +23,9 @@ const MAX_RING_EVENTS: usize = 200;
 const MAX_FAST_FETCH_BYTES: usize = 3 * 1024 * 1024;
 const MAX_FAST_FETCH_REDIRECTS: usize = 5;
 const MAX_FAST_FETCH_URLS: usize = 8;
+const PROFILE_CACHE_TTL: Duration = Duration::from_secs(10);
+const MAX_CONSOLE_TEXT_CHARS: usize = 512;
+const MAX_NETWORK_URL_CHARS: usize = 240;
 
 fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
@@ -168,19 +171,60 @@ fn is_cdp_disconnect_error(err: &anyhow::Error) -> bool {
         || msg.contains("CDP WebSocket closed")
 }
 
-fn diff_snapshot_rows(prev: &[String], curr: &[String]) -> String {
-    let prev_set: HashSet<&str> = prev.iter().map(|s| s.as_str()).collect();
-    let curr_set: HashSet<&str> = curr.iter().map(|s| s.as_str()).collect();
-    let mut diff_lines = Vec::new();
-    for r in curr {
-        if !prev_set.contains(r.as_str()) {
-            diff_lines.push(format!("+ {r}"));
+fn truncate_text(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 3 {
+        return s.chars().take(max_chars).collect();
+    }
+    let mut out: String = s.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+fn strip_ref_prefix(row: &str) -> &str {
+    if let Some(rest) = row.strip_prefix('[') {
+        if let Some(close) = rest.find(']') {
+            if close > 0 && rest[..close].bytes().all(|b| b.is_ascii_digit()) {
+                let after = &rest[close + 1..];
+                return after.strip_prefix(' ').unwrap_or(after);
+            }
         }
     }
+    row
+}
+
+fn diff_snapshot_rows(prev: &[String], curr: &[String]) -> String {
+    let mut remaining_prev: HashMap<&str, usize> = HashMap::new();
     for p in prev {
-        if !curr_set.contains(p.as_str()) {
-            diff_lines.push(format!("- {p}"));
+        *remaining_prev.entry(strip_ref_prefix(p)).or_insert(0) += 1;
+    }
+    let mut remaining_curr: HashMap<&str, usize> = HashMap::new();
+    for c in curr {
+        *remaining_curr.entry(strip_ref_prefix(c)).or_insert(0) += 1;
+    }
+
+    let mut diff_lines = Vec::new();
+    for r in curr {
+        let key = strip_ref_prefix(r);
+        if let Some(cnt) = remaining_prev.get_mut(key) {
+            if *cnt > 0 {
+                *cnt -= 1;
+                continue;
+            }
         }
+        diff_lines.push(format!("+ {r}"));
+    }
+    for p in prev {
+        let key = strip_ref_prefix(p);
+        if let Some(cnt) = remaining_curr.get_mut(key) {
+            if *cnt > 0 {
+                *cnt -= 1;
+                continue;
+            }
+        }
+        diff_lines.push(format!("- {p}"));
     }
     if diff_lines.is_empty() {
         "no change".to_string()
@@ -250,6 +294,9 @@ struct TabSession {
     console_logs: Arc<Mutex<VecDeque<Value>>>,
     network_events: Arc<Mutex<VecDeque<Value>>>,
     pending_dialog: Arc<Mutex<Option<Value>>>,
+    dialog_notify: Arc<Notify>,
+    load_gen: Arc<AtomicU64>,
+    load_notify: Arc<Notify>,
 }
 
 impl TabSession {
@@ -271,12 +318,18 @@ impl TabSession {
         let network_events: Arc<Mutex<VecDeque<Value>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(MAX_RING_EVENTS)));
         let pending_dialog: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let dialog_notify = Arc::new(Notify::new());
+        let load_gen = Arc::new(AtomicU64::new(0));
+        let load_notify = Arc::new(Notify::new());
 
         let pending_bg = pending.clone();
         let alive_bg = alive.clone();
         let console_bg = console_logs.clone();
         let net_bg = network_events.clone();
         let dialog_bg = pending_dialog.clone();
+        let dialog_notify_bg = dialog_notify.clone();
+        let load_gen_bg = load_gen.clone();
+        let load_notify_bg = load_notify.clone();
 
         tokio::spawn(async move {
             loop {
@@ -305,7 +358,16 @@ impl TabSession {
                                         }
                                     } else if let Some(method) = v.get("method").and_then(|m| m.as_str()) {
                                         let params = v.get("params").cloned().unwrap_or(Value::Null);
-                                        Self::record_event(method, params, &console_bg, &net_bg, &dialog_bg);
+                                        Self::record_event(
+                                            method,
+                                            params,
+                                            &console_bg,
+                                            &net_bg,
+                                            &dialog_bg,
+                                            &dialog_notify_bg,
+                                            &load_gen_bg,
+                                            &load_notify_bg,
+                                        );
                                     }
                                 }
                             }
@@ -321,6 +383,8 @@ impl TabSession {
                 }
             }
             alive_bg.store(false, Ordering::SeqCst);
+            dialog_notify_bg.notify_waiters();
+            load_notify_bg.notify_waiters();
             let mut map = pending_bg.lock().unwrap_or_else(|e| e.into_inner());
             map.clear();
         });
@@ -333,6 +397,9 @@ impl TabSession {
             console_logs,
             network_events,
             pending_dialog,
+            dialog_notify,
+            load_gen,
+            load_notify,
         });
 
         // Enable core CDP domains concurrently once per persistent session
@@ -354,12 +421,16 @@ impl TabSession {
         q.push_back(item);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_event(
         method: &str,
         params: Value,
         console: &Arc<Mutex<VecDeque<Value>>>,
         network: &Arc<Mutex<VecDeque<Value>>>,
         dialog: &Arc<Mutex<Option<Value>>>,
+        dialog_notify: &Arc<Notify>,
+        load_gen: &Arc<AtomicU64>,
+        load_notify: &Arc<Notify>,
     ) {
         match method {
             "Runtime.consoleAPICalled" => {
@@ -385,26 +456,29 @@ impl TabSession {
                             .collect()
                     })
                     .unwrap_or_default();
-                Self::push_ring(console, json!({"level": kind, "text": args.join(" ")}));
+                let text = truncate_text(&args.join(" "), MAX_CONSOLE_TEXT_CHARS);
+                Self::push_ring(console, json!({"level": kind, "text": text}));
             }
             "Runtime.exceptionThrown" => {
                 let details = params
                     .get("exceptionDetails")
                     .cloned()
                     .unwrap_or(Value::Null);
-                let text = details
+                let raw_text = details
                     .pointer("/exception/description")
                     .or_else(|| details.get("text"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("uncaught exception");
+                let text = truncate_text(raw_text, MAX_CONSOLE_TEXT_CHARS);
                 Self::push_ring(console, json!({"level": "exception", "text": text}));
             }
             "Network.requestWillBeSent" => {
-                let url = params
+                let raw_url = params
                     .pointer("/request/url")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                if !url.starts_with("data:") {
+                if !raw_url.starts_with("data:") {
+                    let url = truncate_text(raw_url, MAX_NETWORK_URL_CHARS);
                     Self::push_ring(
                         network,
                         json!({
@@ -418,33 +492,85 @@ impl TabSession {
                 }
             }
             "Network.responseReceived" => {
-                let url = params
+                let raw_url = params
                     .pointer("/response/url")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                if !url.starts_with("data:") {
-                    Self::push_ring(
-                        network,
-                        json!({
+                if !raw_url.starts_with("data:") {
+                    let url = truncate_text(raw_url, MAX_NETWORK_URL_CHARS);
+                    let req_id = params.get("requestId").and_then(|v| v.as_str());
+                    let mut q = network.lock().unwrap_or_else(|e| e.into_inner());
+                    let merged = if let Some(rid) = req_id {
+                        if let Some(existing) = q
+                            .iter_mut()
+                            .rev()
+                            .find(|e| e.get("request_id").and_then(|v| v.as_str()) == Some(rid))
+                        {
+                            existing["event"] = json!("completed");
+                            if let Some(status) = params.pointer("/response/status") {
+                                existing["status"] = status.clone();
+                            }
+                            if let Some(mime) = params.pointer("/response/mimeType") {
+                                existing["mime"] = mime.clone();
+                            }
+                            if !url.is_empty() {
+                                existing["url"] = json!(url);
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !merged {
+                        if q.len() >= MAX_RING_EVENTS {
+                            q.pop_front();
+                        }
+                        q.push_back(json!({
                             "event": "response",
                             "request_id": params["requestId"],
                             "status": params.pointer("/response/status"),
                             "url": url,
                             "mime": params.pointer("/response/mimeType")
-                        }),
-                    );
+                        }));
+                    }
                 }
             }
             "Network.loadingFailed" => {
-                Self::push_ring(
-                    network,
-                    json!({
+                let req_id = params.get("requestId").and_then(|v| v.as_str());
+                let mut q = network.lock().unwrap_or_else(|e| e.into_inner());
+                let merged = if let Some(rid) = req_id {
+                    if let Some(existing) = q
+                        .iter_mut()
+                        .rev()
+                        .find(|e| e.get("request_id").and_then(|v| v.as_str()) == Some(rid))
+                    {
+                        existing["event"] = json!("failed");
+                        if let Some(err) = params.get("errorText") {
+                            existing["error"] = err.clone();
+                        }
+                        if let Some(canceled) = params.get("canceled") {
+                            existing["canceled"] = canceled.clone();
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !merged {
+                    if q.len() >= MAX_RING_EVENTS {
+                        q.pop_front();
+                    }
+                    q.push_back(json!({
                         "event": "failed",
                         "request_id": params["requestId"],
                         "error": params["errorText"],
                         "canceled": params["canceled"]
-                    }),
-                );
+                    }));
+                }
             }
             "Page.javascriptDialogOpening" => {
                 *dialog.lock().unwrap_or_else(|e| e.into_inner()) = Some(json!({
@@ -453,9 +579,14 @@ impl TabSession {
                     "default_prompt": params["defaultPrompt"],
                     "url": params["url"]
                 }));
+                dialog_notify.notify_waiters();
             }
             "Page.javascriptDialogClosed" => {
                 *dialog.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            "Page.loadEventFired" | "Page.domContentEventFired" => {
+                load_gen.fetch_add(1, Ordering::SeqCst);
+                load_notify.notify_waiters();
             }
             _ => {}
         }
@@ -463,6 +594,139 @@ impl TabSession {
 
     fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    async fn wait_for_load_after(&self, before_gen: u64, timeout: Duration) -> bool {
+        if self.load_gen.load(Ordering::SeqCst) > before_gen {
+            return true;
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.load_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            if self.load_gen.load(Ordering::SeqCst) > before_gen {
+                return true;
+            }
+            if !self.is_alive() {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            if tokio::time::timeout(remaining, &mut notified)
+                .await
+                .is_err()
+            {
+                return self.load_gen.load(Ordering::SeqCst) > before_gen;
+            }
+        }
+    }
+
+    async fn call_dialog_aware(&self, method: &str, params: Value) -> Result<Value> {
+        if !self.is_alive() {
+            return Err(anyhow!("CDP session disconnected"));
+        }
+        if let Some(dlg) = self
+            .pending_dialog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok(json!({"dialog_opened": dlg}));
+        }
+
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp_tx, mut resp_rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, resp_tx);
+
+        let payload = json!({"id": id, "method": method, "params": params}).to_string();
+        if self.tx.send(payload).is_err() {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            self.alive.store(false, Ordering::SeqCst);
+            return Err(anyhow!("CDP session channel closed"));
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+        loop {
+            let notified = self.dialog_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            if let Some(dlg) = self
+                .pending_dialog
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                return Ok(json!({"dialog_opened": dlg}));
+            }
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                return Err(anyhow!("CDP {method} timed out after 25s"));
+            }
+
+            tokio::select! {
+                res = tokio::time::timeout(remaining, &mut resp_rx) => {
+                    let resp_val = match res {
+                        Ok(Ok(v)) => v,
+                        Ok(Err(_)) => {
+                            self.alive.store(false, Ordering::SeqCst);
+                            return Err(anyhow!("CDP WebSocket closed before response to {method}"));
+                        }
+                        Err(_) => {
+                            self.pending
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&id);
+                            return Err(anyhow!("CDP {method} timed out after 25s"));
+                        }
+                    };
+                    if let Some(err) = resp_val.get("error") {
+                        return Err(anyhow!("CDP {method} error: {err}"));
+                    }
+                    return Ok(resp_val.get("result").cloned().unwrap_or_else(|| json!({})));
+                }
+                _ = &mut notified => {
+                    if let Some(dlg) = self
+                        .pending_dialog
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        self.pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
+                        return Ok(json!({"dialog_opened": dlg}));
+                    }
+                    if !self.is_alive() {
+                        self.pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
+                        return Err(anyhow!("CDP WebSocket closed before response to {method}"));
+                    }
+                }
+            }
+        }
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -512,14 +776,16 @@ impl TabSession {
 pub struct BrowserEngine {
     http: Client,
     fetch_http: Client,
+    ext_bridge: crate::ext_bridge::ExtensionBridge,
     sessions: Arc<AsyncMutex<HashMap<String, Arc<TabSession>>>>,
     last_snapshots: Arc<Mutex<HashMap<String, Vec<String>>>>,
     launch_lock: Arc<AsyncMutex<()>>,
     agent_child: Arc<AsyncMutex<Option<Child>>>,
+    cached_profile: Arc<AsyncMutex<Option<(String, ActiveProfile, Instant)>>>,
 }
 
 impl BrowserEngine {
-    pub fn new() -> Self {
+    pub fn with_extension(ext_bridge: crate::ext_bridge::ExtensionBridge) -> Self {
         Self {
             http: Client::builder()
                 .no_proxy()
@@ -534,15 +800,61 @@ impl BrowserEngine {
                 .timeout(Duration::from_secs(15))
                 .build()
                 .unwrap(),
+            ext_bridge,
             sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             last_snapshots: Arc::new(Mutex::new(HashMap::new())),
             launch_lock: Arc::new(AsyncMutex::new(())),
             agent_child: Arc::new(AsyncMutex::new(None)),
+            cached_profile: Arc::new(AsyncMutex::new(None)),
         }
+    }
+
+    fn should_use_extension(&self, args: &Value) -> bool {
+        let transport = args
+            .get("transport")
+            .and_then(|v| v.as_str())
+            .unwrap_or("auto");
+        let profile = args
+            .get("profile")
+            .and_then(|v| v.as_str())
+            .unwrap_or("auto");
+        match transport {
+            "extension" => true,
+            "cdp" => false,
+            _ => profile != "agent" && self.ext_bridge.is_connected(),
+        }
+    }
+
+    fn wrap_extension_response(mut val: Value) -> Value {
+        if let Some(obj) = val.as_object_mut() {
+            obj.entry("transport".to_string())
+                .or_insert_with(|| json!("extension"));
+        }
+        let maybe_b64 = val
+            .as_object_mut()
+            .and_then(|obj| obj.remove("screenshot_jpeg_b64"))
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .filter(|s| !s.is_empty());
+        if let Some(b64) = maybe_b64 {
+            return json!({
+                "content": [
+                    {"type": "text", "text": val.to_string()},
+                    {"type": "image", "data": b64, "mimeType": "image/jpeg"}
+                ],
+                "isError": false
+            });
+        }
+        val
+    }
+
+    async fn call_extension(&self, method: &str, args: &Value) -> Result<Value> {
+        let res = self.ext_bridge.call(method, args.clone(), 25_000).await?;
+        Ok(Self::wrap_extension_response(res))
     }
 
     pub async fn shutdown(&self) {
         self.sessions.lock().await.clear();
+        *self.cached_profile.lock().await = None;
         self.last_snapshots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -552,6 +864,10 @@ impl BrowserEngine {
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
         }
+    }
+
+    async fn invalidate_profile_cache(&self) {
+        *self.cached_profile.lock().await = None;
     }
 
     pub async fn active_session_count(&self) -> usize {
@@ -839,24 +1155,37 @@ impl BrowserEngine {
             .get("profile")
             .and_then(|v| v.as_str())
             .unwrap_or("auto");
-        match req {
+        {
+            let cache = self.cached_profile.lock().await;
+            if let Some((ref cached_req, ref profile, ts)) = *cache {
+                if cached_req == req && ts.elapsed() < PROFILE_CACHE_TTL {
+                    return Ok(profile.clone());
+                }
+            }
+        }
+        let resolved = match req {
             "user" => self.probe_user_chrome().await.ok_or_else(|| {
                 anyhow!(
                     "User Chrome profile is not reachable via ~/.config/google-chrome/DevToolsActivePort. Enable chrome://inspect/#remote-debugging in Joel's Chrome, use desktop_advanced(op='browser_prepare'), or pass profile='agent'."
                 )
-            }),
-            "agent" => self.ensure_agent_browser().await,
+            })?,
+            "agent" => self.ensure_agent_browser().await?,
             "auto" => {
                 if let Some(p) = self.probe_user_chrome().await {
-                    Ok(p)
+                    p
                 } else {
-                    self.ensure_agent_browser().await
+                    self.ensure_agent_browser().await?
                 }
             }
-            other => Err(anyhow!(
-                "unknown profile '{other}'; use auto, user, or agent"
-            )),
-        }
+            other => {
+                return Err(anyhow!(
+                    "unknown profile '{other}'; use auto, user, or agent"
+                ))
+            }
+        };
+        *self.cached_profile.lock().await =
+            Some((req.to_string(), resolved.clone(), Instant::now()));
+        Ok(resolved)
     }
 
     async fn prune_dead_sessions(&self, profile: &ActiveProfile, live_target_ids: &[String]) {
@@ -890,8 +1219,15 @@ impl BrowserEngine {
 
     async fn list_raw_targets(&self, profile: &ActiveProfile) -> Result<Vec<Value>> {
         let targets: Vec<Value> = if let Some(ref base) = profile.http_base {
-            let resp = self.http.get(format!("{base}/json/list")).send().await?;
+            let resp = match self.http.get(format!("{base}/json/list")).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    self.invalidate_profile_cache().await;
+                    return Err(e.into());
+                }
+            };
             if !resp.status().is_success() {
+                self.invalidate_profile_cache().await;
                 return Err(anyhow!("CDP /json/list HTTP {}", resp.status()));
             }
             let raw: Vec<Value> = resp.json().await?;
@@ -899,9 +1235,16 @@ impl BrowserEngine {
                 .filter(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
                 .collect()
         } else if let Some(ref bws) = profile.browser_ws {
-            let res = self
+            let res = match self
                 .browser_ws_call(bws, "Target.getTargets", json!({}))
-                .await?;
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    self.invalidate_profile_cache().await;
+                    return Err(e);
+                }
+            };
             let infos = res
                 .get("targetInfos")
                 .and_then(|v| v.as_array())
@@ -944,11 +1287,34 @@ impl BrowserEngine {
         match sess.call(method, params.clone()).await {
             Ok(v) => Ok(v),
             Err(e) if is_cdp_disconnect_error(&e) => {
+                self.invalidate_profile_cache().await;
                 let key = format!("{}:{tab_id}", profile.kind);
                 self.sessions.lock().await.remove(&key);
                 let (_, fresh) = self.get_tab_session(profile, Some(tab_id)).await?;
                 *sess = fresh;
                 sess.call(method, params).await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn call_tab_cdp_dialog_aware(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        match sess.call_dialog_aware(method, params.clone()).await {
+            Ok(v) => Ok(v),
+            Err(e) if is_cdp_disconnect_error(&e) => {
+                self.invalidate_profile_cache().await;
+                let key = format!("{}:{tab_id}", profile.kind);
+                self.sessions.lock().await.remove(&key);
+                let (_, fresh) = self.get_tab_session(profile, Some(tab_id)).await?;
+                *sess = fresh;
+                sess.call_dialog_aware(method, params).await
             }
             Err(e) => Err(e),
         }
@@ -1002,7 +1368,13 @@ impl BrowserEngine {
             }
         }
 
-        let new_sess = TabSession::connect(&ws_url).await?;
+        let new_sess = match TabSession::connect(&ws_url).await {
+            Ok(s) => s,
+            Err(e) => {
+                self.invalidate_profile_cache().await;
+                return Err(e);
+            }
+        };
         self.sessions.lock().await.insert(key, new_sess.clone());
         Ok((id, new_sess))
     }
@@ -1085,6 +1457,9 @@ impl BrowserEngine {
 
     /// Tool: browser_tabs
     pub async fn tabs(&self, args: &Value) -> Result<Value> {
+        if self.should_use_extension(args) {
+            return self.call_extension("tabs", args).await;
+        }
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
@@ -1126,41 +1501,109 @@ impl BrowserEngine {
                     .and_then(|v| v.as_u64())
                     .unwrap_or(2500)
                     .min(15_000);
-                let (tid, mut title, mut final_url) = if let Some(ref base) = profile.http_base {
-                    let encoded = utf8_percent_encode(url, NON_ALPHANUMERIC).to_string();
-                    let resp = self
-                        .http
-                        .put(format!("{base}/json/new?{encoded}"))
-                        .send()
-                        .await?;
-                    if !resp.status().is_success() {
-                        return Err(anyhow!("CDP /json/new HTTP {}", resp.status()));
+                let (tid, mut title, mut final_url, ws_url_opt) =
+                    if let Some(ref base) = profile.http_base {
+                        // Create a blank tab first, then navigate via Page.navigate after
+                        // attaching Page.enable so URL encoding never breaks and load events
+                        // cannot race ahead of session attach.
+                        let resp = match self.http.put(format!("{base}/json/new")).send().await {
+                            Ok(r) => r,
+                            Err(e) => {
+                                self.invalidate_profile_cache().await;
+                                return Err(e.into());
+                            }
+                        };
+                        if !resp.status().is_success() {
+                            self.invalidate_profile_cache().await;
+                            return Err(anyhow!("CDP /json/new HTTP {}", resp.status()));
+                        }
+                        let v: Value = resp.json().await?;
+                        (
+                            v["id"].as_str().unwrap_or_default().to_string(),
+                            v["title"].as_str().unwrap_or_default().to_string(),
+                            v["url"].as_str().unwrap_or(url).to_string(),
+                            v["webSocketDebuggerUrl"].as_str().map(|s| s.to_string()),
+                        )
+                    } else if let Some(ref bws) = profile.browser_ws {
+                        let v = match self
+                            .browser_ws_call(bws, "Target.createTarget", json!({"url": url}))
+                            .await
+                        {
+                            Ok(v) => v,
+                            Err(e) => {
+                                self.invalidate_profile_cache().await;
+                                return Err(e);
+                            }
+                        };
+                        let tid = v["targetId"].as_str().unwrap_or_default().to_string();
+                        let ws_url = if !tid.is_empty() {
+                            Some(format!(
+                                "ws://127.0.0.1:{}/devtools/page/{tid}",
+                                profile.cdp_port
+                            ))
+                        } else {
+                            None
+                        };
+                        (tid, String::new(), url.to_string(), ws_url)
+                    } else {
+                        return Err(anyhow!("no CDP endpoint available"));
+                    };
+
+                // Connect/register TabSession directly when webSocketDebuggerUrl is available
+                // to avoid an extra /json/list round-trip.
+                let mut direct_sess: Option<Arc<TabSession>> = None;
+                if !tid.is_empty() {
+                    if let Some(ref ws_url) = ws_url_opt {
+                        if let Ok(new_sess) = TabSession::connect(ws_url).await {
+                            let key = format!("{}:{tid}", profile.kind);
+                            self.sessions.lock().await.insert(key, new_sess.clone());
+                            direct_sess = Some(new_sess);
+                        }
                     }
-                    let v: Value = resp.json().await?;
-                    (
-                        v["id"].as_str().unwrap_or_default().to_string(),
-                        v["title"].as_str().unwrap_or_default().to_string(),
-                        v["url"].as_str().unwrap_or(url).to_string(),
-                    )
-                } else if let Some(ref bws) = profile.browser_ws {
-                    let v = self
-                        .browser_ws_call(bws, "Target.createTarget", json!({"url": url}))
-                        .await?;
-                    (
-                        v["targetId"].as_str().unwrap_or_default().to_string(),
-                        String::new(),
-                        url.to_string(),
-                    )
-                } else {
-                    return Err(anyhow!("no CDP endpoint available"));
-                };
+                }
 
                 let mut ready_state: Option<String> = None;
-                if wait_for_load && wait_ms > 0 && !tid.is_empty() && url != "about:blank" {
-                    if let Ok((_, mut sess)) = self.get_tab_session(&profile, Some(&tid)).await {
-                        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-                        tokio::time::sleep(Duration::from_millis(40)).await;
-                        while tokio::time::Instant::now() < deadline {
+                let mut nav_error: Option<String> = None;
+                if !tid.is_empty() && url != "about:blank" {
+                    let sess_maybe = match direct_sess {
+                        Some(s) => Some(s),
+                        None => self
+                            .get_tab_session(&profile, Some(&tid))
+                            .await
+                            .ok()
+                            .map(|(_, s)| s),
+                    };
+                    if let Some(mut sess) = sess_maybe {
+                        let before_gen = sess.load_gen.load(Ordering::SeqCst);
+                        // If tab was created via HTTP /json/new (blank), navigate cleanly via CDP
+                        if profile.http_base.is_some() {
+                            match self
+                                .call_tab_cdp(
+                                    &profile,
+                                    &tid,
+                                    &mut sess,
+                                    "Page.navigate",
+                                    json!({"url": url}),
+                                )
+                                .await
+                            {
+                                Ok(nav_res) => {
+                                    if let Some(et) =
+                                        nav_res.get("errorText").and_then(|v| v.as_str())
+                                    {
+                                        if !et.is_empty() {
+                                            nav_error = Some(et.to_string());
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    nav_error = Some(e.to_string());
+                                }
+                            }
+                        }
+                        if wait_for_load && wait_ms > 0 && nav_error.is_none() {
+                            sess.wait_for_load_after(before_gen, Duration::from_millis(wait_ms))
+                                .await;
                             if let Ok(r) = self
                                 .call_tab_cdp(
                                     &profile,
@@ -1177,21 +1620,19 @@ impl BrowserEngine {
                                 if let Some(val) = r.pointer("/result/value") {
                                     let rs = val["readyState"].as_str().unwrap_or_default();
                                     let cur_url = val["url"].as_str().unwrap_or_default();
-                                    if !cur_url.is_empty() && cur_url != "about:blank" {
+                                    if !cur_url.is_empty() {
                                         final_url = cur_url.to_string();
-                                        if let Some(t) = val["title"].as_str() {
-                                            if !t.is_empty() {
-                                                title = t.to_string();
-                                            }
+                                    }
+                                    if let Some(t) = val["title"].as_str() {
+                                        if !t.is_empty() {
+                                            title = t.to_string();
                                         }
+                                    }
+                                    if !rs.is_empty() {
                                         ready_state = Some(rs.to_string());
-                                        if rs == "complete" {
-                                            break;
-                                        }
                                     }
                                 }
                             }
-                            tokio::time::sleep(Duration::from_millis(50)).await;
                         }
                     }
                 }
@@ -1215,6 +1656,8 @@ impl BrowserEngine {
                 let (tab_id, mut sess) = self
                     .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
                     .await?;
+                let sess_before = sess.clone();
+                let mut before = sess.load_gen.load(Ordering::SeqCst);
                 let res = self
                     .call_tab_cdp(
                         &profile,
@@ -1224,6 +1667,9 @@ impl BrowserEngine {
                         json!({"url": url}),
                     )
                     .await?;
+                if !Arc::ptr_eq(&sess_before, &sess) {
+                    before = 0;
+                }
                 let wait_for_load = args
                     .get("wait_for_load")
                     .and_then(|v| v.as_bool())
@@ -1233,29 +1679,13 @@ impl BrowserEngine {
                     .and_then(|v| v.as_u64())
                     .unwrap_or(2000)
                     .min(15_000);
-                if wait_for_load && wait_ms > 0 {
-                    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-                    // Brief yield for navigation commit, then poll readyState
-                    tokio::time::sleep(Duration::from_millis(40)).await;
-                    while tokio::time::Instant::now() < deadline {
-                        if let Ok(r) = self
-                            .call_tab_cdp(
-                                &profile,
-                                &tab_id,
-                                &mut sess,
-                                "Runtime.evaluate",
-                                json!({"expression": "document.readyState", "returnByValue": true}),
-                            )
-                            .await
-                        {
-                            if r.pointer("/result/value").and_then(|v| v.as_str())
-                                == Some("complete")
-                            {
-                                break;
-                            }
-                        }
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
+                let nav_err = res
+                    .get("errorText")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                if wait_for_load && wait_ms > 0 && nav_err.is_none() {
+                    sess.wait_for_load_after(before, Duration::from_millis(wait_ms))
+                        .await;
                 }
                 Ok(json!({
                     "navigated": true,
@@ -1273,12 +1703,20 @@ impl BrowserEngine {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("missing 'tab_id'"))?;
                 if let Some(ref base) = profile.http_base {
-                    let resp = self
+                    let resp = match self
                         .http
                         .get(format!("{base}/json/activate/{tab_id}"))
                         .send()
-                        .await?;
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            self.invalidate_profile_cache().await;
+                            return Err(e.into());
+                        }
+                    };
                     if !resp.status().is_success() {
+                        self.invalidate_profile_cache().await;
                         return Err(anyhow!("CDP /json/activate HTTP {}", resp.status()));
                     }
                 }
@@ -1301,17 +1739,30 @@ impl BrowserEngine {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("missing 'tab_id'"))?;
                 if let Some(ref base) = profile.http_base {
-                    let resp = self
+                    let resp = match self
                         .http
                         .get(format!("{base}/json/close/{tab_id}"))
                         .send()
-                        .await?;
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            self.invalidate_profile_cache().await;
+                            return Err(e.into());
+                        }
+                    };
                     if !resp.status().is_success() {
+                        self.invalidate_profile_cache().await;
                         return Err(anyhow!("CDP /json/close HTTP {}", resp.status()));
                     }
                 } else if let Some(ref bws) = profile.browser_ws {
-                    self.browser_ws_call(bws, "Target.closeTarget", json!({"targetId": tab_id}))
-                        .await?;
+                    if let Err(e) = self
+                        .browser_ws_call(bws, "Target.closeTarget", json!({"targetId": tab_id}))
+                        .await
+                    {
+                        self.invalidate_profile_cache().await;
+                        return Err(e);
+                    }
                 }
                 self.evict_tab(&profile, tab_id).await;
                 Ok(json!({
@@ -1328,12 +1779,92 @@ impl BrowserEngine {
         }
     }
 
-    /// Tool: browser_snapshot (Shadow DOM + same-origin iframe walker + diff + native MCP image)
+    /// Tool: browser_snapshot (Shadow DOM + same-origin iframe walker + diff + Set-of-Mark hybrid + native MCP image)
     pub async fn snapshot(&self, args: &Value) -> Result<Value> {
+        if self.should_use_extension(args) {
+            return self.call_extension("snapshot", args).await;
+        }
         let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
+        self.snapshot_on_session(&profile, &tab_id, &mut sess, args)
+            .await
+    }
+
+    async fn snapshot_on_session(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        args: &Value,
+    ) -> Result<Value> {
+        // Short-circuit immediately when a JS dialog is blocking page execution
+        if let Some(dlg) = sess
+            .pending_dialog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Ok(json!({
+                "profile": profile.kind,
+                "attach_mode": profile.attach_mode,
+                "cdp_port": profile.cdp_port,
+                "tab_id": tab_id,
+                "pending_dialog": dlg,
+                "tree": "",
+                "note": "A JavaScript dialog is currently open and blocking page execution. Handle it with browser_act(action='dialog', accept=true|false) before taking a snapshot."
+            }));
+        }
+
+        let mode = match args
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("semantic")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "hybrid" => "hybrid",
+            "visual" => "visual",
+            _ => "semantic",
+        };
+        let quality = args
+            .get("quality")
+            .or_else(|| args.get("screenshot_quality"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(55)
+            .clamp(20, 95);
+
+        if mode == "visual" {
+            let shot = self
+                .call_tab_cdp(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Page.captureScreenshot",
+                    json!({"format": "jpeg", "quality": quality}),
+                )
+                .await?;
+            let meta = json!({
+                "profile": profile.kind,
+                "attach_mode": profile.attach_mode,
+                "cdp_port": profile.cdp_port,
+                "tab_id": tab_id,
+                "mode": "visual",
+                "quality": quality
+            });
+            if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
+                return Ok(json!({
+                    "content": [
+                        {"type": "text", "text": meta.to_string()},
+                        {"type": "image", "data": b64, "mimeType": "image/jpeg"}
+                    ],
+                    "isError": false
+                }));
+            }
+            return Ok(meta);
+        }
+
         let max_elements = args
             .get("max_elements")
             .and_then(|v| v.as_u64())
@@ -1352,11 +1883,11 @@ impl BrowserEngine {
             .get("include_screenshot")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let screenshot_quality = args
-            .get("screenshot_quality")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(65)
-            .clamp(20, 95);
+        let annotate = args
+            .get("annotate")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let use_som_hybrid = mode == "hybrid" || (annotate && include_screenshot);
         let screenshot_format = match args
             .get("screenshot_format")
             .and_then(|v| v.as_str())
@@ -1382,15 +1913,19 @@ impl BrowserEngine {
                 const refMap = {{}};
                 window.__mcpRefMap = refMap;
                 const rows = [];
+                const staleRefs = [];
+                const toTag = [];
                 let refIdx = 0;
 
+                // Pure read-only pass (zero DOM mutations while reading layout/style)
                 function walkRoot(root, ox, oy, prefix) {{
-                    if (!root) return;
+                    if (!root || (!q && rows.length >= maxEl)) return;
                     const prevTagged = root.querySelectorAll ? root.querySelectorAll('[data-mcp-ref]') : [];
-                    for (const p of prevTagged) p.removeAttribute('data-mcp-ref');
+                    for (const p of prevTagged) staleRefs.push(p);
 
                     const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
                     for (const el of all) {{
+                        if (!q && rows.length >= maxEl) break;
                         if (el.matches && el.matches(sel)) {{
                             const rect = el.getBoundingClientRect();
                             const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
@@ -1399,8 +1934,8 @@ impl BrowserEngine {
                                 const outOfViewport = viewportOnly && (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth);
                                 if (!outOfViewport) {{
                                     refIdx++;
-                                    el.setAttribute('data-mcp-ref', String(refIdx));
                                     refMap[refIdx] = {{ el, ox, oy }};
+                                    toTag.push([el, String(refIdx)]);
                                     const tag = el.tagName.toLowerCase();
                                     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (el.type || 'input') : tag);
                                     const label = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.title || el.name || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -1413,6 +1948,7 @@ impl BrowserEngine {
                                 }}
                             }}
                         }}
+                        if (!q && rows.length >= maxEl) break;
                         if (el.shadowRoot) {{
                             walkRoot(el.shadowRoot, ox, oy, prefix + '(shadow)');
                         }}
@@ -1429,6 +1965,10 @@ impl BrowserEngine {
                 }}
 
                 walkRoot(document, 0, 0, '');
+                // Batched DOM write pass after all layout reads complete
+                for (const p of staleRefs) p.removeAttribute('data-mcp-ref');
+                for (const [el, id] of toTag) el.setAttribute('data-mcp-ref', id);
+
                 return {{
                     url: location.href,
                     title: document.title,
@@ -1444,9 +1984,9 @@ impl BrowserEngine {
 
         let eval_res = self
             .call_tab_cdp(
-                &profile,
-                &tab_id,
-                &mut sess,
+                profile,
+                tab_id,
+                sess,
                 "Runtime.evaluate",
                 json!({"expression": js, "returnByValue": true}),
             )
@@ -1466,6 +2006,7 @@ impl BrowserEngine {
             })
             .unwrap_or_default();
 
+        let should_cache = query.is_empty() && !viewport_only;
         let cache_key = format!("{}:{tab_id}", profile.kind);
         let rendered_tree = if diff_mode {
             let mut map = self
@@ -1474,13 +2015,17 @@ impl BrowserEngine {
                 .unwrap_or_else(|e| e.into_inner());
             let prev = map.get(&cache_key).cloned().unwrap_or_default();
             let diff_str = diff_snapshot_rows(&prev, &rows);
-            map.insert(cache_key, rows);
+            if should_cache {
+                map.insert(cache_key, rows);
+            }
             diff_str
         } else {
-            self.last_snapshots
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(cache_key, rows.clone());
+            if should_cache {
+                self.last_snapshots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(cache_key, rows.clone());
+            }
             rows.join("\n")
         };
 
@@ -1495,6 +2040,7 @@ impl BrowserEngine {
             "attach_mode": profile.attach_mode,
             "cdp_port": profile.cdp_port,
             "tab_id": tab_id,
+            "mode": mode,
             "url": val["url"],
             "title": val["title"],
             "viewport": val["viewport"],
@@ -1506,14 +2052,86 @@ impl BrowserEngine {
             meta["pending_dialog"] = dlg;
         }
 
-        if include_screenshot {
+        if use_som_hybrid {
+            let inject_som_js = r#"(() => {
+                document.querySelectorAll('[data-mcp-som]').forEach(n => n.remove());
+                const refMap = window.__mcpRefMap || {};
+                const overlay = document.createElement('div');
+                overlay.setAttribute('data-mcp-som', '1');
+                overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
+                const frag = document.createDocumentFragment();
+                const vw = window.innerWidth;
+                const vh = window.innerHeight;
+                for (const [id, entry] of Object.entries(refMap)) {
+                    if (!entry || !entry.el || !entry.el.isConnected) continue;
+                    const r = entry.el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) continue;
+                    const left = (entry.ox || 0) + r.left;
+                    const top = (entry.oy || 0) + r.top;
+                    const right = (entry.ox || 0) + r.right;
+                    const bottom = (entry.oy || 0) + r.bottom;
+                    if (bottom < 0 || top > vh || right < 0 || left > vw) continue;
+                    const badge = document.createElement('span');
+                    badge.textContent = '[' + id + ']';
+                    const bx = Math.max(0, Math.min(left, vw - 28));
+                    const by = Math.max(0, Math.min(top, vh - 16));
+                    badge.style.cssText = 'position:fixed;left:' + bx + 'px;top:' + by + 'px;background:#e11d48;color:#fff;font:700 10px/12px ui-monospace,monospace;padding:1px 3px;border-radius:2px;box-shadow:0 1px 2px rgba(0,0,0,.6);white-space:nowrap;';
+                    frag.appendChild(badge);
+                }
+                overlay.appendChild(frag);
+                (document.documentElement || document.body).appendChild(overlay);
+                return true;
+            })()"#;
+            let _ = self
+                .call_tab_cdp(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Runtime.evaluate",
+                    json!({"expression": inject_som_js, "returnByValue": true}),
+                )
+                .await;
+            let shot_res = self
+                .call_tab_cdp(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Page.captureScreenshot",
+                    json!({"format": "jpeg", "quality": quality}),
+                )
+                .await;
+            let _ = self
+                .call_tab_cdp(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": "(() => { document.querySelectorAll('[data-mcp-som]').forEach(n => n.remove()); return true; })()",
+                        "returnByValue": true
+                    }),
+                )
+                .await;
+            let shot = shot_res?;
+            meta["annotated"] = json!(true);
+            meta["quality"] = json!(quality);
+            if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
+                return Ok(json!({
+                    "content": [
+                        {"type": "text", "text": meta.to_string()},
+                        {"type": "image", "data": b64, "mimeType": "image/jpeg"}
+                    ],
+                    "isError": false
+                }));
+            }
+        } else if include_screenshot {
             let shot = self
                 .call_tab_cdp(
-                    &profile,
-                    &tab_id,
-                    &mut sess,
+                    profile,
+                    tab_id,
+                    sess,
                     "Page.captureScreenshot",
-                    json!({"format": screenshot_format, "quality": screenshot_quality}),
+                    json!({"format": screenshot_format, "quality": quality}),
                 )
                 .await?;
             if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
@@ -1568,6 +2186,9 @@ impl BrowserEngine {
 
     /// Tool: browser_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
+        if self.should_use_extension(args) {
+            return self.call_extension("act", args).await;
+        }
         let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
@@ -1580,12 +2201,19 @@ impl BrowserEngine {
         };
 
         let mut step_results = Vec::new();
+        let mut dialog_blocked = false;
+        let mut last_action: Option<&str> = None;
 
         for step in &steps {
             let action = step
                 .get("action")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("step missing 'action'"))?;
+
+            if dialog_blocked && action != "dialog" {
+                break;
+            }
+            last_action = Some(action);
 
             let target_entry_js = if let Some(r) = step.get("ref").and_then(|v| v.as_u64()) {
                 format!(
@@ -1602,11 +2230,11 @@ impl BrowserEngine {
 
             match action {
                 "click" | "double_click" | "right_click" | "hover" => {
-                    let (cx, cy) = if let (Some(x), Some(y)) = (
+                    let coords: Option<(f64, f64)> = if let (Some(x), Some(y)) = (
                         step.get("x").and_then(|v| v.as_f64()),
                         step.get("y").and_then(|v| v.as_f64()),
                     ) {
-                        (x, y)
+                        Some((x, y))
                     } else {
                         let locate_js = format!(
                             r#"(() => {{
@@ -1631,7 +2259,7 @@ impl BrowserEngine {
                             }})()"#
                         );
                         let res = self
-                            .call_tab_cdp(
+                            .call_tab_cdp_dialog_aware(
                                 &profile,
                                 &tab_id,
                                 &mut sess,
@@ -1639,70 +2267,80 @@ impl BrowserEngine {
                                 json!({"expression": locate_js, "returnByValue": true}),
                             )
                             .await?;
-                        if let Some(exc) = res.get("exceptionDetails") {
-                            return Err(anyhow!("locate failed: {exc}"));
+                        if res.get("dialog_opened").is_some() {
+                            None
+                        } else {
+                            if let Some(exc) = res.get("exceptionDetails") {
+                                return Err(anyhow!("locate failed: {exc}"));
+                            }
+                            let pt = res
+                                .pointer("/result/value")
+                                .filter(|v| !v.is_null())
+                                .ok_or_else(|| anyhow!("target element not found for {action}"))?;
+                            Some((
+                                pt["x"].as_f64().unwrap_or(0.0),
+                                pt["y"].as_f64().unwrap_or(0.0),
+                            ))
                         }
-                        let pt = res
-                            .pointer("/result/value")
-                            .filter(|v| !v.is_null())
-                            .ok_or_else(|| anyhow!("target element not found for {action}"))?;
-                        (
-                            pt["x"].as_f64().unwrap_or(0.0),
-                            pt["y"].as_f64().unwrap_or(0.0),
-                        )
                     };
 
-                    match action {
-                        "hover" => {
-                            self.call_tab_cdp(
-                                &profile,
-                                &tab_id,
-                                &mut sess,
-                                "Input.dispatchMouseEvent",
-                                json!({"type": "mouseMoved", "x": cx, "y": cy}),
-                            )
-                            .await?;
-                        }
-                        "right_click" => {
-                            self.call_tab_cdp(
-                                &profile,
-                                &tab_id,
-                                &mut sess,
-                                "Input.dispatchMouseEvent",
-                                json!({"type": "mouseMoved", "x": cx, "y": cy}),
-                            )
-                            .await?;
-                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
-                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
-                        }
-                        "double_click" => {
-                            self.call_tab_cdp(
-                                &profile,
-                                &tab_id,
-                                &mut sess,
-                                "Input.dispatchMouseEvent",
-                                json!({"type": "mouseMoved", "x": cx, "y": cy}),
-                            )
-                            .await?;
-                            for count in [1, 2] {
-                                self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
-                                self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
+                    if let Some((cx, cy)) = coords {
+                        match action {
+                            "hover" => {
+                                self.call_tab_cdp_dialog_aware(
+                                    &profile,
+                                    &tab_id,
+                                    &mut sess,
+                                    "Input.dispatchMouseEvent",
+                                    json!({"type": "mouseMoved", "x": cx, "y": cy}),
+                                )
+                                .await?;
+                            }
+                            "right_click" => {
+                                self.call_tab_cdp_dialog_aware(
+                                    &profile,
+                                    &tab_id,
+                                    &mut sess,
+                                    "Input.dispatchMouseEvent",
+                                    json!({"type": "mouseMoved", "x": cx, "y": cy}),
+                                )
+                                .await?;
+                                self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
+                                self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "right", "clickCount": 1})).await?;
+                            }
+                            "double_click" => {
+                                self.call_tab_cdp_dialog_aware(
+                                    &profile,
+                                    &tab_id,
+                                    &mut sess,
+                                    "Input.dispatchMouseEvent",
+                                    json!({"type": "mouseMoved", "x": cx, "y": cy}),
+                                )
+                                .await?;
+                                for count in [1, 2] {
+                                    self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
+                                    self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": count})).await?;
+                                }
+                            }
+                            _ => {
+                                self.call_tab_cdp_dialog_aware(
+                                    &profile,
+                                    &tab_id,
+                                    &mut sess,
+                                    "Input.dispatchMouseEvent",
+                                    json!({"type": "mouseMoved", "x": cx, "y": cy}),
+                                )
+                                .await?;
+                                self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
+                                self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
                             }
                         }
-                        _ => {
-                            self.call_tab_cdp(
-                                &profile,
-                                &tab_id,
-                                &mut sess,
-                                "Input.dispatchMouseEvent",
-                                json!({"type": "mouseMoved", "x": cx, "y": cy}),
-                            )
-                            .await?;
-                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
-                            self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1})).await?;
-                        }
+                        step_results.push(json!({"action": action, "ok": true, "x": cx, "y": cy}));
+                    } else {
+                        step_results.push(
+                            json!({"action": action, "ok": false, "blocked_by_dialog": true}),
+                        );
                     }
-                    step_results.push(json!({"action": action, "ok": true, "x": cx, "y": cy}));
                 }
                 "drag" => {
                     let from_x = step
@@ -1721,7 +2359,7 @@ impl BrowserEngine {
                         .get("to_y")
                         .and_then(|v| v.as_f64())
                         .ok_or_else(|| anyhow!("missing 'to_y'"))?;
-                    self.call_tab_cdp(
+                    self.call_tab_cdp_dialog_aware(
                         &profile,
                         &tab_id,
                         &mut sess,
@@ -1729,8 +2367,8 @@ impl BrowserEngine {
                         json!({"type": "mouseMoved", "x": from_x, "y": from_y}),
                     )
                     .await?;
-                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1})).await?;
-                    self.call_tab_cdp(
+                    self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1})).await?;
+                    self.call_tab_cdp_dialog_aware(
                         &profile,
                         &tab_id,
                         &mut sess,
@@ -1738,7 +2376,7 @@ impl BrowserEngine {
                         json!({"type": "mouseMoved", "x": to_x, "y": to_y, "buttons": 1}),
                     )
                     .await?;
-                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1})).await?;
+                    self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1})).await?;
                     step_results.push(json!({"action": "drag", "ok": true}));
                 }
                 "fill" | "type" => {
@@ -1751,6 +2389,7 @@ impl BrowserEngine {
                         .get("submit")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
+                    let mut blocked_before_insert = false;
                     if target_entry_js != "null" {
                         // React/Vue/Angular & cross-realm iframe/contenteditable-safe clear + focus
                         let focus_js = format!(
@@ -1779,7 +2418,7 @@ impl BrowserEngine {
                             clear = if action == "fill" { "true" } else { "false" }
                         );
                         let res = self
-                            .call_tab_cdp(
+                            .call_tab_cdp_dialog_aware(
                                 &profile,
                                 &tab_id,
                                 &mut sess,
@@ -1787,23 +2426,33 @@ impl BrowserEngine {
                                 json!({"expression": focus_js, "returnByValue": true}),
                             )
                             .await?;
-                        if res.pointer("/result/value").and_then(|v| v.as_bool()) != Some(true) {
+                        if res.get("dialog_opened").is_some() {
+                            blocked_before_insert = true;
+                        } else if res.pointer("/result/value").and_then(|v| v.as_bool())
+                            != Some(true)
+                        {
                             return Err(anyhow!("target element not found for {action}"));
                         }
                     }
-                    self.call_tab_cdp(
-                        &profile,
-                        &tab_id,
-                        &mut sess,
-                        "Input.insertText",
-                        json!({"text": text}),
-                    )
-                    .await?;
-                    if submit {
-                        self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
-                        self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
+                    if blocked_before_insert {
+                        step_results.push(
+                            json!({"action": action, "ok": false, "blocked_by_dialog": true}),
+                        );
+                    } else {
+                        self.call_tab_cdp_dialog_aware(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
+                            "Input.insertText",
+                            json!({"text": text}),
+                        )
+                        .await?;
+                        if submit {
+                            self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
+                            self.call_tab_cdp_dialog_aware(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})).await?;
+                        }
+                        step_results.push(json!({"action": action, "ok": true, "chars": text.len(), "submit": submit}));
                     }
-                    step_results.push(json!({"action": action, "ok": true, "chars": text.len(), "submit": submit}));
                 }
                 "press_key" => {
                     let key = step
@@ -1818,10 +2467,22 @@ impl BrowserEngine {
                         down["code"] = json!(code);
                         up["code"] = json!(code);
                     }
-                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", down)
-                        .await?;
-                    self.call_tab_cdp(&profile, &tab_id, &mut sess, "Input.dispatchKeyEvent", up)
-                        .await?;
+                    self.call_tab_cdp_dialog_aware(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Input.dispatchKeyEvent",
+                        down,
+                    )
+                    .await?;
+                    self.call_tab_cdp_dialog_aware(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Input.dispatchKeyEvent",
+                        up,
+                    )
+                    .await?;
                     step_results.push(
                         json!({"action": "press_key", "key": key, "modifiers": mods, "ok": true}),
                     );
@@ -1859,7 +2520,7 @@ impl BrowserEngine {
                         val = serde_json::to_string(value)?
                     );
                     let res = self
-                        .call_tab_cdp(
+                        .call_tab_cdp_dialog_aware(
                             &profile,
                             &tab_id,
                             &mut sess,
@@ -1867,21 +2528,25 @@ impl BrowserEngine {
                             json!({"expression": sel_js, "returnByValue": true}),
                         )
                         .await?;
-                    let out_v = res
-                        .pointer("/result/value")
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    if out_v.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-                        return Err(anyhow!(
-                            "select failed: {}",
-                            out_v
-                                .get("reason")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("unknown")
-                        ));
+                    if res.get("dialog_opened").is_some() {
+                        step_results.push(json!({"action": "select", "ok": true}));
+                    } else {
+                        let out_v = res
+                            .pointer("/result/value")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        if out_v.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                            return Err(anyhow!(
+                                "select failed: {}",
+                                out_v
+                                    .get("reason")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("unknown")
+                            ));
+                        }
+                        step_results
+                            .push(json!({"action": "select", "value": out_v["value"], "ok": true}));
                     }
-                    step_results
-                        .push(json!({"action": "select", "value": out_v["value"], "ok": true}));
                 }
                 "upload" => {
                     let files: Vec<String> = step
@@ -1894,7 +2559,7 @@ impl BrowserEngine {
                         })
                         .ok_or_else(|| anyhow!("missing 'files' array for upload"))?;
                     let eval_obj = self
-                        .call_tab_cdp(
+                        .call_tab_cdp_dialog_aware(
                             &profile,
                             &tab_id,
                             &mut sess,
@@ -1902,20 +2567,26 @@ impl BrowserEngine {
                             json!({"expression": format!("(() => {{ const e = {target_entry_js}; return e ? e.el : null; }})()")}),
                         )
                         .await?;
-                    let obj_id = eval_obj
-                        .pointer("/result/objectId")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| anyhow!("file input element not found for upload"))?;
-                    self.call_tab_cdp(
-                        &profile,
-                        &tab_id,
-                        &mut sess,
-                        "DOM.setFileInputFiles",
-                        json!({"objectId": obj_id, "files": files}),
-                    )
-                    .await?;
-                    step_results
-                        .push(json!({"action": "upload", "files": files.len(), "ok": true}));
+                    if eval_obj.get("dialog_opened").is_some() {
+                        step_results.push(
+                            json!({"action": "upload", "ok": false, "blocked_by_dialog": true}),
+                        );
+                    } else {
+                        let obj_id = eval_obj
+                            .pointer("/result/objectId")
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| anyhow!("file input element not found for upload"))?;
+                        self.call_tab_cdp(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
+                            "DOM.setFileInputFiles",
+                            json!({"objectId": obj_id, "files": files}),
+                        )
+                        .await?;
+                        step_results
+                            .push(json!({"action": "upload", "files": files.len(), "ok": true}));
+                    }
                 }
                 "dialog" => {
                     let accept = step.get("accept").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1942,7 +2613,7 @@ impl BrowserEngine {
                     let dy = step.get("delta_y").and_then(|v| v.as_i64()).unwrap_or(500);
                     let js = format!("window.scrollBy({dx}, {dy}); Math.round(window.scrollY)");
                     let res = self
-                        .call_tab_cdp(
+                        .call_tab_cdp_dialog_aware(
                             &profile,
                             &tab_id,
                             &mut sess,
@@ -2000,9 +2671,10 @@ impl BrowserEngine {
                     };
                     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
                     let mut found = false;
+                    let mut saw_dialog = false;
                     while tokio::time::Instant::now() < deadline {
                         if let Ok(r) = self
-                            .call_tab_cdp(
+                            .call_tab_cdp_dialog_aware(
                                 &profile,
                                 &tab_id,
                                 &mut sess,
@@ -2011,6 +2683,10 @@ impl BrowserEngine {
                             )
                             .await
                         {
+                            if r.get("dialog_opened").is_some() {
+                                saw_dialog = true;
+                                break;
+                            }
                             if r.pointer("/result/value").and_then(|v| v.as_bool()) == Some(true) {
                                 found = true;
                                 break;
@@ -2018,10 +2694,16 @@ impl BrowserEngine {
                         }
                         tokio::time::sleep(Duration::from_millis(80)).await;
                     }
-                    if !found {
-                        return Err(anyhow!("wait_for timed out after {timeout_ms}ms"));
+                    if saw_dialog {
+                        step_results.push(
+                            json!({"action": "wait_for", "ok": false, "blocked_by_dialog": true}),
+                        );
+                    } else {
+                        if !found {
+                            return Err(anyhow!("wait_for timed out after {timeout_ms}ms"));
+                        }
+                        step_results.push(json!({"action": "wait_for", "ok": true}));
                     }
-                    step_results.push(json!({"action": "wait_for", "ok": true}));
                 }
                 "emulate" => {
                     if let (Some(w), Some(h)) = (
@@ -2087,6 +2769,22 @@ impl BrowserEngine {
                 }
                 other => return Err(anyhow!("unknown browser action '{other}'")),
             }
+
+            if action != "dialog" {
+                if let Some(dlg) = sess
+                    .pending_dialog
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    if let Some(last) = step_results.last_mut() {
+                        last["pending_dialog"] = dlg;
+                    }
+                    dialog_blocked = true;
+                }
+            } else {
+                dialog_blocked = false;
+            }
         }
 
         let mut out = json!({
@@ -2101,20 +2799,36 @@ impl BrowserEngine {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
         {
-            out["snapshot"] = self
-                .snapshot(&json!({
-                    "profile": profile.kind,
-                    "tab_id": tab_id,
-                    "since": "latest",
-                    "max_elements": 80
-                }))
+            if !dialog_blocked && !matches!(last_action, Some("wait_ms") | Some("wait_for")) {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            let mut snap = self
+                .snapshot_on_session(
+                    &profile,
+                    &tab_id,
+                    &mut sess,
+                    &json!({
+                        "since": "latest",
+                        "max_elements": 80
+                    }),
+                )
                 .await?;
+            if let Some(obj) = snap.as_object_mut() {
+                obj.remove("profile");
+                obj.remove("attach_mode");
+                obj.remove("cdp_port");
+                obj.remove("tab_id");
+            }
+            out["snapshot"] = snap;
         }
         Ok(out)
     }
 
     /// Tool: browser_eval
     pub async fn eval(&self, args: &Value) -> Result<Value> {
+        if self.should_use_extension(args) {
+            return self.call_extension("eval", args).await;
+        }
         let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
@@ -2309,12 +3023,21 @@ impl BrowserEngine {
             return self.fast_fetch_one(url, max_chars).await;
         }
 
+        if matches!(mode, "text" | "cookies" | "perf") && self.should_use_extension(args) {
+            return self.call_extension("inspect", args).await;
+        }
+
         let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
         let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
-        let filter = args.get("filter").and_then(|v| v.as_str()).unwrap_or("");
+        let filter_lc = args
+            .get("filter")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
         let mut base = Self::profile_meta(&profile);
         base["tab_id"] = json!(tab_id);
 
@@ -2341,15 +3064,25 @@ impl BrowserEngine {
             }
             "console" => {
                 let mut logs = sess.console_logs.lock().unwrap_or_else(|e| e.into_inner());
-                let items: Vec<Value> = logs
+                let mut items: Vec<Value> = logs
                     .iter()
-                    .filter(|e| filter.is_empty() || e.to_string().contains(filter))
+                    .filter(|e| {
+                        filter_lc.is_empty()
+                            || e.to_string().to_ascii_lowercase().contains(&filter_lc)
+                    })
                     .cloned()
                     .collect();
+                let total_matched = items.len();
+                if limit > 0 && items.len() > limit {
+                    items = items.split_off(items.len() - limit);
+                } else if limit == 0 {
+                    items.clear();
+                }
                 if clear {
                     logs.clear();
                 }
                 base["count"] = json!(items.len());
+                base["total_matched"] = json!(total_matched);
                 base["console"] = Value::Array(items);
                 Ok(base)
             }
@@ -2358,15 +3091,25 @@ impl BrowserEngine {
                     .network_events
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let items: Vec<Value> = evs
+                let mut items: Vec<Value> = evs
                     .iter()
-                    .filter(|e| filter.is_empty() || e.to_string().contains(filter))
+                    .filter(|e| {
+                        filter_lc.is_empty()
+                            || e.to_string().to_ascii_lowercase().contains(&filter_lc)
+                    })
                     .cloned()
                     .collect();
+                let total_matched = items.len();
+                if limit > 0 && items.len() > limit {
+                    items = items.split_off(items.len() - limit);
+                } else if limit == 0 {
+                    items.clear();
+                }
                 if clear {
                     evs.clear();
                 }
                 base["count"] = json!(items.len());
+                base["total_matched"] = json!(total_matched);
                 base["network"] = Value::Array(items);
                 Ok(base)
             }
@@ -2686,5 +3429,203 @@ mod tests {
 
         let none = filter_cookies_by_domain(cookies, Some("missing.io"));
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn diff_snapshot_rows_is_resistant_to_ref_shifts_and_duplicates() {
+        let prev = vec![
+            "[1] button \"Save\"".to_string(),
+            "[2](shadow) link \"Home\"".to_string(),
+            "[3] button \"Delete\"".to_string(),
+        ];
+        // Inserting a banner at the top shifts every subsequent [N] ref by +1,
+        // and adds a second identical "Delete" button.
+        let curr = vec![
+            "[1] link \"Banner\"".to_string(),
+            "[2] button \"Save\"".to_string(),
+            "[3](shadow) link \"Home\"".to_string(),
+            "[4] button \"Delete\"".to_string(),
+            "[5] button \"Delete\"".to_string(),
+        ];
+        assert_eq!(
+            diff_snapshot_rows(&prev, &curr),
+            "+ [1] link \"Banner\"\n+ [5] button \"Delete\""
+        );
+        // Pure ref renumbering with identical rows reports no change.
+        let renumbered = vec![
+            "[10] button \"Save\"".to_string(),
+            "[11](shadow) link \"Home\"".to_string(),
+            "[12] button \"Delete\"".to_string(),
+        ];
+        assert_eq!(diff_snapshot_rows(&prev, &renumbered), "no change");
+    }
+
+    #[test]
+    fn record_event_merges_network_lifecycle_and_truncates_url() {
+        let console = Arc::new(Mutex::new(VecDeque::new()));
+        let network = Arc::new(Mutex::new(VecDeque::new()));
+        let dialog = Arc::new(Mutex::new(None));
+        let dialog_notify = Arc::new(Notify::new());
+        let load_gen = Arc::new(AtomicU64::new(0));
+        let load_notify = Arc::new(Notify::new());
+
+        let long_url = format!("https://example.com/{}", "a".repeat(300));
+        TabSession::record_event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "req-1",
+                "type": "XHR",
+                "request": {"method": "GET", "url": long_url}
+            }),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+        TabSession::record_event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "req-1",
+                "response": {
+                    "url": long_url,
+                    "status": 200,
+                    "mimeType": "application/json"
+                }
+            }),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+
+        TabSession::record_event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "req-2",
+                "type": "Fetch",
+                "request": {"method": "POST", "url": "https://example.com/fail"}
+            }),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+        TabSession::record_event(
+            "Network.loadingFailed",
+            json!({
+                "requestId": "req-2",
+                "errorText": "net::ERR_FAILED",
+                "canceled": false
+            }),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+
+        let evs = network.lock().unwrap();
+        assert_eq!(
+            evs.len(),
+            2,
+            "response/failure should merge into existing request entries"
+        );
+        assert_eq!(evs[0]["request_id"], "req-1");
+        assert_eq!(evs[0]["event"], "completed");
+        assert_eq!(evs[0]["status"], 200);
+        assert_eq!(evs[0]["mime"], "application/json");
+        assert_eq!(evs[0]["method"], "GET");
+        let recorded_url = evs[0]["url"].as_str().unwrap();
+        assert_eq!(recorded_url.chars().count(), MAX_NETWORK_URL_CHARS);
+        assert!(recorded_url.ends_with("..."));
+
+        assert_eq!(evs[1]["request_id"], "req-2");
+        assert_eq!(evs[1]["event"], "failed");
+        assert_eq!(evs[1]["error"], "net::ERR_FAILED");
+        assert_eq!(evs[1]["canceled"], false);
+    }
+
+    #[test]
+    fn record_event_truncates_console_and_tracks_dialog_and_load_gen() {
+        let console = Arc::new(Mutex::new(VecDeque::new()));
+        let network = Arc::new(Mutex::new(VecDeque::new()));
+        let dialog = Arc::new(Mutex::new(None));
+        let dialog_notify = Arc::new(Notify::new());
+        let load_gen = Arc::new(AtomicU64::new(0));
+        let load_notify = Arc::new(Notify::new());
+
+        let long_msg = "x".repeat(900);
+        TabSession::record_event(
+            "Runtime.consoleAPICalled",
+            json!({"type": "error", "args": [{"value": long_msg}]}),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+        TabSession::record_event(
+            "Runtime.exceptionThrown",
+            json!({"exceptionDetails": {"text": "y".repeat(700)}}),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+        TabSession::record_event(
+            "Page.javascriptDialogOpening",
+            json!({"type": "confirm", "message": "Delete?", "defaultPrompt": "", "url": "https://example.com"}),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+        TabSession::record_event(
+            "Page.domContentEventFired",
+            json!({}),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+        TabSession::record_event(
+            "Page.loadEventFired",
+            json!({}),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+
+        let logs = console.lock().unwrap();
+        assert_eq!(logs.len(), 2);
+        let t0 = logs[0]["text"].as_str().unwrap();
+        assert_eq!(t0.chars().count(), MAX_CONSOLE_TEXT_CHARS);
+        assert!(t0.ends_with("..."));
+        let t1 = logs[1]["text"].as_str().unwrap();
+        assert_eq!(t1.chars().count(), MAX_CONSOLE_TEXT_CHARS);
+        assert!(t1.ends_with("..."));
+
+        assert_eq!(
+            dialog.lock().unwrap().as_ref().unwrap()["message"],
+            "Delete?"
+        );
+        assert_eq!(load_gen.load(Ordering::SeqCst), 2);
     }
 }

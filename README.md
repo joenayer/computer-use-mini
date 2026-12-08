@@ -7,12 +7,12 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.4.0-60A5FA?style=flat-square" alt="v0.4.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.5.0-60A5FA?style=flat-square" alt="v0.5.0" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
 
-**Full-stack computer control — Shell, Interactive PTYs, Atomic Filesystem & Docs, Dual-Profile Native CDP Browser, and Non-Focus-Stealing Desktop GUI — compiled into one 6.7 MB zero-`unsafe` Rust binary with 21 strict-schema tools.**
+**Full-stack computer control — Shell, Interactive PTYs, Atomic Filesystem & Docs, Dual-Profile Native CDP Browser, and Non-Focus-Stealing Desktop GUI — compiled into one 7.1 MB zero-`unsafe` Rust binary with 21 strict-schema tools.**
 
 [Benchmarks](#verified-benchmarks) · [Industry Comparison](#how-it-compares) · [Zero-Step Connect](#zero-step-connection) · [Quick Start](#quick-start) · [Tool Surface](#tool-surface-21-tools) · [Security](#security-model)
 
@@ -48,7 +48,7 @@ Measured live on the same host (HP Z2 Mini G1a, AMD Ryzen AI Max+ 395, 128 GB RA
 
 | Capability | `computer-use-mini` | Anthropic CUA | Playwright / Chrome DevTools MCP | Desktop Commander |
 | :--- | :---: | :---: | :---: | :---: |
-| **Single Native Rust Binary (Zero `unsafe`)** | **Yes (6.7 MB)** | No (VM loop) | No (Node.js) | No (Node.js) |
+| **Single Native Rust Binary (Zero `unsafe`)** | **Yes (7.1 MB)** | No (VM loop) | No (Node.js) | No (Node.js) |
 | **Shell + Persistent Interactive PTY (`wait_idle_ms`, signals)** | **Yes** | No | No | Partial |
 | **Atomic Multi-File Edit + `dry_run` + Rollback Store** | **Yes (64 MB FIFO)** | No | No | No |
 | **Outline Mode + PDF / DOCX / XLSX / Native Image Read** | **Yes** | No | No | No |
@@ -125,3 +125,20 @@ See [SECURITY.md](SECURITY.md) for full threat-model details and [CONTRIBUTING.m
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Side-by-Side Benchmark (`gpt-6.2-sol`, Execution-Verified)
+
+Same model (`gpt-6.2-sol`), same 5 browser tasks + 1 hybrid task (`benchmarks/run_mcp_bench.py`), verified strictly against server state:
+
+| MCP Server | Tools / Schema | Server RSS | Browser Pass (`T1–T5`) | Total Tokens (`T1–T5`) | `T3` Shadow DOM + Confirm |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`mini-mcpd` v0.5.0 (browser-5 policy)** | **5 / 5.7k** | **8.9 MB** | **5/5 (100%)** | **64,924** | **12.18 s** |
+| **`mini-mcpd` v0.5.0 (full-21 unified)** | 21 / 17.6k | **9.1 MB** | **5/5 (100%)** *(6/6 all)* | 141,290 | 15.87 s |
+| **`@playwright/mcp` 0.0.86** | 25 / 22.3k | 124.6 MB | 5/5 (100%) | 156,928 | 12.70 s |
+| **`chrome-devtools-mcp` 1.15.0** | 33 / 34.7k | 125.3 MB | 5/5 (100%) | 233,700 | 12.99 s |
+
+## Extension-First Per-Agent Windows & Hybrid Set-of-Mark Grounding
+
+- **MV3 Browser Extension (`extension/`)**: Load unpacked in Chrome, Chromium, Brave, Helium, or Edge — connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`) with zero `--remote-debugging-port` flags and gives each agent an isolated unfocused browser window.
+- **Hybrid Semantic + Visual (`mode="hybrid"`)**: Returns a compact `[1]..[N]` ARIA/DOM (browser) or AT-SPI2 (desktop) map **plus** a lightweight Set-of-Mark annotated JPEG (`quality=55`) in a single tool call.
+- **Control Center (`--gui` / `--tui`)**: Hot-reloaded `policy.json` permissions per tool, directory scopes, and one-click multi-agent provisioning (`/mcp-<48-hex>` + X11 MPX seat + optional `xrandr` virtual monitor).

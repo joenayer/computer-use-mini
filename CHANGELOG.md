@@ -3,6 +3,21 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-08
+
+### Added
+- **Extension-First Browser Bridge (`extension/` + `src/ext_bridge.rs` + `ws://127.0.0.1:8790/ws/ext`)**: Zero-dependency MV3 extension for Chrome, Chromium, Brave, Helium, and Edge — zero `--remote-debugging-port` flags, persistent loopback WebSocket with `chrome.alarms` keepalive, and **per-agent isolated browser windows** (`chrome.windows.create({ focused: false })`) so multiple agents browse concurrently without stealing focus.
+- **Set-of-Mark Hybrid Semantic + Visual Grounding (`mode="hybrid"`)**:
+  - `browser_snapshot(mode="hybrid")`: injects zero-layout-impact `[1]..[N]` numbered badges over interactive elements, captures a lightweight JPEG (`quality=55`, ~25–45 KB), removes the overlay, and returns **both** the compact ARIA/DOM semantic map and annotated image in one call (across both Extension Bridge and CDP fallback).
+  - `desktop_observe(mode="hybrid")`: returns AT-SPI2 semantic element map + lightweight 1024 px screenshot in one call.
+- **Reproducible Side-by-Side Benchmark Suite & OSS Structure**: Added `benchmarks/` (`fixture_server.py`, `run_mcp_bench.py`, `README.md`), `Makefile`, `ARCHITECTURE.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/config.yml`, and `SECURITY.md` Supported Versions table.
+
+### Fixed & Optimized
+- **Zero-latency `window.confirm()` / `alert()` / `prompt()`**: `TabSession::call_dialog_aware` races `Page.javascriptDialogOpening` against in-flight CDP input/eval calls, cutting `T3` Shadow DOM + Confirm wall time from **40.28 s → 12.18 s** (beating Playwright MCP `12.70 s` and Chrome DevTools MCP `12.99 s`).
+- **Event-driven tab navigation**: Replaced `PUT /json/new?{NON_ALPHANUMERIC}` URL encoding with clean blank-tab creation + `Page.navigate` + `Page.loadEventFired` wait.
+- **Ref-shift-resistant diffs & token caps**: `browser_snapshot(since="latest")` strips `[N]` prefixes before diffing, isolates filtered caches, separates DOM read/write passes, merges network request/response events by `request_id`, and caps console/URL payloads.
+- **Security hardening**: Canonicalized `..`/symlink path normalization in `policy.rs`, checked nested `steps[*].confirm_destructive` and non-`fs_*` file paths, added strict `Host`/CSRF/XSS protections in `admin_ui.rs`, guarded `desktop_act(kill_app, pid=...)` via `/proc/<pid>/cmdline`, unified `DEFAULT_MCP_PORT = 8790`, and generalized all host-specific strings.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added & Improved

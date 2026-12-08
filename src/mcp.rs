@@ -12,11 +12,14 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+const MAX_BATCH_CALLS: usize = 32;
+
 #[derive(Clone)]
 pub struct AppState {
     pub pty: PtyManager,
     pub rollbacks: RollbackStore,
     pub browser: BrowserEngine,
+    pub ext_bridge: crate::ext_bridge::ExtensionBridge,
     pub desktop: CuaClient,
     pub sysmon: SysMonitor,
     pub metrics: Metrics,
@@ -59,13 +62,13 @@ fn build_tool_definitions() -> Value {
     json!([
         {
             "name": "about_this_machine",
-            "description": "READ FIRST: briefing on user (HP Z2 Mini G1a, 128 GB RAM, Ubuntu 24.04), default-work-here rule, shared-infra guardrails, and tool organization.",
+            "description": "READ FIRST: briefing on this host machine, available tool groups, and shared-infrastructure guardrails.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "system_info",
-            "description": "Live hardware/OS/infra snapshot: CPU, 128 GB RAM, disks, listening ports, systemd services, Docker containers, Tailscale IP.",
+            "description": "Live hardware/OS/infra snapshot: CPU, RAM, disks, listening ports, systemd services, Docker containers, Tailscale IP.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
@@ -247,15 +250,18 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_tabs",
-            "description": "List, open, navigate, focus, or close browser tabs via persistent native CDP. Supports profile='auto' (default), 'user' (Joel's logged-in Chrome), or 'agent' (always-on persistent browser).",
+            "description": "List, open, navigate, focus, or close browser tabs (extension-first with native CDP fallback). Supports transport='auto'|'extension'|'cdp', profile='auto'|'user'|'agent', agent_id, and isolated_window (per-agent dedicated window).",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "action": {"type": "string", "enum": ["list", "open", "navigate", "focus", "close"], "default": "list"},
                     "tab_id": {"type": "string"},
                     "url": {"type": "string"},
+                    "agent_id": {"type": "string"},
+                    "isolated_window": {"type": "boolean", "default": false},
                     "wait_for_load": {"type": "boolean", "default": true},
                     "wait_ms": {"type": "integer", "default": 2500}
                 }
@@ -263,18 +269,21 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_snapshot",
-            "description": "Semantic ARIA+DOM snapshot (including open Shadow DOM & same-origin iframes) with compact [N] refs, optional since='latest' diff, query filter, pending dialog status, and native MCP image screenshot.",
+            "description": "Semantic ARIA+DOM snapshot (Shadow DOM & same-origin iframes) with [N] refs, since='latest' diff, and Set-of-Mark hybrid mode. Supports mode='semantic'|'hybrid'|'visual', transport='auto'|'extension'|'cdp', and JPEG quality (default 55).",
             "annotations": ann(true, false, true, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
+                    "mode": {"type": "string", "enum": ["semantic", "hybrid", "visual"], "default": "semantic"},
                     "tab_id": {"type": "string"},
                     "query": {"type": "string"},
                     "since": {"type": "string", "description": "Pass 'latest' for +/- diff"},
                     "max_elements": {"type": "integer", "default": 150},
                     "viewport_only": {"type": "boolean", "default": false},
                     "include_screenshot": {"type": "boolean", "default": false},
+                    "quality": {"type": "integer", "default": 55},
                     "screenshot_quality": {"type": "integer", "default": 65},
                     "screenshot_format": {"type": "string", "enum": ["jpeg", "webp"], "default": "jpeg"}
                 }
@@ -282,7 +291,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_act",
-            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, wait_ms) or run a multi-step 'steps' array in one call.",
+            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, wait_ms, wait_for, emulate, block_urls). Prefer passing a 'steps' array to batch multiple fill/select/click/wait actions in 1 call (with optional observe=true) to minimize agent turns.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
@@ -315,8 +324,10 @@ fn build_tool_definitions() -> Value {
                     "delta_x": {"type": "integer"},
                     "delta_y": {"type": "integer"},
                     "ms": {"type": "integer"},
+                    "timeout_ms": {"type": "integer", "description": "Timeout in ms for wait_for"},
                     "steps": {
                         "type": "array",
+                        "description": "Batch multiple sequential actions (e.g. fill, select, click, wait_for) in a single call to minimize round-trips",
                         "items": {
                             "type": "object",
                             "properties": {"action": {"type": "string"}},
@@ -369,12 +380,12 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_observe",
-            "description": "Inspect KDE desktop via dedicated background X11/AT-SPI2 driver: windows, apps, window tree+screenshot (with diff/query), full desktop, zoom crop, screen size, cursor, or health.",
+            "description": "Inspect KDE desktop via dedicated background X11/AT-SPI2 driver: windows, apps, window tree, hybrid (semantic AT-SPI2 map + lightweight 1024px screenshot in 1 call), full desktop, zoom crop, screen size, cursor, or health.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "mode": {"type": "string", "enum": ["windows", "apps", "window", "desktop", "zoom", "screen", "cursor", "health"], "default": "windows"},
+                    "mode": {"type": "string", "enum": ["windows", "apps", "window", "hybrid", "desktop", "zoom", "screen", "cursor", "health"], "default": "windows"},
                     "app": {"type": "string"},
                     "pid": {"type": "integer"},
                     "window_id": {"type": "integer"},
@@ -560,7 +571,7 @@ async fn dispatch_single(
     }
     let args = &effective_args;
     let res = match name {
-        "about_this_machine" => Ok(Value::String(sysinfo_mod::ABOUT_TEXT.to_string())),
+        "about_this_machine" => Ok(Value::String(sysinfo_mod::about_text())),
         "system_info" => {
             let sections = args.get("sections").and_then(|v| v.as_array()).map(|a| {
                 a.iter()
@@ -650,6 +661,20 @@ async fn handle_batch(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    if calls.len() > MAX_BATCH_CALLS {
+        return (
+            json!({
+                "batch_results": [],
+                "had_error": true,
+                "error": format!(
+                    "batch exceeds maximum of {MAX_BATCH_CALLS} calls (got {})",
+                    calls.len()
+                )
+            }),
+            Vec::new(),
+            true,
+        );
+    }
     let parallel = args
         .get("parallel")
         .and_then(|v| v.as_bool())
@@ -722,7 +747,16 @@ async fn handle_batch(
                         had_error = true;
                     }
                     if let Some(ref sid) = step_id {
-                        ctx.insert(sid.clone(), v.clone());
+                        let ctx_val = v
+                            .get("content")
+                            .and_then(|c| c.as_array())
+                            .and_then(|arr| arr.first())
+                            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                            .and_then(|b| b.get("text").and_then(|t| t.as_str()))
+                            .and_then(|txt| serde_json::from_str::<Value>(txt).ok())
+                            .filter(|parsed| parsed.is_object())
+                            .unwrap_or_else(|| v.clone());
+                        ctx.insert(sid.clone(), ctx_val);
                     }
                     out.push(
                         json!({"index": i, "id": step_id, "tool": t, "ok": !is_blocked, "result": v}),
@@ -814,7 +848,7 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
                     "title": "Computer Use Mini",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": sysinfo_mod::SERVER_INSTRUCTIONS
+                "instructions": sysinfo_mod::server_instructions()
             }))
         }
         "ping" => Ok(json!({})),
@@ -837,8 +871,15 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
                 .unwrap_or_else(|| json!({}));
 
             if name == "batch" {
+                let t0 = Instant::now();
                 let mut batch_args = args.clone();
                 if let Err(reason) = policy::enforce_tool_policy(perms, "batch", &mut batch_args) {
+                    state.metrics.record_call(
+                        "batch",
+                        false,
+                        true,
+                        t0.elapsed().as_micros() as u64,
+                    );
                     return Some(json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -848,7 +889,6 @@ pub async fn handle_rpc(state: &AppState, perms: &PermissionSet, req: Value) -> 
                         }
                     }));
                 }
-                let t0 = Instant::now();
                 let (val, hoisted_images, is_err) = handle_batch(state, perms, &batch_args).await;
                 state
                     .metrics

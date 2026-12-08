@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>computer-use-mini Bridge</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --surface: #171a21;
+      --border: #262b36;
+      --text: #e6e9ef;
+      --muted: #8b95a7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 320px;
+      background: var(--bg);
+      color: var(--text);
+      font: 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 14px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 13.5px;
+      letter-spacing: -0.01em;
+    }
+    .version {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--err);
+    }
+    .dot.connected { background: var(--ok); box-shadow: 0 0 8px rgba(34, 197, 94, 0.55); }
+    .dot.connecting { background: var(--warn); }
+    .meta {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      word-break: break-word;
+    }
+    .meta.error { color: #fca5a5; }
+    label {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .url-row {
+      display: flex;
+      gap: 6px;
+    }
+    input[type="text"] {
+      flex: 1;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      outline: none;
+    }
+    input[type="text"]:focus {
+      border-color: var(--accent);
+    }
+    .stat-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .stat-count {
+      font: 700 15px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text);
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    button {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    button:hover { background: #202530; border-color: #363d4d; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover { background: var(--accent-hover); }
+    button.danger {
+      color: #fca5a5;
+      border-color: #4c2328;
+    }
+    button.danger:hover {
+      background: #2b1518;
+      border-color: #7f2d34;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .save-btn { padding: 6px 10px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="title">computer-use-mini Bridge</span>
+    <span class="version" id="version">v0.5.0</span>
+  </div>
+
+  <div class="card">
+    <div class="status-row">
+      <div class="status-pill">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">Checking...</span>
+      </div>
+      <span class="version" id="ping-meta"></span>
+    </div>
+    <div class="meta" id="status-detail"></div>
+  </div>
+
+  <div class="card">
+    <label for="ws-url">Bridge WebSocket URL</label>
+    <div class="url-row">
+      <input type="text" id="ws-url" value="ws://127.0.0.1:8790/ws/ext" spellcheck="false" autocomplete="off">
+      <button class="primary save-btn" id="save-url">Save</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stat-row">
+      <span>Active Per-Agent Windows</span>
+      <span class="stat-count" id="agent-count">0</span>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button id="reconnect-btn">Reconnect</button>
+    <button class="danger" id="close-windows-btn">Close Agent Windows</button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

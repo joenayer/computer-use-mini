@@ -1,5 +1,13 @@
 # Security Policy
 
+## Supported Versions
+
+| Version | Supported |
+| :--- | :--- |
+| `0.4.x` | Yes (active maintenance) |
+| `0.3.x` | Security fixes only |
+| `< 0.3.0` | No |
+
 ## Reporting a Vulnerability
 
 Please report security issues privately using GitHub's Private Vulnerability Reporting on `joenayer/computer-use-mini` rather than opening a public issue. Include reproduction steps, affected version (`mini-mcpd --version`), and impact.

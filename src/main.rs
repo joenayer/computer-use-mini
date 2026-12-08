@@ -3,6 +3,7 @@
 mod admin_ui;
 mod browser;
 mod desktop;
+mod ext_bridge;
 mod fs_ops;
 mod guard;
 mod mcp;
@@ -14,10 +15,10 @@ mod tui;
 
 use axum::{
     body::Body,
-    extract::State,
+    extract::{ws::WebSocketUpgrade, State},
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
-    routing::any,
+    routing::{any, get},
     Json, Router,
 };
 use serde_json::{json, Value};
@@ -28,6 +29,7 @@ use std::time::Duration;
 use tracing::info;
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+const DEFAULT_MCP_PORT: u16 = 8790;
 
 fn read_secret_path() -> String {
     if let Ok(p) = std::env::var("MINI_MCP_SECRET_PATH") {
@@ -242,6 +244,24 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
     }
 }
 
+async fn ws_ext_handler(
+    State(state): State<Arc<mcp::AppState>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !admin_ui::is_local_admin_request(&headers) {
+        return with_security_headers(
+            (
+                StatusCode::FORBIDDEN,
+                "Extension WebSocket bridge is strictly localhost-only",
+            )
+                .into_response(),
+        );
+    }
+    let bridge = state.ext_bridge.clone();
+    ws.on_upgrade(move |sock| ext_bridge::ExtensionBridge::handle_ws(sock, bridge))
+}
+
 async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Body>) -> Response {
     let path = req.uri().path().to_string();
 
@@ -253,7 +273,8 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
                     "status": "ok",
                     "server": "mini-mcpd",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "tools": 21
+                    "tools": 21,
+                    "extension": state.ext_bridge.status()
                 })),
             )
                 .into_response(),
@@ -324,7 +345,7 @@ fn resolve_base_url() -> String {
         }
     }
     let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| "8790".into());
+    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| DEFAULT_MCP_PORT.to_string());
     format!("http://{host}:{port}")
 }
 
@@ -347,7 +368,7 @@ fn resolve_capability_url() -> String {
         }
     }
     let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| "8790".into());
+    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| DEFAULT_MCP_PORT.to_string());
     let sp = read_secret_path();
     format!("http://{host}:{port}{sp}")
 }
@@ -368,7 +389,7 @@ async fn main() -> anyhow::Result<()> {
                 let port: u16 = std::env::var("MINI_MCP_PORT")
                     .ok()
                     .and_then(|s| s.parse().ok())
-                    .unwrap_or(8790);
+                    .unwrap_or(DEFAULT_MCP_PORT);
                 tui::run_tui(&resolve_base_url(), port)?;
                 return Ok(());
             }
@@ -376,7 +397,7 @@ async fn main() -> anyhow::Result<()> {
                 let port: u16 = std::env::var("MINI_MCP_PORT")
                     .ok()
                     .and_then(|s| s.parse().ok())
-                    .unwrap_or(8790);
+                    .unwrap_or(DEFAULT_MCP_PORT);
                 let url = format!("http://127.0.0.1:{port}/ui");
                 #[cfg(unix)]
                 {
@@ -467,17 +488,19 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = std::env::var("MINI_MCP_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(8795);
+        .unwrap_or(DEFAULT_MCP_PORT);
     let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let secret_path = read_secret_path();
     let oauth_upstream = std::env::var("OAUTH_UPSTREAM")
         .ok()
         .filter(|s| !s.trim().is_empty());
 
+    let ext_bridge = ext_bridge::ExtensionBridge::new();
     let state = Arc::new(mcp::AppState {
         pty: shell::PtyManager::new(),
         rollbacks: fs_ops::RollbackStore::new(),
-        browser: browser::BrowserEngine::new(),
+        browser: browser::BrowserEngine::with_extension(ext_bridge.clone()),
+        ext_bridge,
         desktop: desktop::CuaClient::new(),
         sysmon: sysinfo_mod::SysMonitor::new(),
         metrics: metrics::Metrics::new(),
@@ -495,6 +518,7 @@ async fn main() -> anyhow::Result<()> {
     let pty_cleanup = state.pty.clone();
     let browser_cleanup = state.browser.clone();
     let app = Router::new()
+        .route("/ws/ext", get(ws_ext_handler))
         .fallback(any(router_handler))
         .with_state(state);
 

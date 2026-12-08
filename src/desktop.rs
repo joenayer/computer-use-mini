@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 fn parse_cua_env_token(content: &str) -> Option<String> {
+    let mut fallback: Option<String> = None;
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -16,20 +17,73 @@ fn parse_cua_env_token(content: &str) -> Option<String> {
         let line = line.strip_prefix("export ").map(str::trim).unwrap_or(line);
         if let Some((key, val)) = line.split_once('=') {
             let key = key.trim();
+            let cleaned = val
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_string();
+            if cleaned.is_empty() {
+                continue;
+            }
             if matches!(
                 key,
                 "CUA_DRIVER_RS_MCP_HTTP_TOKEN" | "CUA_TOKEN" | "AUTH_TOKEN" | "CUA_AUTH_TOKEN"
-            ) || key.ends_with("_TOKEN")
-            {
-                let cleaned = val
-                    .trim()
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .trim()
-                    .to_string();
-                if !cleaned.is_empty() {
-                    return Some(cleaned);
-                }
+            ) {
+                return Some(cleaned);
+            }
+            if fallback.is_none() && key.ends_with("_TOKEN") {
+                fallback = Some(cleaned);
+            }
+        }
+    }
+    fallback
+}
+
+fn inspect_pid_cmdline(pid: u64) -> Option<String> {
+    #[cfg(unix)]
+    {
+        if let Ok(bytes) = fs::read(format!("/proc/{pid}/cmdline")) {
+            let cmdline: String = bytes
+                .into_iter()
+                .map(|b| if b == 0 { ' ' } else { b as char })
+                .collect();
+            let trimmed = cmdline.trim().to_string();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+        if let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) {
+            let trimmed = comm.trim().to_string();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+fn check_kill_app_guard(obj: &Value, confirm: bool) -> Option<String> {
+    let target = obj
+        .get("app")
+        .or_else(|| obj.get("name"))
+        .or_else(|| obj.get("process"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !target.is_empty() {
+        if let Some(reason) = guard::check_command_guard(&format!("kill {target}"), confirm) {
+            return Some(reason);
+        }
+    }
+    if let Some(pid) = obj.get("pid").and_then(|v| v.as_u64()) {
+        if let Some(cmdline) = inspect_pid_cmdline(pid) {
+            if let Some(reason) = guard::check_command_guard(&format!("kill {cmdline}"), confirm) {
+                return Some(reason);
             }
         }
     }
@@ -89,6 +143,19 @@ impl CuaClient {
         }
     }
 
+    fn post_json(&self, body: &Value) -> reqwest::RequestBuilder {
+        let req = self
+            .http
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .json(body);
+        if !self.token.is_empty() {
+            req.header("Authorization", format!("Bearer {}", self.token))
+        } else {
+            req
+        }
+    }
+
     async fn ensure_session(&self) -> Result<String> {
         let mut guard = self.session_id.lock().await;
         if let Some(ref sid) = *guard {
@@ -105,14 +172,7 @@ impl CuaClient {
                 "clientInfo": {"name": "mini-mcpd", "version": env!("CARGO_PKG_VERSION")}
             }
         });
-        let resp = self
-            .http
-            .post(&self.url)
-            .header("Authorization", format!("Bearer {}", self.token))
-            .header("Accept", "application/json, text/event-stream")
-            .json(&req_body)
-            .send()
-            .await?;
+        let resp = self.post_json(&req_body).send().await?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -133,12 +193,7 @@ impl CuaClient {
             "jsonrpc": "2.0",
             "method": "notifications/initialized"
         });
-        let mut nreq = self
-            .http
-            .post(&self.url)
-            .header("Authorization", format!("Bearer {}", self.token))
-            .header("Accept", "application/json, text/event-stream")
-            .json(&notif);
+        let mut nreq = self.post_json(&notif);
         if !sid.is_empty() {
             nreq = nreq.header("mcp-session-id", &sid);
         }
@@ -159,16 +214,11 @@ impl CuaClient {
             "method": "tools/call",
             "params": {
                 "name": name,
-                "arguments": arguments
+                "arguments": &arguments
             }
         });
 
-        let mut req = self
-            .http
-            .post(&self.url)
-            .header("Authorization", format!("Bearer {}", self.token))
-            .header("Accept", "application/json, text/event-stream")
-            .json(&body);
+        let mut req = self.post_json(&body);
         if !sid.is_empty() {
             req = req.header("mcp-session-id", &sid);
         }
@@ -186,12 +236,17 @@ impl CuaClient {
                     }
                 }
                 let sid2 = self.ensure_session().await?;
-                let mut req2 = self
-                    .http
-                    .post(&self.url)
-                    .header("Authorization", format!("Bearer {}", self.token))
-                    .header("Accept", "application/json, text/event-stream")
-                    .json(&body);
+                let id2 = self.next_id.fetch_add(1, Ordering::Relaxed);
+                let body2 = json!({
+                    "jsonrpc": "2.0",
+                    "id": id2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": name,
+                        "arguments": arguments
+                    }
+                });
+                let mut req2 = self.post_json(&body2);
                 if !sid2.is_empty() {
                     req2 = req2.header("mcp-session-id", &sid2);
                 }
@@ -278,6 +333,49 @@ impl CuaClient {
                 }
                 self.call_tool("get_window_state", Value::Object(p)).await
             }
+            "hybrid" => {
+                let mut p = serde_json::Map::new();
+                for k in [
+                    "pid",
+                    "window_id",
+                    "query",
+                    "since",
+                    "max_elements",
+                    "max_depth",
+                    "timeout_ms",
+                    "tree_format",
+                    "session",
+                ] {
+                    if let Some(v) = args.get(k) {
+                        p.insert(k.into(), v.clone());
+                    }
+                }
+                p.insert("include_accessibility_tree".into(), json!(true));
+                p.insert("include_screenshot".into(), json!(true));
+                if let Some(dim) = effective_max_image_dimension_with_default(args, 1024) {
+                    p.insert("max_image_dimension".into(), json!(dim));
+                }
+                match self.call_tool("get_window_state", Value::Object(p)).await {
+                    Ok(res) => Ok(res),
+                    Err(win_err)
+                        if args.get("pid").is_none() && args.get("window_id").is_none() =>
+                    {
+                        let mut dp = serde_json::Map::new();
+                        for k in ["screenshot_out_file", "session"] {
+                            if let Some(v) = args.get(k) {
+                                dp.insert(k.into(), v.clone());
+                            }
+                        }
+                        if let Some(dim) = effective_max_image_dimension_with_default(args, 1024) {
+                            dp.insert("max_image_dimension".into(), json!(dim));
+                        }
+                        self.call_tool("get_desktop_state", Value::Object(dp))
+                            .await
+                            .map_err(|_| win_err)
+                    }
+                    Err(err) => Err(err),
+                }
+            }
             "desktop" => {
                 let mut p = serde_json::Map::new();
                 for k in ["screenshot_out_file", "session"] {
@@ -303,7 +401,7 @@ impl CuaClient {
             "cursor" => self.call_tool("get_cursor_position", json!({})).await,
             "health" => self.call_tool("health_report", json!({})).await,
             other => Err(anyhow!(
-                "unknown mode '{other}'; use windows, apps, window, desktop, zoom, screen, cursor, or health"
+                "unknown mode '{other}'; use windows, apps, window, hybrid, desktop, zoom, screen, cursor, or health"
             )),
         }
     }
@@ -321,19 +419,15 @@ impl CuaClient {
                         .get("confirm_destructive")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(confirm);
+                    if let Some(reason) = check_kill_app_guard(step, step_confirm) {
+                        return Ok(json!({"blocked": true, "reason": reason}));
+                    }
                     let target = step
                         .get("app")
                         .or_else(|| step.get("name"))
                         .or_else(|| step.get("process"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    if !target.is_empty() {
-                        if let Some(reason) =
-                            guard::check_command_guard(&format!("kill {target}"), step_confirm)
-                        {
-                            return Ok(json!({"blocked": true, "reason": reason}));
-                        }
-                    }
                     guard::log_audit(
                         "desktop_kill_app",
                         json!({
@@ -344,7 +438,18 @@ impl CuaClient {
                     );
                 }
             }
-            return self.call_tool("run_steps", args.clone()).await;
+            let mut forward_args = args.clone();
+            if let Some(obj) = forward_args.as_object_mut() {
+                obj.remove("confirm_destructive");
+                if let Some(fwd_steps) = obj.get_mut("steps").and_then(|v| v.as_array_mut()) {
+                    for s in fwd_steps.iter_mut() {
+                        if let Some(sobj) = s.as_object_mut() {
+                            sobj.remove("confirm_destructive");
+                        }
+                    }
+                }
+            }
+            return self.call_tool("run_steps", forward_args).await;
         }
         let action = args
             .get("action")
@@ -354,18 +459,15 @@ impl CuaClient {
         p.remove("action");
         p.remove("confirm_destructive");
         if action == "kill_app" {
+            if let Some(reason) = check_kill_app_guard(args, confirm) {
+                return Ok(json!({"blocked": true, "reason": reason}));
+            }
             let target = p
                 .get("app")
                 .or_else(|| p.get("name"))
                 .or_else(|| p.get("process"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !target.is_empty() {
-                if let Some(reason) = guard::check_command_guard(&format!("kill {target}"), confirm)
-                {
-                    return Ok(json!({"blocked": true, "reason": reason}));
-                }
-            }
             guard::log_audit(
                 "desktop_kill_app",
                 json!({
@@ -506,14 +608,18 @@ impl CuaClient {
     }
 }
 
-fn effective_max_image_dimension(args: &Value) -> Option<u64> {
+fn effective_max_image_dimension_with_default(args: &Value, default_dim: u64) -> Option<u64> {
     match args.get("max_image_dimension") {
         Some(v) => match v.as_u64() {
             Some(0) => None,
             other => other,
         },
-        None => Some(1440),
+        None => Some(default_dim),
     }
+}
+
+fn effective_max_image_dimension(args: &Value) -> Option<u64> {
+    effective_max_image_dimension_with_default(args, 1440)
 }
 
 fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Value {
@@ -547,6 +653,9 @@ fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Val
                     "truncated": arr.len() < total_matched
                 });
                 block["text"] = Value::String(out.to_string());
+                if let Some(obj) = res.as_object_mut() {
+                    obj.remove("structuredContent");
+                }
                 return res;
             }
             if let Some(apps_arr) = parsed.get_mut("apps").and_then(|a| a.as_array_mut()) {

@@ -4,28 +4,50 @@ use std::time::Duration;
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 use tokio::process::Command;
 
-pub const SERVER_INSTRUCTIONS: &str = "Connected to user (Joel's HP Z2 Mini G1a, Ubuntu 24.04). Work here by default; use Windows desktop only when strictly required. Call about_this_machine first for orientation.";
+pub fn server_instructions() -> String {
+    let host = System::host_name().unwrap_or_else(|| "localhost".into());
+    let os = System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into());
+    let note = std::env::var("MINI_MCP_HOST_NOTE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match note {
+        Some(n) => format!(
+            "Connected to {host} ({os}). {n} Call about_this_machine first for orientation."
+        ),
+        None => format!(
+            "Connected to {host} ({os}) via computer-use-mini. Call about_this_machine first for orientation."
+        ),
+    }
+}
 
-pub const ABOUT_TEXT: &str = concat!(
-    "You are connected to JOELMAYER — Joel Mayer's Linux mini (HP Z2 Mini G1a, Ryzen AI Max+ 395, 128 GB unified RAM, Ubuntu 24.04 LTS, KDE/X11) on his tailnet, powered by computer-use-mini (mini-mcpd v",
-    env!("CARGO_PKG_VERSION"),
-    ", native Rust).\n\n",
-    r#"Default machine rule:
-- Work HERE on user by default for shell, coding, builds, heavy compute, browser automation, and GUI tasks.
-- Use Joel's Windows desktop ONLY when a task strictly requires it (a Windows-only app, his Windows desktop Chrome profile, or files that exist only there).
-
-Tool groups (21 tools total):
-- System (2): about_this_machine, system_info
-- Shell & sudo (4): shell_exec (full bash + audited sudo), pty_start, pty_io, pty_manage
-- Files & Code (5): fs_read (text/PDF/DOCX/XLSX/native image blocks/URL), fs_write (write/append/mkdir/move/delete/write_pdf), fs_edit (atomic single or multi-file edits + rollback), fs_search (ripgrep-speed), fs_list
-- Browser — dual-profile native CDP (5): browser_tabs, browser_snapshot (Shadow DOM + iframe + native image + diff), browser_act (click/double_click/right_click/drag/fill/upload/dialog/press_key/select/scroll), browser_eval, browser_inspect (text/console/network/cookies/pdf). Pass profile='auto' (default), 'user' (Joel's logged-in Chrome via DevToolsActivePort), or 'agent' (always-on persistent background browser).
-- Desktop GUI — KDE X11 MPX dedicated background keyboard & mouse (4): desktop_observe, desktop_act, desktop_clipboard, desktop_advanced (full passthrough for run_script, recording, visual regions, sessions, cursor config, and cua browser attach)
-- Compound (1): batch (chain or parallelize mixed shell/file/browser/desktop steps in one round-trip with ${{steps.<id>.<field>}} variable interpolation)
-
-Working rules:
-- Shared infrastructure: never stop or remove containers, services, or processes you do not recognize. A Protected Infrastructure & Path Guard blocks accidental stops/wipes/system-file edits unless confirm_destructive=true is passed.
-- Put user-facing files where Joel can find them and report clearly what you did."#
-);
+pub fn about_text() -> String {
+    let host = System::host_name().unwrap_or_else(|| "localhost".into());
+    let os = System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into());
+    let note = std::env::var("MINI_MCP_HOST_NOTE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let note_section = match note {
+        Some(n) => format!("Host note:\n- {n}\n\n"),
+        None => String::new(),
+    };
+    format!(
+        "You are connected to {host} ({os}), powered by computer-use-mini (mini-mcpd v{}, native Rust).\n\n\
+{note_section}\
+Tool groups (21 tools total):\n\
+- System (2): about_this_machine, system_info\n\
+- Shell & sudo (4): shell_exec (full shell + audited sudo), pty_start, pty_io, pty_manage\n\
+- Files & Code (5): fs_read (text/PDF/DOCX/XLSX/native image blocks/URL), fs_write (write/append/mkdir/move/delete/write_pdf), fs_edit (atomic single or multi-file edits + rollback), fs_search (ripgrep-speed), fs_list\n\
+- Browser — dual-profile native CDP (5): browser_tabs, browser_snapshot (Shadow DOM + iframe + native image + diff), browser_act (click/double_click/right_click/drag/fill/upload/dialog/press_key/select/scroll/wait_for/emulate/block_urls + multi-step batching), browser_eval, browser_inspect (text/fast_fetch/console/network/cookies/perf/pdf). Pass profile='auto' (default), 'user' (logged-in Chrome via DevToolsActivePort), or 'agent' (always-on persistent background browser).\n\
+- Desktop GUI — dedicated background keyboard & mouse (4): desktop_observe, desktop_act, desktop_clipboard, desktop_advanced (full passthrough for run_script, recording, visual regions, sessions, cursor config, and cua browser attach)\n\
+- Compound (1): batch (chain or parallelize up to 32 mixed shell/file/browser/desktop steps in one round-trip with ${{{{steps.<id>.<field>}}}} variable interpolation)\n\n\
+Working rules:\n\
+- Shared infrastructure: never stop or remove containers, services, or processes you do not recognize. A Protected Infrastructure & Path Guard blocks accidental stops/wipes/system-file edits unless confirm_destructive=true is passed.\n\
+- Put user-facing files in clear locations and report accurately what you did.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
 
 #[derive(Clone)]
 pub struct SysMonitor {
@@ -83,8 +105,8 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
             let used_gb = sys.used_memory() as f64 / 1_073_741_824.0;
             let avail_gb = sys.available_memory() as f64 / 1_073_741_824.0;
             Some(json!({
-                "hostname": System::host_name().unwrap_or_else(|| "user".into()),
-                "os": System::long_os_version().unwrap_or_else(|| "Ubuntu 24.04".into()),
+                "hostname": System::host_name().unwrap_or_else(|| "localhost".into()),
+                "os": System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into()),
                 "kernel": System::kernel_version().unwrap_or_default(),
                 "cpus": sys.cpus().len(),
                 "cpu_usage_pct": format!("{:.1}", sys.global_cpu_usage()),

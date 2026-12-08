@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "computer-use-mini Bridge",
+  "version": "0.5.0",
+  "description": "Zero-dependency MV3 browser bridge for computer-use-mini (mini-mcpd) with per-agent window isolation and Set-of-Mark snapshots.",
+  "permissions": [
+    "tabs",
+    "windows",
+    "scripting",
+    "activeTab",
+    "alarms",
+    "storage",
+    "cookies",
+    "debugger"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "computer-use-mini Bridge"
+  }
+}
