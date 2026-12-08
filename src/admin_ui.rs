@@ -143,271 +143,386 @@ const ADMIN_HTML: &str = r##"<!doctype html>
 <title>computer-use-mini · Control Center</title>
 <style>
   :root{
-    --bg:#0c0f14; --rail:#11151d; --surface:#161b25; --surface2:#1c2330;
-    --border:rgba(255,255,255,.08); --border-strong:rgba(255,255,255,.15);
-    --text:#edf2f7; --muted:#8d99ae; --subtle:#64748b;
-    --accent:#38bdf8; --ok:#10b981; --warn:#f59e0b; --err:#f43f5e;
-    --radius:12px; --radius-sm:8px;
+    --bg:#090b10;
+    --rail:#0d1017;
+    --surface:#121620;
+    --surface-hover:#171c29;
+    --surface-raised:#1a2030;
+    --input-bg:#0a0d13;
+    --border:rgba(255,255,255,.075);
+    --border-strong:rgba(255,255,255,.14);
+    --specular:inset 0 1px 0 rgba(255,255,255,.045);
+    --text:#f1f5f9;
+    --text-2:#cbd5e1;
+    --muted:#8b97ab;
+    --subtle:#606d82;
+    --accent:#38bdf8;
+    --accent-fg:#06131f;
+    --ok:#10b981;
+    --warn:#f59e0b;
+    --err:#f43f5e;
+    --radius:12px;
+    --radius-sm:8px;
+    --ease-out:cubic-bezier(0.23,1,0.32,1);
+    --ease-in-out:cubic-bezier(0.77,0,0.175,1);
+    --mono:"SF Mono","Cascadia Code","JetBrains Mono",ui-monospace,monospace;
   }
   *{box-sizing:border-box}
   html,body{height:100%}
+  ::selection{background:rgba(56,189,248,.28);color:#f8fafc}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:999px;border:2px solid transparent;background-clip:content-box}
+  ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.22);border:2px solid transparent;background-clip:content-box}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
   body{
-    margin:0; background:var(--bg); color:var(--text);
-    font:14px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;
-    -webkit-font-smoothing:antialiased; display:flex; overflow:hidden;
+    margin:0;background:var(--bg);color:var(--text);caret-color:var(--accent);
+    font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"Inter","SF Pro Text","Segoe UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+    display:flex;overflow:hidden;font-variant-numeric:tabular-nums;
   }
-  /* Sidebar */
+
+  /* Sidebar Rail */
   aside{
-    width:256px; flex:0 0 256px; background:var(--rail);
-    border-right:1px solid var(--border); display:flex; flex-direction:column;
-    padding:18px 14px 16px; gap:16px; user-select:none;
+    width:260px;flex:0 0 260px;background:var(--rail);
+    border-right:1px solid var(--border);display:flex;flex-direction:column;
+    padding:16px 12px 14px;gap:14px;user-select:none;
   }
-  .brand{display:flex;align-items:center;justify-content:space-between;padding:2px 6px}
-  .brand-left{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;letter-spacing:-.02em}
+  .brand{display:flex;align-items:center;justify-content:space-between;padding:4px 8px}
+  .brand-left{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14.5px;letter-spacing:-.02em;color:#f8fafc}
   .brand-mark{
     width:28px;height:28px;border-radius:8px;display:grid;place-items:center;
-    background:linear-gradient(135deg,#38bdf8,#0284c7);color:#06121f;font-weight:800;font-size:14px;
-    box-shadow:0 4px 14px rgba(56,189,248,.28);
+    background:linear-gradient(155deg,#38bdf8 0%,#0284c7 100%);color:#041320;
+    box-shadow:0 4px 12px rgba(2,132,199,.32),inset 0 1px 0 rgba(255,255,255,.35);
   }
   .ver-pill{
     font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;
-    background:rgba(56,189,248,.12);color:#7dd3fc;border:1px solid rgba(56,189,248,.24);
-    font-variant-numeric:tabular-nums;
+    background:rgba(56,189,248,.10);color:#7dd3fc;border:1px solid rgba(56,189,248,.22);
+    letter-spacing:.01em;
   }
-  .status-box{
-    background:rgba(255,255,255,.025);border:1px solid var(--border);border-radius:10px;
-    padding:10px 12px;display:flex;flex-direction:column;gap:7px;font-size:12px;
+
+  .telemetry{
+    background:rgba(255,255,255,.02);border:1px solid var(--border);border-radius:10px;
+    padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;
+    box-shadow:var(--specular);
   }
   .st-row{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted)}
-  .st-left{display:flex;align-items:center;gap:7px;min-width:0}
-  .dot{width:8px;height:8px;border-radius:50%;flex:0 0 8px;background:var(--subtle)}
+  .st-left{display:flex;align-items:center;gap:8px;min-width:0}
+  .dot{width:7px;height:7px;border-radius:50%;flex:0 0 7px;background:var(--subtle)}
   .dot.ok{background:var(--ok);box-shadow:0 0 0 3px rgba(16,185,129,.16)}
   .dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(245,158,11,.16)}
-  .st-val{color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:128px}
+  .st-val{color:var(--text-2);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:132px;font-size:11.5px}
 
-  nav{display:flex;flex-direction:column;gap:4px;flex:1}
+  nav{display:flex;flex-direction:column;gap:2px;flex:1}
   .nav-btn{
     display:flex;align-items:center;justify-content:space-between;gap:10px;
-    width:100%;padding:9px 11px;border-radius:9px;border:1px solid transparent;
-    background:transparent;color:var(--muted);font:600 13.5px/1.2 inherit;
-    cursor:pointer;text-align:left;transition:background .12s,color .12s,transform .08s;
+    width:100%;padding:8px 10px;border-radius:8px;border:1px solid transparent;
+    background:transparent;color:var(--muted);font:500 13px/1.2 inherit;
+    cursor:pointer;text-align:left;
+    transition:background-color 140ms var(--ease-out),color 140ms var(--ease-out),border-color 140ms var(--ease-out),transform 120ms var(--ease-out);
   }
-  .nav-btn:hover{background:rgba(255,255,255,.04);color:var(--text)}
+  @media(hover:hover) and (pointer:fine){
+    .nav-btn:hover{background:rgba(255,255,255,.04);color:var(--text)}
+  }
   .nav-btn:active{transform:scale(.98)}
-  .nav-btn.active{background:var(--surface2);color:var(--text);border-color:var(--border)}
-  .nav-left{display:flex;align-items:center;gap:10px}
+  .nav-btn.active{
+    background:var(--surface-raised);color:#f8fafc;font-weight:600;
+    border-color:var(--border);box-shadow:var(--specular);
+  }
+  .nav-btn svg{color:var(--subtle);flex:0 0 15px;transition:color 140ms var(--ease-out)}
+  .nav-btn.active svg{color:var(--accent)}
+  .nav-left{display:flex;align-items:center;gap:9px}
   .nav-count{
-    font-size:11px;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,.07);
-    color:var(--muted);font-variant-numeric:tabular-nums;
+    font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;
+    background:rgba(255,255,255,.06);color:var(--muted);
   }
   .nav-btn.active .nav-count{background:rgba(56,189,248,.16);color:#7dd3fc}
 
-  .rail-footer{display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--border)}
+  .rail-footer{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--border)}
 
-  /* Main workspace */
+  /* Main Workspace */
   .workspace{flex:1;display:flex;flex-direction:column;min-width:0;overflow:hidden}
   .topbar{
-    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
     padding:14px 28px;border-bottom:1px solid var(--border);
-    background:rgba(17,21,29,.78);backdrop-filter:blur(18px) saturate(160%);
-    position:sticky;top:0;z-index:10;
+    background:rgba(13,16,23,.82);backdrop-filter:blur(16px) saturate(150%);
+    position:sticky;top:0;z-index:20;
   }
-  .topbar-title{font-size:16px;font-weight:700;letter-spacing:-.02em;margin:0}
-  .topbar-sub{font-size:12.5px;color:var(--muted);margin-top:1px}
-  .topbar-actions{display:flex;align-items:center;gap:10px}
-  .save-pill{font-size:12px;color:var(--ok);font-weight:600;opacity:0;transition:opacity .2s}
-  .save-pill.show{opacity:1}
+  .topbar-title{font-size:15.5px;font-weight:600;letter-spacing:-.02em;margin:0;color:#f8fafc}
+  .topbar-sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .topbar-actions{display:flex;align-items:center;gap:8px}
+  .save-pill{
+    display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#34d399;font-weight:600;
+    opacity:0;transform:translateY(2px);pointer-events:none;
+    transition:opacity 180ms var(--ease-out),transform 180ms var(--ease-out);
+  }
+  .save-pill.show{opacity:1;transform:translateY(0)}
 
-  main{flex:1;overflow-y:auto;padding:24px 28px 64px;max-width:1120px;width:100%}
+  main{flex:1;overflow-y:auto;padding:24px 28px 72px;max-width:1160px;width:100%}
   .hidden{display:none!important}
 
   /* Controls & Buttons */
   button{
-    font:600 13px/1.2 inherit;padding:8px 13px;border-radius:var(--radius-sm);
-    border:1px solid var(--border-strong);background:var(--surface2);color:var(--text);
-    cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;
-    transition:background .12s,border-color .12s,transform .08s;
+    font:500 12.5px/1.2 inherit;padding:7px 12px;border-radius:var(--radius-sm);
+    border:1px solid var(--border-strong);background:var(--surface-raised);color:var(--text);
+    cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    box-shadow:var(--specular);
+    transition:background-color 140ms var(--ease-out),border-color 140ms var(--ease-out),color 140ms var(--ease-out),transform 140ms var(--ease-out);
   }
-  button:hover{border-color:rgba(255,255,255,.26);background:#232c3c}
+  @media(hover:hover) and (pointer:fine){
+    button:hover{border-color:rgba(255,255,255,.22);background:#222a3d}
+  }
   button:active{transform:scale(.97)}
-  button:disabled{opacity:.5;cursor:not-allowed;transform:none}
-  button.primary{background:var(--accent);color:#06121f;border-color:transparent;font-weight:700}
-  button.primary:hover{background:#5ccbfa}
-  button.ghost{background:transparent;border-color:var(--border);color:var(--muted)}
-  button.ghost:hover{color:var(--text);background:rgba(255,255,255,.04)}
-  button.danger{background:rgba(244,63,94,.12);color:#fda4af;border-color:rgba(244,63,94,.28)}
-  button.danger:hover{background:rgba(244,63,94,.22)}
-  button.sm{padding:6px 10px;font-size:12px;border-radius:7px}
+  button:disabled{opacity:.48;cursor:not-allowed;transform:none}
+  button.primary{
+    background:var(--accent);color:var(--accent-fg);border-color:transparent;font-weight:600;
+    box-shadow:0 1px 2px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.35);
+  }
+  @media(hover:hover) and (pointer:fine){
+    button.primary:hover{background:#5ccbfa}
+  }
+  button.ghost{background:transparent;border-color:var(--border);color:var(--muted);box-shadow:none}
+  @media(hover:hover) and (pointer:fine){
+    button.ghost:hover{color:var(--text);background:rgba(255,255,255,.04);border-color:var(--border-strong)}
+  }
+  button.danger{background:rgba(244,63,94,.10);color:#fda4af;border-color:rgba(244,63,94,.26);box-shadow:none}
+  @media(hover:hover) and (pointer:fine){
+    button.danger:hover{background:rgba(244,63,94,.20);border-color:rgba(244,63,94,.42)}
+  }
+  button.sm{padding:5px 10px;font-size:12px;border-radius:7px}
 
   input[type=text],input[type=number],input[type=search],select,textarea{
-    background:#0d1118;color:var(--text);border:1px solid var(--border-strong);
+    background:var(--input-bg);color:var(--text);border:1px solid var(--border-strong);
     border-radius:var(--radius-sm);padding:8px 11px;font:inherit;outline:none;
-    transition:border-color .12s;
+    transition:border-color 140ms var(--ease-out),box-shadow 140ms var(--ease-out);
   }
-  input:focus,select:focus,textarea:focus{border-color:var(--accent)}
-  textarea{width:100%;min-height:76px;font-family:"SF Mono","Cascadia Code",ui-monospace,monospace;font-size:12px;resize:vertical}
+  input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(56,189,248,.14)}
+  input::placeholder,textarea::placeholder{color:var(--subtle)}
+  textarea{width:100%;min-height:76px;font-family:var(--mono);font-size:12px;resize:vertical}
 
-  /* Tactile iOS/macOS Switch */
-  .switch{position:relative;display:inline-block;width:38px;height:22px;flex:0 0 38px;cursor:pointer}
+  /* Tactile Switch */
+  .switch{position:relative;display:inline-block;width:36px;height:20px;flex:0 0 36px;cursor:pointer}
   .switch input{opacity:0;width:0;height:0;position:absolute}
   .slider{
-    position:absolute;inset:0;border-radius:999px;background:#2a3446;
-    transition:background .18s cubic-bezier(.22,1,.36,1);
+    position:absolute;inset:0;border-radius:999px;background:#263042;
+    border:1px solid rgba(255,255,255,.06);
+    transition:background-color 180ms var(--ease-out);
   }
   .slider:before{
-    content:"";position:absolute;height:16px;width:16px;left:3px;top:3px;border-radius:50%;
-    background:#f8fafc;box-shadow:0 1px 4px rgba(0,0,0,.4);
-    transition:transform .18s cubic-bezier(.22,1,.36,1);
+    content:"";position:absolute;height:14px;width:14px;left:2px;top:2px;border-radius:50%;
+    background:#f8fafc;box-shadow:0 1px 3px rgba(0,0,0,.45);
+    transition:transform 180ms var(--ease-out);
   }
-  .switch input:checked + .slider{background:var(--sw-color,var(--accent))}
+  .switch input:checked + .slider{background:var(--sw-color,var(--accent));border-color:transparent}
   .switch input:checked + .slider:before{transform:translateX(16px)}
 
-  /* Cards & Layout */
-  .card{
+  /* Surfaces & Layout */
+  .panel{
     background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
-    padding:18px 20px;margin-bottom:14px;
+    padding:18px 20px;margin-bottom:14px;box-shadow:var(--specular);
+    transition:border-color 160ms var(--ease-out);
   }
-  .card-accent{border-left:3px solid var(--agent-color,var(--accent))}
+  .agent-panel{
+    background:radial-gradient(420px circle at 0% 0%, color-mix(in srgb, var(--agent-color,#38bdf8) 7%, transparent), transparent 65%), var(--surface);
+  }
   .row{display:flex;align-items:center;justify-content:space-between;gap:12px}
   .row-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .stack{display:flex;flex-direction:column;gap:12px}
-  .two-col{display:grid;grid-template-columns:1.15fr .85fr;gap:18px;align-items:start}
-  @media(max-width:960px){.two-col{grid-template-columns:1fr}}
-  .muted{color:var(--muted);font-size:12.5px}
-  h2{margin:0 0 4px;font-size:15px;font-weight:700;letter-spacing:-.01em}
-  h3{margin:0;font-size:13px;font-weight:700;color:var(--text)}
+  .two-col{display:grid;grid-template-columns:1.2fr .8fr;gap:18px;align-items:start}
+  @media(max-width:980px){.two-col{grid-template-columns:1fr}}
+  .muted{color:var(--muted);font-size:12px}
+  h2{margin:0 0 4px;font-size:14.5px;font-weight:600;letter-spacing:-.015em;color:#f8fafc}
+  h3{margin:0;font-size:13px;font-weight:600;color:var(--text)}
   .field{margin-bottom:13px}
-  .field label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px}
+  .field label{display:block;font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:5px}
 
-  /* Banner */
+  /* Status Banner */
   .banner{
     display:flex;align-items:center;justify-content:space-between;gap:14px;
-    padding:14px 18px;border-radius:var(--radius);margin-bottom:16px;
-    background:rgba(245,158,11,.09);border:1px solid rgba(245,158,11,.28);
+    padding:12px 16px;border-radius:var(--radius);margin-bottom:18px;
+    background:rgba(245,158,11,.07);border:1px solid rgba(245,158,11,.24);
   }
-  .banner.ok{background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.25)}
+  .banner.ok{background:rgba(16,185,129,.07);border-color:rgba(16,185,129,.22)}
+  .banner-left{display:flex;align-items:center;gap:10px;min-width:0}
 
   /* URL Bar */
   .url-bar{
-    display:flex;align-items:center;gap:8px;margin:10px 0;
-    background:#0a0d13;border:1px solid var(--border);border-radius:9px;padding:7px 10px;
+    display:flex;align-items:center;gap:8px;margin:12px 0 10px;
+    background:var(--input-bg);border:1px solid var(--border);border-radius:9px;padding:6px 8px 6px 12px;
   }
   .url-text{
-    flex:1;font-family:"SF Mono","Cascadia Code",ui-monospace,monospace;font-size:12px;
-    color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:all;
+    flex:1;font-family:var(--mono);font-size:11.5px;color:var(--text-2);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:all;
   }
-  .test-res{font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums}
-  .test-res.ok{color:var(--ok)}
-  .test-res.err{color:var(--err)}
+  .test-res{font-size:11.5px;font-weight:600}
+  .test-res.ok{color:#34d399}
+  .test-res.err{color:#fda4af}
 
   /* Color Swatches */
   .swatches{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .swatch{
-    width:22px;height:22px;border-radius:50%;border:2px solid transparent;padding:0;
-    cursor:pointer;transition:transform .1s,border-color .1s;background:var(--c);
+    width:20px;height:20px;border-radius:50%;border:2px solid transparent;padding:0;
+    cursor:pointer;background:var(--c);box-shadow:none;
+    transition:transform 140ms var(--ease-out),border-color 140ms var(--ease-out);
   }
-  .swatch:hover{transform:scale(1.12)}
+  @media(hover:hover) and (pointer:fine){.swatch:hover{transform:scale(1.14)}}
   .swatch.selected{border-color:#fff;box-shadow:0 0 0 2px rgba(255,255,255,.22)}
-  .color-dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:0 0 10px}
-  .custom-color{width:26px;height:26px;padding:0;border:none;background:none;cursor:pointer;border-radius:50%}
+  .color-ring{
+    width:11px;height:11px;border-radius:50%;display:inline-block;flex:0 0 11px;
+    box-shadow:0 0 0 3px color-mix(in srgb, var(--dot-c,#38bdf8) 22%, transparent);
+    background:var(--dot-c,#38bdf8);
+  }
+  .custom-color{width:22px;height:22px;padding:0;border:none;background:none;cursor:pointer;border-radius:50%}
 
   /* Badges */
   .badge{
-    display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;
+    display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;
     padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.06);color:var(--muted);
+    border:1px solid rgba(255,255,255,.06);
   }
-  .badge.ok{background:rgba(16,185,129,.14);color:#34d399}
-  .badge.off{background:rgba(244,63,94,.12);color:#fda4af}
+  .badge.ok{background:rgba(16,185,129,.12);color:#34d399;border-color:rgba(16,185,129,.22)}
+  .badge.off{background:rgba(244,63,94,.11);color:#fda4af;border-color:rgba(244,63,94,.22)}
 
-  /* Agent Pill Selector (Tools Tab) */
+  /* Agent & Category Pills (Tools Tab) */
   .agent-pills{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
   .agent-pill{
-    display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;
+    display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;
     border:1px solid var(--border);background:var(--surface);color:var(--muted);
-    font:600 13px/1 inherit;cursor:pointer;
+    font:500 12.5px/1 inherit;cursor:pointer;box-shadow:none;
   }
-  .agent-pill.active{background:var(--surface2);color:var(--text);border-color:var(--pill-color,var(--accent));box-shadow:0 0 0 1px var(--pill-color,var(--accent))}
+  .agent-pill.active{
+    background:var(--surface-raised);color:#f8fafc;font-weight:600;
+    border-color:var(--pill-color,var(--accent));
+    box-shadow:0 0 0 1px color-mix(in srgb, var(--pill-color,var(--accent)) 45%, transparent);
+  }
+  .cat-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+  .cat-chip{
+    padding:5px 10px;border-radius:999px;border:1px solid var(--border);
+    background:transparent;color:var(--muted);font-size:12px;font-weight:500;box-shadow:none;
+  }
+  .cat-chip.active{background:rgba(56,189,248,.12);color:#7dd3fc;border-color:rgba(56,189,248,.3)}
 
   /* Tool Groups & Rows */
-  .tool-group{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:14px;overflow:hidden}
+  .tool-group{
+    background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+    margin-bottom:14px;overflow:hidden;box-shadow:var(--specular);
+  }
   .tool-group-hdr{
-    display:flex;align-items:center;justify-content:space-between;padding:12px 16px;
-    background:rgba(255,255,255,.02);border-bottom:1px solid var(--border);
+    display:flex;align-items:center;justify-content:space-between;padding:11px 16px;
+    background:rgba(255,255,255,.018);border-bottom:1px solid var(--border);
   }
   .tool-row{
     display:flex;align-items:center;justify-content:space-between;gap:14px;
-    padding:11px 16px;border-bottom:1px solid var(--border);
+    padding:10px 16px;border-bottom:1px solid var(--border);
+    transition:background-color 120ms var(--ease-out);
   }
+  @media(hover:hover) and (pointer:fine){.tool-row:hover{background:rgba(255,255,255,.02)}}
   .tool-row:last-child{border-bottom:none}
   .tool-info{min-width:0}
-  .tool-name{font-family:"SF Mono","Cascadia Code",ui-monospace,monospace;font-size:12.5px;font-weight:600;color:var(--text)}
+  .tool-name{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--text)}
   .tool-desc{font-size:12px;color:var(--muted);margin-top:2px}
   .tool-row.is-off .tool-name{color:var(--subtle)}
-  .seg{display:inline-flex;background:#0c1017;border:1px solid var(--border);border-radius:7px;padding:2px;gap:2px}
+  .seg{display:inline-flex;background:var(--input-bg);border:1px solid var(--border);border-radius:7px;padding:2px;gap:2px}
   .seg button{
     border:none;background:transparent;color:var(--muted);padding:4px 8px;font-size:11px;
-    border-radius:5px;font-weight:600;
+    border-radius:5px;font-weight:600;box-shadow:none;
   }
-  .seg button:hover{color:var(--text);background:rgba(255,255,255,.05)}
-  .seg button.active{background:var(--surface2);color:var(--text)}
+  @media(hover:hover) and (pointer:fine){.seg button:hover{color:var(--text);background:rgba(255,255,255,.05)}}
+  .seg button.active{background:var(--surface-raised);color:var(--text)}
   .seg button.active.lv-read_only{color:#fbbf24}
   .seg button.active.lv-scoped{color:#60a5fa}
   .seg button.active.lv-full{color:#34d399}
 
-  /* Visual Indicators Preview Stage */
+  /* Visual Indicators Chrome Preview */
   .preview-chrome{
-    background:#090c11;border:1px solid var(--border-strong);border-radius:12px;overflow:hidden;
+    background:#080a0f;border:1px solid var(--border-strong);border-radius:12px;overflow:hidden;
+    box-shadow:0 16px 40px rgba(0,0,0,.45);
   }
   .preview-tabbar{
-    display:flex;align-items:center;gap:8px;padding:9px 12px 0;background:#121722;
+    display:flex;align-items:center;gap:8px;padding:10px 12px 0;background:#11151f;
     border-bottom:1px solid var(--border);
   }
+  .traffic{display:flex;gap:6px;margin-right:8px;padding-bottom:6px}
+  .traffic span{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.14)}
   .preview-group{
-    display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:7px 7px 0 0;
-    font-size:11.5px;font-weight:700;color:#081018;background:var(--preview-c,#38bdf8);
-    margin-bottom:5px;
+    display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:6px;
+    font-size:11px;font-weight:700;color:#06111b;background:var(--preview-c,#38bdf8);
+    margin-bottom:6px;
   }
   .preview-tab{
-    padding:6px 14px;border-radius:8px 8px 0 0;background:#0d121c;font-size:12px;color:var(--text);
+    padding:6px 14px;border-radius:8px 8px 0 0;background:#0b0f17;font-size:11.5px;color:var(--text);
     border:1px solid var(--border);border-bottom:none;border-top:2px solid var(--preview-c,#38bdf8);
   }
+  .preview-tab.dim{background:transparent;border-color:transparent;color:var(--subtle)}
+  .preview-addr{
+    display:flex;align-items:center;gap:8px;padding:7px 12px;background:#0d111a;
+    border-bottom:1px solid var(--border);font-size:11.5px;color:var(--muted);font-family:var(--mono);
+  }
   .preview-viewport{
-    position:relative;height:210px;background:radial-gradient(circle at 20% 20%,#141d2e,#0b0f17);
+    position:relative;height:230px;
+    background:radial-gradient(circle at 25% 20%,#141d2e,#090d14);
     cursor:crosshair;overflow:hidden;
     box-shadow:inset 0 0 0 2px var(--preview-c,#38bdf8);
+    transition:box-shadow 180ms var(--ease-out);
   }
   .preview-badge{
-    position:absolute;top:10px;right:12px;padding:4px 10px;border-radius:999px;
-    background:var(--preview-c,#38bdf8);color:#081018;font-size:11px;font-weight:700;
+    position:absolute;top:10px;right:12px;display:inline-flex;align-items:center;gap:5px;
+    padding:4px 10px;border-radius:999px;background:var(--preview-c,#38bdf8);
+    color:#06111b;font-size:11px;font-weight:700;box-shadow:0 4px 12px rgba(0,0,0,.35);
   }
   .preview-cursor{
     position:absolute;top:0;left:0;pointer-events:none;
-    transition:transform 150ms cubic-bezier(.22,1,.36,1);
+    transition:transform 200ms var(--ease-out);
+  }
+  .preview-ripple{
+    position:absolute;top:0;left:0;width:28px;height:28px;border-radius:50%;
+    border:2px solid var(--preview-c,#38bdf8);pointer-events:none;opacity:0;
+    transform:translate3d(-100px,-100px,0) scale(.4);
+  }
+  .preview-ripple.pop{
+    animation:ripplePop 420ms var(--ease-out) forwards;
+  }
+  @keyframes ripplePop{
+    0%{opacity:.9;transform:translate3d(var(--rx),var(--ry),0) scale(.35)}
+    100%{opacity:0;transform:translate3d(var(--rx),var(--ry),0) scale(1.65)}
   }
   .preview-hint{position:absolute;bottom:10px;left:12px;font-size:11.5px;color:var(--muted)}
 
+  /* Sonner-inspired Toast */
   .toast{
-    position:fixed;bottom:20px;right:24px;background:#132620;color:#6ee7b7;
-    border:1px solid rgba(16,185,129,.38);padding:10px 15px;border-radius:10px;
-    font-size:13px;font-weight:600;box-shadow:0 10px 30px rgba(0,0,0,.45);
-    display:none;z-index:100;
+    position:fixed;bottom:20px;right:24px;display:flex;align-items:center;gap:9px;
+    background:#101b18;color:#a7f3d0;border:1px solid rgba(16,185,129,.32);
+    padding:10px 14px;border-radius:10px;font-size:12.5px;font-weight:600;
+    box-shadow:0 14px 36px rgba(0,0,0,.5);z-index:100;
+    opacity:0;transform:translateY(12px) scale(.97);pointer-events:none;
+    transition:opacity 200ms var(--ease-out),transform 200ms var(--ease-out);
   }
-  .toast.err{background:#2d141b;color:#fda4af;border-color:rgba(244,63,94,.4)}
-  details summary{cursor:pointer;color:var(--muted);font-size:12.5px;font-weight:600;user-select:none}
-  @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+  .toast.show{opacity:1;transform:translateY(0) scale(1)}
+  .toast.err{background:#231016;color:#fda4af;border-color:rgba(244,63,94,.38)}
+
+  .kv-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+  .kv-row:last-child{border-bottom:none}
+  .code-pill{font-family:var(--mono);font-size:11.5px;background:var(--input-bg);padding:3px 7px;border-radius:6px;border:1px solid var(--border);color:var(--text-2)}
+  details summary{cursor:pointer;color:var(--muted);font-size:12px;font-weight:600;user-select:none}
+  @media(prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+  }
 </style>
 </head>
 <body>
 <aside>
   <div class="brand">
     <div class="brand-left">
-      <div class="brand-mark">⚡</div>
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      </div>
       <span>computer-use-mini</span>
     </div>
     <span class="ver-pill" id="verPill">v__MINI_MCP_VERSION__</span>
   </div>
 
-  <div class="status-box">
+  <div class="telemetry">
     <div class="st-row">
       <span class="st-left"><span class="dot ok"></span>Daemon</span>
       <span class="st-val" id="stDaemon">Online</span>
@@ -417,57 +532,63 @@ const ADMIN_HTML: &str = r##"<!doctype html>
       <span class="st-val" id="stExt">Disconnected</span>
     </div>
     <div class="st-row">
-      <span class="st-left"><span class="dot warn" id="stNetDot"></span>Link Access</span>
+      <span class="st-left"><span class="dot warn" id="stNetDot"></span>Endpoint</span>
       <span class="st-val" id="stNet">Localhost</span>
     </div>
   </div>
 
-  <nav>
+  <nav aria-label="Control Center navigation">
     <button class="nav-btn active" data-action="show-tab" data-tab="agents">
       <span class="nav-left">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         Agents &amp; Links
       </span>
       <span class="nav-count" id="navAgentCount">1</span>
     </button>
     <button class="nav-btn" data-action="show-tab" data-tab="tools">
       <span class="nav-left">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
         Tool Permissions
       </span>
       <span class="nav-count">21</span>
     </button>
     <button class="nav-btn" data-action="show-tab" data-tab="indicators">
       <span class="nav-left">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 3l15 8.2-6.8 1.9L9.6 19.8 4 3z"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3l15 8.2-6.8 1.9L9.6 19.8 4 3z"/></svg>
         Visual Indicators
       </span>
     </button>
     <button class="nav-btn" data-action="show-tab" data-tab="scope">
       <span class="nav-left">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         Scope &amp; Settings
       </span>
     </button>
   </nav>
 
   <div class="rail-footer">
-    <button class="primary" data-action="copy-primary" style="width:100%">Copy Primary Link</button>
+    <button class="primary" data-action="copy-primary" style="width:100%">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      Copy Primary Link
+    </button>
   </div>
 </aside>
 
 <div class="workspace">
-  <div class="topbar">
+  <header class="topbar">
     <div>
-      <h1 class="topbar-title" id="pageTitle">Agents &amp; Working Links</h1>
-      <div class="topbar-sub" id="pageSub">Provision per-agent links, pick cursor &amp; tab colors, and verify connectivity live.</div>
+      <h1 class="topbar-title" id="pageTitle">Agents &amp; Links</h1>
+      <div class="topbar-sub" id="pageSub">Provision per-agent MCP URLs, pick cursor &amp; tab colors, and verify live connectivity.</div>
     </div>
     <div class="topbar-actions">
-      <span class="save-pill" id="savePill">Saved</span>
+      <span class="save-pill" id="savePill">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+        Saved
+      </span>
       <button class="ghost sm" data-action="refresh-all">Refresh</button>
       <button class="primary sm" data-action="save-policy">Save Changes</button>
     </div>
-  </div>
+  </header>
 
   <main>
     <!-- TAB 1: AGENTS & LINKS -->
@@ -476,16 +597,16 @@ const ADMIN_HTML: &str = r##"<!doctype html>
 
       <div class="two-col">
         <div>
-          <div class="card card-accent" id="primaryCard">
+          <div class="panel agent-panel" id="primaryCard">
             <div class="row">
               <div class="row-wrap">
-                <span class="color-dot" id="primaryDot"></span>
+                <span class="color-ring" id="primaryDot"></span>
                 <h2 style="margin:0" id="primaryTitle">Primary</h2>
                 <span class="badge ok">Primary</span>
                 <span class="badge" id="primaryToolCount">21/21 tools</span>
               </div>
               <div class="row-wrap">
-                <button class="sm" data-action="edit-agent-tools" data-id="global">Tools</button>
+                <button class="sm ghost" data-action="edit-agent-tools" data-id="global">Tools</button>
                 <button class="sm" data-action="test-link" data-target="primary">Test Link</button>
               </div>
             </div>
@@ -493,7 +614,7 @@ const ADMIN_HTML: &str = r##"<!doctype html>
               <span class="url-text" id="primaryUrlBox">Loading...</span>
               <button class="sm primary" data-action="copy-primary">Copy URL</button>
             </div>
-            <div class="row" style="margin-top:8px">
+            <div class="row" style="margin-top:6px">
               <div class="swatches" id="primarySwatches"></div>
               <span class="test-res" id="testRes-primary"></span>
             </div>
@@ -502,11 +623,11 @@ const ADMIN_HTML: &str = r##"<!doctype html>
           <div id="agentList"></div>
         </div>
 
-        <div class="card">
-          <h2>New Agent &amp; Link</h2>
-          <div class="muted" style="margin-bottom:14px">Creates a dedicated MCP URL with its own tool toggles, Chrome tab group, and cursor color.</div>
+        <div class="panel">
+          <h2>Provision Agent</h2>
+          <div class="muted" style="margin-bottom:14px">Creates an isolated MCP URL with its own tool toggles, Chrome tab group, and cursor color.</div>
           <div class="field">
-            <label>Agent Name</label>
+            <label for="newAgentName">Agent Name</label>
             <input type="text" id="newAgentName" placeholder="e.g. Research, Inbox, Ops" style="width:100%" />
           </div>
           <div class="field">
@@ -514,7 +635,7 @@ const ADMIN_HTML: &str = r##"<!doctype html>
             <div class="swatches" id="newAgentSwatches"></div>
           </div>
           <div class="field">
-            <label>Starting Tool Preset</label>
+            <label for="newAgentPreset">Starting Tool Preset</label>
             <select id="newAgentPreset" style="width:100%">
               <option value="full">Full Access (all 21 tools enabled)</option>
               <option value="browser">Browser Only (tabs, snapshot, act, eval, inspect)</option>
@@ -528,8 +649,8 @@ const ADMIN_HTML: &str = r##"<!doctype html>
               <label class="row-wrap" style="cursor:pointer"><input type="checkbox" id="newAgentSeat" /> Dedicated X11 MPX virtual keyboard &amp; mouse</label>
               <label class="row-wrap" style="cursor:pointer"><input type="checkbox" id="newAgentMon" /> Dedicated virtual monitor (xrandr)</label>
               <div class="row-wrap">
-                <input type="number" id="newMonW" value="1920" style="width:92px" /> ×
-                <input type="number" id="newMonH" value="1080" style="width:92px" />
+                <input type="number" id="newMonW" value="1920" style="width:88px" /> ×
+                <input type="number" id="newMonH" value="1080" style="width:88px" />
                 <span class="muted">px</span>
               </div>
             </div>
@@ -542,16 +663,17 @@ const ADMIN_HTML: &str = r##"<!doctype html>
     <!-- TAB 2: TOOL PERMISSIONS -->
     <section id="tab-tools" class="hidden">
       <div class="agent-pills" id="toolAgentPills"></div>
-      <div class="row" style="margin-bottom:14px;flex-wrap:wrap">
-        <input type="search" id="toolSearch" placeholder="Filter tools..." style="width:240px" />
+      <div class="row" style="margin-bottom:12px;flex-wrap:wrap">
+        <input type="search" id="toolSearch" placeholder="Filter 21 tools... (press /)" style="width:260px" />
         <div class="row-wrap">
           <span class="muted">Presets:</span>
-          <button class="sm" data-action="apply-preset" data-preset="full">All Full</button>
-          <button class="sm" data-action="apply-preset" data-preset="browser">Browser</button>
-          <button class="sm" data-action="apply-preset" data-preset="coder">Coder</button>
-          <button class="sm" data-action="apply-preset" data-preset="readonly">Read-Only</button>
+          <button class="sm ghost" data-action="apply-preset" data-preset="full">All Full</button>
+          <button class="sm ghost" data-action="apply-preset" data-preset="browser">Browser</button>
+          <button class="sm ghost" data-action="apply-preset" data-preset="coder">Coder</button>
+          <button class="sm ghost" data-action="apply-preset" data-preset="readonly">Read-Only</button>
         </div>
       </div>
+      <div class="cat-bar" id="toolCatBar"></div>
       <div id="toolGroups"></div>
     </section>
 
@@ -559,11 +681,11 @@ const ADMIN_HTML: &str = r##"<!doctype html>
     <section id="tab-indicators" class="hidden">
       <div class="two-col">
         <div class="stack">
-          <div class="card">
+          <div class="panel">
             <div class="row">
               <div>
                 <h2>Visual Agent Indicators</h2>
-                <div class="muted">Lightweight zero-bloat Chrome tab groups, subtle border, and animated cursor per agent.</div>
+                <div class="muted">Zero-bloat Chrome tab groups, subtle border, and animated cursor per agent.</div>
               </div>
               <label class="switch"><input type="checkbox" id="viEnabled" /><span class="slider"></span></label>
             </div>
@@ -584,7 +706,7 @@ const ADMIN_HTML: &str = r##"<!doctype html>
               </div>
               <div class="row">
                 <div>
-                  <h3>Active Viewport Border &amp; Badge</h3>
+                  <h3>Active Viewport Border &amp; Pill</h3>
                   <div class="muted">Shows a 2 px colored frame and corner pill on tabs controlled by an agent.</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="viBorder" /><span class="slider"></span></label>
@@ -592,32 +714,39 @@ const ADMIN_HTML: &str = r##"<!doctype html>
             </div>
           </div>
 
-          <div class="card">
+          <div class="panel">
             <h2>Agent Colors</h2>
-            <div class="muted" style="margin-bottom:12px">Click any swatch to update that agent's cursor and Chrome tab group color live.</div>
-            <div id="indicatorAgentColors" class="stack"></div>
+            <div class="muted" style="margin-bottom:10px">Select any swatch to update that agent's cursor and Chrome tab group color live.</div>
+            <div id="indicatorAgentColors"></div>
           </div>
         </div>
 
-        <div class="card">
+        <div class="panel">
           <div class="row" style="margin-bottom:12px">
-            <h2>Live Preview</h2>
+            <h2>Interactive Preview</h2>
             <span class="badge" id="previewLabel">Primary</span>
           </div>
           <div class="preview-chrome" id="previewChrome">
             <div class="preview-tabbar">
-              <span class="preview-group" id="previewGroup">⚡ Primary</span>
+              <div class="traffic" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span class="preview-group" id="previewGroup">Primary</span>
               <span class="preview-tab">Controlled Tab</span>
+              <span class="preview-tab dim">User Tab</span>
+            </div>
+            <div class="preview-addr">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>https://app.example.com/workspace</span>
             </div>
             <div class="preview-viewport" id="previewViewport">
-              <span class="preview-badge" id="previewBadge">⚡ Primary</span>
-              <div class="preview-cursor" id="previewCursor" style="transform:translate3d(120px,82px,0)">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 6px rgba(0,0,0,.45))">
-                  <path id="previewCursorPath" d="M4 3L19 11.2L12.2 13.1L9.6 19.8L4 3Z" fill="#38bdf8" stroke="#081018" stroke-width="1.6" stroke-linejoin="round"/>
+              <span class="preview-badge" id="previewBadge">Primary</span>
+              <div class="preview-ripple" id="previewRipple"></div>
+              <div class="preview-cursor" id="previewCursor" style="transform:translate3d(132px,86px,0)">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 6px rgba(0,0,0,.5))">
+                  <path id="previewCursorPath" d="M4 3L19 11.2L12.2 13.1L9.6 19.8L4 3Z" fill="#38bdf8" stroke="#06111b" stroke-width="1.6" stroke-linejoin="round"/>
                 </svg>
-                <span id="previewCursorTag" style="position:absolute;left:16px;top:16px;background:#38bdf8;color:#081018;padding:2px 6px;border-radius:6px;font:600 10px/1.1 system-ui,sans-serif;white-space:nowrap">Primary</span>
+                <span id="previewCursorTag" style="position:absolute;left:16px;top:16px;background:#38bdf8;color:#06111b;padding:2px 6px;border-radius:6px;font:700 10px/1.1 system-ui,sans-serif;white-space:nowrap">Primary</span>
               </div>
-              <div class="preview-hint">Click anywhere inside to preview the cursor glide &amp; ripple</div>
+              <div class="preview-hint">Click anywhere inside the viewport to test cursor glide &amp; click ripple</div>
             </div>
           </div>
         </div>
@@ -628,37 +757,37 @@ const ADMIN_HTML: &str = r##"<!doctype html>
     <section id="tab-scope" class="hidden">
       <div class="two-col">
         <div class="stack">
-          <div class="card">
+          <div class="panel">
             <h2>Public HTTPS Access</h2>
-            <div class="muted" style="margin-bottom:12px">Remote MCP clients like Gemini require a public HTTPS URL. Start a zero-config Cloudflare Quick Tunnel or enter your own HTTPS domain.</div>
-            <div class="row" style="margin-bottom:12px">
-              <span class="muted" id="tunnelStatusText">Checking tunnel status...</span>
+            <div class="muted" style="margin-bottom:14px">Remote MCP clients like Gemini require a public HTTPS URL. Set a permanent Cloudflare Tunnel hostname or start a quick tunnel.</div>
+            <div class="row" style="margin-bottom:14px">
+              <span class="muted" id="tunnelStatusText">Checking endpoint status...</span>
               <div class="row-wrap">
-                <button class="primary sm" id="btnStartTunnel" data-action="start-tunnel">Start Public HTTPS Tunnel</button>
+                <button class="primary sm" id="btnStartTunnel" data-action="start-tunnel">Start Quick Tunnel</button>
                 <button class="danger sm hidden" id="btnStopTunnel" data-action="stop-tunnel">Stop Tunnel</button>
               </div>
             </div>
-            <div class="field">
-              <label>Custom Public Base URL (optional, overrides localhost)</label>
+            <div class="field" style="margin-bottom:0">
+              <label for="publicBaseUrl">Permanent Public Base URL (recommended — survives reboots)</label>
               <div class="row">
-                <input type="text" id="publicBaseUrl" placeholder="https://mcp.yourdomain.com" style="flex:1" />
-                <button class="sm" data-action="save-policy">Apply</button>
+                <input type="text" id="publicBaseUrl" placeholder="https://win-mcp.yourdomain.com" style="flex:1" />
+                <button class="sm primary" data-action="save-policy">Apply</button>
               </div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="row" style="margin-bottom:10px">
+          <div class="panel">
+            <div class="row" style="margin-bottom:12px">
               <h2>Scope &amp; Safety</h2>
               <span class="badge" id="scopeTargetName">Primary</span>
             </div>
-            <div class="row" style="gap:14px;margin-bottom:12px">
+            <div class="row" style="gap:14px;margin-bottom:14px">
               <div class="field" style="flex:1;margin:0">
-                <label>Max Filesystem Depth (1–12)</label>
+                <label for="maxDepth">Max Filesystem Depth (1–12)</label>
                 <input type="number" id="maxDepth" min="1" max="12" style="width:100%" />
               </div>
               <div class="field" style="flex:1.4;margin:0">
-                <label>Default Browser Profile</label>
+                <label for="browserProfile">Default Browser Profile</label>
                 <select id="browserProfile" style="width:100%">
                   <option value="auto">Auto (user Chrome if open, else agent)</option>
                   <option value="user">User Chrome (MV3 Extension)</option>
@@ -666,24 +795,24 @@ const ADMIN_HTML: &str = r##"<!doctype html>
                 </select>
               </div>
             </div>
-            <div class="stack" style="margin:12px 0">
-              <div class="row"><span>Allow audited <code>sudo</code> in shell</span><label class="switch"><input type="checkbox" id="allowSudo" /><span class="slider"></span></label></div>
+            <div class="stack" style="margin:12px 0 14px">
+              <div class="row"><span>Allow audited <code class="code-pill">sudo</code> in shell</span><label class="switch"><input type="checkbox" id="allowSudo" /><span class="slider"></span></label></div>
               <div class="row"><span>Allow explicit destructive overrides</span><label class="switch"><input type="checkbox" id="allowDestructive" /><span class="slider"></span></label></div>
               <div class="row"><span>Allow outbound URL fetch</span><label class="switch"><input type="checkbox" id="allowNet" /><span class="slider"></span></label></div>
             </div>
-            <div class="field"><label>Allowed Paths (one prefix per line; empty = unrestricted outside OS dirs)</label><textarea id="allowedPaths" placeholder="/path/to/workspace"></textarea></div>
-            <div class="field" style="margin:0"><label>Denied Paths (additional blocked prefixes)</label><textarea id="deniedPaths" placeholder="/path/to/secrets"></textarea></div>
+            <div class="field"><label for="allowedPaths">Allowed Paths (one prefix per line; empty = unrestricted outside OS dirs)</label><textarea id="allowedPaths" placeholder="/path/to/workspace"></textarea></div>
+            <div class="field" style="margin:0"><label for="deniedPaths">Denied Paths (additional blocked prefixes)</label><textarea id="deniedPaths" placeholder="/path/to/secrets"></textarea></div>
           </div>
         </div>
 
-        <div class="card">
+        <div class="panel">
           <h2>About &amp; Diagnostics</h2>
-          <div class="stack" style="margin-top:12px;font-size:13px">
-            <div class="row"><span class="muted">Application</span><b>computer-use-mini (mini-mcpd)</b></div>
-            <div class="row"><span class="muted">Version</span><b id="aboutVersion">v__MINI_MCP_VERSION__</b></div>
-            <div class="row"><span class="muted">Effective Base URL</span><code id="aboutBaseUrl" style="font-size:12px">-</code></div>
-            <div class="row"><span class="muted">Policy File</span><code id="aboutPolicyPath" style="font-size:11.5px;max-width:220px;overflow:hidden;text-overflow:ellipsis">-</code></div>
-            <div class="row"><span class="muted">Chrome Extension</span><b id="aboutExt">-</b></div>
+          <div style="margin-top:8px">
+            <div class="kv-row"><span class="muted">Application</span><b>computer-use-mini (mini-mcpd)</b></div>
+            <div class="kv-row"><span class="muted">Version</span><b id="aboutVersion">v__MINI_MCP_VERSION__</b></div>
+            <div class="kv-row"><span class="muted">Effective Base URL</span><code class="code-pill" id="aboutBaseUrl">-</code></div>
+            <div class="kv-row"><span class="muted">Policy File</span><code class="code-pill" id="aboutPolicyPath" style="max-width:210px;overflow:hidden;text-overflow:ellipsis">-</code></div>
+            <div class="kv-row"><span class="muted">Chrome Extension</span><b id="aboutExt">-</b></div>
           </div>
         </div>
       </div>
@@ -691,7 +820,7 @@ const ADMIN_HTML: &str = r##"<!doctype html>
   </main>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 const TOOL_GROUPS = [
@@ -728,14 +857,15 @@ const TOOL_GROUPS = [
   ]},
 ];
 const TAB_META = {
-  agents:['Agents & Working Links','Provision per-agent links, pick cursor & tab colors, and verify connectivity live.'],
+  agents:['Agents & Links','Provision per-agent MCP URLs, pick cursor & tab colors, and verify live connectivity.'],
   tools:['Tool Permissions','Toggle any of the 21 tools on or off individually for Primary or any provisioned agent.'],
   indicators:['Visual Indicators','Customize colored Chrome tab groups, viewport borders, and animated agent cursors.'],
-  scope:['Scope & Settings','Configure public HTTPS tunneling, filesystem boundaries, safety gates, and version info.'],
+  scope:['Scope & Settings','Configure permanent HTTPS domains, quick tunneling, filesystem boundaries, and diagnostics.'],
 };
 
 let state = { policy:null, base_url:'', primary_url:'', tools:[], palette:[], extension:null, is_public_https:false, tunnel_active:false, tunnel_url:null };
 let selectedTarget = 'global';
+let selectedCategory = 'all';
 let newAgentColor = '#10b981';
 let previewAgentId = 'global';
 
@@ -744,15 +874,24 @@ function esc(s){
 }
 function toast(msg, isErr=false){
   const t=document.getElementById('toast');
-  t.textContent=msg; t.className='toast'+(isErr?' err':''); t.style.display='block';
-  clearTimeout(t._tid); t._tid=setTimeout(()=>t.style.display='none',2800);
+  t.textContent=msg;
+  t.className='toast show'+(isErr?' err':'');
+  clearTimeout(t._tid);
+  t._tid=setTimeout(()=>t.classList.remove('show'),2600);
 }
 function flashSaved(){
   const el=document.getElementById('savePill');
   el.classList.add('show'); clearTimeout(el._tid); el._tid=setTimeout(()=>el.classList.remove('show'),1800);
 }
-function copyText(txt){
-  navigator.clipboard.writeText(txt).then(()=>toast('Copied link to clipboard')).catch(()=>toast('Copy failed',true));
+function copyText(txt, btn){
+  navigator.clipboard.writeText(txt).then(()=>{
+    toast('Copied link to clipboard');
+    if(btn){
+      const prev=btn.textContent;
+      btn.textContent='Copied';
+      setTimeout(()=>{ btn.textContent=prev; },1400);
+    }
+  }).catch(()=>toast('Copy failed',true));
 }
 function showTab(name){
   ['agents','tools','indicators','scope'].forEach(t=>document.getElementById('tab-'+t).classList.toggle('hidden',t!==name));
@@ -802,9 +941,10 @@ function renderStatus(){
 
   const netDot=document.getElementById('stNetDot');
   const netTxt=document.getElementById('stNet');
+  const isPerm = state.is_public_https && !state.tunnel_active;
   if(state.is_public_https){
     netDot.className='dot ok';
-    netTxt.textContent=state.tunnel_active?'HTTPS Tunnel':'HTTPS Ready';
+    netTxt.textContent=state.tunnel_active?'Quick Tunnel':'Permanent HTTPS';
   } else {
     netDot.className='dot warn';
     netTxt.textContent='Localhost Only';
@@ -812,14 +952,16 @@ function renderStatus(){
 
   const banner=document.getElementById('publicBanner');
   if(!state.is_public_https){
-    banner.innerHTML=`<div class="banner"><div><b>Localhost-only links right now</b><div class="muted">Gemini and remote clients need a public HTTPS URL. Start a background Cloudflare Quick Tunnel in one click.</div></div><button class="primary sm" data-action="start-tunnel">Enable Public HTTPS Link</button></div>`;
+    banner.innerHTML=`<div class="banner"><div class="banner-left"><span class="dot warn"></span><div><b>Localhost-only links right now</b><div class="muted">Remote clients like Gemini need a public HTTPS URL. Start a Quick Tunnel or set a Permanent Domain in Scope &amp; Settings.</div></div></div><button class="primary sm" data-action="start-tunnel">Enable Public HTTPS</button></div>`;
+  } else if(isPerm){
+    banner.innerHTML=`<div class="banner ok"><div class="banner-left"><span class="dot ok"></span><div><b>Permanent HTTPS active</b> <span class="muted">(${esc(state.base_url)}) — Every link below is permanent and ready for Gemini, Claude, Cursor, and VS Code.</span></div></div></div>`;
   } else {
-    banner.innerHTML=`<div class="banner ok"><div><b>Public HTTPS active</b> <span class="muted">(${esc(state.base_url)}) — Every link below works directly in Gemini, Claude, Cursor, and VS Code.</span></div>${state.tunnel_active?'<button class="ghost sm" data-action="stop-tunnel">Stop Tunnel</button>':''}</div>`;
+    banner.innerHTML=`<div class="banner ok"><div class="banner-left"><span class="dot ok"></span><div><b>Quick Tunnel active</b> <span class="muted">(${esc(state.base_url)}) — Working public HTTPS link (ephemeral across restarts).</span></div></div><button class="ghost sm" data-action="stop-tunnel">Stop Tunnel</button></div>`;
   }
 
   document.getElementById('tunnelStatusText').textContent=state.tunnel_active
     ? `Active Quick Tunnel: ${state.tunnel_url}`
-    : (state.is_public_https ? `Using configured HTTPS base: ${state.base_url}` : 'No active tunnel (localhost-only)');
+    : (state.is_public_https ? `Permanent HTTPS Base: ${state.base_url}` : 'No active tunnel (localhost-only)');
   document.getElementById('btnStartTunnel').classList.toggle('hidden', state.tunnel_active);
   document.getElementById('btnStopTunnel').classList.toggle('hidden', !state.tunnel_active);
 }
@@ -830,7 +972,7 @@ function renderAgents(){
   const pName=vi.primary_name||'Primary';
   const pCard=document.getElementById('primaryCard');
   pCard.style.setProperty('--agent-color', pColor);
-  document.getElementById('primaryDot').style.background=pColor;
+  document.getElementById('primaryDot').style.setProperty('--dot-c', pColor);
   document.getElementById('primaryTitle').textContent=pName;
   document.getElementById('primaryToolCount').textContent=`${countEnabled(state.policy.global)}/${state.tools.length} tools`;
   document.getElementById('primaryUrlBox').textContent=state.primary_url;
@@ -839,24 +981,24 @@ function renderAgents(){
 
   const list=document.getElementById('agentList');
   if(!state.policy.agents.length){
-    list.innerHTML='<div class="card muted">No extra agents yet. Create one on the right to get a separate working link, cursor color, Chrome tab group, and independent tool toggles.</div>';
+    list.innerHTML='<div class="panel muted">No extra agents provisioned yet. Create one on the right to generate a dedicated link, cursor color, Chrome tab group, and independent tool toggles.</div>';
     return;
   }
   list.innerHTML=state.policy.agents.map(a=>{
     const url=state.base_url+a.secret_path;
     const c=a.color||'#10b981';
     const enabledTools=countEnabled(a.permissions);
-    return `<div class="card card-accent" style="--agent-color:${esc(c)}">
+    return `<div class="panel agent-panel" style="--agent-color:${esc(c)}">
       <div class="row">
         <div class="row-wrap">
-          <span class="color-dot" style="background:${esc(c)}"></span>
+          <span class="color-ring" style="--dot-c:${esc(c)}"></span>
           <b>${esc(a.name)}</b>
           <span class="badge">${esc(a.preset)}</span>
           <span class="badge ${a.enabled?'ok':'off'}">${a.enabled?'Active':'Paused'}</span>
           <span class="badge">${enabledTools}/${state.tools.length} tools</span>
         </div>
         <div class="row-wrap">
-          <button class="sm" data-action="edit-agent-tools" data-id="${esc(a.id)}">Tools</button>
+          <button class="sm ghost" data-action="edit-agent-tools" data-id="${esc(a.id)}">Tools</button>
           <button class="sm" data-action="test-link" data-target="${esc(a.id)}" data-url="${esc(url)}">Test Link</button>
           <label class="switch" style="--sw-color:${esc(c)}" title="Enable or pause agent"><input type="checkbox" ${a.enabled?'checked':''} data-toggle-agent="${esc(a.id)}" /><span class="slider"></span></label>
           <button class="sm danger" data-action="delete-agent" data-id="${esc(a.id)}">Delete</button>
@@ -866,7 +1008,7 @@ function renderAgents(){
         <span class="url-text">${esc(url)}</span>
         <button class="sm primary" data-action="copy-url" data-url="${esc(url)}">Copy URL</button>
       </div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" style="margin-top:6px">
         <div class="swatches">${renderSwatches(c,'set-color',a.id)}</div>
         <span class="test-res" id="testRes-${esc(a.id)}"></span>
       </div>
@@ -882,47 +1024,54 @@ function renderTools(){
 
   document.getElementById('toolAgentPills').innerHTML=pills.map(x=>
     `<button type="button" class="agent-pill ${x.id===selectedTarget?'active':''}" style="--pill-color:${esc(x.color)}" data-action="select-target" data-id="${esc(x.id)}">
-      <span class="color-dot" style="background:${esc(x.color)}"></span>
+      <span class="color-ring" style="--dot-c:${esc(x.color)}"></span>
       <span>${esc(x.name)}</span>
       <span class="muted" style="font-size:11px">${x.count}/${state.tools.length}</span>
     </button>`
   ).join('');
 
+  const cats=[{id:'all',title:'All'}].concat(TOOL_GROUPS.map(g=>({id:g.id,title:g.title})));
+  document.getElementById('toolCatBar').innerHTML=cats.map(cat=>
+    `<button type="button" class="cat-chip ${cat.id===selectedCategory?'active':''}" data-action="select-cat" data-cat="${esc(cat.id)}">${esc(cat.title)}</button>`
+  ).join('');
+
   const p=currentPerms();
   const c=currentColor();
   const q=(document.getElementById('toolSearch').value||'').trim().toLowerCase();
-  document.getElementById('toolGroups').innerHTML=TOOL_GROUPS.map(g=>{
-    const rows=g.tools.filter(([t,desc])=>!q || t.includes(q) || desc.toLowerCase().includes(q));
-    if(!rows.length) return '';
-    const allOn=rows.every(([t])=>(p.tools[t]||'full')!=='off');
-    return `<div class="tool-group">
-      <div class="tool-group-hdr">
-        <h3>${esc(g.title)}</h3>
-        <button class="ghost sm" data-action="toggle-group" data-group="${esc(g.id)}" data-enable="${allOn?'0':'1'}">${allOn?'Disable group':'Enable group'}</button>
-      </div>
-      ${rows.map(([t,desc])=>{
-        const lvl=p.tools[t]||'full';
-        const isOn=lvl!=='off';
-        return `<div class="tool-row ${isOn?'':'is-off'}">
-          <div class="tool-info">
-            <div class="tool-name">${esc(t)}</div>
-            <div class="tool-desc">${esc(desc)}</div>
-          </div>
-          <div class="row-wrap">
-            ${isOn?`<div class="seg">
-              <button type="button" class="${lvl==='read_only'?'active lv-read_only':''}" data-action="set-tool-level" data-id="${esc(t)}" data-lvl="read_only">RO</button>
-              <button type="button" class="${lvl==='scoped'?'active lv-scoped':''}" data-action="set-tool-level" data-id="${esc(t)}" data-lvl="scoped">Scoped</button>
-              <button type="button" class="${lvl==='full'?'active lv-full':''}" data-action="set-tool-level" data-id="${esc(t)}" data-lvl="full">Full</button>
-            </div>`:'<span class="badge off">OFF</span>'}
-            <label class="switch" style="--sw-color:${esc(c)}">
-              <input type="checkbox" ${isOn?'checked':''} data-toggle-tool="${esc(t)}" />
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>`;
-      }).join('')}
-    </div>`;
-  }).join('');
+  document.getElementById('toolGroups').innerHTML=TOOL_GROUPS
+    .filter(g=>selectedCategory==='all' || g.id===selectedCategory)
+    .map(g=>{
+      const rows=g.tools.filter(([t,desc])=>!q || t.includes(q) || desc.toLowerCase().includes(q));
+      if(!rows.length) return '';
+      const allOn=rows.every(([t])=>(p.tools[t]||'full')!=='off');
+      return `<div class="tool-group">
+        <div class="tool-group-hdr">
+          <h3>${esc(g.title)}</h3>
+          <button class="ghost sm" data-action="toggle-group" data-group="${esc(g.id)}" data-enable="${allOn?'0':'1'}">${allOn?'Disable group':'Enable group'}</button>
+        </div>
+        ${rows.map(([t,desc])=>{
+          const lvl=p.tools[t]||'full';
+          const isOn=lvl!=='off';
+          return `<div class="tool-row ${isOn?'':'is-off'}">
+            <div class="tool-info">
+              <div class="tool-name">${esc(t)}</div>
+              <div class="tool-desc">${esc(desc)}</div>
+            </div>
+            <div class="row-wrap">
+              ${isOn?`<div class="seg">
+                <button type="button" class="${lvl==='read_only'?'active lv-read_only':''}" data-action="set-tool-level" data-id="${esc(t)}" data-lvl="read_only">RO</button>
+                <button type="button" class="${lvl==='scoped'?'active lv-scoped':''}" data-action="set-tool-level" data-id="${esc(t)}" data-lvl="scoped">Scoped</button>
+                <button type="button" class="${lvl==='full'?'active lv-full':''}" data-action="set-tool-level" data-id="${esc(t)}" data-lvl="full">Full</button>
+              </div>`:'<span class="badge off">OFF</span>'}
+              <label class="switch" style="--sw-color:${esc(c)}">
+                <input type="checkbox" ${isOn?'checked':''} data-toggle-tool="${esc(t)}" />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`;
+    }).join('');
 }
 
 function renderIndicators(){
@@ -935,9 +1084,9 @@ function renderIndicators(){
   const entries=[{id:'global',name:vi.primary_name||'Primary',color:vi.primary_color||'#38bdf8'}]
     .concat(state.policy.agents.map(a=>({id:a.id,name:a.name,color:a.color||'#10b981'})));
   document.getElementById('indicatorAgentColors').innerHTML=entries.map(e=>`
-    <div class="row" style="padding:8px 0;border-bottom:1px solid var(--border)">
+    <div class="kv-row">
       <div class="row-wrap" style="cursor:pointer" data-action="preview-agent" data-id="${esc(e.id)}">
-        <span class="color-dot" style="background:${esc(e.color)}"></span>
+        <span class="color-ring" style="--dot-c:${esc(e.color)}"></span>
         <b>${esc(e.name)}</b>
       </div>
       <div class="swatches">${renderSwatches(e.color,'set-color',e.id)}</div>
@@ -948,10 +1097,10 @@ function renderIndicators(){
   const chrome=document.getElementById('previewChrome');
   chrome.style.setProperty('--preview-c', cur.color);
   document.getElementById('previewLabel').textContent=cur.name;
-  document.getElementById('previewGroup').textContent='⚡ '+cur.name;
+  document.getElementById('previewGroup').textContent=cur.name;
   document.getElementById('previewGroup').style.display=(vi.enabled && vi.show_tab_groups)?'inline-flex':'none';
-  document.getElementById('previewBadge').textContent='⚡ '+cur.name;
-  document.getElementById('previewBadge').style.display=(vi.enabled && vi.show_border)?'inline-block':'none';
+  document.getElementById('previewBadge').textContent=cur.name;
+  document.getElementById('previewBadge').style.display=(vi.enabled && vi.show_border)?'inline-flex':'none';
   document.getElementById('previewViewport').style.boxShadow=(vi.enabled && vi.show_border)?`inset 0 0 0 2px ${cur.color}`:'none';
   document.getElementById('previewCursor').style.display=(vi.enabled && vi.show_cursor)?'block':'none';
   document.getElementById('previewCursorPath').setAttribute('fill', cur.color);
@@ -1049,7 +1198,7 @@ async function createAgent(){
     const d=await r.json();
     document.getElementById('newAgentName').value='';
     await loadState();
-    toast(`Created "${name}" — link ready!`);
+    toast(`Created "${name}" — link ready`);
     if(d.agent?.id) testLink(d.agent.id, d.url);
   } else {
     toast('Failed to create agent',true);
@@ -1073,11 +1222,11 @@ async function testLink(target, url){
     const r=await fetch('/api/admin/test-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:url||state.primary_url})});
     const d=await r.json();
     if(el){
-      if(d.ok){ el.className='test-res ok'; el.textContent=`✓ Working (${d.latency_ms} ms)`; }
-      else { el.className='test-res err'; el.textContent=`✗ ${d.error||('HTTP '+d.status)}`; }
+      if(d.ok){ el.className='test-res ok'; el.textContent=`Working · ${d.latency_ms} ms`; }
+      else { el.className='test-res err'; el.textContent=`Failed · ${d.error||('HTTP '+d.status)}`; }
     }
   }catch(_){
-    if(el){ el.className='test-res err'; el.textContent='✗ Request failed'; }
+    if(el){ el.className='test-res err'; el.textContent='Request failed'; }
   }
 }
 
@@ -1087,7 +1236,7 @@ async function startTunnel(){
   const d=await r.json();
   if(r.ok && d.active){
     await loadState();
-    toast('Public HTTPS link ready!');
+    toast('Public HTTPS link ready');
   } else {
     toast(d.error||'Failed to start tunnel',true);
   }
@@ -1105,14 +1254,15 @@ document.addEventListener('click',e=>{
   if(act==='show-tab') showTab(el.dataset.tab);
   else if(act==='refresh-all') loadState().then(()=>toast('Refreshed'));
   else if(act==='save-policy') savePolicy(false);
-  else if(act==='copy-primary') copyText(state.primary_url);
-  else if(act==='copy-url') copyText(el.dataset.url);
+  else if(act==='copy-primary') copyText(state.primary_url, el);
+  else if(act==='copy-url') copyText(el.dataset.url, el);
   else if(act==='create-agent') createAgent();
   else if(act==='delete-agent') deleteAgent(el.dataset.id);
   else if(act==='test-link') testLink(el.dataset.target, el.dataset.url);
   else if(act==='start-tunnel') startTunnel();
   else if(act==='stop-tunnel') stopTunnel();
   else if(act==='select-target'){ selectedTarget=el.dataset.id; renderTools(); renderScope(); }
+  else if(act==='select-cat'){ selectedCategory=el.dataset.cat; renderTools(); }
   else if(act==='edit-agent-tools'){ selectedTarget=el.dataset.id; renderTools(); renderScope(); showTab('tools'); }
   else if(act==='set-color') setColor(el.dataset.id, el.dataset.color);
   else if(act==='pick-new-color'){ newAgentColor=el.dataset.color; renderAgents(); }
@@ -1155,11 +1305,25 @@ document.addEventListener('change',e=>{
     savePolicy(true);
   }
 });
+document.addEventListener('keydown',e=>{
+  if(e.key==='/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName||'')){
+    const search=document.getElementById('toolSearch');
+    if(search && !document.getElementById('tab-tools').classList.contains('hidden')){
+      e.preventDefault(); search.focus();
+    }
+  }
+});
 document.getElementById('toolSearch').addEventListener('input',renderTools);
 document.getElementById('previewViewport').addEventListener('click',e=>{
   const rect=e.currentTarget.getBoundingClientRect();
   const x=Math.round(e.clientX-rect.left), y=Math.round(e.clientY-rect.top);
   document.getElementById('previewCursor').style.transform=`translate3d(${x}px,${y}px,0)`;
+  const rip=document.getElementById('previewRipple');
+  rip.style.setProperty('--rx', (x-14)+'px');
+  rip.style.setProperty('--ry', (y-14)+'px');
+  rip.classList.remove('pop');
+  void rip.offsetWidth;
+  rip.classList.add('pop');
 });
 
 loadState();
