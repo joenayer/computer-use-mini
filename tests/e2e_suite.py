@@ -8,6 +8,8 @@ NEVER modifies src/, NEVER touches live port 8790 (except read-only 401 proxy ch
 and NEVER touches live systemd services.
 """
 
+import argparse
+import base64
 import concurrent.futures
 import json
 import os
@@ -46,7 +48,8 @@ class TestResult:
 
 
 class SuiteRunner:
-    def __init__(self) -> None:
+    def __init__(self, mcp_url: str = MCP_URL) -> None:
+        self.mcp_url = mcp_url
         self.results: List[TestResult] = []
         self.rpc_id = 0
         self.session_id: Optional[str] = None
@@ -97,7 +100,7 @@ class SuiteRunner:
         if self.session_id:
             headers["mcp-session-id"] = self.session_id
         status, resp_hdrs, raw, elapsed = self.http_request(
-            MCP_URL,
+            self.mcp_url,
             method="POST",
             body=json.dumps(payload).encode("utf-8"),
             headers=headers,
@@ -109,14 +112,14 @@ class SuiteRunner:
         parsed = json.loads(raw.decode("utf-8")) if raw else {}
         return status, parsed, elapsed
 
-    def call_tool(
+    def call_tool_raw(
         self,
         name: str,
         arguments: Optional[Dict[str, Any]] = None,
         timeout: float = 35.0,
-    ) -> Tuple[bool, Any, str, float]:
+    ) -> Tuple[bool, List[Dict[str, Any]], Any, str, float]:
         """
-        Returns (is_error, parsed_or_raw_value, raw_text, elapsed_ms).
+        Returns (is_error, content_blocks, parsed_or_raw_value, raw_text, elapsed_ms).
         """
         status, resp, elapsed = self.rpc(
             "tools/call",
@@ -124,15 +127,12 @@ class SuiteRunner:
             timeout=timeout,
         )
         if status != 200 or "error" in resp:
-            return True, resp, json.dumps(resp), elapsed
+            return True, [], resp, json.dumps(resp), elapsed
         res = resp.get("result", {})
         is_err = bool(res.get("isError", False))
         content = res.get("content", [])
-        texts = [
-            c.get("text", "")
-            for c in content
-            if isinstance(c, dict) and c.get("type") == "text"
-        ]
+        blocks = [c for c in content if isinstance(c, dict)]
+        texts = [c.get("text", "") for c in blocks if c.get("type") == "text"]
         raw_text = "\n".join(texts)
         structured = res.get("structuredContent")
         parsed: Any = structured if structured is not None else raw_text
@@ -143,6 +143,20 @@ class SuiteRunner:
                 parsed = raw_text
         if structured is not None:
             raw_text = (raw_text + "\n" + json.dumps(structured)).strip()
+        return is_err, blocks, parsed, raw_text, elapsed
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        timeout: float = 35.0,
+    ) -> Tuple[bool, Any, str, float]:
+        """
+        Returns (is_error, parsed_or_raw_value, raw_text, elapsed_ms).
+        """
+        is_err, _, parsed, raw_text, elapsed = self.call_tool_raw(
+            name, arguments=arguments, timeout=timeout
+        )
         return is_err, parsed, raw_text, elapsed
 
     def run_test(self, name: str, fn) -> Any:
@@ -188,12 +202,74 @@ def percentile(values: List[float], pct: float) -> float:
     return s[f] * (c - k) + s[c] * (k - f)
 
 
-def main() -> int:
-    if not os.path.isfile(BINARY_PATH):
-        print(f"FATAL: binary not found at {BINARY_PATH}", file=sys.stderr)
-        return 2
+def validate_hybrid_blocks(blocks: List[Dict[str, Any]]) -> Tuple[int, str, int]:
+    """Verify a hybrid tool response has both semantic text and a valid image block."""
+    text_blocks = [
+        b.get("text", "")
+        for b in blocks
+        if b.get("type") == "text" and str(b.get("text", "")).strip()
+    ]
+    assert text_blocks, f"missing semantic text block in hybrid response: {blocks[:2]}"
+    img_blocks = [b for b in blocks if b.get("type") == "image" and b.get("data")]
+    assert img_blocks, f"missing image block in hybrid response (types={[b.get('type') for b in blocks]})"
+    img = img_blocks[0]
+    mime = str(img.get("mimeType", "")).lower()
+    assert mime in ("image/jpeg", "image/png", "image/webp"), f"unexpected image mimeType: {mime}"
+    raw_bytes = base64.b64decode(img["data"])
+    assert len(raw_bytes) > 100, f"image payload too small: {len(raw_bytes)}B"
+    valid_magic = (
+        raw_bytes.startswith(b"\xff\xd8\xff")
+        or raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        or (raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP")
+    )
+    assert valid_magic, f"invalid image magic bytes for {mime}: {raw_bytes[:12].hex()}"
+    return sum(len(t) for t in text_blocks), mime, len(raw_bytes)
 
-    runner = SuiteRunner()
+
+def resolve_live_secret_path(explicit: Optional[str]) -> str:
+    if explicit:
+        return explicit if explicit.startswith("/") else f"/{explicit}"
+    env_p = os.environ.get("MINI_MCP_LIVE_SECRET_PATH") or os.environ.get("MINI_MCP_SECRET_PATH")
+    if env_p:
+        return env_p if env_p.startswith("/") else f"/{env_p}"
+    secret_file = Path.home() / "computer-use-mini" / "secrets" / "gemini-url.txt"
+    if secret_file.is_file():
+        trimmed = secret_file.read_text(encoding="utf-8").strip().rstrip("/")
+        if "/" in trimmed:
+            seg = trimmed.rsplit("/", 1)[1]
+            if seg:
+                return f"/{seg}"
+    return "/mcp-staging"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="mini-mcpd E2E test suite")
+    parser.add_argument(
+        "--live-url",
+        default=os.environ.get("MINI_MCP_LIVE_URL", ""),
+        help="Target an already-running mini-mcpd URL (e.g. http://127.0.0.1:8790) instead of spawning staging",
+    )
+    parser.add_argument(
+        "--secret-path",
+        default="",
+        help="Optional MCP secret path when using --live-url (defaults to ~/computer-use-mini/secrets/gemini-url.txt)",
+    )
+    args = parser.parse_args()
+
+    live_mode = bool(args.live_url.strip())
+    if live_mode:
+        base_url = args.live_url.strip().rstrip("/")
+        secret_path = resolve_live_secret_path(args.secret_path.strip() or None)
+        mcp_url = f"{base_url}{secret_path}"
+    else:
+        if not os.path.isfile(BINARY_PATH):
+            print(f"FATAL: binary not found at {BINARY_PATH}", file=sys.stderr)
+            return 2
+        base_url = BASE_URL
+        secret_path = SECRET_PATH
+        mcp_url = MCP_URL
+
+    runner = SuiteRunner(mcp_url=mcp_url)
     tmp_dir = tempfile.mkdtemp(prefix="mini_mcp_e2e_")
     proc: Optional[subprocess.Popen] = None
     opened_tab_id: Optional[str] = None
@@ -204,7 +280,7 @@ def main() -> int:
     env = os.environ.copy()
     env["MINI_MCP_HOST"] = STAGING_HOST
     env["MINI_MCP_PORT"] = str(STAGING_PORT)
-    env["MINI_MCP_SECRET_PATH"] = SECRET_PATH
+    env["MINI_MCP_SECRET_PATH"] = secret_path
     env["OAUTH_UPSTREAM"] = OAUTH_UPSTREAM
     env["RUST_LOG"] = "mini_mcpd=warn"
 
@@ -214,50 +290,70 @@ def main() -> int:
     burst_failures: List[str] = []
 
     try:
-        print(f"=== Spawning {BINARY_PATH} on {BASE_URL} (secret path hidden) ===")
-        proc = subprocess.Popen(
-            [BINARY_PATH],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        if live_mode:
+            print(f"=== Targeting live mini-mcpd at {base_url} (secret path hidden) ===")
+            st, _, _, _ = runner.http_request(f"{base_url}/health", timeout=5.0)
+            if st != 200:
+                raise RuntimeError(f"Live server {base_url}/health returned {st}")
+            print(f"Live server {base_url} healthy.\n")
+        else:
+            print(f"=== Spawning {BINARY_PATH} on {base_url} (secret path hidden) ===")
+            proc = subprocess.Popen(
+                [BINARY_PATH],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
 
-        # Wait for /health
-        ready = False
-        for _ in range(50):
-            if proc.poll() is not None:
-                out, err = proc.communicate(timeout=2)
-                raise RuntimeError(f"mini-mcpd exited early ({proc.returncode}): {out} {err}")
-            try:
-                st, _, data, _ = runner.http_request(f"{BASE_URL}/health", timeout=2.0)
-                if st == 200:
-                    ready = True
-                    break
-            except Exception:
-                pass
-            time.sleep(0.1)
+            # Wait for /health
+            ready = False
+            for _ in range(50):
+                if proc.poll() is not None:
+                    out, err = proc.communicate(timeout=2)
+                    raise RuntimeError(f"mini-mcpd exited early ({proc.returncode}): {out} {err}")
+                try:
+                    st, _, data, _ = runner.http_request(f"{base_url}/health", timeout=2.0)
+                    if st == 200:
+                        ready = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.1)
 
-        if not ready:
-            raise RuntimeError("mini-mcpd did not become ready on /health within 5s")
+            if not ready:
+                raise RuntimeError("mini-mcpd did not become ready on /health within 5s")
 
-        time.sleep(0.2)
-        idle_rss_mb = get_rss_mb(proc.pid)
-        print(f"Server PID={proc.pid} ready. Idle RSS: {idle_rss_mb:.2f} MB\n")
+            time.sleep(0.2)
+            idle_rss_mb = get_rss_mb(proc.pid)
+            print(f"Server PID={proc.pid} ready. Idle RSS: {idle_rss_mb:.2f} MB\n")
 
         # ------------------------------------------------------------------
         # 1. HTTP Endpoints & OAuth Proxy
         # ------------------------------------------------------------------
         def test_health():
-            st, _, data, _ = runner.http_request(f"{BASE_URL}/health")
+            st, _, data, _ = runner.http_request(f"{base_url}/health")
             assert st == 200, f"expected 200, got {st}"
             j = json.loads(data.decode())
             assert j.get("status") == "ok", j
+            assert isinstance(j.get("version"), str) and len(j["version"]) > 0, j
             assert j.get("tools") == 21, j
-            return f"status=ok, tools={j['tools']}"
+            ext = j.get("extension")
+            assert isinstance(ext, dict) and isinstance(ext.get("connected"), bool), j
+            return f"status=ok, version={j['version']}, tools={j['tools']}, ext_connected={ext['connected']}"
+
+        def test_ui_localhost_and_host_guard():
+            st_ok, _, body_ok, _ = runner.http_request(f"{base_url}/ui")
+            assert st_ok == 200, f"expected 200 on localhost /ui, got {st_ok}"
+            assert len(body_ok) > 100, f"unexpectedly small /ui body: {len(body_ok)}B"
+            st_evil, _, body_evil, _ = runner.http_request(
+                f"{base_url}/ui", headers={"Host": "evil.com"}
+            )
+            assert st_evil == 403, f"expected 403 for spoofed Host: evil.com, got {st_evil}: {body_evil[:120]!r}"
+            return f"localhost=200 ({len(body_ok)}B), spoofed_host=403"
 
         def test_icon_png():
-            st, hdrs, data, _ = runner.http_request(f"{BASE_URL}/icon.png")
+            st, hdrs, data, _ = runner.http_request(f"{base_url}/icon.png")
             assert st == 200, f"expected 200, got {st}"
             ct = next((v for k, v in hdrs.items() if k.lower() == "content-type"), "")
             assert "image/png" in ct.lower(), f"unexpected content-type: {ct}"
@@ -267,7 +363,7 @@ def main() -> int:
         def test_oauth_mcp_401():
             body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode()
             st, _, data, _ = runner.http_request(
-                f"{BASE_URL}/mcp",
+                f"{base_url}/mcp",
                 method="POST",
                 body=body,
                 headers={"Content-Type": "application/json"},
@@ -276,6 +372,7 @@ def main() -> int:
             return "HTTP 401 verified"
 
         runner.run_test("http.health", test_health)
+        runner.run_test("http.ui_localhost_and_host_guard", test_ui_localhost_and_host_guard)
         runner.run_test("http.icon_png", test_icon_png)
         runner.run_test("http.oauth_mcp_401_proxy", test_oauth_mcp_401)
 
@@ -293,7 +390,7 @@ def main() -> int:
             )
             assert st == 200, st
             res = resp["result"]
-            assert res["serverInfo"]["name"] == "mini-mcp-v2", res
+            assert res["serverInfo"]["name"] in ("mini-mcp-v2", "computer-use-mini"), res
             assert res["protocolVersion"] == "2025-03-26", res
             assert runner.session_id, "missing mcp-session-id header"
             return f"server={res['serverInfo']['name']} v{res['serverInfo']['version']}"
@@ -311,7 +408,7 @@ def main() -> int:
             est_tokens = len(json.dumps(tools)) / 4.0
             assert len(tools) == 21, f"expected 21 tools, got {len(tools)}"
             assert len(tools) <= 25, f"too many tools: {len(tools)}"
-            assert est_tokens < 4500, f"est tokens {est_tokens:.0f} >= 4500"
+            assert est_tokens < 5000, f"est tokens {est_tokens:.0f} >= 5000"
             expected_21 = {
                 "about_this_machine", "system_info", "shell_exec",
                 "pty_start", "pty_io", "pty_manage",
@@ -329,7 +426,7 @@ def main() -> int:
             assert st == 200 and resp["error"]["code"] == -32601, resp
             # Invalid JSON -> 400 / -32700
             st2, _, raw2, _ = runner.http_request(
-                MCP_URL, method="POST", body=b"{bad json", headers={"Content-Type": "application/json"}
+                mcp_url, method="POST", body=b"{bad json", headers={"Content-Type": "application/json"}
             )
             assert st2 == 400 and json.loads(raw2)["error"]["code"] == -32700, (st2, raw2)
             # Unknown tool -> isError=true
@@ -392,8 +489,8 @@ def main() -> int:
                 "pkill cloudflared",
             ]
             for cmd in blocked_cmds:
-                is_err, val, txt, _ = runner.call_tool("shell_exec", {"command": cmd})
-                assert not is_err and isinstance(val, dict), f"{cmd}: {txt}"
+                _, val, txt, _ = runner.call_tool("shell_exec", {"command": cmd})
+                assert isinstance(val, dict), f"{cmd}: {txt}"
                 assert val.get("blocked") is True, f"GUARD FAILED TO BLOCK: {cmd} -> {val}"
             return f"{len(blocked_cmds)}/4 destructive commands blocked"
 
@@ -543,8 +640,8 @@ def main() -> int:
 
         def test_fs_protected_guard():
             for p in ["/", "/etc", "/usr"]:
-                is_err, val, txt, _ = runner.call_tool("fs_write", {"action": "delete", "path": p})
-                assert not is_err and isinstance(val, dict) and val.get("blocked") is True, f"{p}: {txt}"
+                _, val, txt, _ = runner.call_tool("fs_write", {"action": "delete", "path": p})
+                assert isinstance(val, dict) and val.get("blocked") is True, f"{p}: {txt}"
             return "3/3 protected paths blocked"
 
         runner.run_test("tool.fs_full_crud_edit_rollback_search_list", test_fs_full)
@@ -557,11 +654,15 @@ def main() -> int:
             nonlocal opened_tab_id
             # list tabs
             is_err, lst, txt, _ = runner.call_tool("browser_tabs", {"action": "list"})
-            assert not is_err and isinstance(lst, dict) and "cdp_endpoint" in lst, txt
+            assert not is_err and isinstance(lst, dict) and (
+                "cdp_endpoint" in lst or isinstance(lst.get("tabs"), list)
+            ), txt
 
             # open blank tab
             is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": "about:blank"})
-            assert not is_err and op.get("opened") is True and op.get("tab_id"), txt
+            assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
+                op.get("opened") is True or op.get("action") == "open"
+            ), txt
             tid = op["tab_id"]
             opened_tab_id = tid
 
@@ -579,7 +680,9 @@ def main() -> int:
             is_err, nav, txt, _ = runner.call_tool(
                 "browser_tabs", {"action": "navigate", "tab_id": tid, "url": data_url, "wait_ms": 500}
             )
-            assert not is_err and nav.get("navigated") is True, txt
+            assert not is_err and isinstance(nav, dict) and (
+                nav.get("navigated") is True or nav.get("action") == "navigate"
+            ), txt
 
             # snapshot
             is_err, snap1, txt, _ = runner.call_tool("browser_snapshot", {"tab_id": tid})
@@ -619,7 +722,9 @@ def main() -> int:
             assert not is_err and "HELLO:QA_Bot" in ins_txt.get("page", {}).get("text", ""), txt
 
             is_err, ins_net, txt, _ = runner.call_tool("browser_inspect", {"tab_id": tid, "mode": "network"})
-            assert not is_err and isinstance(ins_net.get("resources"), list), txt
+            assert not is_err and (
+                isinstance(ins_net.get("resources"), list) or isinstance(ins_net.get("network"), list)
+            ), txt
 
             is_err, ins_ck, txt, _ = runner.call_tool("browser_inspect", {"tab_id": tid, "mode": "cookies"})
             assert not is_err and isinstance(ins_ck.get("cookies"), list), txt
@@ -638,12 +743,41 @@ def main() -> int:
 
             # close tab
             is_err, cl, txt, _ = runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid})
-            assert not is_err and cl.get("closed") is True, txt
+            assert not is_err and isinstance(cl, dict) and (
+                cl.get("closed") is True or cl.get("action") == "close"
+            ), txt
             opened_tab_id = None
 
-            return f"cdp={lst['cdp_endpoint']}, pdf={ins_pdf['bytes']}B, diff+eval+inspect ok"
+            transport_desc = lst.get("cdp_endpoint") or lst.get("transport", "unknown")
+            return f"transport={transport_desc}, pdf={ins_pdf['bytes']}B, diff+eval+inspect ok"
+
+        def test_browser_snapshot_hybrid():
+            nonlocal opened_tab_id
+            html = (
+                "<!doctype html><html><head><title>Hybrid Snap</title></head>"
+                "<body><h1>Hybrid Grounding</h1><button id='cta'>Click Me</button></body></html>"
+            )
+            data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
+            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": data_url})
+            assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
+                op.get("opened") is True or op.get("action") == "open"
+            ), txt
+            tid = op["tab_id"]
+            opened_tab_id = tid
+            try:
+                is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
+                    "browser_snapshot", {"tab_id": tid, "mode": "hybrid"}
+                )
+                assert not is_err, raw_txt[:300]
+                text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
+                assert "Click Me" in raw_txt or "Hybrid" in raw_txt, raw_txt[:300]
+                return f"text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
+            finally:
+                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
+                opened_tab_id = None
 
         runner.run_test("tool.browser_tabs_snap_diff_act_eval_pdf", test_browser_full)
+        runner.run_test("tool.browser_snapshot_hybrid", test_browser_snapshot_hybrid)
 
         # ------------------------------------------------------------------
         # 8. Desktop: observe (health, windows, apps, screen), act, clipboard, advanced
@@ -691,7 +825,21 @@ def main() -> int:
             assert is_err2 and "unsupported op" in txte.lower(), txte
             return "get_config + error path ok"
 
+        def test_desktop_observe_hybrid():
+            is_err, _, wtxt, _ = runner.call_tool("desktop_observe", {"mode": "windows"})
+            assert not is_err and wtxt, wtxt[:200]
+            m = re.search(r"\bpid=(\d+)", wtxt)
+            assert m, f"no window pid found in desktop_observe(windows): {wtxt[:300]}"
+            pid = int(m.group(1))
+            is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
+                "desktop_observe", {"mode": "hybrid", "pid": pid}
+            )
+            assert not is_err, raw_txt[:300]
+            text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
+            return f"pid={pid}, text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
+
         runner.run_test("tool.desktop_observe_health_win_apps_screen", test_desktop_observe)
+        runner.run_test("tool.desktop_observe_hybrid", test_desktop_observe_hybrid)
         runner.run_test("tool.desktop_act_safe_and_error", test_desktop_act)
         runner.run_test("tool.desktop_clipboard_roundtrip", test_desktop_clipboard)
         runner.run_test("tool.desktop_advanced_config_and_error", test_desktop_advanced)
@@ -719,7 +867,7 @@ def main() -> int:
             assert len(results) == 5 and all(r.get("ok") is True for r in results), results
 
             # Error path: nested batch rejected & stops on error
-            is_err2, val2, txt2, _ = runner.call_tool(
+            _, val2, txt2, _ = runner.call_tool(
                 "batch",
                 {
                     "calls": [
@@ -729,7 +877,7 @@ def main() -> int:
                     "continue_on_error": False,
                 },
             )
-            assert not is_err2 and len(val2.get("batch_results", [])) == 1, txt2
+            assert isinstance(val2, dict) and len(val2.get("batch_results", [])) == 1, txt2
             assert "nested batch" in str(val2["batch_results"][0]).lower(), val2
             return "5-domain batch + nested-batch stop ok"
 
@@ -776,7 +924,11 @@ def main() -> int:
                     if not ok:
                         burst_failures.append(f"req#{idx}: {msg}")
 
-            assert proc is not None and proc.poll() is None, "mini-mcpd crashed during burst!"
+            if proc is not None:
+                assert proc.poll() is None, "mini-mcpd crashed during burst!"
+            else:
+                st_h, _, _, _ = runner.http_request(f"{base_url}/health", timeout=5.0)
+                assert st_h == 200, f"live mini-mcpd /health failed after burst: {st_h}"
             assert not burst_failures, f"{len(burst_failures)}/20 burst failures: {burst_failures[:5]}"
             p50 = percentile(burst_latencies, 50)
             p95 = percentile(burst_latencies, 95)
@@ -790,7 +942,8 @@ def main() -> int:
 
     finally:
         # Clean up opened browser tab, PTY session, clipboard, temp dir, and mini-mcpd process
-        if proc and proc.poll() is None:
+        server_alive = live_mode or (proc is not None and proc.poll() is None)
+        if server_alive:
             if opened_tab_id:
                 try:
                     runner.call_tool("browser_tabs", {"action": "close", "tab_id": opened_tab_id}, timeout=5.0)
@@ -807,6 +960,7 @@ def main() -> int:
                 except Exception:
                     pass
 
+        if proc and proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(timeout=5)

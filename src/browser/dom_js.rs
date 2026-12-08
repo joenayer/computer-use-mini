@@ -1,0 +1,415 @@
+use anyhow::Result;
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub(super) const READY_STATE_JS: &str =
+    "({readyState: document.readyState, title: document.title, url: location.href})";
+
+pub(super) const SOM_OVERLAY_INJECT_JS: &str = r#"(() => {
+    document.querySelectorAll('[data-mcp-som]').forEach(n => n.remove());
+    const refMap = window.__mcpRefMap || {};
+    const overlay = document.createElement('div');
+    overlay.setAttribute('data-mcp-som', '1');
+    overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
+    const frag = document.createDocumentFragment();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    for (const [id, entry] of Object.entries(refMap)) {
+        if (!entry || !entry.el || !entry.el.isConnected) continue;
+        const r = entry.el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const left = (entry.ox || 0) + r.left;
+        const top = (entry.oy || 0) + r.top;
+        const right = (entry.ox || 0) + r.right;
+        const bottom = (entry.oy || 0) + r.bottom;
+        if (bottom < 0 || top > vh || right < 0 || left > vw) continue;
+        const badge = document.createElement('span');
+        badge.textContent = '[' + id + ']';
+        const bx = Math.max(0, Math.min(left, vw - 28));
+        const by = Math.max(0, Math.min(top, vh - 16));
+        badge.style.cssText = 'position:fixed;left:' + bx + 'px;top:' + by + 'px;background:#e11d48;color:#fff;font:700 10px/12px ui-monospace,monospace;padding:1px 3px;border-radius:2px;box-shadow:0 1px 2px rgba(0,0,0,.6);white-space:nowrap;';
+        frag.appendChild(badge);
+    }
+    overlay.appendChild(frag);
+    (document.documentElement || document.body).appendChild(overlay);
+    return true;
+})()"#;
+
+pub(super) const SOM_OVERLAY_CLEANUP_JS: &str =
+    "(() => { document.querySelectorAll('[data-mcp-som]').forEach(n => n.remove()); return true; })()";
+
+pub(super) const PERF_METRICS_JS: &str = r#"(() => {
+    const nav = performance.getEntriesByType('navigation')[0];
+    const paints = performance.getEntriesByType('paint');
+    const fcp = paints.find(p => p.name === 'first-contentful-paint');
+    const lcpEntries = performance.getEntriesByType ? performance.getEntriesByType('largest-contentful-paint') : [];
+    const lcp = lcpEntries.length ? lcpEntries[lcpEntries.length - 1] : null;
+    const clsEntries = performance.getEntriesByType ? performance.getEntriesByType('layout-shift') : [];
+    const cls = clsEntries.reduce((s, e) => s + (e.hadRecentInput ? 0 : (e.value || 0)), 0);
+    const mem = performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(2) : null;
+    return {
+        url: location.href,
+        title: document.title,
+        ready_state: document.readyState,
+        ttfb_ms: nav ? Math.round(nav.responseStart - nav.requestStart) : null,
+        dom_interactive_ms: nav ? Math.round(nav.domInteractive) : null,
+        dom_content_loaded_ms: nav ? Math.round(nav.domContentLoadedEventEnd) : null,
+        load_ms: nav ? Math.round(nav.loadEventEnd) : null,
+        fcp_ms: fcp ? Math.round(fcp.startTime) : null,
+        lcp_ms: lcp ? Math.round(lcp.startTime) : null,
+        cls: +cls.toFixed(4),
+        dom_nodes: document.getElementsByTagName('*').length,
+        resource_count: performance.getEntriesByType('resource').length,
+        js_heap_used_mb: mem
+    };
+})()"#;
+
+pub(super) fn snapshot_walk_js(
+    query: &str,
+    max_elements: u64,
+    viewport_only: bool,
+) -> Result<String> {
+    Ok(format!(
+        r#"(() => {{
+            const q = {q_json};
+            const maxEl = {max_elements};
+            const viewportOnly = {viewport_only};
+            const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],[contenteditable="true"],[onclick]';
+            const refMap = {{}};
+            window.__mcpRefMap = refMap;
+            const rows = [];
+            const staleRefs = [];
+            const toTag = [];
+            let refIdx = 0;
+
+            // Pure read-only pass (zero DOM mutations while reading layout/style)
+            function walkRoot(root, ox, oy, prefix) {{
+                if (!root || (!q && rows.length >= maxEl)) return;
+                const prevTagged = root.querySelectorAll ? root.querySelectorAll('[data-mcp-ref]') : [];
+                for (const p of prevTagged) staleRefs.push(p);
+
+                const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                for (const el of all) {{
+                    if (!q && rows.length >= maxEl) break;
+                    if (el.matches && el.matches(sel)) {{
+                        const rect = el.getBoundingClientRect();
+                        const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
+                        if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {{
+                            const r = {{ left: ox + rect.left, right: ox + rect.right, top: oy + rect.top, bottom: oy + rect.bottom }};
+                            const outOfViewport = viewportOnly && (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth);
+                            if (!outOfViewport) {{
+                                refIdx++;
+                                refMap[refIdx] = {{ el, ox, oy }};
+                                toTag.push([el, String(refIdx)]);
+                                const tag = el.tagName.toLowerCase();
+                                const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (el.type || 'input') : tag);
+                                const label = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.title || el.name || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+                                const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(el.value || '').slice(0, 60) : '';
+                                const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
+                                const line = `[${{refIdx}}]${{prefix}} ${{role}} "${{label}}"${{val ? ' val="' + val + '"' : ''}}${{href ? ' href="' + href + '"' : ''}}`;
+                                if (!q || line.toLowerCase().includes(q)) {{
+                                    if (rows.length < maxEl) rows.push(line);
+                                }}
+                            }}
+                        }}
+                    }}
+                    if (!q && rows.length >= maxEl) break;
+                    if (el.shadowRoot) {{
+                        walkRoot(el.shadowRoot, ox, oy, prefix + '(shadow)');
+                    }}
+                    if (el.tagName === 'IFRAME') {{
+                        try {{
+                            const fdoc = el.contentDocument;
+                            if (fdoc) {{
+                                const fr = el.getBoundingClientRect();
+                                walkRoot(fdoc, ox + fr.left, oy + fr.top, prefix + '(iframe)');
+                            }}
+                        }} catch (_) {{}}
+                    }}
+                }}
+            }}
+
+            walkRoot(document, 0, 0, '');
+            // Batched DOM write pass after all layout reads complete
+            for (const p of staleRefs) p.removeAttribute('data-mcp-ref');
+            for (const [el, id] of toTag) el.setAttribute('data-mcp-ref', id);
+
+            return {{
+                url: location.href,
+                title: document.title,
+                viewport: {{w: window.innerWidth, h: window.innerHeight, scrollY: Math.round(window.scrollY)}},
+                total_interactive: refIdx,
+                rows
+            }};
+        }})()"#,
+        q_json = serde_json::to_string(query)?,
+        max_elements = max_elements,
+        viewport_only = viewport_only
+    ))
+}
+
+pub(super) fn target_entry_js(step: &Value) -> Result<String> {
+    if let Some(r) = step.get("ref").and_then(|v| v.as_u64()) {
+        Ok(format!(
+            "(window.__mcpRefMap && window.__mcpRefMap[{r}]) || (() => {{ const el = document.querySelector('[data-mcp-ref=\"{r}\"]'); return el ? {{el, ox:0, oy:0}} : null; }})()"
+        ))
+    } else if let Some(sel) = step.get("selector").and_then(|v| v.as_str()) {
+        Ok(format!(
+            "(() => {{ const el = document.querySelector({}); return el ? {{el, ox:0, oy:0}} : null; }})()",
+            serde_json::to_string(sel)?
+        ))
+    } else {
+        Ok("null".to_string())
+    }
+}
+
+pub(super) fn locate_element_center_js(target_entry: &str) -> String {
+    format!(
+        r#"(() => {{
+            const entry = {target_entry};
+            if (!entry || !entry.el) return null;
+            const el = entry.el;
+            el.scrollIntoView({{block:'center', inline:'center'}});
+            const r = el.getBoundingClientRect();
+            let ox = 0, oy = 0;
+            let w = el.ownerDocument.defaultView;
+            while (w && w !== window.top && w.frameElement) {{
+                try {{
+                    const fr = w.frameElement.getBoundingClientRect();
+                    ox += fr.left;
+                    oy += fr.top;
+                    w = w.parent;
+                }} catch (_) {{
+                    break;
+                }}
+            }}
+            return {{x: ox + r.left + r.width/2, y: oy + r.top + r.height/2}};
+        }})()"#
+    )
+}
+
+pub(super) fn focus_and_clear_js(target_entry: &str, clear: bool) -> String {
+    format!(
+        r#"(() => {{
+            const entry = {target_entry};
+            if (!entry || !entry.el) return false;
+            const el = entry.el;
+            el.scrollIntoView({{block:'center'}});
+            el.focus();
+            if ({clear}) {{
+                if (el.isContentEditable) {{
+                    el.textContent = '';
+                }} else if ('value' in el) {{
+                    const win = el.ownerDocument.defaultView || window;
+                    const proto = el.tagName === 'TEXTAREA'
+                        ? win.HTMLTextAreaElement.prototype
+                        : win.HTMLInputElement.prototype;
+                    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                    if (setter) setter.call(el, '');
+                    else el.value = '';
+                    el.dispatchEvent(new win.Event('input', {{bubbles:true}}));
+                }}
+            }}
+            return true;
+        }})()"#,
+        clear = if clear { "true" } else { "false" }
+    )
+}
+
+pub(super) fn select_option_js(target_entry: &str, value: &str) -> Result<String> {
+    Ok(format!(
+        r#"(() => {{
+            const entry = {target_entry};
+            if (!entry || !entry.el) return {{ok: false, reason: 'element not found'}};
+            const el = entry.el;
+            const want = {val};
+            let matched = false;
+            if (el.options) {{
+                for (const opt of Array.from(el.options)) {{
+                    if (opt.value === want || opt.text.trim() === want) {{
+                        el.value = opt.value;
+                        matched = true;
+                        break;
+                    }}
+                }}
+            }} else {{
+                el.value = want;
+                matched = true;
+            }}
+            if (!matched) return {{ok: false, reason: 'option not found: ' + want}};
+            const win = el.ownerDocument.defaultView || window;
+            el.dispatchEvent(new win.Event('input', {{bubbles:true}}));
+            el.dispatchEvent(new win.Event('change', {{bubbles:true}}));
+            return {{ok: true, value: el.value}};
+        }})()"#,
+        val = serde_json::to_string(value)?
+    ))
+}
+
+pub(super) fn resolve_element_js(target_entry: &str) -> String {
+    format!("(() => {{ const e = {target_entry}; return e ? e.el : null; }})()")
+}
+
+pub(super) fn scroll_by_js(dx: i64, dy: i64) -> String {
+    format!("window.scrollBy({dx}, {dy}); Math.round(window.scrollY)")
+}
+
+pub(super) fn wait_for_selector_js(selector: &str) -> Result<String> {
+    Ok(format!(
+        r#"(() => {{
+            function find(root) {{
+                if (!root) return false;
+                const el = root.querySelector && root.querySelector({s_json});
+                if (el) {{
+                    const r = el.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) return true;
+                }}
+                for (const node of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{
+                    if (node.shadowRoot && find(node.shadowRoot)) return true;
+                }}
+                return false;
+            }}
+            return find(document);
+        }})()"#,
+        s_json = serde_json::to_string(selector)?
+    ))
+}
+
+pub(super) fn wait_for_text_js(text: &str) -> Result<String> {
+    Ok(format!(
+        "(document.body && document.body.innerText.includes({t_json})) || false",
+        t_json = serde_json::to_string(text)?
+    ))
+}
+
+pub(super) fn eval_fetch_js(fetch_url: &str, method: &str, body: Option<&str>) -> Result<String> {
+    let body_js = match body {
+        Some(b) => format!(", body: {}", serde_json::to_string(b)?),
+        None => String::new(),
+    };
+    Ok(format!(
+        r#"(async () => {{
+            const r = await fetch({url}, {{ method: {method}, credentials: 'include'{body_js} }});
+            const txt = await r.text();
+            return {{ status: r.status, ok: r.ok, body: txt.slice(0, 24000) }};
+        }})()"#,
+        url = serde_json::to_string(fetch_url)?,
+        method = serde_json::to_string(method)?,
+        body_js = body_js
+    ))
+}
+
+pub(super) fn extract_text_js(max_chars: u64) -> String {
+    format!(
+        "({{url: location.href, title: document.title, text: (document.body ? document.body.innerText : '').slice(0, {max_chars})}})"
+    )
+}
+
+fn strip_ref_prefix(row: &str) -> &str {
+    if let Some(rest) = row.strip_prefix('[') {
+        if let Some(close) = rest.find(']') {
+            if close > 0 && rest[..close].bytes().all(|b| b.is_ascii_digit()) {
+                let after = &rest[close + 1..];
+                return after.strip_prefix(' ').unwrap_or(after);
+            }
+        }
+    }
+    row
+}
+
+pub(super) fn diff_snapshot_rows(prev: &[String], curr: &[String]) -> String {
+    let mut remaining_prev: HashMap<&str, usize> = HashMap::new();
+    for p in prev {
+        *remaining_prev.entry(strip_ref_prefix(p)).or_insert(0) += 1;
+    }
+    let mut remaining_curr: HashMap<&str, usize> = HashMap::new();
+    for c in curr {
+        *remaining_curr.entry(strip_ref_prefix(c)).or_insert(0) += 1;
+    }
+
+    let mut diff_lines = Vec::new();
+    for r in curr {
+        let key = strip_ref_prefix(r);
+        if let Some(cnt) = remaining_prev.get_mut(key) {
+            if *cnt > 0 {
+                *cnt -= 1;
+                continue;
+            }
+        }
+        diff_lines.push(format!("+ {r}"));
+    }
+    for p in prev {
+        let key = strip_ref_prefix(p);
+        if let Some(cnt) = remaining_curr.get_mut(key) {
+            if *cnt > 0 {
+                *cnt -= 1;
+                continue;
+            }
+        }
+        diff_lines.push(format!("- {p}"));
+    }
+    if diff_lines.is_empty() {
+        "no change".to_string()
+    } else {
+        diff_lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_snapshot_rows_reports_added_removed_and_no_change() {
+        let prev = vec![
+            "[1] button \"Save\"".to_string(),
+            "[2] link \"Home\"".to_string(),
+        ];
+        let curr = vec![
+            "[2] link \"Home\"".to_string(),
+            "[3] input \"Email\"".to_string(),
+        ];
+        assert_eq!(
+            diff_snapshot_rows(&prev, &curr),
+            "+ [3] input \"Email\"\n- [1] button \"Save\""
+        );
+        assert_eq!(diff_snapshot_rows(&prev, &prev), "no change");
+        assert_eq!(
+            diff_snapshot_rows(&[], &prev),
+            "+ [1] button \"Save\"\n+ [2] link \"Home\""
+        );
+        assert_eq!(
+            diff_snapshot_rows(&prev, &[]),
+            "- [1] button \"Save\"\n- [2] link \"Home\""
+        );
+    }
+
+    #[test]
+    fn diff_snapshot_rows_is_resistant_to_ref_shifts_and_duplicates() {
+        let prev = vec![
+            "[1] button \"Save\"".to_string(),
+            "[2](shadow) link \"Home\"".to_string(),
+            "[3] button \"Delete\"".to_string(),
+        ];
+        // Inserting a banner at the top shifts every subsequent [N] ref by +1,
+        // and adds a second identical "Delete" button.
+        let curr = vec![
+            "[1] link \"Banner\"".to_string(),
+            "[2] button \"Save\"".to_string(),
+            "[3](shadow) link \"Home\"".to_string(),
+            "[4] button \"Delete\"".to_string(),
+            "[5] button \"Delete\"".to_string(),
+        ];
+        assert_eq!(
+            diff_snapshot_rows(&prev, &curr),
+            "+ [1] link \"Banner\"\n+ [5] button \"Delete\""
+        );
+        // Pure ref renumbering with identical rows reports no change.
+        let renumbered = vec![
+            "[10] button \"Save\"".to_string(),
+            "[11](shadow) link \"Home\"".to_string(),
+            "[12] button \"Delete\"".to_string(),
+        ];
+        assert_eq!(diff_snapshot_rows(&prev, &renumbered), "no change");
+    }
+}

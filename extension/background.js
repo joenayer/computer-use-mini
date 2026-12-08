@@ -331,23 +331,19 @@ async function resolveTab(params = {}) {
 
 async function waitForTabComplete(tabId, timeoutMs = 10_000) {
   const clamped = Math.max(250, Math.min(Number(timeoutMs) || 10_000, 30_000));
-  try {
-    const current = await chrome.tabs.get(tabId);
-    if (current.status === "complete") {
-      return current;
-    }
-  } catch (err) {
-    throw err;
-  }
 
-  return await new Promise((resolve) => {
+  return await new Promise((resolve, reject) => {
     let settled = false;
-    const finish = async () => {
-      if (settled) return;
-      settled = true;
+    const cleanup = () => {
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.tabs.onRemoved.removeListener(onRemoved);
       clearTimeout(timer);
+    };
+
+    const finish = async () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       try {
         resolve(await chrome.tabs.get(tabId));
       } catch (_) {
@@ -370,6 +366,22 @@ async function waitForTabComplete(tabId, timeoutMs = 10_000) {
     const timer = setTimeout(finish, clamped);
     chrome.tabs.onUpdated.addListener(onUpdated);
     chrome.tabs.onRemoved.addListener(onRemoved);
+
+    // Check current state *after* listeners are attached so a fast load
+    // completing during the async tabs.get() IPC cannot miss onUpdated.
+    chrome.tabs.get(tabId).then((current) => {
+      if (!settled && current && current.status === "complete") {
+        settled = true;
+        cleanup();
+        resolve(current);
+      }
+    }).catch((err) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    });
   });
 }
 

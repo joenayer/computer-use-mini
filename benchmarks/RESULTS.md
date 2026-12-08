@@ -1,0 +1,87 @@
+# MCP Benchmark Results (`mini-mcpd` v0.5.0)
+
+Deterministic, execution-verified head-to-head benchmark comparing **`mini-mcpd` v0.5.0** (both its 5-tool browser-only policy and its full 21-tool unified computer-use policy) against **`@playwright/mcp` `0.0.86`** and **`chrome-devtools-mcp` `1.15.0`**.
+
+All runs were executed on an **Ubuntu 24.04 LTS x86_64 workstation** against the local deterministic HTTP fixture (`benchmarks/fixture_server.py`) with model `gpt-6.2-sol` and a 14-turn cap per task. Every task resets fixture state via `POST /reset` before execution and validates both server-side state mutations and the agent's final reply.
+
+## Headline Comparison
+
+| Arm | Browser Pass (T1–T5) | Overall Pass (T1–T6) | Browser Total Tokens (T1–T5) | Token Savings vs. `@playwright/mcp` | Token Savings vs. `chrome-devtools-mcp` | Browser Avg Wall Time | Browser Avg Turns | Schema Size (Tools / Chars) | Server RSS |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`mini-mcpd` v0.5.0 (`browser-5`)** | **5/5 (100%)** | 5/6 (83.3%)\* | **64,924** | **-58.6%** (`2.42x` fewer) | **-72.2%** (`3.60x` fewer) | 18.51 s | **7.2** | **5 / 5,697** | **10.82 MB** |
+| **`mini-mcpd` v0.5.0 (`full-21`)** | **5/5 (100%)** | **6/6 (100%)** | 161,290 | +2.8% | **-31.0%** (`1.45x` fewer) | 19.69 s | 8.2 | 21 / 17,625 | **11.69 MB** |
+| `@playwright/mcp` `0.0.86` | 5/5 (100%) | 6/6 (100%) | 156,928 | baseline | -32.9% | 13.87 s | 8.6 | 25 / 22,260 | 124.57 MB |
+| `chrome-devtools-mcp` `1.15.0` | 5/5 (100%) | 6/6 (100%) | 233,700 | +48.9% | baseline | **12.43 s** | 7.8 | 33 / 34,688 | 125.30 MB |
+
+\* `mini-mcpd` (`browser-5`) enforces a strict 5-tool browser-only policy with no filesystem write tool. On hybrid task `T6_hybrid_browser_to_file`, it verified both values on `/export` and explicitly reported that its policy does not permit writing local files. Enabling the unified `full-21` policy adds native filesystem, shell, PTY, and desktop tools and passes **6/6 (100%)**.
+
+### Key Takeaways
+
+- **58.6%–72.2% lower token consumption in browser-only mode:** Scoping `mini-mcpd` to its 5-tool browser policy (`5,697` schema chars—74.4% smaller than `@playwright/mcp` and 83.6% smaller than `chrome-devtools-mcp`) cuts total T1–T5 token usage to `64,924` tokens (`12,985` avg/task), compared to `156,928` (`31,386` avg/task) for `@playwright/mcp` and `233,700` (`46,740` avg/task) for `chrome-devtools-mcp`.
+- **~11x smaller server memory footprint:** Both `mini-mcpd` configurations run as a single native Rust binary at `10.82–11.69 MB` RSS, versus `124.57 MB` (`11.5x` higher than `browser-5`) for `@playwright/mcp` and `125.30 MB` (`11.6x` higher than `browser-5`) for `chrome-devtools-mcp`.
+- **Full computer-use parity at lower schema overhead:** `mini-mcpd` (`full-21`) exposes browser, filesystem, shell, PTY, and desktop automation in `21` tools (`17,625` schema chars)—still fewer tools and smaller schema than browser-only `@playwright/mcp` (`25` tools / `22,260` chars) and `chrome-devtools-mcp` (`33` tools / `34,688` chars)—while passing 6/6 tasks with `31.0%` fewer browser tokens than `chrome-devtools-mcp`.
+
+## Per-Task Breakdown (T1–T6)
+
+| Task | Category | `mini-mcpd` v0.5.0 (`browser-5`) | `mini-mcpd` v0.5.0 (`full-21`) | `@playwright/mcp` `0.0.86` | `chrome-devtools-mcp` `1.15.0` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`T1_form_validation`** | Browser | **PASS** · 8,084 tok · 5 turns · 36.42 s | **PASS** · 31,174 tok · 8 turns · 36.52 s | **PASS** · 21,170 tok · 6 turns · 11.40 s | **PASS** · 35,384 tok · 6 turns · 10.66 s |
+| **`T2_spa_filter_sort_page`** | Browser | **PASS** · 21,721 tok · 10 turns · 19.39 s | **PASS** · 38,051 tok · 9 turns · 16.46 s | **PASS** · 53,961 tok · 13 turns · 20.28 s | **PASS** · 67,064 tok · 10 turns · 16.23 s |
+| **`T3_shadow_dom_confirm`** | Browser | **PASS** · 11,659 tok · 7 turns · 12.18 s | **PASS** · 34,663 tok · 9 turns · 15.87 s | **PASS** · 30,487 tok · 9 turns · 12.70 s | **PASS** · 51,595 tok · 9 turns · 12.99 s |
+| **`T4_console_network_debug`** | Browser | **PASS** · 6,958 tok · 5 turns · 9.02 s | **PASS** · 17,845 tok · 5 turns · 11.77 s | **PASS** · 15,568 tok · 5 turns · 7.60 s | **PASS** · 27,516 tok · 5 turns · 6.77 s |
+| **`T5_multitab_quote`** | Browser | **PASS** · 16,502 tok · 9 turns · 15.55 s | **PASS** · 39,557 tok · 10 turns · 17.84 s | **PASS** · 35,742 tok · 10 turns · 17.37 s | **PASS** · 52,141 tok · 9 turns · 15.48 s |
+| **`T6_hybrid_browser_to_file`** | Hybrid | **FAIL\*** · 5,432 tok · 4 turns · 7.93 s | **PASS** · 20,978 tok · 6 turns · 10.50 s | **PASS** · 20,768 tok · 6 turns · 17.51 s | **PASS** · 27,897 tok · 5 turns · 10.27 s |
+| **Browser Subtotal (T1–T5)** | Browser | **5/5** · **64,924 tok** · 7.2 avg turns · 18.51 s avg | **5/5** · 161,290 tok · 8.2 avg turns · 19.69 s avg | **5/5** · 156,928 tok · 8.6 avg turns · 13.87 s avg | **5/5** · 233,700 tok · 7.8 avg turns · 12.43 s avg |
+| **All Tasks Total (T1–T6)** | All | 5/6 · 70,356 tok | **6/6** · 182,268 tok | **6/6** · 177,696 tok | **6/6** · 261,597 tok |
+
+\* Expected policy boundary failure: `browser-5` does not expose local filesystem write tools.
+
+## Reproducibility
+
+The entire suite uses Python 3.10+ standard library only (zero third-party Python dependencies) and a deterministic local HTTP fixture.
+
+### 1. Build the release binary
+
+```bash
+make release
+```
+
+### 2. Run the full 4-arm side-by-side benchmark
+
+`benchmarks/run_mcp_bench.py` automatically launches `benchmarks/fixture_server.py` on `--fixture-port` (default `18920`), resets server state between tasks, measures schema size and server RSS, and writes structured JSON output:
+
+```bash
+OPENAI_BASE_URL=https://api.openai.com/v1 \
+OPENAI_API_KEY=sk-... \
+python3 benchmarks/run_mcp_bench.py \
+  --arms mini-mcpd-browser5 mini-mcpd-full21 playwright-mcp chrome-devtools-mcp \
+  --model gpt-4.1 \
+  --fixture-port 18920 \
+  --out benchmarks/results.json
+```
+
+To benchmark only `mini-mcpd` (no Node.js / `npx` required):
+
+```bash
+OPENAI_BASE_URL=https://api.openai.com/v1 \
+OPENAI_API_KEY=sk-... \
+python3 benchmarks/run_mcp_bench.py \
+  --arms mini-mcpd-browser5 mini-mcpd-full21 \
+  --model gpt-4.1 \
+  --out /tmp/mini_results.json
+```
+
+### 3. Run the fixture server standalone (optional manual inspection)
+
+```bash
+python3 benchmarks/fixture_server.py 18920
+```
+
+Once running, the deterministic task pages are served on `http://127.0.0.1:18920/` and state can be reset at any time with `curl -X POST http://127.0.0.1:18920/reset`.
+
+## Context: Public Third-Party Leaderboards
+
+The numbers above come strictly from this repository's local 6-task deterministic harness so every server is evaluated under identical DOM complexity, network latency, and state-verification rules. For broader live-web context across external browser-automation servers and tool-efficiency trade-offs, see:
+
+- **Browser Use Tool-Efficiency Leaderboard:** Tracks end-to-end task success rate alongside token and step efficiency across real-world web workflows, highlighting how compact tool schemas and semantic DOM snapshots reduce context bloat.
+- **Hinaser Browser MCP Benchmark:** Evaluates popular browser MCP servers (including Playwright MCP and Chrome DevTools MCP) on standardized browser automation scenarios, illustrating the same schema-overhead vs. token-consumption trade-off observed in this suite.

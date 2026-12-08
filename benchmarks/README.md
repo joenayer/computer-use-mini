@@ -2,6 +2,8 @@
 
 This suite evaluates `mini-mcpd` (both the 5-tool browser-only policy and full 21-tool policy) side-by-side against `@playwright/mcp` and `chrome-devtools-mcp` across **6 execution-verified tasks** served by a deterministic local HTTP fixture (`benchmarks/fixture_server.py`).
 
+See [RESULTS.md](./RESULTS.md) for the full `mini-mcpd` v0.5.0 head-to-head benchmark numbers, per-task (T1–T6) breakdown, and exact reproducibility commands.
+
 ## Tasks (6 Execution-Verified)
 
 | ID | Category | What It Verifies | Ground-Truth Assertion |
