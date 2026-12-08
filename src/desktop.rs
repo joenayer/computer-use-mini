@@ -112,6 +112,45 @@ fn is_mcp_tool_error(val: &Value) -> bool {
     val.get("isError").and_then(|v| v.as_bool()) == Some(true)
 }
 
+/// Detects when `get_window_state` returns no image/screenshot and only warns about
+/// tiny phantom X11 stub popups (e.g. `3x3` or `56x56` invisible tray/tooltip windows).
+fn is_phantom_popup_only_response(val: &Value) -> bool {
+    let Some(arr) = val.get("content").and_then(|c| c.as_array()) else {
+        return false;
+    };
+    if arr
+        .iter()
+        .any(|b| b.get("type").and_then(|t| t.as_str()) == Some("image"))
+    {
+        return false;
+    }
+    let text = extract_mcp_error_text(val);
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("popup (window_id ") || !lower.contains("bounds ") {
+        return false;
+    }
+    let mut found_bounds = 0usize;
+    let mut rest = lower.as_str();
+    while let Some(idx) = rest.find("bounds ") {
+        rest = &rest[idx + 7..];
+        let seg = rest.split(')').next().unwrap_or("");
+        // Look for `<w>x<h>` token inside `bounds x=0 y=0 56x56`
+        let mut parsed_wh = None;
+        for tok in seg.split_whitespace() {
+            if let Some((w_str, h_str)) = tok.split_once('x') {
+                if let (Ok(w), Ok(h)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) {
+                    parsed_wh = Some((w, h));
+                }
+            }
+        }
+        match parsed_wh {
+            Some((w, h)) if w <= 64 && h <= 64 => found_bounds += 1,
+            _ => return false,
+        }
+    }
+    found_bounds > 0
+}
+
 fn extract_mcp_error_text(val: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(arr) = val.get("content").and_then(|c| c.as_array()) {
@@ -936,6 +975,20 @@ impl CuaClient {
 
                 match self.call_tool("get_window_state", Value::Object(p)).await {
                     Ok(mut res) if !is_mcp_tool_error(&res) => {
+                        if is_phantom_popup_only_response(&res) {
+                            if let Ok(mut desk_res) = self
+                                .call_tool("get_desktop_state", build_desktop_params())
+                                .await
+                            {
+                                if !is_mcp_tool_error(&desk_res) {
+                                    prepend_hybrid_note(
+                                        &mut desk_res,
+                                        "[hybrid auto-target] Fell back to full desktop screenshot (window blocked by tiny phantom X11 popup <= 64x64).",
+                                    );
+                                    return Ok(desk_res);
+                                }
+                            }
+                        }
                         if let Some(ref target) = auto_target {
                             prepend_hybrid_note(&mut res, &format_auto_hybrid_header(target));
                         }
@@ -1052,23 +1105,82 @@ impl CuaClient {
                     );
                 }
             }
-            let mut forward_args = args.clone();
-            if let Some(obj) = forward_args.as_object_mut() {
-                obj.remove("confirm_destructive");
-                if let Some(fwd_steps) = obj.get_mut("steps").and_then(|v| v.as_array_mut()) {
-                    for s in fwd_steps.iter_mut() {
-                        if let Some(sobj) = s.as_object_mut() {
-                            sobj.remove("confirm_destructive");
+            let has_wait_ms = steps
+                .iter()
+                .any(|s| s.get("action").and_then(|v| v.as_str()) == Some("wait_ms"));
+            if !has_wait_ms {
+                let mut forward_args = args.clone();
+                if let Some(obj) = forward_args.as_object_mut() {
+                    obj.remove("confirm_destructive");
+                    if let Some(fwd_steps) = obj.get_mut("steps").and_then(|v| v.as_array_mut()) {
+                        for s in fwd_steps.iter_mut() {
+                            if let Some(sobj) = s.as_object_mut() {
+                                sobj.remove("confirm_destructive");
+                            }
                         }
                     }
                 }
+                return self.call_tool("run_steps", forward_args).await;
             }
-            return self.call_tool("run_steps", forward_args).await;
+            // Split around native wait_ms steps so multi-step GUI workflows can pause cleanly in 1 call.
+            let mut base_args = args.as_object().cloned().unwrap_or_default();
+            base_args.remove("confirm_destructive");
+            base_args.remove("steps");
+            let final_observe = base_args.remove("observe");
+            let mut chunk: Vec<Value> = Vec::new();
+            let mut last_res = json!({"ok": true, "steps_executed": 0});
+            let mut waited_total_ms = 0u64;
+            for step in steps {
+                if step.get("action").and_then(|v| v.as_str()) == Some("wait_ms") {
+                    if !chunk.is_empty() {
+                        let mut chunk_args = base_args.clone();
+                        chunk_args.insert("steps".into(), Value::Array(std::mem::take(&mut chunk)));
+                        last_res = self
+                            .call_tool("run_steps", Value::Object(chunk_args))
+                            .await?;
+                    }
+                    let ms = step
+                        .get("ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(250)
+                        .min(15_000);
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    waited_total_ms += ms;
+                } else {
+                    let mut cleaned = step.clone();
+                    if let Some(sobj) = cleaned.as_object_mut() {
+                        sobj.remove("confirm_destructive");
+                    }
+                    chunk.push(cleaned);
+                }
+            }
+            if !chunk.is_empty() {
+                let mut chunk_args = base_args;
+                chunk_args.insert("steps".into(), Value::Array(chunk));
+                if let Some(obs) = final_observe {
+                    chunk_args.insert("observe".into(), obs);
+                }
+                last_res = self
+                    .call_tool("run_steps", Value::Object(chunk_args))
+                    .await?;
+            } else if waited_total_ms > 0 {
+                return Ok(json!({"action": "wait_ms", "waited_ms": waited_total_ms, "ok": true}));
+            }
+            return Ok(last_res);
         }
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("provide 'action' or 'steps' array"))?;
+        if action == "wait_ms" {
+            let ms = args
+                .get("ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(250)
+                .min(15_000);
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            return Ok(json!({"action": "wait_ms", "ms": ms, "ok": true}));
+        }
         let mut p = args.as_object().cloned().unwrap_or_default();
         p.remove("action");
         p.remove("confirm_destructive");
@@ -2016,5 +2128,32 @@ mod tests {
         assert_eq!(res["content"][1]["type"], json!("image"));
 
         server.abort();
+    }
+
+    #[test]
+    fn detects_phantom_tiny_popup_only_responses() {
+        let phantom = json!({
+            "content": [{
+                "type": "text",
+                "text": "popup (window_id 29360256, bounds x=0 y=0 56x56) is open: call get_window_state(pid=2272242, window_id=29360256). popup (window_id 29360255, bounds x=0 y=0 3x3) is open: call get_window_state(pid=2272242, window_id=29360255)."
+            }]
+        });
+        assert!(is_phantom_popup_only_response(&phantom));
+
+        let real_dialog = json!({
+            "content": [{
+                "type": "text",
+                "text": "popup (window_id 29361408, bounds x=1375 y=449 658x350) is open: call get_window_state(pid=2272434, window_id=29361408)."
+            }]
+        });
+        assert!(!is_phantom_popup_only_response(&real_dialog));
+
+        let with_image = json!({
+            "content": [
+                {"type": "text", "text": "popup (window_id 1, bounds x=0 y=0 3x3) is open"},
+                {"type": "image", "data": "abc", "mimeType": "image/png"}
+            ]
+        });
+        assert!(!is_phantom_popup_only_response(&with_image));
     }
 }

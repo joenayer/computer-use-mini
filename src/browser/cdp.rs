@@ -783,6 +783,8 @@ impl BrowserEngine {
             "--no-default-browser-check",
             "--window-size=1440,900",
             "--disable-background-timer-throttling",
+            "--password-store=basic",
+            "--use-mock-keychain",
             "about:blank",
         ])
         .stdin(Stdio::null())

@@ -1310,27 +1310,37 @@ async function injectedExecuteSteps(steps) {
       }
 
       if (action === "wait_for") {
-        const timeoutMs = Math.max(100, Math.min(Number(step.timeout_ms || 5_000), 20_000));
+        const timeoutMs = Math.max(100, Math.min(Number(step.timeout_ms ?? step.ms ?? 5_000), 20_000));
         const deadline = Date.now() + timeoutMs;
         const wantSel = step.selector || null;
         const wantText = step.text ? String(step.text).toLowerCase() : null;
+        const wantUrl = step.url_contains ? String(step.url_contains) : null;
+        if (!wantSel && !wantText && !wantUrl) {
+          throw new Error("wait_for requires 'selector', 'text', or 'url_contains'");
+        }
         let matched = false;
         while (Date.now() <= deadline) {
+          let ok = true;
           if (wantSel) {
             const matchedEl = deepQuerySelector(document, wantSel);
-            if (matchedEl && matchedEl.isConnected) {
+            if (!matchedEl || !matchedEl.isConnected) {
+              ok = false;
+            } else {
               const r = matchedEl.getBoundingClientRect();
-              if (r.width > 0 && r.height > 0) {
-                matched = true;
-                break;
-              }
+              if (!(r.width > 0 && r.height > 0)) ok = false;
             }
           }
-          if (wantText && deepContainsText(document, wantText)) {
+          if (ok && wantText && !deepContainsText(document, wantText)) {
+            ok = false;
+          }
+          if (ok && wantUrl && !String(location.href || "").includes(wantUrl)) {
+            ok = false;
+          }
+          if (ok) {
             matched = true;
             break;
           }
-          await new Promise((r) => setTimeout(r, 100));
+          await new Promise((r) => setTimeout(r, 80));
         }
         if (!matched) {
           throw new Error(`wait_for timed out after ${timeoutMs}ms`);
@@ -1497,21 +1507,90 @@ async function injectedExecuteSteps(steps) {
 }
 
 async function rpcAct(params = {}) {
-  const tab = await resolveTab(params);
+  let tab = await resolveTab(params);
   const steps = Array.isArray(params.steps) && params.steps.length > 0
     ? params.steps
     : [params];
 
-  const [{ result }] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: injectedExecuteSteps,
-    args: [steps],
-  });
+  const hasNavigate = steps.some((s) => String(s?.action || "").toLowerCase() === "navigate");
+  let mergedResult;
+
+  if (!hasNavigate) {
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: injectedExecuteSteps,
+      args: [steps],
+    });
+    mergedResult = result;
+  } else {
+    const allStepResults = [];
+    let chunk = [];
+    let chunkBase = 0;
+    let failed = false;
+    let lastUrl = tab.url || "";
+    let lastTitle = tab.title || "";
+
+    const flushChunk = async () => {
+      if (chunk.length === 0) return;
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectedExecuteSteps,
+        args: [chunk],
+      });
+      if (result && Array.isArray(result.results)) {
+        for (const r of result.results) {
+          allStepResults.push({ ...r, index: chunkBase + (r.index ?? 0) });
+        }
+      }
+      if (result?.url) lastUrl = result.url;
+      if (result?.title) lastTitle = result.title;
+      if (result && result.ok === false) failed = true;
+      chunk = [];
+    };
+
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i] || {};
+      if (String(s.action || "").toLowerCase() === "navigate") {
+        await flushChunk();
+        if (failed) break;
+        const url = typeof s.url === "string" ? s.url.trim() : "";
+        if (!url) {
+          allStepResults.push({ index: i, action: "navigate", ok: false, error: "navigate step requires 'url'" });
+          failed = true;
+          break;
+        }
+        const waitForLoad = s.wait_for_load !== false;
+        const waitMs = Math.max(500, Math.min(Number(s.timeout_ms ?? s.wait_ms ?? 10_000), 20_000));
+        let updated = await chrome.tabs.update(tab.id, { url });
+        if (waitForLoad && url !== "about:blank") {
+          const loaded = await waitForTabComplete(tab.id, waitMs);
+          if (loaded) updated = loaded;
+        }
+        tab = updated || (await chrome.tabs.get(tab.id));
+        lastSnapshots.delete(String(tab.id));
+        lastUrl = tab.url || url;
+        lastTitle = tab.title || "";
+        allStepResults.push({ index: i, action: "navigate", ok: true, url: lastUrl });
+      } else {
+        if (chunk.length === 0) chunkBase = i;
+        chunk.push(s);
+      }
+    }
+    if (!failed) {
+      await flushChunk();
+    }
+    mergedResult = {
+      ok: !failed,
+      url: lastUrl,
+      title: lastTitle,
+      results: allStepResults,
+    };
+  }
 
   const out = {
     tab_id: String(tab.id),
     window_id: tab.windowId,
-    ...result,
+    ...mergedResult,
   };
 
   const obs = params.observe;

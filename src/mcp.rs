@@ -293,16 +293,18 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_act",
-            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, wait_ms, wait_for, emulate, block_urls). Prefer passing a 'steps' array to batch multiple fill/select/click/wait actions in 1 call (with optional observe=true|'diff'|'semantic'|'hybrid') to minimize agent turns.",
+            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_ms, wait_for, emulate, block_urls). Prefer passing a 'steps' array to batch multiple navigate/fill/select/click/wait actions in 1 call (with optional observe=true|'diff'|'semantic'|'hybrid') to minimize agent turns.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "wait_ms", "wait_for", "emulate", "block_urls"]},
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "navigate", "wait_ms", "wait_for", "emulate", "block_urls"]},
                     "ref": {"type": "integer"},
                     "selector": {"type": "string"},
+                    "url": {"type": "string"},
+                    "url_contains": {"type": "string"},
                     "x": {"type": "number"},
                     "y": {"type": "number"},
                     "from_x": {"type": "number"},
@@ -474,7 +476,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "batch",
-            "description": "Execute a mixed sequence (or parallel fan-out) of any tools in ONE round-trip. Supports step 'id' and '${{steps.<id>.<field>}}' template interpolation, parallel=true, and return_mode='all'|'last'|'errors_only'.",
+            "description": "Execute a mixed sequence (or parallel fan-out) of any tools in ONE round-trip. Supports step 'id', '${{steps.<id>.<field>}}' template interpolation, per-step 'retries' (0..3), parallel=true, and return_mode='all'|'last'|'errors_only'.",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
@@ -486,7 +488,9 @@ fn build_tool_definitions() -> Value {
                             "properties": {
                                 "id": {"type": "string"},
                                 "tool": {"type": "string"},
-                                "args": {"type": "object", "additionalProperties": true}
+                                "args": {"type": "object", "additionalProperties": true},
+                                "retries": {"type": "integer", "minimum": 0, "maximum": 3, "default": 0},
+                                "retry_delay_ms": {"type": "integer", "minimum": 50, "maximum": 3000, "default": 250}
                             },
                             "required": ["tool"]
                         }
@@ -745,6 +749,31 @@ fn hoist_batch_images(results: &mut [Value]) -> Vec<Value> {
     hoisted
 }
 
+async fn dispatch_with_retries(
+    state: &AppState,
+    perms: &PermissionSet,
+    tool: &str,
+    args: &Value,
+    retries: u64,
+    retry_delay_ms: u64,
+) -> (anyhow::Result<Value>, u64) {
+    let max_attempts = retries.min(3) + 1;
+    let delay = std::time::Duration::from_millis(retry_delay_ms.clamp(50, 3_000));
+    let mut attempt = 0u64;
+    loop {
+        attempt += 1;
+        let res = dispatch_single(state, perms, tool, args).await;
+        let should_retry = match &res {
+            Ok(v) => result_is_error(v) && !result_is_blocked(v),
+            Err(_) => true,
+        };
+        if !should_retry || attempt >= max_attempts {
+            return (res, attempt);
+        }
+        tokio::time::sleep(delay).await;
+    }
+}
+
 async fn handle_batch(
     state: &AppState,
     perms: &PermissionSet,
@@ -806,21 +835,28 @@ async fn handle_batch(
                     false,
                 );
             }
-            match dispatch_single(state, perms, t, &a).await {
-                Ok(v) => {
+            let retries = c.get("retries").and_then(|v| v.as_u64()).unwrap_or(0);
+            let retry_delay_ms = c
+                .get("retry_delay_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(250);
+            match dispatch_with_retries(state, perms, t, &a, retries, retry_delay_ms).await {
+                (Ok(v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
-                    (
-                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v}),
-                        is_err,
-                        is_blocked,
-                    )
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v});
+                    if attempts > 1 {
+                        entry["attempts"] = json!(attempts);
+                    }
+                    (entry, is_err, is_blocked)
                 }
-                Err(e) => (
-                    json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()}),
-                    true,
-                    false,
-                ),
+                (Err(e), attempts) => {
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()});
+                    if attempts > 1 {
+                        entry["attempts"] = json!(attempts);
+                    }
+                    (entry, true, false)
+                }
             }
         });
         let joined = join_all(futs).await;
@@ -852,8 +888,13 @@ async fn handle_batch(
                 }
                 continue;
             }
-            match dispatch_single(state, perms, t, &a).await {
-                Ok(v) => {
+            let retries = c.get("retries").and_then(|v| v.as_u64()).unwrap_or(0);
+            let retry_delay_ms = c
+                .get("retry_delay_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(250);
+            match dispatch_with_retries(state, perms, t, &a, retries, retry_delay_ms).await {
+                (Ok(v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
                     if is_err {
@@ -875,16 +916,23 @@ async fn handle_batch(
                     if let Some(ref sid) = step_id {
                         ctx.insert(sid.clone(), ctx_val);
                     }
-                    out.push(
-                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v}),
-                    );
+                    let mut entry =
+                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v});
+                    if attempts > 1 {
+                        entry["attempts"] = json!(attempts);
+                    }
+                    out.push(entry);
                     if is_err && !cont {
                         break;
                     }
                 }
-                Err(e) => {
+                (Err(e), attempts) => {
                     had_error = true;
-                    out.push(json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()}));
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()});
+                    if attempts > 1 {
+                        entry["attempts"] = json!(attempts);
+                    }
+                    out.push(entry);
                     if !cont {
                         break;
                     }

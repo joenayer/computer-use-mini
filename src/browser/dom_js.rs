@@ -282,6 +282,13 @@ pub(super) fn wait_for_text_js(text: &str) -> Result<String> {
     ))
 }
 
+pub(super) fn wait_for_url_contains_js(substr: &str) -> Result<String> {
+    Ok(format!(
+        "((typeof location !== 'undefined' && location.href) || '').includes({u_json})",
+        u_json = serde_json::to_string(substr)?
+    ))
+}
+
 pub(super) fn eval_fetch_js(fetch_url: &str, method: &str, body: Option<&str>) -> Result<String> {
     let body_js = match body {
         Some(b) => format!(", body: {}", serde_json::to_string(b)?),

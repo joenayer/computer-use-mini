@@ -5,14 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
 ### Added & Improved
-- **MV3 Extension Latency & Parity Optimizations**: Fused Set-of-Mark overlay injection and capture, made `tabs(close)` non-blocking, and brought Shadow DOM/iframe parity to `right_click` and `wait_for`.
-- **Rust Browser Engine Hardening**: Added extension and `steps` SPA auto-wait parity, RAII CDP `PendingGuard` cleanup on drop/cancel, IPv6 NAT64/6to4 SSRF hardening, and single-pass HTML entity/charset decoding.
+- **End-to-End Multi-Step Workflow Engine**:
+  - `batch`: Added per-step `retries` (`0..=3`) and `retry_delay_ms` (`50..=3000`) with attempt telemetry alongside `${{steps.<id>.<field>}}` variable chaining for self-healing single-round-trip workflows.
+  - `browser_act`: Added native `navigate` step inside `steps: [...]` (across both MV3 Extension and CDP paths) and `wait_for(url_contains=...)` combinable with `selector` and `text`, enabling full multi-page flows (`navigate` → `wait_for` → `fill` → `click` → `wait_for` → `observe="hybrid"`) in one tool call.
+  - `desktop_act` & `desktop_observe`: Added native `wait_ms` step support (standalone and inside `steps: [...]`) and automatic phantom tiny X11 popup (`<= 64×64`) fallback in `desktop_observe(mode="hybrid")`.
+- **MV3 Extension Latency & Parity Optimizations**: Fused Set-of-Mark overlay injection and capture (`35.4 ms` hybrid SoM), made `tabs(close)` non-blocking (`0.5 ms`, 55× faster), and brought Shadow DOM/iframe parity to `right_click` and `wait_for` (`1.70×` faster overall than CDP).
+- **Rust Browser Engine & Shell Hardening**: Fixed `procps-ng 4.0.4` `/bin/kill -s KILL -- -<pid>` negative-PGID parsing in `shell.rs`, added extension and `steps` SPA auto-wait parity, RAII CDP `PendingGuard` cleanup, IPv6 NAT64/6to4 SSRF hardening, and single-pass HTML entity/charset decoding.
 - **Cross-Platform Verified Installers**: Added SHA256-verified `scripts/install.sh` (Linux) and `scripts/install.ps1` (Windows) release installers.
-- **Expanded Live E2E Suite**: Expanded `tests/e2e_suite.py` to 30 live end-to-end checks.
-- **CLI Diagnostics & Client Config (`--doctor`, `--mcp-config --client`)**: Added `mini-mcpd --doctor` (with `--strict` exit-code mode) to verify binary, daemon health, policy permissions, browser detection, CUA driver, and systemd linger status; extended `--mcp-config` with `--client <claude|cursor|vscode|gemini>` for client-tailored JSON snippets.
-- **Browser `browser_act(observe="hybrid")` & SPA Auto-Wait**: Added hybrid Set-of-Mark observation mode on `browser_act` (hoisting the annotated image alongside compact ARIA/DOM state) and automatic selector wait for dynamic SPAs.
-- **Desktop `desktop_observe(mode="hybrid")` Auto-Targeting**: Automatically resolves the active focused application window when `window_id` is omitted, falling back cleanly to full-desktop capture when no window is available.
+- **CLI Diagnostics & Client Config (`--doctor`, `--mcp-config --client`)**: Added `mini-mcpd --doctor` (with `--strict` exit-code mode) and client-tailored `--mcp-config --client <claude|cursor|vscode|gemini>`.
+- **Expanded Live E2E Workflow Suite**: Expanded `tests/e2e_suite.py` to 34 live checks including multi-step `batch` browser chaining, multi-page `navigate`+`wait_for`+`hybrid`, 6-step `fs` write/edit/verify/rollback, and `desktop_act(wait_ms)` + `batch` retries.
 - **Transport Micro-Benchmark (`benchmarks/bench_transport.py`)**: Added reproducible loopback MCP transport latency & payload benchmark wired into `make bench-transport`.
 
 ## [0.6.0] - 2026-12-08

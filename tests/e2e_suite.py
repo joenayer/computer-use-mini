@@ -658,8 +658,8 @@ def main() -> int:
                 "cdp_endpoint" in lst or isinstance(lst.get("tabs"), list)
             ), txt
 
-            # open blank tab
-            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": "about:blank"})
+            # open blank tab (use agent profile for data: URLs since MV3 blocks scripting data:/about:blank)
+            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "profile": "agent", "url": "about:blank"})
             assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
                 op.get("opened") is True or op.get("action") == "open"
             ), txt
@@ -678,26 +678,27 @@ def main() -> int:
             )
             data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
             is_err, nav, txt, _ = runner.call_tool(
-                "browser_tabs", {"action": "navigate", "tab_id": tid, "url": data_url, "wait_ms": 500}
+                "browser_tabs", {"action": "navigate", "profile": "agent", "tab_id": tid, "url": data_url, "wait_ms": 500}
             )
             assert not is_err and isinstance(nav, dict) and (
                 nav.get("navigated") is True or nav.get("action") == "navigate"
             ), txt
 
             # snapshot
-            is_err, snap1, txt, _ = runner.call_tool("browser_snapshot", {"tab_id": tid})
+            is_err, snap1, txt, _ = runner.call_tool("browser_snapshot", {"profile": "agent", "tab_id": tid})
             assert not is_err and snap1.get("total_interactive", 0) >= 2, txt
             tree1 = snap1.get("tree", "")
             assert "Enter name" in tree1 and "Submit" in tree1, tree1
 
             # diff with no change
-            is_err, diff0, txt, _ = runner.call_tool("browser_snapshot", {"tab_id": tid, "since": "latest"})
+            is_err, diff0, txt, _ = runner.call_tool("browser_snapshot", {"profile": "agent", "tab_id": tid, "since": "latest"})
             assert not is_err and diff0.get("diff") is True and diff0.get("tree") == "no change", txt
 
             # act: multi-step fill + click with observe=true
             is_err, act_res, txt, _ = runner.call_tool(
                 "browser_act",
                 {
+                    "profile": "agent",
                     "tab_id": tid,
                     "steps": [
                         {"action": "fill", "selector": "#q", "text": "QA_Bot"},
@@ -713,36 +714,36 @@ def main() -> int:
 
             # eval
             is_err, ev, txt, _ = runner.call_tool(
-                "browser_eval", {"tab_id": tid, "expression": "document.getElementById('out').textContent"}
+                "browser_eval", {"profile": "agent", "tab_id": tid, "expression": "document.getElementById('out').textContent"}
             )
             assert not is_err and ev.get("result") == "HELLO:QA_Bot", txt
 
             # inspect: text, network, cookies, pdf
-            is_err, ins_txt, txt, _ = runner.call_tool("browser_inspect", {"tab_id": tid, "mode": "text"})
+            is_err, ins_txt, txt, _ = runner.call_tool("browser_inspect", {"profile": "agent", "tab_id": tid, "mode": "text"})
             assert not is_err and "HELLO:QA_Bot" in ins_txt.get("page", {}).get("text", ""), txt
 
-            is_err, ins_net, txt, _ = runner.call_tool("browser_inspect", {"tab_id": tid, "mode": "network"})
+            is_err, ins_net, txt, _ = runner.call_tool("browser_inspect", {"profile": "agent", "tab_id": tid, "mode": "network"})
             assert not is_err and (
                 isinstance(ins_net.get("resources"), list) or isinstance(ins_net.get("network"), list)
             ), txt
 
-            is_err, ins_ck, txt, _ = runner.call_tool("browser_inspect", {"tab_id": tid, "mode": "cookies"})
+            is_err, ins_ck, txt, _ = runner.call_tool("browser_inspect", {"profile": "agent", "tab_id": tid, "mode": "cookies"})
             assert not is_err and isinstance(ins_ck.get("cookies"), list), txt
 
             pdf_path = os.path.join(tmp_dir, "e2e_page.pdf")
             is_err, ins_pdf, txt, _ = runner.call_tool(
-                "browser_inspect", {"tab_id": tid, "mode": "pdf", "output_path": pdf_path}
+                "browser_inspect", {"profile": "agent", "tab_id": tid, "mode": "pdf", "output_path": pdf_path}
             )
             assert not is_err and ins_pdf.get("bytes", 0) > 1000, txt
             with open(pdf_path, "rb") as pf:
                 assert pf.read(5) == b"%PDF-", "invalid PDF header"
 
             # error path: invalid tab_id
-            is_err, _, txte, _ = runner.call_tool("browser_eval", {"tab_id": "BAD_TAB_ID", "expression": "1+1"})
+            is_err, _, txte, _ = runner.call_tool("browser_eval", {"profile": "agent", "tab_id": "BAD_TAB_ID", "expression": "1+1"})
             assert is_err and "not found" in txte.lower(), txte
 
             # close tab
-            is_err, cl, txt, _ = runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid})
+            is_err, cl, txt, _ = runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid})
             assert not is_err and isinstance(cl, dict) and (
                 cl.get("closed") is True or cl.get("action") == "close"
             ), txt
@@ -758,7 +759,7 @@ def main() -> int:
                 "<body><h1>Hybrid Grounding</h1><button id='cta'>Click Me</button></body></html>"
             )
             data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
-            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": data_url})
+            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "profile": "agent", "url": data_url})
             assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
                 op.get("opened") is True or op.get("action") == "open"
             ), txt
@@ -766,14 +767,14 @@ def main() -> int:
             opened_tab_id = tid
             try:
                 is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
-                    "browser_snapshot", {"tab_id": tid, "mode": "hybrid"}
+                    "browser_snapshot", {"profile": "agent", "tab_id": tid, "mode": "hybrid"}
                 )
                 assert not is_err, raw_txt[:300]
                 text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
                 assert "Click Me" in raw_txt or "Hybrid" in raw_txt, raw_txt[:300]
                 return f"text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
             finally:
-                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
+                runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None
 
         def test_browser_act_observe_hybrid():
@@ -785,7 +786,7 @@ def main() -> int:
                 "<div id='state'>ready</div></body></html>"
             )
             data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
-            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": data_url})
+            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "profile": "agent", "url": data_url})
             assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
                 op.get("opened") is True or op.get("action") == "open"
             ), txt
@@ -795,6 +796,7 @@ def main() -> int:
                 is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
                     "browser_act",
                     {
+                        "profile": "agent",
                         "tab_id": tid,
                         "action": "click",
                         "selector": "#toggle",
@@ -808,7 +810,7 @@ def main() -> int:
                 assert "Toggle" in raw_txt or "CLICKED" in raw_txt or "Act Hybrid" in raw_txt, raw_txt[:300]
                 return f"text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
             finally:
-                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
+                runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None
 
         def test_browser_act_spa_autowait():
@@ -818,7 +820,7 @@ def main() -> int:
                 "<body><div id='spa-state'>pending</div></body></html>"
             )
             data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
-            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "url": data_url})
+            is_err, op, txt, _ = runner.call_tool("browser_tabs", {"action": "open", "profile": "agent", "url": data_url})
             assert not is_err and isinstance(op, dict) and op.get("tab_id") and (
                 op.get("opened") is True or op.get("action") == "open"
             ), txt
@@ -838,7 +840,7 @@ def main() -> int:
                     "})()"
                 )
                 is_err, ev, txt, _ = runner.call_tool(
-                    "browser_eval", {"tab_id": tid, "expression": inject_js}
+                    "browser_eval", {"profile": "agent", "tab_id": tid, "expression": inject_js}
                 )
                 assert not is_err and isinstance(ev, dict) and ev.get("result") == "scheduled", txt
 
@@ -846,6 +848,7 @@ def main() -> int:
                 is_err, act_res, txt, dt_ms = runner.call_tool(
                     "browser_act",
                     {
+                        "profile": "agent",
                         "tab_id": tid,
                         "action": "click",
                         "selector": "#delayed-spa-btn",
@@ -860,12 +863,12 @@ def main() -> int:
 
                 is_err, ev2, txt2, _ = runner.call_tool(
                     "browser_eval",
-                    {"tab_id": tid, "expression": "document.getElementById('spa-state').textContent"},
+                    {"profile": "agent", "tab_id": tid, "expression": "document.getElementById('spa-state').textContent"},
                 )
                 assert not is_err and isinstance(ev2, dict) and ev2.get("result") == "CLICKED_SPA", txt2
                 return f"autowait_dt={dt_ms:.1f}ms, state=CLICKED_SPA"
             finally:
-                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
+                runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None
 
         runner.run_test("tool.browser_tabs_snap_diff_act_eval_pdf", test_browser_full)
@@ -1082,6 +1085,133 @@ def main() -> int:
             p95 = percentile(burst_latencies, 95)
             mx = max(burst_latencies)
             return f"20/20 ok | p50={p50:.1f}ms p95={p95:.1f}ms max={mx:.1f}ms"
+
+        # ── Multi-Step End-to-End Workflows (v0.7.0) ────────────────────────
+        def test_workflow_batch_browser_chain():
+            html = (
+                "data:text/html,"
+                "<html><body><h1>FlowChain</h1>"
+                "<input id='q' type='text' value=''>"
+                "<button id='go' onclick=\"document.getElementById('out').textContent='DONE:'+document.getElementById('q').value\">Go</button>"
+                "<div id='out'>WAIT</div></body></html>"
+            )
+            is_err, val, txt, _ = runner.call_tool(
+                "batch",
+                {
+                    "parallel": False,
+                    "calls": [
+                        {
+                            "id": "open",
+                            "tool": "browser_tabs",
+                            "args": {"action": "open", "profile": "agent", "url": html, "wait_for_load": True},
+                        },
+                        {
+                            "id": "act",
+                            "tool": "browser_act",
+                            "args": {
+                                "profile": "agent",
+                                "tab_id": "${{steps.open.tab_id}}",
+                                "steps": [
+                                    {"action": "fill", "selector": "#q", "text": "e2e-flow"},
+                                    {"action": "click", "selector": "#go"},
+                                    {"action": "wait_for", "text": "DONE:e2e-flow", "timeout_ms": 3000},
+                                ],
+                                "observe": "diff",
+                            },
+                        },
+                        {
+                            "id": "close",
+                            "tool": "browser_tabs",
+                            "args": {"action": "close", "profile": "agent", "tab_id": "${{steps.open.tab_id}}"},
+                        },
+                    ],
+                },
+                timeout=20.0,
+            )
+            assert not is_err, f"batch browser chain error: {txt[:300]}"
+            assert isinstance(val, dict) and val.get("had_error") is False, f"unexpected batch result: {val}"
+            results = val.get("batch_results") or []
+            assert len(results) == 3 and all(r.get("ok") for r in results), f"steps failed: {results}"
+            return "3-step chained browser flow ok in 1 round-trip"
+
+        runner.run_test("workflow.batch_browser_chain", test_workflow_batch_browser_chain)
+
+        def test_workflow_browser_multipage_navigate_wait():
+            is_err, opened, txt, _ = runner.call_tool(
+                "browser_tabs",
+                {"action": "open", "profile": "agent", "url": "about:blank"},
+                timeout=15.0,
+            )
+            assert not is_err and isinstance(opened, dict) and opened.get("tab_id"), f"open failed: {txt[:200]}"
+            tid = opened["tab_id"]
+            try:
+                page2 = (
+                    "data:text/html,"
+                    "<html><body><h1>StepTwo</h1><p id='msg'>READY-NAV-OK</p></body></html>"
+                )
+                is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
+                    "browser_act",
+                    {
+                        "profile": "agent",
+                        "tab_id": tid,
+                        "steps": [
+                            {"action": "navigate", "url": page2, "wait_for_load": True},
+                            {"action": "wait_for", "text": "READY-NAV-OK", "url_contains": "StepTwo", "timeout_ms": 4000},
+                        ],
+                        "observe": "hybrid",
+                    },
+                    timeout=20.0,
+                )
+                assert not is_err, f"navigate+wait_for error: {raw_txt[:300]}"
+                text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
+                return f"navigate+wait_for(text+url_contains)+hybrid ok ({mime} {img_bytes}B, {dt_ms:.1f}ms)"
+            finally:
+                runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=5.0)
+
+        runner.run_test("workflow.browser_multipage_navigate_wait", test_workflow_browser_multipage_navigate_wait)
+
+        def test_workflow_fs_write_edit_verify_rollback():
+            wf_path = os.path.join(tmp_dir, "workflow_chain.txt")
+            is_err, val, txt, _ = runner.call_tool(
+                "batch",
+                {
+                    "parallel": False,
+                    "calls": [
+                        {"id": "w", "tool": "fs_write", "args": {"path": wf_path, "content": "alpha=1\nbeta=2\n"}},
+                        {"id": "e", "tool": "fs_edit", "args": {"path": wf_path, "old_string": "beta=2", "new_string": "beta=99"}},
+                        {"id": "r1", "tool": "fs_read", "args": {"path": wf_path}},
+                        {"id": "u", "tool": "fs_edit", "args": {"rollback_id": "${{steps.e.rollback_id}}"}},
+                        {"id": "r2", "tool": "fs_read", "args": {"path": wf_path}},
+                        {"id": "d", "tool": "fs_write", "args": {"action": "delete", "path": wf_path}},
+                    ],
+                },
+                timeout=15.0,
+            )
+            assert not is_err and isinstance(val, dict) and val.get("had_error") is False, f"fs workflow failed: {txt[:300]}"
+            results = val.get("batch_results") or []
+            assert len(results) == 6 and all(r.get("ok") for r in results), f"fs steps failed: {results}"
+            r1_txt = json.dumps(results[2].get("result", {}))
+            r2_txt = json.dumps(results[4].get("result", {}))
+            assert "beta=99" in r1_txt and "beta=2" in r2_txt, f"rollback mismatch: r1={r1_txt[:120]} r2={r2_txt[:120]}"
+            return "6-step write->edit->verify->rollback->verify->delete ok in 1 call"
+
+        runner.run_test("workflow.fs_write_edit_verify_rollback", test_workflow_fs_write_edit_verify_rollback)
+
+        def test_workflow_desktop_wait_and_batch_retry():
+            is_err, val, txt, _ = runner.call_tool(
+                "batch",
+                {
+                    "parallel": False,
+                    "calls": [
+                        {"id": "w", "tool": "desktop_act", "args": {"action": "wait_ms", "ms": 25}, "retries": 1},
+                    ],
+                },
+                timeout=10.0,
+            )
+            assert not is_err and isinstance(val, dict) and val.get("had_error") is False, f"wait_ms failed: {txt[:200]}"
+            return "desktop_act(wait_ms=25) + batch retries schema ok"
+
+        runner.run_test("workflow.desktop_wait_and_batch_retry", test_workflow_desktop_wait_and_batch_retry)
 
         runner.run_test("benchmark.concurrent_20_burst", test_concurrent_burst)
 

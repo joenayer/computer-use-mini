@@ -1800,6 +1800,61 @@ impl BrowserEngine {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                     step_results.push(json!({"action": "wait_ms", "ms": ms, "ok": true}));
                 }
+                "navigate" => {
+                    let url = step
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| anyhow!("navigate step requires 'url'"))?;
+                    let wait_for_load = step
+                        .get("wait_for_load")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let wait_ms = step
+                        .get("timeout_ms")
+                        .or_else(|| step.get("wait_ms"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(8_000)
+                        .min(20_000);
+                    self.call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Page.navigate",
+                        json!({"url": url}),
+                    )
+                    .await?;
+                    if wait_for_load && url != "about:blank" {
+                        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        while tokio::time::Instant::now() < deadline {
+                            if let Ok(r) = self
+                                .call_tab_cdp_dialog_aware(
+                                    &profile,
+                                    &tab_id,
+                                    &mut sess,
+                                    "Runtime.evaluate",
+                                    json!({"expression": "document.readyState", "returnByValue": true}),
+                                )
+                                .await
+                            {
+                                if r.get("dialog_opened").is_some()
+                                    || r.pointer("/result/value").and_then(|v| v.as_str())
+                                        == Some("complete")
+                                {
+                                    break;
+                                }
+                            }
+                            tokio::time::sleep(Duration::from_millis(80)).await;
+                        }
+                    }
+                    self.last_snapshots
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&tab_id);
+                    step_results.push(json!({"action": "navigate", "url": url, "ok": true}));
+                }
                 "wait_for" => {
                     let timeout_ms = step
                         .get("ms")
@@ -1809,13 +1864,33 @@ impl BrowserEngine {
                         .min(20_000);
                     let sel = step.get("selector").and_then(|v| v.as_str());
                     let text = step.get("text").and_then(|v| v.as_str());
-                    if sel.is_none() && text.is_none() {
-                        return Err(anyhow!("wait_for requires 'selector' or 'text'"));
+                    let url_contains = step.get("url_contains").and_then(|v| v.as_str());
+                    if sel.is_none() && text.is_none() && url_contains.is_none() {
+                        return Err(anyhow!(
+                            "wait_for requires 'selector', 'text', or 'url_contains'"
+                        ));
                     }
-                    let check_js = if let Some(s) = sel {
-                        dom_js::wait_for_selector_js(s)?
+                    let mut checks: Vec<String> = Vec::new();
+                    if let Some(s) = sel {
+                        checks.push(dom_js::wait_for_selector_js(s)?);
+                    }
+                    if let Some(t) = text {
+                        checks.push(dom_js::wait_for_text_js(t)?);
+                    }
+                    if let Some(u) = url_contains {
+                        checks.push(dom_js::wait_for_url_contains_js(u)?);
+                    }
+                    let check_js = if checks.len() == 1 {
+                        checks.remove(0)
                     } else {
-                        dom_js::wait_for_text_js(text.unwrap())?
+                        format!(
+                            "({})",
+                            checks
+                                .iter()
+                                .map(|c| format!("Boolean({c})"))
+                                .collect::<Vec<_>>()
+                                .join(" && ")
+                        )
                     };
                     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
                     let mut found = false;
