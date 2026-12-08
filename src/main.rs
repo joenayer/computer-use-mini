@@ -2,6 +2,7 @@
 
 mod admin_ui;
 mod browser;
+mod cli;
 mod desktop;
 mod ext_bridge;
 mod fs_ops;
@@ -16,16 +17,19 @@ mod tui;
 use axum::{
     body::Body,
     extract::{ws::WebSocketUpgrade, ConnectInfo, State},
-    http::{HeaderMap, HeaderValue, Method, Request, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{any, get},
     Json, Router,
 };
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Write;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 use tracing::info;
 
 const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
@@ -64,22 +68,82 @@ fn split_capability_url(raw: &str) -> Option<(String, String)> {
     Some((base.to_string(), format!("/{seg}")))
 }
 
-fn read_secret_path() -> String {
-    if let Ok(p) = std::env::var("MINI_MCP_SECRET_PATH") {
-        if let Some(norm) = normalize_secret_path(&p) {
+fn persist_secret_path_atomic(path: &Path, secret: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+    {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(format!("{secret}\n").as_bytes())?;
+        f.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn read_secret_path_from(
+    env_val: Option<&str>,
+    legacy_url_file: &Path,
+    persisted_secret_file: &Path,
+) -> String {
+    if let Some(raw) = env_val {
+        if let Some(norm) = normalize_secret_path(raw) {
             return norm;
         }
     }
-    let path = guard::user_home_dir()
-        .join("computer-use-mini")
-        .join("secrets")
-        .join("gemini-url.txt");
-    if let Ok(content) = fs::read_to_string(&path) {
+    if let Ok(content) = fs::read_to_string(legacy_url_file) {
         if let Some((_, seg)) = split_capability_url(&content) {
             return seg;
         }
     }
-    "/mcp-staging".to_string()
+    if let Ok(content) = fs::read_to_string(persisted_secret_file) {
+        if let Some(norm) = normalize_secret_path(&content) {
+            return norm;
+        }
+    }
+    let generated = policy::generate_secret_path();
+    if let Err(e) = persist_secret_path_atomic(persisted_secret_file, &generated) {
+        if let Ok(content) = fs::read_to_string(persisted_secret_file) {
+            if let Some(norm) = normalize_secret_path(&content) {
+                return norm;
+            }
+        }
+        tracing::warn!(
+            path = %persisted_secret_file.display(),
+            error = %e,
+            "Failed to persist generated secret path; using ephemeral secret path for this run"
+        );
+    }
+    generated
+}
+
+fn read_secret_path() -> String {
+    let env_val = std::env::var("MINI_MCP_SECRET_PATH").ok();
+    let legacy_path = guard::user_home_dir()
+        .join("computer-use-mini")
+        .join("secrets")
+        .join("gemini-url.txt");
+    let persisted_path = guard::user_home_dir()
+        .join(".config")
+        .join("computer-use-mini")
+        .join("secret-path");
+    read_secret_path_from(env_val.as_deref(), &legacy_path, &persisted_path)
 }
 
 fn with_security_headers(mut resp: Response) -> Response {
@@ -293,42 +357,81 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
     }
 }
 
-fn is_allowed_ws_origin(origin: &str) -> bool {
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+fn extract_query_token(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "token" && !v.is_empty() {
+                return Some(
+                    percent_encoding::percent_decode_str(v)
+                        .decode_utf8_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    None
+}
+
+fn ws_ext_token_matches(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    expected_token: Option<&str>,
+) -> bool {
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if let Some(qtok) = extract_query_token(query) {
+        if ct_eq(&qtok, expected) {
+            return true;
+        }
+    }
+    for val in headers.get_all("sec-websocket-protocol") {
+        if let Ok(s) = val.to_str() {
+            for part in s.split(',') {
+                if ct_eq(part.trim(), expected) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_allowed_ws_origin(origin: Option<&str>, listen_port: u16) -> bool {
+    let Some(origin) = origin else {
+        return true;
+    };
     let trimmed = origin.trim();
     if trimmed.is_empty() {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("chrome-extension://")
-        || lower.starts_with("moz-extension://")
-        || lower.starts_with("extension://")
-    {
+    if lower.starts_with("chrome-extension://") || lower.starts_with("moz-extension://") {
         return true;
     }
-    let rest = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"));
-    let Some(host_port) = rest else {
-        return false;
-    };
-    let host_port = host_port.split('/').next().unwrap_or("");
-    if let Some(v6) = host_port.strip_prefix("[::1]") {
-        return v6.is_empty()
-            || (v6.starts_with(':') && v6[1..].chars().all(|c| c.is_ascii_digit()));
-    }
-    let (host, port) = match host_port.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (host_port, None),
-    };
-    if let Some(p) = port {
-        if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
-            return false;
-        }
-    }
-    host == "127.0.0.1" || host == "localhost"
+    let expected = [
+        format!("http://127.0.0.1:{listen_port}"),
+        format!("https://127.0.0.1:{listen_port}"),
+        format!("http://localhost:{listen_port}"),
+        format!("https://localhost:{listen_port}"),
+        format!("http://[::1]:{listen_port}"),
+        format!("https://[::1]:{listen_port}"),
+    ];
+    expected.contains(&lower)
 }
 
-fn is_allowed_ws_ext_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
+fn is_allowed_ws_ext_request(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    listen_port: u16,
+    query: Option<&str>,
+    expected_token: Option<&str>,
+) -> bool {
     if let Some(addr) = peer {
         if !addr.ip().is_loopback() {
             return false;
@@ -352,13 +455,24 @@ fn is_allowed_ws_ext_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> b
             return false;
         }
     }
-    if let Some(origin_val) = headers.get("origin") {
-        let Ok(origin_str) = origin_val.to_str() else {
-            return false;
-        };
-        if !is_allowed_ws_origin(origin_str) {
-            return false;
+    let mut origin_iter = headers.get_all("origin").iter();
+    let origin = match origin_iter.next() {
+        Some(origin_val) => {
+            if origin_iter.next().is_some() {
+                return false;
+            }
+            match origin_val.to_str() {
+                Ok(s) => Some(s),
+                Err(_) => return false,
+            }
         }
+        None => None,
+    };
+    if !is_allowed_ws_origin(origin, listen_port) {
+        return false;
+    }
+    if !ws_ext_token_matches(headers, query, expected_token) {
+        return false;
     }
     true
 }
@@ -366,10 +480,22 @@ fn is_allowed_ws_ext_request(headers: &HeaderMap, peer: Option<SocketAddr>) -> b
 async fn ws_ext_handler(
     State(state): State<Arc<mcp::AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !is_allowed_ws_ext_request(&headers, Some(peer)) {
+    let (_, listen_port) = resolve_local_bind_url();
+    let expected_token = std::env::var("MINI_MCP_EXT_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if !is_allowed_ws_ext_request(
+        &headers,
+        Some(peer),
+        listen_port,
+        uri.query(),
+        expected_token.as_deref(),
+    ) {
         return with_security_headers(
             (
                 StatusCode::FORBIDDEN,
@@ -378,11 +504,20 @@ async fn ws_ext_handler(
                 .into_response(),
         );
     }
+    let ws = if let Some(tok) = expected_token {
+        ws.protocols([tok])
+    } else {
+        ws
+    };
     let bridge = state.ext_bridge.clone();
     ws.on_upgrade(move |sock| ext_bridge::ExtensionBridge::handle_ws(sock, bridge))
 }
 
-async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Body>) -> Response {
+async fn router_handler(
+    State(state): State<Arc<mcp::AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request<Body>,
+) -> Response {
     let path = req.uri().path().to_string();
 
     if path == "/health" {
@@ -426,7 +561,7 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
         let effective_base = admin_ui::active_tunnel_url()
             .unwrap_or_else(|| state.policy.effective_base_url(&fallback_base));
         let primary_url = format!("{effective_base}{}", state.secret_path);
-        return admin_ui::handle_admin_request(state, req, effective_base, primary_url).await;
+        return admin_ui::handle_admin_request(state, peer, req, effective_base, primary_url).await;
     }
 
     if let Some((agent_id, perms)) = state.policy.resolve_for_request(&path, &state.secret_path) {
@@ -436,7 +571,7 @@ async fn router_handler(State(state): State<Arc<mcp::AppState>>, req: Request<Bo
             Ok(b) => b,
             Err(resp) => return resp,
         };
-        let opt_agent = (agent_id != "global").then_some(agent_id);
+        let opt_agent = (agent_id != "primary" && agent_id != "global").then_some(agent_id);
         return handle_mcp_request(State(state), opt_agent, perms, headers, method, body).await;
     }
 
@@ -480,7 +615,7 @@ fn resolve_capability_url() -> String {
     format!("{}{}", resolve_base_url(), read_secret_path())
 }
 
-fn resolve_local_bind_url() -> (String, u16) {
+pub(crate) fn resolve_local_bind_url() -> (String, u16) {
     let host =
         format_client_host(&std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into()));
     let port: u16 = std::env::var("MINI_MCP_PORT")
@@ -488,517 +623,6 @@ fn resolve_local_bind_url() -> (String, u16) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_MCP_PORT);
     (format!("http://{host}:{port}"), port)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum McpClient {
-    Claude,
-    Cursor,
-    Vscode,
-    Gemini,
-}
-
-impl McpClient {
-    fn parse(raw: &str) -> anyhow::Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "claude" => Ok(Self::Claude),
-            "cursor" => Ok(Self::Cursor),
-            "vscode" | "vs-code" => Ok(Self::Vscode),
-            "gemini" => Ok(Self::Gemini),
-            other => anyhow::bail!(
-                "unknown --client '{other}'. Supported clients: claude, cursor, vscode, gemini"
-            ),
-        }
-    }
-}
-
-fn parse_mcp_config_client(args: &[String]) -> anyhow::Result<Option<McpClient>> {
-    match args {
-        [] => Ok(None),
-        [flag, val] if flag == "--client" => Ok(Some(McpClient::parse(val)?)),
-        [single] if single.starts_with("--client=") => {
-            let val = single.trim_start_matches("--client=");
-            if val.trim().is_empty() {
-                anyhow::bail!("--client requires a value: claude, cursor, vscode, or gemini");
-            }
-            Ok(Some(McpClient::parse(val)?))
-        }
-        [flag] if flag == "--client" => {
-            anyhow::bail!("--client requires a value: claude, cursor, vscode, or gemini");
-        }
-        other => anyhow::bail!(
-            "unexpected arguments for --mcp-config: {}. Expected optional --client <claude|cursor|vscode|gemini>",
-            other.join(" ")
-        ),
-    }
-}
-
-fn build_mcp_config_json(url: &str, client: Option<McpClient>) -> Value {
-    match client {
-        Some(McpClient::Vscode) => json!({
-            "servers": {
-                "computer-use-mini": {
-                    "type": "http",
-                    "url": url
-                }
-            }
-        }),
-        Some(McpClient::Cursor) => json!({
-            "mcpServers": {
-                "computer-use-mini": {
-                    "url": url
-                }
-            }
-        }),
-        Some(McpClient::Claude) | Some(McpClient::Gemini) | None => json!({
-            "mcpServers": {
-                "computer-use-mini": {
-                    "type": "http",
-                    "url": url
-                }
-            }
-        }),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DoctorStatus {
-    Pass,
-    Warn,
-    Fail,
-}
-
-impl DoctorStatus {
-    fn badge(self) -> &'static str {
-        match self {
-            Self::Pass => "[PASS]",
-            Self::Warn => "[WARN]",
-            Self::Fail => "[FAIL]",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DoctorCheck {
-    name: String,
-    status: DoctorStatus,
-    detail: String,
-}
-
-impl DoctorCheck {
-    fn new(name: impl Into<String>, status: DoctorStatus, detail: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            status,
-            detail: detail.into(),
-        }
-    }
-}
-
-fn format_doctor_line(check: &DoctorCheck) -> String {
-    format!(
-        "{} {:<16} {}",
-        check.status.badge(),
-        check.name,
-        check.detail
-    )
-}
-
-fn format_doctor_report(checks: &[DoctorCheck]) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "mini-mcpd v{} doctor\n",
-        env!("CARGO_PKG_VERSION")
-    ));
-    let mut pass = 0usize;
-    let mut warn = 0usize;
-    let mut fail = 0usize;
-    for check in checks {
-        match check.status {
-            DoctorStatus::Pass => pass += 1,
-            DoctorStatus::Warn => warn += 1,
-            DoctorStatus::Fail => fail += 1,
-        }
-        out.push_str(&format_doctor_line(check));
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "Summary: {pass} passed, {warn} warnings, {fail} failed"
-    ));
-    out
-}
-
-fn doctor_exit_code(checks: &[DoctorCheck]) -> i32 {
-    if checks.iter().any(|c| c.status == DoctorStatus::Fail) {
-        1
-    } else {
-        0
-    }
-}
-
-fn parse_doctor_strict(args: &[String]) -> anyhow::Result<bool> {
-    match args {
-        [] => Ok(false),
-        [flag] if flag == "--strict" => Ok(true),
-        other => anyhow::bail!(
-            "unexpected arguments for --doctor: {}. Expected optional --strict",
-            other.join(" ")
-        ),
-    }
-}
-
-fn format_health_summary(body: &Value) -> String {
-    let version = body
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    let tools = body.get("tools").and_then(|v| v.as_u64()).unwrap_or(0);
-    let ext = body.get("extension");
-    let ext_connected = ext
-        .and_then(|e| e.get("connected"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let agent_windows = ext
-        .and_then(|e| e.get("agent_windows"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let ext_state = if ext_connected {
-        format!("connected, {agent_windows} agent windows")
-    } else {
-        format!("disconnected, {agent_windows} agent windows")
-    };
-    format!("v{version}, {tools} tools, MV3 extension: {ext_state}")
-}
-
-fn check_policy_file(path: &std::path::Path) -> DoctorCheck {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = meta.permissions().mode() & 0o777;
-                if mode == 0o600 {
-                    DoctorCheck::new(
-                        "policy",
-                        DoctorStatus::Pass,
-                        format!("{} (mode 0600)", path.display()),
-                    )
-                } else {
-                    DoctorCheck::new(
-                        "policy",
-                        DoctorStatus::Warn,
-                        format!(
-                            "{} (mode {:04o}, expected 0600; fix: chmod 600 '{}')",
-                            path.display(),
-                            mode,
-                            path.display()
-                        ),
-                    )
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = meta;
-                DoctorCheck::new(
-                    "policy",
-                    DoctorStatus::Pass,
-                    format!("{} (exists)", path.display()),
-                )
-            }
-        }
-        Err(_) => DoctorCheck::new(
-            "policy",
-            DoctorStatus::Warn,
-            format!("{} not found (using built-in defaults)", path.display()),
-        ),
-    }
-}
-
-fn find_in_path(candidates: &[&str]) -> Option<std::path::PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        for cand in candidates {
-            let full = dir.join(cand);
-            if full.is_file() {
-                return Some(full);
-            }
-        }
-    }
-    None
-}
-
-fn find_playwright_chromium(cache_root: &std::path::Path) -> Option<std::path::PathBuf> {
-    let entries = fs::read_dir(cache_root).ok()?;
-    let mut dirs: Vec<std::path::PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("chromium-"))
-                .unwrap_or(false)
-        })
-        .collect();
-    dirs.sort();
-    for dir in dirs.into_iter().rev() {
-        #[cfg(unix)]
-        let rels = ["chrome-linux/chrome", "chrome-linux64/chrome"];
-        #[cfg(windows)]
-        let rels = [r"chrome-win\chrome.exe", r"chrome-win64\chrome.exe"];
-        for rel in rels {
-            let bin = dir.join(rel);
-            if bin.is_file() {
-                return Some(bin);
-            }
-        }
-    }
-    None
-}
-
-fn detect_browser_binary() -> Option<String> {
-    if let Ok(bin) = std::env::var("MINI_MCP_BROWSER_BIN") {
-        let trimmed = bin.trim();
-        if !trimmed.is_empty() {
-            let p = std::path::Path::new(trimmed);
-            if p.is_file() {
-                return Some(trimmed.to_string());
-            }
-            if let Some(found) = find_in_path(&[trimmed]) {
-                return Some(found.to_string_lossy().to_string());
-            }
-        }
-    }
-    #[cfg(unix)]
-    {
-        if let Some(found) = find_in_path(&[
-            "google-chrome",
-            "chromium",
-            "chromium-browser",
-            "brave-browser",
-            "msedge",
-            "microsoft-edge",
-        ]) {
-            return Some(found.to_string_lossy().to_string());
-        }
-        let pw_cache = guard::user_home_dir().join(".cache").join("ms-playwright");
-        if let Some(found) = find_playwright_chromium(&pw_cache) {
-            return Some(found.to_string_lossy().to_string());
-        }
-        None
-    }
-    #[cfg(windows)]
-    {
-        let roots = [
-            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()),
-            std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into()),
-            std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
-                guard::user_home_dir()
-                    .join("AppData")
-                    .join("Local")
-                    .to_string_lossy()
-                    .to_string()
-            }),
-        ];
-        let rels = [
-            r"Google\Chrome\Application\chrome.exe",
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-        ];
-        for root in &roots {
-            for rel in &rels {
-                let p = std::path::PathBuf::from(root).join(rel);
-                if p.is_file() {
-                    return Some(p.to_string_lossy().to_string());
-                }
-            }
-        }
-        let pw_cache = std::path::PathBuf::from(&roots[2]).join("ms-playwright");
-        find_playwright_chromium(&pw_cache).map(|p| p.to_string_lossy().to_string())
-    }
-}
-
-fn resolve_cua_probe_urls() -> Vec<String> {
-    if let Ok(u) = std::env::var("CUA_MCP_URL") {
-        let trimmed = u.trim();
-        if !trimmed.is_empty() {
-            return vec![trimmed.to_string()];
-        }
-    }
-    if let Ok(u) = std::env::var("CUA_URL") {
-        let trimmed = u.trim();
-        if !trimmed.is_empty() {
-            return vec![trimmed.to_string()];
-        }
-    }
-    vec![
-        "http://127.0.0.1:8791/mcp".to_string(),
-        "http://127.0.0.1:8788".to_string(),
-    ]
-}
-
-#[cfg(target_os = "linux")]
-fn parse_linger_output(raw: &str) -> Option<bool> {
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if let Some(val) = trimmed.strip_prefix("Linger=") {
-            return Some(val.trim().eq_ignore_ascii_case("yes"));
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn check_systemd_service() -> DoctorCheck {
-    let run_cmd = |bin: &str, args: &[&str]| -> Option<String> {
-        std::process::Command::new(bin)
-            .args(args)
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    let enabled = run_cmd("systemctl", &["--user", "is-enabled", "mini-mcpd.service"])
-        .unwrap_or_else(|| "unknown".to_string());
-    let active = run_cmd("systemctl", &["--user", "is-active", "mini-mcpd.service"])
-        .unwrap_or_else(|| "unknown".to_string());
-    let user = std::env::var("USER").unwrap_or_default();
-    let linger = if !user.is_empty() {
-        run_cmd("loginctl", &["show-user", &user, "-p", "Linger"])
-            .and_then(|s| parse_linger_output(&s))
-            .unwrap_or_else(|| {
-                std::path::Path::new("/var/lib/systemd/linger")
-                    .join(&user)
-                    .exists()
-            })
-    } else {
-        false
-    };
-    let linger_str = if linger { "yes" } else { "no" };
-    let status = if enabled == "enabled" && active == "active" && linger {
-        DoctorStatus::Pass
-    } else {
-        DoctorStatus::Warn
-    };
-    DoctorCheck::new(
-        "systemd",
-        status,
-        format!("mini-mcpd.service {enabled}/{active}, Linger={linger_str}"),
-    )
-}
-
-async fn run_doctor(strict: bool) -> i32 {
-    let (bind_url, _port) = resolve_local_bind_url();
-    let health_url = format!("{bind_url}/health");
-    let cua_urls = resolve_cua_probe_urls();
-
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(600))
-        .build();
-
-    let (health_check, cua_check) = match client {
-        Ok(http) => {
-            let health_fut = async {
-                match http.get(&health_url).send().await {
-                    Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                        Ok(body) => DoctorCheck::new(
-                            "daemon /health",
-                            DoctorStatus::Pass,
-                            format!("reachable ({})", format_health_summary(&body)),
-                        ),
-                        Err(e) => DoctorCheck::new(
-                            "daemon /health",
-                            if strict {
-                                DoctorStatus::Fail
-                            } else {
-                                DoctorStatus::Warn
-                            },
-                            format!("invalid JSON from {health_url}: {e}"),
-                        ),
-                    },
-                    Ok(resp) => DoctorCheck::new(
-                        "daemon /health",
-                        if strict {
-                            DoctorStatus::Fail
-                        } else {
-                            DoctorStatus::Warn
-                        },
-                        format!(
-                            "unexpected HTTP {} from {health_url}",
-                            resp.status().as_u16()
-                        ),
-                    ),
-                    Err(_) => DoctorCheck::new(
-                        "daemon /health",
-                        if strict {
-                            DoctorStatus::Fail
-                        } else {
-                            DoctorStatus::Warn
-                        },
-                        format!("unreachable at {health_url}"),
-                    ),
-                }
-            };
-            let cua_fut = async {
-                for url in &cua_urls {
-                    if let Ok(resp) = http.get(url).send().await {
-                        return DoctorCheck::new(
-                            "desktop CUA",
-                            DoctorStatus::Pass,
-                            format!("reachable at {url} (HTTP {})", resp.status().as_u16()),
-                        );
-                    }
-                }
-                DoctorCheck::new(
-                    "desktop CUA",
-                    DoctorStatus::Warn,
-                    format!("unreachable at {}", cua_urls.join(" or ")),
-                )
-            };
-            tokio::join!(health_fut, cua_fut)
-        }
-        Err(e) => (
-            DoctorCheck::new(
-                "daemon /health",
-                if strict {
-                    DoctorStatus::Fail
-                } else {
-                    DoctorStatus::Warn
-                },
-                format!("HTTP client init failed: {e}"),
-            ),
-            DoctorCheck::new(
-                "desktop CUA",
-                DoctorStatus::Warn,
-                format!("HTTP client init failed: {e}"),
-            ),
-        ),
-    };
-
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut checks = vec![
-        DoctorCheck::new(
-            "binary",
-            DoctorStatus::Pass,
-            format!("v{} (bind {bind_url})", env!("CARGO_PKG_VERSION")),
-        ),
-        health_check,
-        check_policy_file(&policy::policy_file_path()),
-        match detect_browser_binary() {
-            Some(bin) => DoctorCheck::new("browser", DoctorStatus::Pass, bin),
-            None => DoctorCheck::new(
-                "browser",
-                DoctorStatus::Warn,
-                "no Chromium-based browser found in PATH or Playwright cache",
-            ),
-        },
-        cua_check,
-    ];
-
-    #[cfg(target_os = "linux")]
-    checks.push(check_systemd_service());
-
-    println!("{}", format_doctor_report(&checks));
-    doctor_exit_code(&checks)
 }
 
 #[tokio::main]
@@ -1014,8 +638,8 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--doctor" => {
-                let strict = parse_doctor_strict(&cli_args[1..])?;
-                let code = run_doctor(strict).await;
+                let strict = cli::parse_doctor_strict(&cli_args[1..])?;
+                let code = cli::run_doctor(strict).await;
                 if code != 0 {
                     std::process::exit(code);
                 }
@@ -1098,9 +722,9 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--mcp-config" => {
-                let client = parse_mcp_config_client(&cli_args[1..])?;
+                let client = cli::parse_mcp_config_client(&cli_args[1..])?;
                 let url = resolve_capability_url();
-                let cfg = build_mcp_config_json(&url, client);
+                let cfg = cli::build_mcp_config_json(&url, client);
                 println!("{}", serde_json::to_string_pretty(&cfg)?);
                 return Ok(());
             }
@@ -1206,7 +830,8 @@ async fn main() -> anyhow::Result<()> {
             _ = ctrl_c => {},
             _ = terminate => {},
         }
-        info!("Shutting down mini-mcpd gracefully; cleaning up PTYs, browser, and audit log...");
+        info!("Shutting down mini-mcpd gracefully; cleaning up tunnel, PTYs, browser, and audit log...");
+        admin_ui::stop_quick_tunnel();
         pty_cleanup.shutdown_all();
         let _ = tokio::time::timeout(Duration::from_secs(5), browser_cleanup.shutdown()).await;
         guard::flush_audit();
@@ -1216,301 +841,5 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn secret_path_matching_is_exact_and_collision_free() {
-        assert!(policy::path_matches_ct("/s3cr3t", "/s3cr3t"));
-        assert!(policy::path_matches_ct("/s3cr3t/", "/s3cr3t"));
-        assert!(policy::path_matches_ct("/s3cr3t/mcp", "/s3cr3t"));
-        assert!(!policy::path_matches_ct("/s3cr3t2", "/s3cr3t"));
-        assert!(!policy::path_matches_ct("/s3cr3", "/s3cr3t"));
-        assert!(!policy::path_matches_ct("/mcp", "/s3cr3t"));
-    }
-
-    #[test]
-    fn split_and_normalize_secret_path_handles_edge_cases() {
-        assert_eq!(
-            split_capability_url("https://mini.example.com/mcp-abc123/"),
-            Some((
-                "https://mini.example.com".to_string(),
-                "/mcp-abc123".to_string()
-            ))
-        );
-        assert_eq!(
-            split_capability_url("https://mini.example.com/prefix/mcp-abc123"),
-            Some((
-                "https://mini.example.com/prefix".to_string(),
-                "/mcp-abc123".to_string()
-            ))
-        );
-        // Must never split inside `https://` when no path segment exists.
-        assert_eq!(split_capability_url("https://mini.example.com"), None);
-        assert_eq!(split_capability_url("https://mini.example.com/"), None);
-        assert_eq!(split_capability_url("ftp://mini.example.com/mcp"), None);
-
-        assert_eq!(
-            normalize_secret_path("  mcp-xyz/ "),
-            Some("/mcp-xyz".into())
-        );
-        assert_eq!(normalize_secret_path("/mcp-xyz/"), Some("/mcp-xyz".into()));
-        assert_eq!(normalize_secret_path("   "), None);
-        assert_eq!(normalize_secret_path("/"), None);
-
-        assert_eq!(format_client_host("0.0.0.0"), "127.0.0.1");
-        assert_eq!(format_client_host("::"), "[::1]");
-        assert_eq!(format_client_host("::1"), "[::1]");
-        assert_eq!(format_client_host("127.0.0.1"), "127.0.0.1");
-    }
-
-    #[test]
-    fn ws_ext_allows_localhost_and_extension_origins_and_blocks_cswsh_and_proxies() {
-        let local_peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
-        let remote_peer: SocketAddr = "192.168.1.50:54321".parse().unwrap();
-
-        let mut base = HeaderMap::new();
-        base.insert("host", HeaderValue::from_static("127.0.0.1:8790"));
-
-        // Direct local connection with no Origin (native/test client)
-        assert!(is_allowed_ws_ext_request(&base, Some(local_peer)));
-        // Remote TCP peer rejected even with localhost Host header
-        assert!(!is_allowed_ws_ext_request(&base, Some(remote_peer)));
-
-        // Chrome MV3 extension origin allowed
-        let mut ext_hdrs = base.clone();
-        ext_hdrs.insert(
-            "origin",
-            HeaderValue::from_static("chrome-extension://abcdefghijklmnop"),
-        );
-        assert!(is_allowed_ws_ext_request(&ext_hdrs, Some(local_peer)));
-
-        // Localhost origin allowed
-        let mut local_origin = base.clone();
-        local_origin.insert("origin", HeaderValue::from_static("http://127.0.0.1:8790"));
-        assert!(is_allowed_ws_ext_request(&local_origin, Some(local_peer)));
-
-        // Cross-site website origin blocked (prevents CSWSH)
-        for evil in [
-            "https://evil.com",
-            "http://localhost.evil.com",
-            "null",
-            "http://192.168.1.5:8790",
-        ] {
-            let mut h = base.clone();
-            h.insert("origin", HeaderValue::from_str(evil).unwrap());
-            assert!(
-                !is_allowed_ws_ext_request(&h, Some(local_peer)),
-                "origin '{evil}' must be rejected"
-            );
-        }
-
-        // Proxy headers rejected
-        for proxy_hdr in [
-            "x-forwarded-for",
-            "x-forwarded-host",
-            "forwarded",
-            "cf-connecting-ip",
-            "via",
-        ] {
-            let mut h = base.clone();
-            h.insert(proxy_hdr, HeaderValue::from_static("1.2.3.4"));
-            assert!(
-                !is_allowed_ws_ext_request(&h, Some(local_peer)),
-                "proxy header '{proxy_hdr}' must be rejected"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn read_body_bounded_enforces_limit_with_413() {
-        let small = Body::from(vec![b'a'; 1024]);
-        let bytes = read_body_bounded(small).await.expect("small body ok");
-        assert_eq!(bytes.len(), 1024);
-
-        let oversized = Body::from(vec![b'a'; MAX_BODY_BYTES + 1]);
-        let err_resp = read_body_bounded(oversized)
-            .await
-            .expect_err("oversized body must fail");
-        assert_eq!(err_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(
-            err_resp
-                .headers()
-                .get("x-content-type-options")
-                .and_then(|v| v.to_str().ok()),
-            Some("nosniff")
-        );
-    }
-
-    #[test]
-    fn mcp_config_client_parsing_and_formatting() {
-        let url = "https://mini.example.com/mcp-secret";
-
-        // Default (omitted) preserves backward-compatible generic mcpServers JSON
-        assert_eq!(parse_mcp_config_client(&[]).unwrap(), None);
-        let default_cfg = build_mcp_config_json(url, None);
-        assert_eq!(
-            default_cfg,
-            json!({
-                "mcpServers": {
-                    "computer-use-mini": {
-                        "type": "http",
-                        "url": url
-                    }
-                }
-            })
-        );
-
-        // VS Code uses top-level `servers` + `type: "http"`
-        let vscode = parse_mcp_config_client(&["--client".into(), "vscode".into()]).unwrap();
-        assert_eq!(vscode, Some(McpClient::Vscode));
-        assert_eq!(
-            build_mcp_config_json(url, vscode),
-            json!({
-                "servers": {
-                    "computer-use-mini": {
-                        "type": "http",
-                        "url": url
-                    }
-                }
-            })
-        );
-
-        // Cursor uses `mcpServers` + `url`
-        let cursor = parse_mcp_config_client(&["--client=Cursor".into()]).unwrap();
-        assert_eq!(cursor, Some(McpClient::Cursor));
-        assert_eq!(
-            build_mcp_config_json(url, cursor),
-            json!({
-                "mcpServers": {
-                    "computer-use-mini": {
-                        "url": url
-                    }
-                }
-            })
-        );
-
-        // Claude and Gemini use `mcpServers` + `url` (+ `type: "http"`)
-        let claude = parse_mcp_config_client(&["--client".into(), "claude".into()]).unwrap();
-        let gemini = parse_mcp_config_client(&["--client=gemini".into()]).unwrap();
-        assert_eq!(claude, Some(McpClient::Claude));
-        assert_eq!(gemini, Some(McpClient::Gemini));
-        assert_eq!(
-            build_mcp_config_json(url, claude)["mcpServers"]["computer-use-mini"]["url"],
-            url
-        );
-        assert_eq!(
-            build_mcp_config_json(url, gemini)["mcpServers"]["computer-use-mini"]["url"],
-            url
-        );
-
-        // Invalid client or missing value returns error
-        assert!(parse_mcp_config_client(&["--client".into()]).is_err());
-        assert!(parse_mcp_config_client(&["--client=".into()]).is_err());
-        assert!(parse_mcp_config_client(&["--client".into(), "unknown".into()]).is_err());
-        assert!(parse_mcp_config_client(&["--bogus".into()]).is_err());
-    }
-
-    #[test]
-    fn doctor_formatting_strict_parsing_and_exit_codes() {
-        assert!(!parse_doctor_strict(&[]).unwrap());
-        assert!(parse_doctor_strict(&["--strict".into()]).unwrap());
-        assert!(parse_doctor_strict(&["--unknown".into()]).is_err());
-
-        let checks = vec![
-            DoctorCheck::new(
-                "binary",
-                DoctorStatus::Pass,
-                "v0.6.0 (bind http://127.0.0.1:8790)",
-            ),
-            DoctorCheck::new("daemon /health", DoctorStatus::Warn, "unreachable"),
-        ];
-        assert_eq!(doctor_exit_code(&checks), 0);
-        let report = format_doctor_report(&checks);
-        assert!(report.contains("[PASS] binary"));
-        assert!(report.contains("[WARN] daemon /health"));
-        assert!(report.contains("Summary: 1 passed, 1 warnings, 0 failed"));
-
-        let strict_checks = vec![
-            DoctorCheck::new("binary", DoctorStatus::Pass, "v0.6.0"),
-            DoctorCheck::new("daemon /health", DoctorStatus::Fail, "unreachable"),
-        ];
-        assert_eq!(doctor_exit_code(&strict_checks), 1);
-        let strict_report = format_doctor_report(&strict_checks);
-        assert!(strict_report.contains("[FAIL] daemon /health"));
-        assert!(strict_report.contains("Summary: 1 passed, 0 warnings, 1 failed"));
-
-        let health_json = json!({
-            "version": "0.6.0",
-            "tools": 21,
-            "extension": {
-                "connected": true,
-                "agent_windows": 2
-            }
-        });
-        assert_eq!(
-            format_health_summary(&health_json),
-            "v0.6.0, 21 tools, MV3 extension: connected, 2 agent windows"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn doctor_policy_file_permission_check() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!(
-            "mini-mcpd-doctor-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("policy.json");
-
-        // Missing file -> Warn
-        let missing = check_policy_file(&file);
-        assert_eq!(missing.status, DoctorStatus::Warn);
-
-        // Mode 0644 -> Warn
-        fs::write(&file, "{}").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-        let loose = check_policy_file(&file);
-        assert_eq!(loose.status, DoctorStatus::Warn);
-        assert!(loose.detail.contains("0644"));
-
-        // Mode 0600 -> Pass
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        let strict = check_policy_file(&file);
-        assert_eq!(strict.status, DoctorStatus::Pass);
-        assert!(strict.detail.contains("0600"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn doctor_parses_loginctl_linger_output() {
-        assert_eq!(parse_linger_output("Linger=yes\n"), Some(true));
-        assert_eq!(parse_linger_output("Linger=no\n"), Some(false));
-        assert_eq!(parse_linger_output("Other=yes\n"), None);
-    }
-
-    #[test]
-    fn version_parity_across_manifests() {
-        let pkg = env!("CARGO_PKG_VERSION");
-        let server_json: serde_json::Value =
-            serde_json::from_str(include_str!("../server.json")).expect("valid server.json");
-        let ext_manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../extension/manifest.json"))
-                .expect("valid extension/manifest.json");
-        assert_eq!(
-            server_json["version"].as_str(),
-            Some(pkg),
-            "server.json version must match Cargo.toml ({pkg})"
-        );
-        assert_eq!(
-            ext_manifest["version"].as_str(),
-            Some(pkg),
-            "extension/manifest.json version must match Cargo.toml ({pkg})"
-        );
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;

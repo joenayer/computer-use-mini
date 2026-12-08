@@ -1397,7 +1397,7 @@ async function injectedExecuteSteps(steps) {
     el.dispatchEvent(new win.MouseEvent("mouseup", { ...opts, buttons: 0 }));
     if (isRight) {
       el.dispatchEvent(new win.MouseEvent("contextmenu", { ...opts, buttons: 0 }));
-      return;
+      return { x: Math.round(clientX), y: Math.round(clientY) };
     }
     if (typeof el.click === "function") {
       el.click();
@@ -1407,6 +1407,7 @@ async function injectedExecuteSteps(steps) {
     if (mode === "double") {
       el.dispatchEvent(new win.MouseEvent("dblclick", { ...opts, detail: 2, buttons: 0 }));
     }
+    return { x: Math.round(clientX), y: Math.round(clientY) };
   }
 
   function dispatchKey(el, key, step) {
@@ -1541,32 +1542,34 @@ async function injectedExecuteSteps(steps) {
       }
 
       if (action === "click") {
-        dispatchPointerClick(el, step, "click");
-        results.push({ index: i, action, ok: true });
+        const pt = dispatchPointerClick(el, step, "click");
+        results.push({ index: i, action, ok: true, x: pt.x, y: pt.y });
       } else if (action === "double_click") {
-        dispatchPointerClick(el, step, "double");
-        results.push({ index: i, action, ok: true });
+        const pt = dispatchPointerClick(el, step, "double");
+        results.push({ index: i, action, ok: true, x: pt.x, y: pt.y });
       } else if (action === "right_click") {
-        dispatchPointerClick(el, step, "right");
-        results.push({ index: i, action, ok: true });
+        const pt = dispatchPointerClick(el, step, "right");
+        results.push({ index: i, action, ok: true, x: pt.x, y: pt.y });
       } else if (action === "hover") {
         const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const rect = el.getBoundingClientRect();
+        const clientX = rect.left + rect.width / 2;
+        const clientY = rect.top + rect.height / 2;
         const opts = {
           bubbles: true,
           cancelable: true,
           composed: true,
           view: win,
-          clientX: rect.left + rect.width / 2,
-          clientY: rect.top + rect.height / 2,
+          clientX,
+          clientY,
         };
         el.dispatchEvent(new win.PointerEvent("pointerover", opts));
         el.dispatchEvent(new win.PointerEvent("pointerenter", { ...opts, bubbles: false }));
         el.dispatchEvent(new win.MouseEvent("mouseover", opts));
         el.dispatchEvent(new win.MouseEvent("mouseenter", { ...opts, bubbles: false }));
         el.dispatchEvent(new win.MouseEvent("mousemove", opts));
-        results.push({ index: i, action, ok: true });
+        results.push({ index: i, action, ok: true, x: Math.round(clientX), y: Math.round(clientY) });
       } else if (action === "fill") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
@@ -1673,8 +1676,8 @@ async function rpcAct(params = {}) {
         func: injectedExecuteSteps,
         args: [chunk],
       });
-      if (result && Array.isArray(result.results)) {
-        for (const r of result.results) {
+      if (result && Array.isArray(result.steps)) {
+        for (const r of result.steps) {
           allStepResults.push({ ...r, index: chunkBase + (r.index ?? 0) });
         }
       }
@@ -1719,7 +1722,7 @@ async function rpcAct(params = {}) {
       ok: !failed,
       url: lastUrl,
       title: lastTitle,
-      results: allStepResults,
+      steps: allStepResults,
     };
   }
 
@@ -1731,12 +1734,12 @@ async function rpcAct(params = {}) {
 
   if (params._visual) {
     let pt = null;
-    if (Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))) {
+    if (params.x != null && params.y != null && Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y))) {
       pt = { x: Number(params.x), y: Number(params.y) };
-    } else if (Array.isArray(mergedResult?.results)) {
-      for (let i = mergedResult.results.length - 1; i >= 0; i--) {
-        const r = mergedResult.results[i];
-        if (r && Number.isFinite(Number(r.x)) && Number.isFinite(Number(r.y))) {
+    } else if (Array.isArray(mergedResult?.steps)) {
+      for (let i = mergedResult.steps.length - 1; i >= 0; i--) {
+        const r = mergedResult.steps[i];
+        if (r && r.x != null && r.y != null && Number.isFinite(Number(r.x)) && Number.isFinite(Number(r.y))) {
           pt = { x: Number(r.x), y: Number(r.y) };
           break;
         }

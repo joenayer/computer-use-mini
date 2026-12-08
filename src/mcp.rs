@@ -649,6 +649,20 @@ fn is_valid_jsonrpc_id(v: &Value) -> bool {
     v.is_string() || v.is_number() || v.is_null()
 }
 
+fn inject_browser_agent_identity(
+    policy: &PolicyStore,
+    agent_id: Option<&str>,
+    effective_args: &mut Value,
+) {
+    if let Some(obj) = effective_args.as_object_mut() {
+        if let Some(aid) = agent_id {
+            obj.insert("agent_id".to_string(), Value::String(aid.to_string()));
+        }
+        let effective_aid = obj.get("agent_id").and_then(|v| v.as_str()).or(agent_id);
+        obj.insert("_visual".to_string(), policy.visual_identity(effective_aid));
+    }
+}
+
 async fn dispatch_single(
     state: &AppState,
     perms: &PermissionSet,
@@ -669,17 +683,7 @@ async fn dispatch_single(
         }));
     }
     if name.starts_with("browser_") {
-        if let Some(obj) = effective_args.as_object_mut() {
-            if let Some(aid) = agent_id {
-                obj.entry("agent_id".to_string())
-                    .or_insert_with(|| Value::String(aid.to_string()));
-            }
-            let effective_aid = obj.get("agent_id").and_then(|v| v.as_str()).or(agent_id);
-            obj.insert(
-                "_visual".to_string(),
-                state.policy.visual_identity(effective_aid),
-            );
-        }
+        inject_browser_agent_identity(&state.policy, agent_id, &mut effective_args);
     }
     let args = &effective_args;
     let res = match name {
@@ -1506,5 +1510,27 @@ mod tests {
             }
             _ => panic!("expected -32602 for array params"),
         }
+    }
+
+    #[test]
+    fn provisioned_agent_cannot_spoof_browser_agent_id() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "mini_mcp_agent_id_test_{}.json",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = PolicyStore::load_from(tmp_path.clone());
+
+        let mut spoofed_args = json!({"action": "list", "agent_id": "agent-b"});
+        inject_browser_agent_identity(&store, Some("agent-a"), &mut spoofed_args);
+        assert_eq!(spoofed_args["agent_id"], json!("agent-a"));
+        assert_eq!(spoofed_args["_visual"]["id"], json!("agent-a"));
+
+        // Primary agent (agent_id = None) retains explicit caller-supplied agent_id if provided.
+        let mut primary_args = json!({"action": "list", "agent_id": "agent-b"});
+        inject_browser_agent_identity(&store, None, &mut primary_args);
+        assert_eq!(primary_args["agent_id"], json!("agent-b"));
+        assert_eq!(primary_args["_visual"]["id"], json!("agent-b"));
+
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

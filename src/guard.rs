@@ -642,8 +642,8 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 /// Resolves symlinks incrementally via `symlink_metadata` + `read_link` (up to `MAX_SYMLINK_HOPS`)
 /// BEFORE collapsing subsequent `..` segments, matching POSIX kernel path resolution so
 /// `/tmp/symlink_to_etc_subdir/../passwd` resolves to `/etc/passwd` instead of `/tmp/passwd`.
-/// Fails closed if a symlink loop or excessive symlink depth is detected.
-fn resolve_canonical_path(raw: &str) -> Result<PathBuf, &'static str> {
+/// Fails closed if a symlink loop, excessive symlink depth, or unreadable symlink is detected.
+pub(crate) fn resolve_canonical_path(raw: &str) -> Result<PathBuf, &'static str> {
     let raw_path = PathBuf::from(raw);
     let abs = if raw_path.is_absolute() {
         raw_path
@@ -678,40 +678,59 @@ fn resolve_canonical_path(raw: &str) -> Result<PathBuf, &'static str> {
 
         let candidate = resolved.join(&seg);
         if let Ok(meta) = fs::symlink_metadata(&candidate) {
-            if meta.file_type().is_symlink() {
+            let link_target = if meta.file_type().is_symlink() {
                 if hops >= MAX_SYMLINK_HOPS {
                     return Err("symlink loop or excessive symlink depth");
                 }
-                if let Ok(target) = fs::read_link(&candidate) {
-                    hops += 1;
-                    if target.is_absolute() {
-                        resolved = PathBuf::new();
+                Some(fs::read_link(&candidate).map_err(|_| "unreadable symlink")?)
+            } else {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        fs::read_link(&candidate).ok()
+                    } else {
+                        None
                     }
-                    let mut target_segs: Vec<OsString> = Vec::new();
-                    for c in target.components() {
-                        match c {
-                            Component::CurDir => {}
-                            Component::Prefix(p) => {
-                                if target.is_absolute() {
-                                    resolved.push(p.as_os_str());
-                                } else {
-                                    target_segs.push(p.as_os_str().to_os_string());
-                                }
-                            }
-                            Component::RootDir => {
-                                if target.is_absolute() {
-                                    resolved.push(c.as_os_str());
-                                }
-                            }
-                            Component::ParentDir => target_segs.push(OsString::from("..")),
-                            Component::Normal(s) => target_segs.push(s.to_os_string()),
-                        }
-                    }
-                    for s in target_segs.into_iter().rev() {
-                        remaining.push_front(s);
-                    }
-                    continue;
                 }
+                #[cfg(not(windows))]
+                {
+                    None
+                }
+            };
+            if let Some(target) = link_target {
+                if hops >= MAX_SYMLINK_HOPS {
+                    return Err("symlink loop or excessive symlink depth");
+                }
+                hops += 1;
+                if target.is_absolute() {
+                    resolved = PathBuf::new();
+                }
+                let mut target_segs: Vec<OsString> = Vec::new();
+                for c in target.components() {
+                    match c {
+                        Component::CurDir => {}
+                        Component::Prefix(p) => {
+                            if target.is_absolute() {
+                                resolved.push(p.as_os_str());
+                            } else {
+                                target_segs.push(p.as_os_str().to_os_string());
+                            }
+                        }
+                        Component::RootDir => {
+                            if target.is_absolute() {
+                                resolved.push(c.as_os_str());
+                            }
+                        }
+                        Component::ParentDir => target_segs.push(OsString::from("..")),
+                        Component::Normal(s) => target_segs.push(s.to_os_string()),
+                    }
+                }
+                for s in target_segs.into_iter().rev() {
+                    remaining.push_front(s);
+                }
+                continue;
             }
         }
         resolved = candidate;
@@ -750,6 +769,14 @@ pub fn check_path_guard(path: &str, confirm_destructive: bool) -> Option<String>
         }
     };
     let resolved_str = resolved.to_string_lossy();
+
+    // Re-check Windows protected system prefixes AFTER symlink/junction canonicalization
+    if let Some(wprot) = is_protected_windows_path(&resolved_str) {
+        return Some(format!(
+            "Protected Path Guard: refusing destructive operation on '{path}' (resolved: '{resolved_str}', protected Windows prefix: '{wprot}'). Pass confirm_destructive=true if intentional."
+        ));
+    }
+
     let trimmed = resolved_str.trim_end_matches('/');
     let normalized = if trimmed.is_empty() { "/" } else { trimmed };
     let normalized_lower = normalized.to_ascii_lowercase();
@@ -1035,5 +1062,27 @@ mod tests {
             "symlink + .. traversal resolving to /etc/passwd must be blocked"
         );
         assert!(res_loop.is_some(), "symlink loop must fail closed");
+    }
+
+    #[test]
+    fn blocks_resolved_windows_protected_and_verbatim_paths() {
+        assert_eq!(
+            is_protected_windows_path(r"\\?\C:\Windows\System32\cmd.exe"),
+            Some("c:/windows")
+        );
+        assert_eq!(
+            is_protected_windows_path(r"\\.\C:\Program Files\App\bin"),
+            Some("c:/program files")
+        );
+        assert_eq!(
+            is_protected_windows_path(r"\\?\c:\Users\..\Windows\System32"),
+            Some("c:/windows")
+        );
+        assert_eq!(
+            is_protected_windows_path(r"\\?\D:\Projects\safe\file.txt"),
+            None
+        );
+        assert!(check_path_guard(r"\\.\C:\Windows\System32\hosts", false).is_some());
+        assert!(check_path_guard(r"\\?\C:\ProgramData\secret", false).is_some());
     }
 }

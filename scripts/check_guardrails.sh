@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+# Automated CI & local engineering guardrails for computer-use-mini (mini-mcpd).
+# Enforces all 8 non-negotiable repository invariants.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+FAIL=0
+pass() { printf '[PASS] %s\n' "$1"; }
+fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
+
+# -----------------------------------------------------------------------------
+# 1. Woodpecker CI only (no .github/workflows/)
+# -----------------------------------------------------------------------------
+if [ -d .github/workflows ]; then
+  fail "1/8: .github/workflows/ directory must not exist (Woodpecker CI only)"
+elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && [ -n "$(git ls-files .github/workflows)" ]; then
+  fail "1/8: tracked files found under .github/workflows/"
+elif [ ! -f .woodpecker/ci.yml ]; then
+  fail "1/8: .woodpecker/ci.yml is missing"
+else
+  pass "1/8: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
+fi
+
+# -----------------------------------------------------------------------------
+# 2. Zero unsafe Rust
+# -----------------------------------------------------------------------------
+if ! grep -Eq '^[[:space:]]*unsafe_code[[:space:]]*=[[:space:]]*"forbid"' Cargo.toml; then
+  fail "2/8: Cargo.toml must declare unsafe_code = \"forbid\""
+else
+  UNSAFE_HITS="$(python3 - <<'PY'
+import pathlib, re
+
+pat = re.compile(r'\bunsafe\s*(?:\{|fn\b|impl\b|trait\b|extern\b)')
+hits = []
+for p in sorted(pathlib.Path("src").rglob("*.rs")):
+    in_block = False
+    for lineno, raw in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw
+        if in_block:
+            if "*/" in line:
+                line = line.split("*/", 1)[1]
+                in_block = False
+            else:
+                continue
+        while "/*" in line:
+            before, after = line.split("/*", 1)
+            if "*/" in after:
+                line = before + after.split("*/", 1)[1]
+            else:
+                line = before
+                in_block = True
+                break
+        line = line.split("//", 1)[0]
+        # Strip quoted strings so doc/test literals don't false-positive
+        line = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+        if pat.search(line):
+            hits.append(f"{p}:{lineno}: {raw.strip()}")
+print("\n".join(hits))
+PY
+)"
+  if [ -n "$UNSAFE_HITS" ]; then
+    fail "2/8: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
+  else
+    pass "2/8: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
+  fi
+fi
+
+# -----------------------------------------------------------------------------
+# 3. 3-way manifest version parity + compile-time UI version
+# -----------------------------------------------------------------------------
+if PARITY_OUT="$(python3 - <<'PY'
+import json, pathlib, re, sys
+
+cargo_txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+m = re.search(r'(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"', cargo_txt)
+if not m:
+    print("Could not parse [package].version from Cargo.toml", file=sys.stderr)
+    sys.exit(1)
+cargo_ver = m.group(1)
+server_ver = json.loads(pathlib.Path("server.json").read_text(encoding="utf-8")).get("version")
+ext_ver = json.loads(pathlib.Path("extension/manifest.json").read_text(encoding="utf-8")).get("version")
+
+if not (cargo_ver == server_ver == ext_ver):
+    print(f"Version mismatch: Cargo.toml={cargo_ver}, server.json={server_ver}, extension/manifest.json={ext_ver}", file=sys.stderr)
+    sys.exit(1)
+
+admin_candidates = []
+if pathlib.Path("src/admin_ui/mod.rs").is_file():
+    admin_candidates.extend(sorted(pathlib.Path("src/admin_ui").rglob("*.rs")))
+if pathlib.Path("src/admin_ui.rs").is_file():
+    admin_candidates.append(pathlib.Path("src/admin_ui.rs"))
+
+if not admin_candidates:
+    print("Neither src/admin_ui/mod.rs nor src/admin_ui.rs found", file=sys.stderr)
+    sys.exit(1)
+
+if not any('env!("CARGO_PKG_VERSION")' in p.read_text(encoding="utf-8") for p in admin_candidates):
+    print('env!("CARGO_PKG_VERSION") missing from admin_ui module', file=sys.stderr)
+    sys.exit(1)
+
+print(f"v{cargo_ver}")
+PY
+)"; then
+  pass "3/8: 3-way manifest version parity ($PARITY_OUT) and compile-time admin_ui version"
+else
+  fail "3/8: manifest version parity / admin_ui version check failed"
+fi
+
+# -----------------------------------------------------------------------------
+# 4. Windows CREATE_NO_WINDOW (0x0800_0000 / 0x08000000) audit
+# -----------------------------------------------------------------------------
+if WIN_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+unix_cfg_re = re.compile(
+    r'#\[cfg\([^)]*(?:unix|target_os\s*=\s*"linux"|not\(\s*(?:windows|target_os\s*=\s*"windows")\s*\))'
+)
+unix_only_bins = (
+    '"/bin/kill"', '"/bin/bash"', '"sudo"', '"which"',
+    '"xinput"', '"xrandr"', '"xdg-open"', '"google-chrome"',
+)
+no_win_re = re.compile(r'0x0800_?0000|CREATE_NO_WINDOW')
+creation_re = re.compile(r'\.creation_flags\s*\([^)]*(?:CREATE_NO_WINDOW|0x0800_?0000)')
+cmd_re = re.compile(r'\bCommand::new\s*\(')
+
+violations = []
+
+for path in sorted(pathlib.Path("src").rglob("*.rs")):
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    has_const_or_hex = bool(re.search(r'0x0800_?0000', text))
+
+    # Track brace-scoped cfg blocks (unix-only or #[cfg(test)])
+    brace_depth = 0
+    pending_skip_cfg = False
+    skip_scopes = []  # stack of brace depths where a skipped scope opened
+    pending_single_stmt_skip = False
+
+    for idx, raw in enumerate(lines):
+        lineno = idx + 1
+        code = raw.split("//", 1)[0]
+        stripped = code.strip()
+
+        if re.search(r'#\[cfg\(\s*test\s*\)\]', stripped) or unix_cfg_re.search(stripped):
+            pending_skip_cfg = True
+
+        in_skip = bool(skip_scopes) or pending_single_stmt_skip
+
+        if not in_skip and cmd_re.search(code):
+            if not any(b in code for b in unix_only_bins):
+                window = "\n".join(lines[idx : min(len(lines), idx + 30)])
+                if not creation_re.search(window) or (not has_const_or_hex and "CREATE_NO_WINDOW" in window):
+                    violations.append(f"{path}:{lineno}: {raw.strip()}")
+
+        opens = code.count("{")
+        closes = code.count("}")
+
+        if pending_skip_cfg:
+            if opens > 0:
+                skip_scopes.append(brace_depth)
+                pending_skip_cfg = False
+            elif stripped.endswith(";"):
+                pending_skip_cfg = False
+            elif stripped and not stripped.startswith("#["):
+                pending_single_stmt_skip = True
+                pending_skip_cfg = False
+
+        brace_depth += opens - closes
+        while skip_scopes and brace_depth <= skip_scopes[-1]:
+            skip_scopes.pop()
+        if pending_single_stmt_skip and stripped.endswith(";"):
+            pending_single_stmt_skip = False
+
+if violations:
+    print("\n".join(violations), file=sys.stderr)
+    sys.exit(1)
+PY
+)"; then
+  pass "4/8: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
+else
+  fail "4/8: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
+fi
+
+# -----------------------------------------------------------------------------
+# 5. Zero tracked build/log/secret clutter
+# -----------------------------------------------------------------------------
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  CLUTTER="$(git ls-files | grep -E '^(dist|logs|target|secrets)/|\.(pyc|zip|tar\.gz|exe)$|(^|/)policy\.json$' || true)"
+  if [ -n "$CLUTTER" ]; then
+    fail "5/8: tracked build/log/secret clutter detected:\n$CLUTTER"
+  else
+    pass "5/8: Zero tracked build/log/secret clutter"
+  fi
+else
+  pass "5/8: Skipped git tracked clutter check (not a git work tree)"
+fi
+
+# -----------------------------------------------------------------------------
+# 6. Zero personal paths/domains/forbidden references in tracked files
+# -----------------------------------------------------------------------------
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  PERSONAL_HITS="$(python3 - <<'PY'
+import pathlib, re, subprocess, sys
+
+files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+pat = re.compile(r'user|example\.com|joelnmayer|WINDOWS-PC|t3[ -]code', re.IGNORECASE)
+hits = []
+for f in files:
+    if f == "scripts/check_guardrails.sh":
+        continue
+    p = pathlib.Path(f)
+    if not p.is_file():
+        continue
+    try:
+        data = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        continue
+    for lineno, line in enumerate(data.splitlines(), 1):
+        if pat.search(line):
+            hits.append(f"{f}:{lineno}: {line.strip()[:120]}")
+if hits:
+    print("\n".join(hits))
+PY
+)"
+  if [ -n "$PERSONAL_HITS" ]; then
+    fail "6/8: personal paths/domains/forbidden refs found in tracked files:\n$PERSONAL_HITS"
+  else
+    pass "6/8: Zero personal paths, domains, or forbidden references in tracked files"
+  fi
+else
+  pass "6/8: Skipped git tracked personal-ref check (not a git work tree)"
+fi
+
+# -----------------------------------------------------------------------------
+# 7. Shell syntax, executable installer, and Python bytecode compilation
+# -----------------------------------------------------------------------------
+SYNTAX_OK=1
+for shf in scripts/*.sh; do
+  if ! bash -n "$shf"; then
+    fail "7/8: bash -n failed on $shf"
+    SYNTAX_OK=0
+  fi
+done
+if [ ! -x scripts/install.sh ]; then
+  fail "7/8: scripts/install.sh is not executable"
+  SYNTAX_OK=0
+fi
+if ! python3 -m py_compile benchmarks/*.py tests/*.py; then
+  fail "7/8: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
+  SYNTAX_OK=0
+fi
+if [ "$SYNTAX_OK" -eq 1 ]; then
+  pass "7/8: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
+fi
+
+# -----------------------------------------------------------------------------
+# 8. src/ file-size ratchet
+# -----------------------------------------------------------------------------
+if SIZE_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+MAX_NEW = 1000
+CEILINGS = {
+    "src/policy.rs": 1600,
+    "src/mcp.rs": 1600,
+    "src/shell.rs": 1550,
+    "src/browser/cdp.rs": 1350,
+    "src/guard.rs": 1120,
+    "src/desktop/mod.rs": 1050,
+}
+
+violations = []
+for p in sorted(pathlib.Path("src").rglob("*.rs")):
+    rel = p.as_posix()
+    lines = len(p.read_text(encoding="utf-8").splitlines())
+    limit = CEILINGS.get(rel, MAX_NEW)
+    if lines > limit:
+        violations.append(f"{rel}: {lines} lines (limit {limit})")
+
+if violations:
+    print("\n".join(violations), file=sys.stderr)
+    sys.exit(1)
+PY
+)"; then
+  pass "8/8: All src/**/*.rs files within file-size ratchet ceilings"
+else
+  fail "8/8: src/ file-size ratchet exceeded"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 8 guardrails PASSED."

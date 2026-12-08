@@ -3,13 +3,13 @@
 BIN := target/release/mini-mcpd
 
 verify:
-	test ! -d .github/workflows
+	bash scripts/check_guardrails.sh
 	cargo fmt --all -- --check
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
 	python3 -m json.tool server.json > /dev/null
 	python3 -m json.tool extension/manifest.json > /dev/null
-	bash -n scripts/install.sh
+	bash -n scripts/*.sh
 	$(MAKE) bench-check
 
 verify-win:
@@ -24,7 +24,7 @@ release:
 	./$(BIN) --check
 
 bench-check:
-	python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py benchmarks/bench_transport.py tests/e2e_suite.py
+	python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py benchmarks/bench_transport.py tests/e2e_suite.py tests/benchmark_vs_legacy.py
 	python3 benchmarks/run_mcp_bench.py --help > /dev/null
 	python3 benchmarks/bench_transport.py --help > /dev/null
 

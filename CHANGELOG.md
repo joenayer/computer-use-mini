@@ -3,7 +3,30 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-08
+
+### Security & Hardening
+- Hardened `/ui` and `/api/admin/*` loopback isolation with TCP peer-address enforcement, strict `Host` and proxy-header rejection, and Content-Security-Policy (CSP) headers.
+- Enforced exact-match loopback SSRF guard on `/api/admin/test-link`.
+- Added auto-generated persisted high-entropy secret path management when `MINI_MCP_SECRET_PATH` is unset.
+- Scrubbed sensitive parent environment variables from child processes spawned by `shell_exec` and `pty_start`.
+- Enforced per-agent `agent_id` isolation across policy checks, browser windows, and audit telemetry.
+- Hardened Quick Tunnel isolation with `--config ""` to prevent inheriting local `~/.cloudflared/config.yml` routes.
+
+### Architecture & Maintainability
+- Decomposed monolithic modules into focused submodules: `src/admin_ui/`, `src/browser/{mod,tabs,snapshot,autowait,act,inspect,cdp,dom_js,fetch}.rs`, `src/desktop/`, and `src/cli.rs` while maintaining zero `unsafe` Rust (`unsafe_code = "forbid"`).
+- Scrubbed all hardcoded local paths from systemd units, cutover scripts, and benchmark harnesses, and hardened `.gitignore`.
+
+### CI & Engineering Guardrails
+- Added `scripts/check_guardrails.sh` enforcing 8 automated invariants (Woodpecker CI only, zero `unsafe`, 3-way manifest version parity + `env!("CARGO_PKG_VERSION")` in `admin_ui`, Windows `CREATE_NO_WINDOW` audit, zero tracked clutter, zero personal/forbidden references, shell/Python syntax checks, and `src/` file-size ratchet) wired into `make verify` and `.woodpecker/ci.yml`.
+
+## [0.8.1] - 2026-12-08
+
+### Added & Fixed
+- **SaaS Control Center Redesign**: Refined the native-feel `/ui` Control Center with streamlined agent cards, per-agent color pickers, live working URLs, 1-click copy/test, and instant per-agent 21-tool toggles.
+- **Quick Tunnel `--config ""` Fix**: Explicitly passed `--config ""` to `cloudflared tunnel --url` so Quick Tunnels never inherit or conflict with an existing `~/.cloudflared/config.yml`.
+- **Windows `cloudflared.exe` Discovery**: Expanded Windows `cloudflared.exe` lookup across `PATH`, `%LOCALAPPDATA%`, and `%ProgramFiles%` with `CREATE_NO_WINDOW` (`0x0800_0000`) headless spawning.
+- **Permanent Cloudflare Tunnel Support**: Added first-class `public_base_url` integration for permanent named Cloudflare Tunnels alongside 1-click Quick Tunnels across both Linux and Windows deployments.
 
 ## [0.8.0] - 2026-12-08
 

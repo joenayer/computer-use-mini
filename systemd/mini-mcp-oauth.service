@@ -3,14 +3,14 @@ Description=Mini MCP OAuth front-door upstream (loopback :8792 for non-Gemini OA
 After=network-online.target mcp-cua.service
 
 [Service]
-WorkingDirectory=/path/to/computer-use-mini/gateway
-EnvironmentFile=/path/to/computer-use-mini/secrets/gateway.env
+WorkingDirectory=%h/.config/computer-use-mini
+EnvironmentFile=-%h/.config/computer-use-mini/gateway.env
 Environment=GATEWAY_PORT=8792
 Environment=FASTMCP_CHECK_FOR_UPDATES=off
 Environment=DISPLAY=:0
-Environment=XDG_RUNTIME_DIR=/run/user/1000
-Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-ExecStart=/path/to/computer-use-mini/venv/bin/python /path/to/computer-use-mini/gateway/gateway.py
+Environment=XDG_RUNTIME_DIR=%t
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+ExecStart=%h/.config/computer-use-mini/venv/bin/python %h/.config/computer-use-mini/gateway.py
 Restart=on-failure
 RestartSec=5
 

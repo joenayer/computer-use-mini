@@ -8,3 +8,16 @@ dist/
 **/*.rs.bk
 .playwright-mcp/
 __pycache__/
+*.pyc
+*.pyo
+*.tmp
+*.bak
+*.swp
+*~
+policy.json
+secrets/
+*.pem
+*.key
+benchmarks/results*.json
+.vscode/
+.idea/

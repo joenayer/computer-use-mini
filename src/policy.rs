@@ -4,9 +4,8 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -891,66 +890,34 @@ pub fn teardown_virtual_monitor(mon: &VirtualMonitorConfig) {
     }
 }
 
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut norm = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => norm.push(p.as_os_str()),
-            Component::RootDir => norm.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                norm.pop();
-            }
-            Component::Normal(seg) => norm.push(seg),
-        }
-    }
-    if norm.as_os_str().is_empty() {
-        PathBuf::from("/")
-    } else {
-        norm
-    }
-}
-
-fn norm_path_str(raw: &str) -> String {
-    let p = crate::fs_ops::expand_path(raw);
-    let abs = if p.is_absolute() {
-        p
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(p)
-    };
-    let lex = lexical_normalize(&abs);
-    let resolved = if let Ok(canon) = fs::canonicalize(&lex) {
-        canon
-    } else {
-        let mut cur = lex.clone();
-        let mut tail: Vec<OsString> = Vec::new();
-        let mut found = lex;
-        while let Some(name) = cur.file_name().map(|n| n.to_os_string()) {
-            let Some(parent) = cur.parent() else {
-                break;
-            };
-            tail.push(name);
-            cur = parent.to_path_buf();
-            if let Ok(canon_parent) = fs::canonicalize(&cur) {
-                let mut rebuilt = canon_parent;
-                for part in tail.into_iter().rev() {
-                    rebuilt.push(part);
-                }
-                found = lexical_normalize(&rebuilt);
-                break;
-            }
-        }
-        found
-    };
-    let s = resolved.to_string_lossy().replace('\\', "/");
-    let trimmed = s.trim_end_matches('/');
-    if trimmed.is_empty() {
+fn normalize_path_slashes_and_case(raw_str: &str, case_insensitive: bool) -> String {
+    let s = raw_str.replace('\\', "/");
+    let stripped = s
+        .strip_prefix("//?/")
+        .or_else(|| s.strip_prefix("//./"))
+        .unwrap_or(&s);
+    let trimmed = stripped.trim_end_matches('/');
+    let out = if trimmed.is_empty() {
         "/".to_string()
     } else {
         trimmed.to_string()
+    };
+    if case_insensitive {
+        out.to_ascii_lowercase()
+    } else {
+        out
     }
+}
+
+fn norm_path_str(raw: &str) -> Result<String, &'static str> {
+    let expanded = crate::fs_ops::expand_path(raw);
+    let expanded_str = expanded.to_string_lossy();
+    let resolved = crate::guard::resolve_canonical_path(&expanded_str)?;
+    let resolved_str = resolved.to_string_lossy();
+    Ok(normalize_path_slashes_and_case(
+        &resolved_str,
+        cfg!(windows),
+    ))
 }
 
 fn path_within(target: &str, prefix: &str) -> bool {
@@ -964,9 +931,14 @@ fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String>
     if raw_path.contains('\0') {
         return Err("Policy denied path containing NUL byte".to_string());
     }
-    let target = norm_path_str(raw_path);
+    let target = norm_path_str(raw_path)
+        .map_err(|reason| format!("Policy denied path '{raw_path}' ({reason})"))?;
     for denied in &perms.denied_paths {
-        let d = norm_path_str(denied);
+        let d = norm_path_str(denied).map_err(|reason| {
+            format!(
+                "Policy denied path '{raw_path}' (invalid denied_paths entry '{denied}': {reason})"
+            )
+        })?;
         if path_within(&target, &d) {
             return Err(format!(
                 "Policy denied path '{raw_path}' (matches denied prefix '{denied}')"
@@ -974,10 +946,15 @@ fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String>
         }
     }
     if !perms.allowed_paths.is_empty() {
-        let ok = perms.allowed_paths.iter().any(|allowed| {
-            let a = norm_path_str(allowed);
-            path_within(&target, &a)
-        });
+        let mut ok = false;
+        for allowed in &perms.allowed_paths {
+            if let Ok(a) = norm_path_str(allowed) {
+                if path_within(&target, &a) {
+                    ok = true;
+                    break;
+                }
+            }
+        }
         if !ok {
             return Err(format!(
                 "Policy denied path '{raw_path}' (outside allowed_paths)"
@@ -1511,5 +1488,24 @@ mod tests {
         assert!(store.reload().is_ok());
 
         let _ = fs::remove_file(&tmp_path);
+    }
+
+    #[test]
+    fn policy_windows_verbatim_prefix_and_case_folding() {
+        assert_eq!(
+            normalize_path_slashes_and_case(r"\\?\C:\Users\Joel\Work\", true),
+            "c:/users/joel/work"
+        );
+        assert_eq!(
+            normalize_path_slashes_and_case(r"\\.\C:\Program Files\App", true),
+            "c:/program files/app"
+        );
+        assert_eq!(
+            normalize_path_slashes_and_case(r"\\?\C:\Users\Joel\Work\", false),
+            "C:/Users/Joel/Work"
+        );
+        let denied = normalize_path_slashes_and_case(r"C:\Workspace\Secrets", true);
+        let target = normalize_path_slashes_and_case(r"\\?\c:\workspace\SECRETS\key.pem", true);
+        assert!(path_within(&target, &denied));
     }
 }

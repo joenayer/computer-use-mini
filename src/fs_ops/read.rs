@@ -148,16 +148,34 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         out[sh.split('/')[-1]] = rows
 print(json.dumps(out, ensure_ascii=False))"#
     };
-    let out = Command::new("python3")
-        .arg("-c")
-        .arg(py_script)
-        .arg(path)
-        .output()?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(anyhow!("failed to extract .{ext}: {err}"));
+    #[cfg(windows)]
+    let candidates: &[&str] = &["python", "python3"];
+    #[cfg(not(windows))]
+    let candidates: &[&str] = &["python3"];
+
+    let mut last_err = None;
+    for &py in candidates {
+        let mut cmd = Command::new(py);
+        cmd.arg("-c").arg(py_script).arg(path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                last_err = Some(anyhow!("failed to extract .{ext} ({py}): {err}"));
+            }
+            Err(e) => {
+                last_err = Some(anyhow!("failed to spawn {py} for .{ext}: {e}"));
+            }
+        }
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Err(last_err.unwrap_or_else(|| anyhow!("failed to extract .{ext}")))
 }
 
 fn truncate_utf8_chars(s: &str, max_chars: usize) -> (&str, bool) {
@@ -230,11 +248,14 @@ fn read_single_file(
     }
 
     if ext == "pdf" {
-        let out = Command::new("pdftotext")
-            .arg("-layout")
-            .arg(&path)
-            .arg("-")
-            .output()?;
+        let mut cmd = Command::new("pdftotext");
+        cmd.arg("-layout").arg(&path).arg("-");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output()?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
             return Err(anyhow!("pdftotext failed ({}): {err}", out.status));

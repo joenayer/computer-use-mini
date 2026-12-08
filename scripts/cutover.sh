@@ -7,12 +7,13 @@ set -euo pipefail
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 
-LOG="/path/to/computer-use-mini/logs/cutover.log"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LOG="${REPO_ROOT}/logs/cutover.log"
 mkdir -p "$(dirname "$LOG")"
 exec > >(tee -a "$LOG") 2>&1
 
-UNIT_DIR="$HOME/.config/systemd/user"
-SRC_DIR="$HOME/computer-use-mini/systemd"
+UNIT_DIR="${HOME}/.config/systemd/user"
+SRC_DIR="${REPO_ROOT}/systemd"
 
 rollback() {
   echo "[ROLLBACK] Cutover failed — restoring legacy mcp-gateway.service on :8790..."

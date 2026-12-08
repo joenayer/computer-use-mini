@@ -12,6 +12,7 @@ import base64
 import concurrent.futures
 import json
 import os
+from pathlib import Path
 import shutil
 import statistics
 import subprocess
@@ -21,6 +22,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MINI_MCPD_BIN = str(REPO_ROOT / "target" / "release" / "mini-mcpd")
 
 LEGACY_PORT = 8790
 V2_PORT = 8795
@@ -206,7 +210,7 @@ def run_v2_suite():
     env["MINI_MCP_PORT"] = str(V2_PORT)
     env["MINI_MCP_SECRET_PATH"] = "/mcp-staging"
     proc = subprocess.Popen(
-        ["/path/to/computer-use-mini/target/release/mini-mcpd"],
+        [MINI_MCPD_BIN],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -223,7 +227,7 @@ def run_v2_suite():
             print(f"  [FAIL] {name}: {detail}")
 
     try:
-        metrics["binary_mb"] = round(os.path.getsize("/path/to/computer-use-mini/target/release/mini-mcpd") / (1024 * 1024), 2)
+        metrics["binary_mb"] = round(os.path.getsize(MINI_MCPD_BIN) / (1024 * 1024), 2)
         metrics["idle_rss_mb"] = round(get_rss_mb(proc.pid), 2)
         cua_pids = find_pids_by_pattern("cua-driver")
         metrics["cua_rss_mb"] = round(sum(get_rss_mb(p) for p in cua_pids), 2)
@@ -344,8 +348,15 @@ def run_v2_suite():
         metrics["fs_read_ms"] = round(rd_ms, 2)
         check("fs_read_text", "alpha" in extract_tool_json(rd_p).get("content", ""))
 
-        # Native MCP image block test
-        _, img_p, _ = tool_call(V2_URL, "fs_read", {"path": "/path/to/computer-use-mini/gateway/icon.png"}, 16, sid)
+        # Native MCP image block test (1x1 transparent PNG written in temp dir)
+        sample_png = os.path.join(tmp, "sample.png")
+        with open(sample_png, "wb") as png_fh:
+            png_fh.write(
+                base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+                )
+            )
+        _, img_p, _ = tool_call(V2_URL, "fs_read", {"path": sample_png}, 16, sid)
         img_blocks = img_p["result"]["content"]
         check(
             "fs_read_native_mcp_image",
@@ -400,7 +411,7 @@ def run_v2_suite():
         check("fs_edit_fuzzy_hint", "closest line" in miss_txt, miss_txt)
 
         # 11c. CLI --check flag & /metrics endpoint
-        cli_out = subprocess.run(["/path/to/computer-use-mini/target/release/mini-mcpd", "--check"], capture_output=True, text=True).stdout
+        cli_out = subprocess.run([MINI_MCPD_BIN, "--check"], capture_output=True, text=True).stdout
         cli_j = json.loads(cli_out)
         check("cli_check_flag", cli_j.get("ok") is True and cli_j.get("tools") == 21, str(cli_j))
 

@@ -1,31 +1,35 @@
-# AGENTS.md — computer-use-mini (`mini-mcpd`)
+# AGENTS.md — computer-use-mini (`mini-mcpd` v0.8.1)
 
 ## Architecture
-- Single native Rust binary (`src/main.rs`) serving Streamable HTTP MCP (`2025-06-18`) over a constant-time secret path while proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
-- 21 strict-schema annotated tools across:
+- Single native Rust binary (`src/main.rs` + `src/cli.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
+- 21 strict-schema annotated tools across modular subsystems:
   - System (`src/sysinfo_mod.rs`), Shell/PTY (`src/shell.rs`)
   - Modular Filesystem (`src/fs_ops/{mod,read,edit,search}.rs`)
-  - Modular Extension-First + Dual-Profile CDP Browser (`src/browser/{mod,cdp,dom_js,fetch}.rs`, `src/ext_bridge.rs`, `extension/`)
-  - Desktop (`src/desktop.rs`), Control Center Web UI (`src/admin_ui.rs`), TUI (`src/tui.rs`)
-  - Compound `batch` with `${{steps.<id>.<field>}}` chaining & retries (`src/mcp.rs`)
+  - Modular Extension-First + Dual-Profile CDP Browser (`src/browser/{mod,tabs,snapshot,autowait,act,inspect,cdp,dom_js,fetch}.rs`, `src/ext_bridge.rs`, `extension/`)
+  - Modular Desktop (`src/desktop/`), Modular SaaS Control Center Web UI (`src/admin_ui/`), TUI (`src/tui.rs`)
+  - Compound `batch` with `${{steps.<id>.<field>}}` chaining, per-step retries & image hoisting (`src/mcp.rs`)
 - Guardrails, policy, and telemetry in `src/guard.rs`, `src/policy.rs`, and `src/metrics.rs`. Zero `unsafe` code (`unsafe_code = "forbid"`).
 
 ## Mandatory Verification Before Committing
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
-cargo test --locked
+bash scripts/check_guardrails.sh
 make verify
+make verify-win
 ```
 
-## Non-Negotiable Engineering Invariants
-1. **Single Version Source of Truth**: `Cargo.toml`, `server.json`, and `extension/manifest.json` MUST match (enforced by `version_parity_across_manifests` unit test). Never hardcode version strings in `src/admin_ui.rs` (`/ui`) or CLI output—always use `env!("CARGO_PKG_VERSION")` (verified by `admin_ui_sets_security_headers_and_escapes_html` and `http.ui_localhost_and_host_guard`).
-2. **Woodpecker CI Only**: CI lives exclusively in `.woodpecker/ci.yml`. NEVER create `.github/workflows/` (enforced by `make verify` and CI).
-3. **Zero Private Data in Git**: Never commit secret URLs, tokens (`MINI_MCP_SECRET_PATH`, `gemini-url.txt`, `cua.env`), private hostnames, or personal domains.
-4. **Schema Discipline**: Do not add new top-level tools without strong justification; extend the existing 21 tools with additive optional fields. Keep every property strictly typed (`"type"`).
-5. **Browser & Extension Invariants**:
-   - Chrome MV3 `chrome.scripting.executeScript` cannot script `data:` or `about:blank` URLs—always scope `data:` tests to `profile="agent"` (CDP).
+`make verify` runs `scripts/check_guardrails.sh` first, followed by `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, `server.json` & `extension/manifest.json` JSON validation, `bash -n scripts/*.sh`, and `make bench-check`.
+
+## Non-Negotiable Engineering Invariants (Enforced by `scripts/check_guardrails.sh`)
+1. **Woodpecker CI Only**: CI lives exclusively in `.woodpecker/ci.yml`. NEVER create `.github/workflows/`.
+2. **Zero `unsafe` Rust**: `Cargo.toml` MUST declare `[lints.rust] unsafe_code = "forbid"` and `src/` MUST contain zero raw `unsafe` blocks or items.
+3. **Single Version Source of Truth**: `Cargo.toml`, `server.json`, and `extension/manifest.json` MUST match (enforced by `scripts/check_guardrails.sh` and `version_parity_across_manifests`). Never hardcode version strings in `src/admin_ui/` (`/ui`) or CLI output — always use `env!("CARGO_PKG_VERSION")`.
+4. **Windows Headless `CREATE_NO_WINDOW` Invariant**: Every Windows-reachable `Command::new(...)` call in `src/` MUST set `CREATE_NO_WINDOW` (`0x0800_0000` / `0x08000000`) via `CommandExt::creation_flags` so Windows background execution and `--gui` never flash a console window. Scheduled Task launchers MUST use `wscript.exe //B //NoLogo` with `SW_HIDE`.
+5. **Zero Tracked Build/Log/Secret Clutter**: Never track `dist/`, `logs/`, `target/`, `secrets/`, `policy.json`, `*.pyc`, `*.zip`, `*.tar.gz`, or `*.exe`.
+6. **Zero Private Data in Git**: Never commit secret URLs, tokens (`MINI_MCP_SECRET_PATH`, `gemini-url.txt`, `cua.env`), personal paths, private hostnames, or personal domains.
+7. **Script & Benchmark Hygiene**: All `scripts/*.sh` must pass `bash -n`, `scripts/install.sh` must stay executable, and all `benchmarks/*.py` and `tests/*.py` must pass `python3 -m py_compile`.
+8. **`src/` File-Size Ratchet**: All new and split Rust modules (`src/admin_ui/*`, `src/browser/{mod,tabs,snapshot,autowait,act,inspect}.rs`, `src/desktop/*`, `src/main.rs`, `src/cli.rs`, `src/fs_ops/*`) MUST stay `<= 1,000` lines (`src/desktop/mod.rs <= 1,050`), with strict explicit ceilings on remaining pre-split files (`src/policy.rs`, `src/mcp.rs`, `src/shell.rs`, `src/browser/cdp.rs`, `src/guard.rs`).
+9. **Schema & Browser Discipline**:
+   - Keep the tool surface at 21 tools; extend existing tools with additive optional fields and explicit `"type"` on every JSON Schema property.
+   - Chrome MV3 `chrome.scripting.executeScript` cannot script `data:` or `about:blank` URLs — always scope `data:` tests to `profile="agent"` (CDP).
    - Headless Linux Chrome launches MUST pass `--password-store=basic` and `--use-mock-keychain` to prevent 25 s KWallet/Keyring D-Bus hangs on `Network.getCookies`.
-6. **Windows Headless Invariant**: Windows background launchers and `--gui` MUST avoid visible console windows or terminal flashes (`wscript.exe //B //NoLogo` with `SW_HIDE` VBS for Scheduled Tasks; `CREATE_NO_WINDOW` `0x08000000` in Rust `CommandExt`).
-7. **Live Deployment Safety**: Test live changes against an isolated staging port or run `make e2e-live` immediately after atomic binary swap (`install -m 0755 ... .new && mv -f .new ...`), and reload the unpacked MV3 extension after bumping `extension/manifest.json`.
+10. **Live Deployment Safety**: Test live changes against an isolated staging port or run `make e2e-live` immediately after atomic binary swap (`install -m 0755 ... .new && mv -f .new ...`), and reload the unpacked MV3 extension after bumping `extension/manifest.json`.

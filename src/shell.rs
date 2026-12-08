@@ -16,6 +16,52 @@ const MAX_STREAM_CAPTURE: u64 = 2 * 1024 * 1024;
 const MAX_PTY_SESSIONS: usize = 32;
 const MAX_PENDING_LINE_BYTES: usize = 4096;
 
+const SENSITIVE_ENV_VARS: &[&str] = &[
+    "MINI_MCP_SECRET_PATH",
+    "OAUTH_UPSTREAM",
+    "MINI_MCP_EXT_TOKEN",
+];
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const PS_UTF8_PREFIX: &str = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ";
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wrap_powershell_utf8_command(shell_exe: &str, command: &str) -> String {
+    if shell_exe.eq_ignore_ascii_case("powershell.exe")
+        || shell_exe.eq_ignore_ascii_case("powershell")
+    {
+        format!("{PS_UTF8_PREFIX}{command}")
+    } else {
+        command.to_string()
+    }
+}
+
+#[cfg(windows)]
+fn resolve_windows_shell() -> &'static str {
+    static WIN_SHELL: OnceLock<&'static str> = OnceLock::new();
+    WIN_SHELL.get_or_init(|| {
+        let on_path = std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file())
+        });
+        if on_path {
+            "pwsh.exe"
+        } else {
+            "powershell.exe"
+        }
+    })
+}
+
+fn pty_enter_bytes() -> &'static [u8] {
+    #[cfg(windows)]
+    {
+        b"\r"
+    }
+    #[cfg(not(windows))]
+    {
+        b"\n"
+    }
+}
+
 pub fn strip_ansi_str(s: &str) -> String {
     let bytes = strip_ansi_escapes::strip(s.as_bytes());
     String::from_utf8_lossy(&bytes).to_string()
@@ -173,8 +219,10 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
 
     #[cfg(windows)]
     let mut cmd = {
-        let mut c = Command::new("powershell.exe");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        let shell_exe = resolve_windows_shell();
+        let ps_command = wrap_powershell_utf8_command(shell_exe, command);
+        let mut c = Command::new(shell_exe);
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &ps_command]);
         c.creation_flags(CREATE_NO_WINDOW);
         c
     };
@@ -184,6 +232,9 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
     }
     for (k, val) in &env_pairs {
         cmd.env(k, val);
+    }
+    for &var in SENSITIVE_ENV_VARS {
+        cmd.env_remove(var);
     }
     #[cfg(unix)]
     if std::env::var("DISPLAY").is_err() {
@@ -486,7 +537,7 @@ impl PtyManager {
         #[cfg(unix)]
         let default_shell = "/bin/bash";
         #[cfg(windows)]
-        let default_shell = "powershell.exe";
+        let default_shell = resolve_windows_shell();
 
         let command = args
             .get("command")
@@ -573,9 +624,12 @@ impl PtyManager {
             };
             #[cfg(windows)]
             let mut cb = {
-                let mut b = CommandBuilder::new("powershell.exe");
+                let shell_exe = resolve_windows_shell();
+                let mut b = CommandBuilder::new(shell_exe);
                 if cmd_clone.eq_ignore_ascii_case("powershell.exe")
                     || cmd_clone.eq_ignore_ascii_case("powershell")
+                    || cmd_clone.eq_ignore_ascii_case("pwsh.exe")
+                    || cmd_clone.eq_ignore_ascii_case("pwsh")
                 {
                     b.args(["-NoLogo", "-NoProfile"]);
                 } else {
@@ -587,6 +641,9 @@ impl PtyManager {
                 cb.cwd(dir);
             }
             cb.env("TERM", "xterm-256color");
+            for &var in SENSITIVE_ENV_VARS {
+                cb.env_remove(var);
+            }
 
             let child = pair.slave.spawn_command(cb)?;
             let pid = child.process_id();
@@ -859,7 +916,7 @@ impl PtyManager {
                 let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
                 w.write_all(text.as_bytes())?;
                 if send_enter {
-                    w.write_all(b"\n")?;
+                    w.write_all(pty_enter_bytes())?;
                 }
                 w.flush()?;
                 Ok(())
@@ -897,7 +954,7 @@ impl PtyManager {
             let sess_w = sess.clone();
             tokio::task::spawn_blocking(move || -> Result<()> {
                 let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
-                w.write_all(b"\n")?;
+                w.write_all(pty_enter_bytes())?;
                 w.flush()?;
                 Ok(())
             })
@@ -1438,5 +1495,48 @@ mod tests {
             .status()
             .unwrap();
         assert!(!status.success());
+    }
+
+    #[tokio::test]
+    async fn shell_exec_scrubs_sensitive_env_vars() {
+        #[cfg(unix)]
+        let command = "printf '%s|%s|%s|%s' \"$MINI_MCP_SECRET_PATH\" \"$OAUTH_UPSTREAM\" \"$MINI_MCP_EXT_TOKEN\" \"$SAFE_TEST_VAR\"";
+        #[cfg(windows)]
+        let command = "Write-Output \"$env:MINI_MCP_SECRET_PATH|$env:OAUTH_UPSTREAM|$env:MINI_MCP_EXT_TOKEN|$env:SAFE_TEST_VAR\"";
+
+        let res = shell_exec(&json!({
+            "command": command,
+            "env": {
+                "MINI_MCP_SECRET_PATH": "/mcp-leaked-secret",
+                "OAUTH_UPSTREAM": "https://leaked-upstream.example",
+                "MINI_MCP_EXT_TOKEN": "leaked-ext-token",
+                "SAFE_TEST_VAR": "kept"
+            }
+        }))
+        .await
+        .unwrap();
+        assert_eq!(res["exit_code"], 0);
+        assert_eq!(res["stdout"].as_str().unwrap().trim(), "|||kept");
+    }
+
+    #[test]
+    fn pty_enter_bytes_matches_platform() {
+        #[cfg(windows)]
+        assert_eq!(pty_enter_bytes(), b"\r");
+        #[cfg(not(windows))]
+        assert_eq!(pty_enter_bytes(), b"\n");
+    }
+
+    #[test]
+    fn powershell_utf8_wrapping_applies_only_to_windows_powershell() {
+        let wrapped = wrap_powershell_utf8_command("powershell.exe", "echo '日本語'");
+        assert_eq!(
+            wrapped,
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; echo '日本語'"
+        );
+        let wrapped_ci = wrap_powershell_utf8_command("PowerShell.EXE", "Get-Date");
+        assert!(wrapped_ci.starts_with(PS_UTF8_PREFIX));
+        let pwsh = wrap_powershell_utf8_command("pwsh.exe", "echo '日本語'");
+        assert_eq!(pwsh, "echo '日本語'");
     }
 }
