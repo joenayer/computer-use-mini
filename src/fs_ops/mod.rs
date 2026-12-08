@@ -19,9 +19,15 @@ use std::sync::{Arc, Mutex};
 const MAX_ROLLBACK_ENTRIES: usize = 100;
 const MAX_ROLLBACK_BYTES: usize = 64 * 1024 * 1024;
 
+struct RollbackSnapshot {
+    items: Vec<(PathBuf, String)>,
+    bytes: usize,
+    created_at: String,
+}
+
 #[derive(Default)]
 struct RollbackInner {
-    snapshots: HashMap<String, (Vec<(PathBuf, String)>, usize)>,
+    snapshots: HashMap<String, RollbackSnapshot>,
     order: VecDeque<String>,
     total_bytes: usize,
 }
@@ -48,8 +54,13 @@ impl RollbackStore {
     ) -> String {
         let id = format!("rb-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let item_bytes: usize = items.iter().map(|(_, s)| s.len()).sum();
+        let snap = RollbackSnapshot {
+            items,
+            bytes: item_bytes,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.snapshots.insert(id.clone(), (items, item_bytes));
+        inner.snapshots.insert(id.clone(), snap);
         inner.order.push_back(id.clone());
         inner.total_bytes = inner.total_bytes.saturating_add(item_bytes);
 
@@ -57,21 +68,49 @@ impl RollbackStore {
             let Some(oldest_id) = inner.order.pop_front() else {
                 break;
             };
-            if let Some((_, bytes)) = inner.snapshots.remove(&oldest_id) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(bytes);
+            if let Some(old) = inner.snapshots.remove(&oldest_id) {
+                inner.total_bytes = inner.total_bytes.saturating_sub(old.bytes);
             }
         }
         id
     }
 
-    pub fn restore(&self, id: &str, confirm_destructive: bool) -> Result<Vec<String>> {
+    pub fn list(&self) -> Vec<Value> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .order
+            .iter()
+            .rev()
+            .filter_map(|id| {
+                let snap = inner.snapshots.get(id)?;
+                let paths: Vec<String> = snap
+                    .items
+                    .iter()
+                    .map(|(p, _)| p.to_string_lossy().to_string())
+                    .collect();
+                let primary_path = paths.first().cloned().unwrap_or_default();
+                Some(json!({
+                    "id": id,
+                    "path": primary_path,
+                    "paths": paths,
+                    "created_at": snap.created_at,
+                    "bytes": snap.bytes,
+                }))
+            })
+            .collect()
+    }
+
+    pub fn restore_if_exists(
+        &self,
+        id: &str,
+        confirm_destructive: bool,
+    ) -> Result<Option<Vec<String>>> {
         let items = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner
-                .snapshots
-                .get(id)
-                .map(|(v, _)| v.clone())
-                .ok_or_else(|| anyhow!("unknown rollback_id '{id}'"))?
+            match inner.snapshots.get(id) {
+                Some(snap) => snap.items.clone(),
+                None => return Ok(None),
+            }
         };
         for (path, _) in &items {
             if let Some(reason) =
@@ -82,8 +121,8 @@ impl RollbackStore {
         }
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, bytes)) = inner.snapshots.remove(id) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(bytes);
+            if let Some(old) = inner.snapshots.remove(id) {
+                inner.total_bytes = inner.total_bytes.saturating_sub(old.bytes);
             }
             inner.order.retain(|k| k != id);
         }
@@ -92,7 +131,12 @@ impl RollbackStore {
             atomic_write(&path, content.as_bytes())?;
             restored.push(path.to_string_lossy().to_string());
         }
-        Ok(restored)
+        Ok(Some(restored))
+    }
+
+    pub fn restore(&self, id: &str, confirm_destructive: bool) -> Result<Vec<String>> {
+        self.restore_if_exists(id, confirm_destructive)?
+            .ok_or_else(|| anyhow!("unknown rollback_id '{id}'"))
     }
 }
 

@@ -668,6 +668,72 @@ impl PolicyStore {
         Ok(agent)
     }
 
+    pub fn update_agent(
+        &self,
+        agent_id: &str,
+        name: Option<String>,
+        color: Option<String>,
+        enabled: Option<bool>,
+    ) -> Result<Option<AgentProfile>> {
+        if let Some(ref raw_name) = name {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                return Err(anyhow!("agent name cannot be empty"));
+            }
+            if trimmed.len() > 128 {
+                return Err(anyhow!("agent name cannot exceed 128 characters"));
+            }
+        }
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.snapshot();
+        let Some(agent) = cfg.agents.iter_mut().find(|a| a.id == agent_id) else {
+            return Ok(None);
+        };
+        if let Some(raw_name) = name {
+            agent.name = raw_name.trim().to_string();
+        }
+        if let Some(raw_color) = color {
+            let fallback = agent.color.clone();
+            agent.color = sanitize_hex_color(&raw_color, &fallback);
+        }
+        if let Some(en) = enabled {
+            agent.enabled = en;
+        }
+        let updated = agent.clone();
+        self.save_config_locked(cfg)?;
+        drop(_guard);
+        guard::log_audit(
+            "agent_updated",
+            json!({
+                "id": updated.id,
+                "name": updated.name,
+                "color": updated.color,
+                "enabled": updated.enabled
+            }),
+        );
+        Ok(Some(updated))
+    }
+
+    pub fn rotate_agent_secret(&self, agent_id: &str) -> Result<Option<AgentProfile>> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.snapshot();
+        let Some(agent) = cfg.agents.iter_mut().find(|a| a.id == agent_id) else {
+            return Ok(None);
+        };
+        agent.secret_path = generate_secret_path();
+        let updated = agent.clone();
+        self.save_config_locked(cfg)?;
+        drop(_guard);
+        guard::log_audit(
+            "agent_secret_rotated",
+            json!({
+                "id": updated.id,
+                "name": updated.name
+            }),
+        );
+        Ok(Some(updated))
+    }
+
     pub fn delete_agent(&self, agent_id: &str) -> Result<bool> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = self.snapshot();
@@ -927,7 +993,7 @@ fn path_within(target: &str, prefix: &str) -> bool {
     target == prefix || target.starts_with(&format!("{prefix}/"))
 }
 
-fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String> {
+pub(crate) fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String> {
     if raw_path.contains('\0') {
         return Err("Policy denied path containing NUL byte".to_string());
     }

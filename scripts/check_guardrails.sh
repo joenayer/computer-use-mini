@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Automated CI & local engineering guardrails for computer-use-mini (mini-mcpd).
-# Enforces all 8 non-negotiable repository invariants.
+# Enforces all 9 non-negotiable repository invariants.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,20 +14,20 @@ fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 # 1. Woodpecker CI only (no .github/workflows/)
 # -----------------------------------------------------------------------------
 if [ -d .github/workflows ]; then
-  fail "1/8: .github/workflows/ directory must not exist (Woodpecker CI only)"
+  fail "1/9: .github/workflows/ directory must not exist (Woodpecker CI only)"
 elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && [ -n "$(git ls-files .github/workflows)" ]; then
-  fail "1/8: tracked files found under .github/workflows/"
+  fail "1/9: tracked files found under .github/workflows/"
 elif [ ! -f .woodpecker/ci.yml ]; then
-  fail "1/8: .woodpecker/ci.yml is missing"
+  fail "1/9: .woodpecker/ci.yml is missing"
 else
-  pass "1/8: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
+  pass "1/9: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
 fi
 
 # -----------------------------------------------------------------------------
 # 2. Zero unsafe Rust
 # -----------------------------------------------------------------------------
 if ! grep -Eq '^[[:space:]]*unsafe_code[[:space:]]*=[[:space:]]*"forbid"' Cargo.toml; then
-  fail "2/8: Cargo.toml must declare unsafe_code = \"forbid\""
+  fail "2/9: Cargo.toml must declare unsafe_code = \"forbid\""
 else
   UNSAFE_HITS="$(python3 - <<'PY'
 import pathlib, re
@@ -61,9 +61,9 @@ print("\n".join(hits))
 PY
 )"
   if [ -n "$UNSAFE_HITS" ]; then
-    fail "2/8: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
+    fail "2/9: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
   else
-    pass "2/8: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
+    pass "2/9: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
   fi
 fi
 
@@ -103,9 +103,9 @@ if not any('env!("CARGO_PKG_VERSION")' in p.read_text(encoding="utf-8") for p in
 print(f"v{cargo_ver}")
 PY
 )"; then
-  pass "3/8: 3-way manifest version parity ($PARITY_OUT) and compile-time admin_ui version"
+  pass "3/9: 3-way manifest version parity ($PARITY_OUT) and compile-time admin_ui version"
 else
-  fail "3/8: manifest version parity / admin_ui version check failed"
+  fail "3/9: manifest version parity / admin_ui version check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -178,9 +178,9 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "4/8: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
+  pass "4/9: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
 else
-  fail "4/8: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
+  fail "4/9: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -189,12 +189,12 @@ fi
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   CLUTTER="$(git ls-files | grep -E '^(dist|logs|target|secrets)/|\.(pyc|zip|tar\.gz|exe)$|(^|/)policy\.json$' || true)"
   if [ -n "$CLUTTER" ]; then
-    fail "5/8: tracked build/log/secret clutter detected:\n$CLUTTER"
+    fail "5/9: tracked build/log/secret clutter detected:\n$CLUTTER"
   else
-    pass "5/8: Zero tracked build/log/secret clutter"
+    pass "5/9: Zero tracked build/log/secret clutter"
   fi
 else
-  pass "5/8: Skipped git tracked clutter check (not a git work tree)"
+  pass "5/9: Skipped git tracked clutter check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -225,12 +225,12 @@ if hits:
 PY
 )"
   if [ -n "$PERSONAL_HITS" ]; then
-    fail "6/8: personal paths/domains/forbidden refs found in tracked files:\n$PERSONAL_HITS"
+    fail "6/9: personal paths/domains/forbidden refs found in tracked files:\n$PERSONAL_HITS"
   else
-    pass "6/8: Zero personal paths, domains, or forbidden references in tracked files"
+    pass "6/9: Zero personal paths, domains, or forbidden references in tracked files"
   fi
 else
-  pass "6/8: Skipped git tracked personal-ref check (not a git work tree)"
+  pass "6/9: Skipped git tracked personal-ref check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -239,20 +239,20 @@ fi
 SYNTAX_OK=1
 for shf in scripts/*.sh; do
   if ! bash -n "$shf"; then
-    fail "7/8: bash -n failed on $shf"
+    fail "7/9: bash -n failed on $shf"
     SYNTAX_OK=0
   fi
 done
 if [ ! -x scripts/install.sh ]; then
-  fail "7/8: scripts/install.sh is not executable"
+  fail "7/9: scripts/install.sh is not executable"
   SYNTAX_OK=0
 fi
 if ! python3 -m py_compile benchmarks/*.py tests/*.py; then
-  fail "7/8: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
+  fail "7/9: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
   SYNTAX_OK=0
 fi
 if [ "$SYNTAX_OK" -eq 1 ]; then
-  pass "7/8: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
+  pass "7/9: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
 fi
 
 # -----------------------------------------------------------------------------
@@ -284,13 +284,78 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "8/8: All src/**/*.rs files within file-size ratchet ceilings"
+  pass "8/9: All src/**/*.rs files within file-size ratchet ceilings"
 else
-  fail "8/8: src/ file-size ratchet exceeded"
+  fail "8/9: src/ file-size ratchet exceeded"
+fi
+
+# -----------------------------------------------------------------------------
+# 9. Admin UI HTML integrity (size, zero CDN, version placeholder, CSS, JS)
+# -----------------------------------------------------------------------------
+if UI_OUT="$(python3 - <<'PY'
+import pathlib, re, shutil, subprocess, sys, tempfile
+
+ui_path = pathlib.Path("src/admin_ui/ui.html")
+if not ui_path.is_file():
+    print("src/admin_ui/ui.html is missing", file=sys.stderr)
+    sys.exit(1)
+
+raw_bytes = ui_path.read_bytes()
+size = len(raw_bytes)
+errors = []
+
+if size > 76800:
+    errors.append(f"size {size} bytes exceeds 76800 bytes (75 KB)")
+
+html = raw_bytes.decode("utf-8")
+
+cdn_patterns = [
+    (r'<script[^>]+src=', "external <script src=...>"),
+    (r'<link[^>]+href=[^\n>]*https?://', "external <link href=http(s)://...>"),
+    (r'fonts\.googleapis', "fonts.googleapis reference"),
+    (r'cdn\.jsdelivr', "cdn.jsdelivr reference"),
+    (r'unpkg\.com', "unpkg.com reference"),
+    (r'cdnjs\.cloudflare\.com', "cdnjs.cloudflare.com reference"),
+]
+for pat, label in cdn_patterns:
+    if re.search(pat, html, re.IGNORECASE):
+        errors.append(f"forbidden external asset: {label}")
+
+if "__MINI_MCP_VERSION__" not in html:
+    errors.append("missing __MINI_MCP_VERSION__ placeholder")
+
+if re.search(r'transition\s*:\s*all\b', html, re.IGNORECASE):
+    errors.append("forbidden CSS 'transition: all' found")
+
+node_bin = shutil.which("node")
+js_note = "node not installed (JS syntax check skipped)"
+if node_bin:
+    scripts = re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>', html, re.DOTALL | re.IGNORECASE)
+    for idx, block in enumerate(scripts, 1):
+        if not block.strip():
+            continue
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as tf:
+            tf.write(block)
+            tf.flush()
+            res = subprocess.run([node_bin, "--check", tf.name], capture_output=True, text=True)
+            if res.returncode != 0:
+                errors.append(f"inline <script> #{idx} failed node --check: {res.stderr.strip()}")
+    js_note = f"{len(scripts)} inline <script> block(s) passed node --check"
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"{size} bytes, zero external CDNs, {js_note}")
+PY
+)"; then
+  pass "9/9: src/admin_ui/ui.html valid ($UI_OUT)"
+else
+  fail "9/9: src/admin_ui/ui.html guardrail failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 8 guardrails PASSED."
+echo "All 9 guardrails PASSED."

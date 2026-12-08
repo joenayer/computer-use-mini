@@ -8,6 +8,7 @@ mod ext_bridge;
 mod fs_ops;
 mod guard;
 mod mcp;
+mod mcp_activity;
 mod metrics;
 mod policy;
 mod shell;

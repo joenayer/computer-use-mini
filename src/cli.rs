@@ -12,7 +12,7 @@ pub(crate) enum McpClient {
 }
 
 impl McpClient {
-    fn parse(raw: &str) -> anyhow::Result<Self> {
+    pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "claude" => Ok(Self::Claude),
             "cursor" => Ok(Self::Cursor),
@@ -267,7 +267,7 @@ fn find_playwright_chromium(cache_root: &std::path::Path) -> Option<std::path::P
     None
 }
 
-fn detect_browser_binary() -> Option<String> {
+pub(crate) fn detect_browser_binary() -> Option<String> {
     if let Ok(bin) = std::env::var("MINI_MCP_BROWSER_BIN") {
         let trimmed = bin.trim();
         if !trimmed.is_empty() {

@@ -66,6 +66,25 @@ impl SysMonitor {
             sys: Arc::new(Mutex::new(sys)),
         }
     }
+
+    pub fn self_process_stats(&self) -> (f64, f32) {
+        let pid = sysinfo::Pid::from_u32(std::process::id());
+        let mut sys = self.sys.lock().unwrap_or_else(|e| e.into_inner());
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing()
+                .with_memory()
+                .with_cpu(),
+        );
+        if let Some(proc) = sys.process(pid) {
+            let rss_mb = (proc.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0;
+            let cpu_pct = (proc.cpu_usage() * 10.0).round() / 10.0;
+            (rss_mb, cpu_pct)
+        } else {
+            (0.0, 0.0)
+        }
+    }
 }
 
 const QUICK_CMD_TIMEOUT: Duration = Duration::from_secs(3);

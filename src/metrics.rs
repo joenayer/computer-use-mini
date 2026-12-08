@@ -1,8 +1,23 @@
+use chrono::Utc;
+use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+const MAX_ACTIVITY_ENTRIES: usize = 50;
+const MAX_SUMMARY_CHARS: usize = 120;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActivityEntry {
+    pub ts: String,
+    pub agent_id: String,
+    pub tool: String,
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub summary: String,
+}
 
 const KNOWN_TOOLS: &[&str] = &[
     "about_this_machine",
@@ -42,6 +57,7 @@ pub struct Metrics {
     total_errors: Arc<AtomicU64>,
     guard_blocks: Arc<AtomicU64>,
     per_tool: Arc<Mutex<HashMap<String, ToolStat>>>,
+    recent: Arc<Mutex<VecDeque<ActivityEntry>>>,
 }
 
 impl Metrics {
@@ -52,6 +68,7 @@ impl Metrics {
             total_errors: Arc::new(AtomicU64::new(0)),
             guard_blocks: Arc::new(AtomicU64::new(0)),
             per_tool: Arc::new(Mutex::new(HashMap::new())),
+            recent: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES))),
         }
     }
 
@@ -75,6 +92,49 @@ impl Metrics {
             st.errors += 1;
         }
         st.total_us += elapsed_us;
+    }
+
+    pub fn record_activity(
+        &self,
+        agent_id: Option<&str>,
+        tool: &str,
+        ok: bool,
+        latency_ms: u64,
+        summary: &str,
+    ) {
+        let clean: String = summary
+            .chars()
+            .map(|c| {
+                if c == '\n' || c == '\r' || c == '\t' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .take(MAX_SUMMARY_CHARS)
+            .collect();
+        let entry = ActivityEntry {
+            ts: Utc::now().to_rfc3339(),
+            agent_id: agent_id.unwrap_or("primary").to_string(),
+            tool: tool.to_string(),
+            ok,
+            latency_ms,
+            summary: clean.trim().to_string(),
+        };
+        let mut buf = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        buf.push_front(entry);
+        while buf.len() > MAX_ACTIVITY_ENTRIES {
+            buf.pop_back();
+        }
+    }
+
+    pub fn recent_activity(&self) -> Vec<ActivityEntry> {
+        self.recent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn snapshot(&self, active_ptys: usize, active_tabs: usize) -> Value {
@@ -103,6 +163,7 @@ impl Metrics {
             "guard_blocks": self.guard_blocks.load(Ordering::Relaxed),
             "active_ptys": active_ptys,
             "active_cdp_sessions": active_tabs,
+            "per_tool": Value::Object(tools.clone()),
             "tools": Value::Object(tools)
         })
     }
@@ -124,5 +185,31 @@ mod tests {
         assert_eq!(tools.len(), 2);
         assert_eq!(tools["shell_exec"]["calls"], 1);
         assert_eq!(tools["__unknown__"]["calls"], 50);
+        assert_eq!(snap["per_tool"]["shell_exec"]["calls"], 1);
+    }
+
+    #[test]
+    fn activity_ring_buffer_caps_at_50_and_truncates_summary() {
+        let m = Metrics::new();
+        let long_summary = "a".repeat(250);
+        for i in 0..75 {
+            m.record_activity(
+                if i % 2 == 0 { None } else { Some("agent-1") },
+                "fs_read",
+                i % 3 != 0,
+                i as u64,
+                &format!("call #{i} {long_summary}"),
+            );
+        }
+        let recent = m.recent_activity();
+        assert_eq!(recent.len(), 50);
+        // Newest-first order: index 0 is call #74, last is call #25
+        assert!(recent[0].summary.starts_with("call #74 "));
+        assert!(recent[49].summary.starts_with("call #25 "));
+        assert_eq!(recent[0].agent_id, "primary");
+        assert_eq!(recent[1].agent_id, "agent-1");
+        for entry in &recent {
+            assert!(entry.summary.chars().count() <= MAX_SUMMARY_CHARS);
+        }
     }
 }

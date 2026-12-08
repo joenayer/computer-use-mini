@@ -663,6 +663,8 @@ fn inject_browser_agent_identity(
     }
 }
 
+use crate::mcp_activity::summarize_tool_call;
+
 async fn dispatch_single(
     state: &AppState,
     perms: &PermissionSet,
@@ -675,6 +677,13 @@ async fn dispatch_single(
     if let Err(reason) = policy::enforce_tool_policy(perms, name, &mut effective_args) {
         let elapsed_us = t0.elapsed().as_micros() as u64;
         state.metrics.record_call(name, false, true, elapsed_us);
+        state.metrics.record_activity(
+            agent_id,
+            name,
+            false,
+            elapsed_us / 1000,
+            &summarize_tool_call(name, args, true, Some(&reason)),
+        );
         return Ok(json!({
             "blocked": true,
             "policy_denied": true,
@@ -739,9 +748,25 @@ async fn dispatch_single(
         .ok()
         .and_then(|v| v.get("blocked").and_then(|b| b.as_bool()))
         .unwrap_or(false);
+    let ok = res.is_ok() && !blocked;
+    let reason_or_err = match &res {
+        Ok(v) if blocked => v
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .map(|s| s.to_string()),
+        Err(e) => Some(e.to_string()),
+        _ => None,
+    };
     state
         .metrics
         .record_call(name, res.is_ok(), blocked, elapsed_us);
+    state.metrics.record_activity(
+        agent_id,
+        name,
+        ok,
+        elapsed_us / 1000,
+        &summarize_tool_call(name, args, blocked, reason_or_err.as_deref()),
+    );
     res
 }
 
@@ -1130,11 +1155,14 @@ pub async fn handle_rpc_for_agent(
                 let t0 = Instant::now();
                 let mut batch_args = args.clone();
                 if let Err(reason) = policy::enforce_tool_policy(perms, "batch", &mut batch_args) {
-                    state.metrics.record_call(
+                    let elapsed_us = t0.elapsed().as_micros() as u64;
+                    state.metrics.record_call("batch", false, true, elapsed_us);
+                    state.metrics.record_activity(
+                        agent_id,
                         "batch",
                         false,
-                        true,
-                        t0.elapsed().as_micros() as u64,
+                        elapsed_us / 1000,
+                        &summarize_tool_call("batch", &args, true, Some(&reason)),
                     );
                     return Some(json!({
                         "jsonrpc": "2.0",
@@ -1147,11 +1175,25 @@ pub async fn handle_rpc_for_agent(
                 }
                 let (val, hoisted_images, is_err, had_blocked) =
                     handle_batch(state, perms, agent_id, &batch_args).await;
-                state.metrics.record_call(
+                let elapsed_us = t0.elapsed().as_micros() as u64;
+                state
+                    .metrics
+                    .record_call("batch", !is_err, had_blocked, elapsed_us);
+                state.metrics.record_activity(
+                    agent_id,
                     "batch",
-                    !is_err,
-                    had_blocked,
-                    t0.elapsed().as_micros() as u64,
+                    !is_err && !had_blocked,
+                    elapsed_us / 1000,
+                    &summarize_tool_call(
+                        "batch",
+                        &batch_args,
+                        had_blocked,
+                        if is_err && !had_blocked {
+                            Some("step failed")
+                        } else {
+                            None
+                        },
+                    ),
                 );
                 let mut content = vec![json!({
                     "type": "text",

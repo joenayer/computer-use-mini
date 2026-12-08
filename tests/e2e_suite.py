@@ -349,13 +349,13 @@ def main() -> int:
             st_ok, _, body_ok, _ = runner.http_request(f"{base_url}/ui")
             assert st_ok == 200, f"expected 200 on localhost /ui, got {st_ok}"
             assert len(body_ok) > 100, f"unexpectedly small /ui body: {len(body_ok)}B"
-            expected_pill = f'id="verPill">v{live_ver}'.encode()
+            expected_pill = f'id="ver">v{live_ver}'.encode()
             assert expected_pill in body_ok, f"/ui SSR version pill missing {expected_pill!r}"
             st_evil, _, body_evil, _ = runner.http_request(
                 f"{base_url}/ui", headers={"Host": "evil.com"}
             )
             assert st_evil == 403, f"expected 403 for spoofed Host: evil.com, got {st_evil}: {body_evil[:120]!r}"
-            return f"localhost=200 ({len(body_ok)}B, verPill=v{live_ver}), spoofed_host=403"
+            return f"localhost=200 ({len(body_ok)}B, ver=v{live_ver}), spoofed_host=403"
 
         def test_icon_png():
             st, hdrs, data, _ = runner.http_request(f"{base_url}/icon.png")

@@ -1,0 +1,617 @@
+use super::handlers::{read_audit_entries, read_audit_entries_with_cap};
+use super::*;
+use crate::policy::{AgentProfile, InputSeatConfig, PermissionSet, VirtualMonitorConfig};
+use axum::http::header::{HeaderName, HOST, ORIGIN};
+
+fn hdrs(pairs: &[(&str, &str)]) -> HeaderMap {
+    let mut m = HeaderMap::new();
+    for (k, v) in pairs {
+        m.append(
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            HeaderValue::from_str(v).unwrap(),
+        );
+    }
+    m
+}
+
+#[test]
+fn localhost_enforcement_blocks_remote_hosts_proxies_and_duplicate_host() {
+    assert!(is_local_admin_request(&hdrs(&[(
+        "host",
+        "127.0.0.1:18960"
+    )])));
+    assert!(is_local_admin_request(&hdrs(&[("host", "localhost:8790")])));
+    assert!(is_local_admin_request(&hdrs(&[("host", "[::1]:8790")])));
+    assert!(is_local_admin_request(&hdrs(&[("host", "localhost")])));
+
+    // Non-local hosts & invalid ports rejected
+    assert!(!is_local_admin_request(&hdrs(&[("host", "evil.com")])));
+    assert!(!is_local_admin_request(&hdrs(&[(
+        "host",
+        "localhost.evil.com"
+    )])));
+    assert!(!is_local_admin_request(&hdrs(&[("host", "127.0.0.1:0")])));
+    assert!(!is_local_admin_request(&hdrs(&[(
+        "host",
+        "127.0.0.1:99999"
+    )])));
+    assert!(!is_local_admin_request(&hdrs(&[])));
+
+    // Duplicate Host headers rejected
+    let mut dup = HeaderMap::new();
+    dup.append(HOST, HeaderValue::from_static("127.0.0.1:18960"));
+    dup.append(HOST, HeaderValue::from_static("evil.com"));
+    assert!(!is_local_admin_request(&dup));
+
+    // Reverse-proxy & tunnel headers rejected
+    for proxy_hdr in [
+        "x-forwarded-for",
+        "forwarded",
+        "cf-connecting-ip",
+        "cf-ray",
+        "x-real-ip",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "true-client-ip",
+    ] {
+        assert!(
+            !is_local_admin_request(&hdrs(&[
+                ("host", "127.0.0.1:18960"),
+                (proxy_hdr, "1.2.3.4"),
+            ])),
+            "proxy header {proxy_hdr} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn peer_and_headers_enforces_tcp_loopback_peer() {
+    let local_hdrs = hdrs(&[("host", "127.0.0.1:8790")]);
+    let v4_loopback: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+    let v6_loopback: SocketAddr = "[::1]:54321".parse().unwrap();
+    let lan_peer: SocketAddr = "192.168.1.50:54321".parse().unwrap();
+    let public_peer: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+    let v6_remote: SocketAddr = "[2001:db8::1]:54321".parse().unwrap();
+
+    assert!(is_local_admin_peer_and_headers(v4_loopback, &local_hdrs));
+    assert!(is_local_admin_peer_and_headers(v6_loopback, &local_hdrs));
+    assert!(!is_local_admin_peer_and_headers(lan_peer, &local_hdrs));
+    assert!(!is_local_admin_peer_and_headers(public_peer, &local_hdrs));
+    assert!(!is_local_admin_peer_and_headers(v6_remote, &local_hdrs));
+
+    // Loopback peer with non-local Host header still rejected
+    let bad_host = hdrs(&[("host", "evil.com")]);
+    assert!(!is_local_admin_peer_and_headers(v4_loopback, &bad_host));
+}
+
+#[test]
+fn test_link_allowlist_blocks_ssrf_host_suffix_userinfo_and_foreign_ports() {
+    let base = "https://mini.example.com";
+    let primary = "https://mini.example.com/mcp-primary123";
+    let mut cfg = PolicyConfig::default();
+    cfg.agents.push(AgentProfile {
+        id: "research".into(),
+        name: "Research".into(),
+        enabled: true,
+        secret_path: "/mcp-agent-active".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        preset: "browser".into(),
+        color: "#10b981".into(),
+        permissions: PermissionSet::default(),
+        input_seat: InputSeatConfig::default(),
+        virtual_monitor: VirtualMonitorConfig::default(),
+    });
+    cfg.agents.push(AgentProfile {
+        id: "paused".into(),
+        name: "Paused".into(),
+        enabled: false,
+        secret_path: "/mcp-agent-paused".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        preset: "readonly".into(),
+        color: "#f59e0b".into(),
+        permissions: PermissionSet::default(),
+        input_seat: InputSeatConfig::default(),
+        virtual_monitor: VirtualMonitorConfig::default(),
+    });
+
+    // Allowed exact targets
+    assert!(is_allowed_test_link(primary, primary, base, 8790, &cfg));
+    assert!(is_allowed_test_link(
+        "https://mini.example.com/mcp-agent-active",
+        primary,
+        base,
+        8790,
+        &cfg
+    ));
+    assert!(is_allowed_test_link(
+        "http://127.0.0.1:8790/mcp-primary123",
+        primary,
+        base,
+        8790,
+        &cfg
+    ));
+    assert!(is_allowed_test_link(
+        "http://localhost:8790/mcp-primary123",
+        primary,
+        base,
+        8790,
+        &cfg
+    ));
+    assert!(is_allowed_test_link(
+        "http://127.0.0.1:8790/mcp-agent-active",
+        primary,
+        base,
+        8790,
+        &cfg
+    ));
+    assert!(is_allowed_test_link(
+        "http://localhost:8790/mcp-agent-active",
+        primary,
+        base,
+        8790,
+        &cfg
+    ));
+
+    // Rejected SSRF & bypass vectors
+    for bad in [
+        "https://mini.example.com.evil.com/mcp-primary123",
+        "https://mini.example.com@169.254.169.254/latest/meta-data",
+        "http://127.0.0.1:6379/mcp-primary123",
+        "http://localhost:6379/mcp-primary123",
+        "http://127.0.0.1:8790/api/admin/state",
+        "https://mini.example.com/mcp-agent-paused",
+        "http://127.0.0.1:8790/mcp-agent-paused",
+        "https://mini.example.com/mcp-primary123?x=1",
+        "https://mini.example.com/mcp-primary123/extra",
+        "",
+    ] {
+        assert!(
+            !is_allowed_test_link(bad, primary, base, 8790, &cfg),
+            "target '{bad}' must be rejected"
+        );
+    }
+}
+
+#[test]
+fn csrf_blocks_cross_origin_cross_port_and_bad_sec_fetch_site() {
+    // Same-origin valid
+    assert!(is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("origin", "http://127.0.0.1:18960"),
+        ("sec-fetch-site", "same-origin"),
+    ])));
+    // CLI curl without Origin or Sec-Fetch-Site is allowed
+    assert!(is_allowed_csrf(&hdrs(&[("host", "127.0.0.1:18960")])));
+    assert!(is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("sec-fetch-site", "none"),
+    ])));
+
+    // Cross-site Origin & https Origin & null Origin rejected
+    assert!(!is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("origin", "https://evil.com"),
+    ])));
+    assert!(!is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("origin", "https://127.0.0.1:18960"),
+    ])));
+    assert!(!is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("origin", "null"),
+    ])));
+
+    // Cross-port localhost CSRF rejected
+    assert!(!is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("origin", "http://127.0.0.1:3000"),
+    ])));
+    assert!(!is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("origin", "http://localhost:18960"),
+    ])));
+
+    // Duplicate Origin headers rejected
+    let mut dup = hdrs(&[("host", "127.0.0.1:18960")]);
+    dup.append(ORIGIN, HeaderValue::from_static("http://127.0.0.1:18960"));
+    dup.append(ORIGIN, HeaderValue::from_static("https://evil.com"));
+    assert!(!is_allowed_csrf(&dup));
+
+    // Sec-Fetch-Site cross-site and same-site rejected
+    assert!(!is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("sec-fetch-site", "cross-site"),
+    ])));
+    assert!(!is_allowed_csrf(&hdrs(&[
+        ("host", "127.0.0.1:18960"),
+        ("sec-fetch-site", "same-site"),
+    ])));
+}
+
+#[tokio::test]
+async fn body_size_limit_returns_413_payload_too_large() {
+    let oversized = vec![b'a'; 128];
+    let res = read_body_with_limit(&HeaderMap::new(), Body::from(oversized), 64).await;
+    let resp = res.expect_err("oversized body must be rejected");
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let cl_hdrs = hdrs(&[("content-length", "9999999")]);
+    let res2 = read_body_with_limit(&cl_hdrs, Body::empty(), 64).await;
+    let resp2 = res2.expect_err("oversized content-length must be rejected");
+    assert_eq!(resp2.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[test]
+fn admin_ui_sets_security_headers_and_escapes_html() {
+    let resp = with_admin_security_headers((StatusCode::OK, ADMIN_HTML).into_response(), true);
+    assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(
+        resp.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    assert_eq!(resp.headers().get("cache-control").unwrap(), "no-store");
+    assert!(resp
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("frame-ancestors 'none'"));
+
+    // Verify XSS helper is present and dynamic agent fields are HTML-escaped
+    let rendered = render_admin_html();
+    assert!(rendered.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+    assert!(!rendered.contains("__MINI_MCP_VERSION__"));
+    assert!(
+        ADMIN_HTML.contains("const X=s=>") || ADMIN_HTML.contains("function esc(s)"),
+        "HTML escape helper must be present in ui.html"
+    );
+    assert!(
+        ADMIN_HTML.contains("X(e.name)")
+            || ADMIN_HTML.contains("X(a.name)")
+            || ADMIN_HTML.contains("esc(e.name)")
+            || ADMIN_HTML.contains("esc(a.name)"),
+        "dynamic agent name must be HTML-escaped"
+    );
+    assert!(
+        ADMIN_HTML.contains("X(e.id)")
+            || ADMIN_HTML.contains("X(a.id)")
+            || ADMIN_HTML.contains("esc(e.id)")
+            || ADMIN_HTML.contains("esc(a.id)"),
+        "dynamic agent id must be HTML-escaped"
+    );
+    assert!(
+        ADMIN_HTML.contains("X(e.url)")
+            || ADMIN_HTML.contains("X(url)")
+            || ADMIN_HTML.contains("esc(e.url)")
+            || ADMIN_HTML.contains("esc(url)"),
+        "dynamic agent url must be HTML-escaped"
+    );
+}
+
+fn make_test_state() -> (Arc<AppState>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "mini_mcp_admin_test_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let policy_path = dir.join("policy.json");
+    let ext_bridge = crate::ext_bridge::ExtensionBridge::new();
+    let state = Arc::new(AppState {
+        pty: crate::shell::PtyManager::new(),
+        rollbacks: crate::fs_ops::RollbackStore::new(),
+        browser: crate::browser::BrowserEngine::with_extension(ext_bridge.clone()),
+        ext_bridge,
+        desktop: crate::desktop::CuaClient::new(),
+        sysmon: crate::sysinfo_mod::SysMonitor::new(),
+        metrics: crate::metrics::Metrics::new(),
+        policy: crate::policy::PolicyStore::load_from(policy_path),
+        secret_path: "/mcp-primary-test".to_string(),
+        oauth_upstream: None,
+        http_client: reqwest::Client::new(),
+    });
+    (state, dir)
+}
+
+async fn call_admin(
+    state: Arc<AppState>,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "127.0.0.1:8790")
+        .header("origin", "http://127.0.0.1:8790")
+        .header("sec-fetch-site", "same-origin");
+    let req_body = if let Some(v) = body {
+        builder = builder.header("content-type", "application/json");
+        Body::from(serde_json::to_vec(&v).unwrap())
+    } else {
+        Body::empty()
+    };
+    let req = builder.body(req_body).unwrap();
+    let resp = handle_admin_request(
+        state,
+        peer,
+        req,
+        "https://mini.example.com".to_string(),
+        "https://mini.example.com/mcp-primary-test".to_string(),
+    )
+    .await;
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, val)
+}
+
+#[tokio::test]
+async fn admin_guard_test_endpoint_checks_command_and_path_against_target() {
+    let (state, dir) = make_test_state();
+    let agent = state
+        .policy
+        .create_agent("Scoped".into(), "readonly".into(), false, false, 1920, 1080)
+        .unwrap();
+
+    // Dangerous command blocked on primary
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "command", "value": "rm -rf /etc", "target": "primary"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(false));
+
+    // Safe command allowed on primary, blocked on readonly agent
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "command", "value": "ls -la", "target": "primary"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(true));
+
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "command", "value": "ls -la", "target": agent.id})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(false));
+
+    // Protected path blocked
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "path", "value": "/etc/passwd"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(false));
+    assert!(val.get("resolved_path").is_some());
+
+    // Safe temp path allowed
+    let safe_path = dir.join("ok.txt").to_string_lossy().to_string();
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "path", "value": safe_path})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["allowed"], json!(true));
+
+    // Invalid mode returns 400
+    let (st, _) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "bogus", "value": "x"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_mcp_config_and_doctor_endpoints() {
+    let (state, dir) = make_test_state();
+    let agent = state
+        .policy
+        .create_agent("Coder".into(), "coder".into(), false, false, 1920, 1080)
+        .unwrap();
+
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::GET,
+        "/api/admin/mcp-config?client=vscode&target=primary",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["client"], json!("vscode"));
+    assert_eq!(
+        val["url"],
+        json!("https://mini.example.com/mcp-primary-test")
+    );
+    assert_eq!(
+        val["config_json"]["servers"]["computer-use-mini"]["url"],
+        json!("https://mini.example.com/mcp-primary-test")
+    );
+
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::GET,
+        &format!("/api/admin/mcp-config?client=cursor&target={}", agent.id),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["client"], json!("cursor"));
+    let expected_agent_url = format!("https://mini.example.com{}", agent.secret_path);
+    assert_eq!(val["url"], json!(expected_agent_url));
+
+    let (st, _) = call_admin(
+        state.clone(),
+        Method::GET,
+        "/api/admin/mcp-config?client=invalid&target=primary",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = call_admin(
+        state.clone(),
+        Method::GET,
+        "/api/admin/mcp-config?client=claude&target=does-not-exist",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Doctor check
+    let (st, val) = call_admin(state.clone(), Method::GET, "/api/admin/doctor", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let checks = val["checks"].as_array().unwrap();
+    let names: Vec<&str> = checks
+        .iter()
+        .filter_map(|c| c.get("name").and_then(|n| n.as_str()))
+        .collect();
+    for expected in [
+        "policy",
+        "extension",
+        "browser",
+        "oauth",
+        "ext_token",
+        "tunnel",
+        "port",
+    ] {
+        assert!(names.contains(&expected), "missing doctor check {expected}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_agent_patch_and_rotate_persist_changes() {
+    let (state, dir) = make_test_state();
+    let agent = state
+        .policy
+        .create_agent("Alpha".into(), "coder".into(), false, false, 1920, 1080)
+        .unwrap();
+    let old_secret = agent.secret_path.clone();
+
+    // PATCH metadata
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::PATCH,
+        &format!("/api/admin/agents/{}", agent.id),
+        Some(json!({"name": "Alpha Renamed", "color": "#f43f5e", "enabled": false})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["agent"]["name"], json!("Alpha Renamed"));
+    assert_eq!(val["agent"]["color"], json!("#f43f5e"));
+    assert_eq!(val["agent"]["enabled"], json!(false));
+
+    // Rotate secret
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        &format!("/api/admin/agents/{}/rotate", agent.id),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let new_secret = val["agent"]["secret_path"].as_str().unwrap().to_string();
+    assert!(new_secret.starts_with("/mcp-"));
+    assert_ne!(new_secret, old_secret);
+    assert_eq!(
+        val["url"],
+        json!(format!("https://mini.example.com{new_secret}"))
+    );
+
+    // Reload from disk confirms persistence
+    let reloaded = state.policy.reload().unwrap();
+    let persisted = reloaded.agents.iter().find(|a| a.id == agent.id).unwrap();
+    assert_eq!(persisted.name, "Alpha Renamed");
+    assert_eq!(persisted.secret_path, new_secret);
+    assert!(!persisted.enabled);
+
+    // Unknown agent returns 404
+    let (st, _) = call_admin(
+        state.clone(),
+        Method::PATCH,
+        "/api/admin/agents/missing-id",
+        Some(json!({"name": "X"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/agents/missing-id/rotate",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_state_includes_enriched_fields_and_audit_filter_works() {
+    let (state, dir) = make_test_state();
+    state
+        .metrics
+        .record_activity(None, "fs_read", true, 5, "/tmp/demo.txt");
+
+    let (st, val) = call_admin(state.clone(), Method::GET, "/api/admin/state", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["tool_defs"].as_array().unwrap().len(), 21);
+    assert!(val["tool_defs"][0]["bytes"].as_u64().unwrap() > 0);
+    assert!(val["metrics"]["uptime_secs"].is_u64());
+    assert!(val["metrics"]["per_tool"].is_object());
+    assert!(val["host"]["pid"].as_u64().unwrap() > 0);
+    assert_eq!(val["recent_activity"].as_array().unwrap().len(), 1);
+    assert!(!val["protected"]["paths"].as_array().unwrap().is_empty());
+    assert!(!val["protected"]["services"].as_array().unwrap().is_empty());
+
+    // Audit file reader newest-first + substring filter
+    let audit_file = dir.join("audit.jsonl");
+    std::fs::write(
+        &audit_file,
+        "{\"ts\":\"1\",\"action\":\"shell_exec\",\"details\":{\"cmd\":\"ls\"}}\n\
+         {\"ts\":\"2\",\"action\":\"fs_delete\",\"details\":{\"path\":\"/tmp/a\"}}\n\
+         {\"ts\":\"3\",\"action\":\"shell_exec_blocked\",\"details\":{\"cmd\":\"rm -rf /\"}}\n",
+    )
+    .unwrap();
+    let all = read_audit_entries(&audit_file, 10, "");
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0]["ts"], json!("3"));
+    assert_eq!(all[2]["ts"], json!("1"));
+
+    let filtered = read_audit_entries(&audit_file, 10, "SHELL_EXEC");
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0]["action"], json!("shell_exec_blocked"));
+
+    // Tail cap discards partial first line cleanly
+    let capped = read_audit_entries_with_cap(&audit_file, 10, "", 120);
+    assert_eq!(capped.len(), 1);
+    assert_eq!(capped[0]["ts"], json!("3"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

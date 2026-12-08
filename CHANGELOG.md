@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - 2026-12-08
+
+### Control Center & Admin API
+- **Anti-AI-Slop Light-Mode Control Center (`/ui`)**: Rebuilt the loopback Control Center in crisp light mode (`data-theme="light"`, zero `transition: all`) with streamlined navigation, live telemetry, agent management, guard testing, PTY/rollback/browser-tab inspection, MCP client config generator, and diagnostics.
+- **Full-Capability Admin API (`/api/admin/*`)**: Modularized admin handlers (`src/admin_ui/handlers.rs`) adding `GET /api/admin/state`, `GET /api/admin/audit` (2 MB bounded tail reader), `POST /api/admin/guard-test`, `GET /api/admin/ptys`, `GET /api/admin/rollbacks`, `GET /api/admin/browser-tabs`, `GET /api/admin/mcp-config`, and `GET /api/admin/doctor`, plus real-time MCP activity tracking (`src/mcp_activity.rs`).
+- **Expanded Guardrails & Tests**: Added 9th CI guardrail in `scripts/check_guardrails.sh` and expanded unit test coverage (`src/admin_ui/tests.rs`, `src/shell_tests.rs`).
+
 ## [0.9.0] - 2026-12-08
 
 ### Security & Hardening

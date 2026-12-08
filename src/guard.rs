@@ -49,7 +49,17 @@ pub fn user_home_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
-fn audit_log_path() -> PathBuf {
+pub fn protected_lists() -> (Vec<String>, Vec<String>) {
+    (
+        PROTECTED_PATHS.iter().map(|s| (*s).to_string()).collect(),
+        PROTECTED_SERVICES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    )
+}
+
+pub fn audit_log_path() -> PathBuf {
     let dir = user_home_dir().join("computer-use-mini").join("logs");
     let _ = create_dir_all(&dir);
     dir.join("audit.jsonl")
