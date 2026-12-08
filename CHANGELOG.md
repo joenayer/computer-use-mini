@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-08
+
+### Fixed
+- **Web Control Center (`/ui`) Version Pill**: Replaced hardcoded `v0.4.0` initial SSR HTML badge in `src/admin_ui.rs` with compile-time `env!("CARGO_PKG_VERSION")` rendering (`render_admin_html()`), plus unit test coverage so `/ui` always displays the live binary version before client JS hydrates.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added & Improved

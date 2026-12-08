@@ -56,7 +56,7 @@ const ADMIN_HTML: &str = r##"<!doctype html>
 <header>
   <div class="brand">
     <span>⚡ computer-use-mini</span>
-    <span class="pill" id="verPill">v0.4.0</span>
+    <span class="pill" id="verPill">v__MINI_MCP_VERSION__</span>
     <span class="pill">Localhost Control Center</span>
     <span class="pill warn" id="extPill">Extension: Disconnected (load extension/ unpacked)</span>
   </div>
@@ -511,6 +511,10 @@ struct PresetReq {
     preset: String,
 }
 
+fn render_admin_html() -> String {
+    ADMIN_HTML.replace("__MINI_MCP_VERSION__", env!("CARGO_PKG_VERSION"))
+}
+
 pub async fn handle_admin_request(
     state: Arc<AppState>,
     req: Request<Body>,
@@ -544,7 +548,7 @@ pub async fn handle_admin_request(
     }
 
     if path == "/ui" || path == "/ui/" {
-        let mut resp = (StatusCode::OK, ADMIN_HTML).into_response();
+        let mut resp = (StatusCode::OK, render_admin_html()).into_response();
         resp.headers_mut().insert(
             "content-type",
             HeaderValue::from_static("text/html; charset=utf-8"),
@@ -876,6 +880,9 @@ mod tests {
             .contains("frame-ancestors 'none'"));
 
         // Verify XSS helper is present and dynamic agent fields use esc()
+        let rendered = render_admin_html();
+        assert!(rendered.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
+        assert!(!rendered.contains("__MINI_MCP_VERSION__"));
         assert!(ADMIN_HTML.contains("function esc(s)"));
         assert!(ADMIN_HTML.contains("${esc(a.name)}"));
         assert!(ADMIN_HTML.contains("${esc(a.id)}"));
