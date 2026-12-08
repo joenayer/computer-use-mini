@@ -56,14 +56,27 @@ fn contains_sudo_word(s: &str) -> bool {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(unix)]
+fn kill_process_group_args(pid: u32) -> [String; 4] {
+    // `--` is mandatory for procps-ng 4.x `/bin/kill`: without it, `-<pid>` is
+    // parsed as an option/PID `-1`, which would SIGKILL every process of the UID.
+    [
+        "-s".to_string(),
+        "KILL".to_string(),
+        "--".to_string(),
+        format!("-{pid}"),
+    ]
+}
+
 fn kill_process_group(pid: u32) {
-    if pid <= 1 {
+    if pid <= 1 || pid == std::process::id() {
         return;
     }
     #[cfg(unix)]
     {
+        let args = kill_process_group_args(pid);
         let _ = std::process::Command::new("/bin/kill")
-            .args(["-9", &format!("-{pid}")])
+            .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -813,7 +826,7 @@ impl PtyManager {
                             #[cfg(unix)]
                             {
                                 let _ = std::process::Command::new("/bin/kill")
-                                    .args(["-TERM", &pid.to_string()])
+                                    .args(["-s", "TERM", "--", &pid.to_string()])
                                     .stdout(Stdio::null())
                                     .stderr(Stdio::null())
                                     .status();
@@ -1410,5 +1423,20 @@ mod tests {
             .unwrap();
         assert_eq!(killed["killed"], true);
         assert_eq!(mgr.active_count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_group_uses_double_dash_separator_for_negative_pgid() {
+        let args = kill_process_group_args(42424);
+        assert_eq!(args, ["-s", "KILL", "--", "-42424"]);
+        // Verify `/bin/kill -s 0 -- -<bogus>` targets only that PGID (ESRCH), never `-1`.
+        let status = std::process::Command::new("/bin/kill")
+            .args(["-s", "0", "--", "-999999"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success());
     }
 }
