@@ -15,6 +15,16 @@ steps:
       - cargo clippy --locked --all-targets -- -D warnings
       - cargo test --locked
       - python3 -m json.tool server.json > /dev/null
+      - python3 -m json.tool extension/manifest.json > /dev/null
+      - python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py
+      - python3 benchmarks/run_mcp_bench.py --help > /dev/null
+
+  - name: extension-check
+    image: node:22-alpine
+    commands:
+      - node --check extension/background.js
+      - node --check extension/popup.js
+      - test -f extension/popup.html
 
   - name: release-build
     image: rust:1.98-bookworm

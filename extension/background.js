@@ -146,9 +146,9 @@ async function connect(force = false) {
     reconnectTimer = null;
   }
 
-  await loadConfig();
   connecting = true;
   lastError = null;
+  await loadConfig();
 
   try {
     const socket = new WebSocket(wsUrl);
