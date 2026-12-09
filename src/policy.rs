@@ -224,8 +224,8 @@ impl Default for VirtualMonitorConfig {
 }
 
 pub const AGENT_COLOR_PALETTE: &[&str] = &[
-    "#38bdf8", // Sky
-    "#10b981", // Emerald
+    "#e84a27", // Vermilion
+    "#15803d", // Emerald
     "#a78bfa", // Violet
     "#f59e0b", // Amber
     "#f43f5e", // Rose

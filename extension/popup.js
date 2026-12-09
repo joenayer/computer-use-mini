@@ -15,6 +15,7 @@ const reloadBridgeBtn = document.getElementById("reload-bridge-btn");
 
 let inputDirty = false;
 let lastStatus = null;
+let lastControlledSig = null;
 
 function deriveControlCenterUrl(wsUrl) {
   try {
@@ -35,6 +36,9 @@ wsUrlInput.addEventListener("input", () => {
 
 function renderControlledTabs(tabs) {
   const list = Array.isArray(tabs) ? tabs : [];
+  const sig = JSON.stringify(list.map((t) => [t.tabId, t.title, t.mode, t.handoffId || ""]));
+  if (sig === lastControlledSig) return;
+  lastControlledSig = sig;
   controlledCountEl.textContent = String(list.length);
   controlledListEl.textContent = "";
 

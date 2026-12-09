@@ -35,8 +35,10 @@ if (typeof chrome !== "undefined" && chrome.tabGroups && chrome.tabGroups.onRemo
 }
 
 function hexToChromeGroupColor(hex) {
-  const h = String(hex || "#38bdf8").trim().toLowerCase();
+  const h = String(hex || "#e84a27").trim().toLowerCase();
   const exact = {
+    "#e84a27": "orange",
+    "#15803d": "green",
     "#38bdf8": "blue",
     "#10b981": "green",
     "#a78bfa": "purple",
@@ -175,7 +177,7 @@ async function refreshTabOverlay(tabId) {
 function injectedUpdateVisualIndicator(visual, point, control) {
   const ID = "__mini_mcp_ind__";
   let host = document.getElementById(ID);
-  if (host && host.getAttribute("data-mini-v") !== "2") {
+  if (host && host.getAttribute("data-mini-v") !== "3") {
     host.remove();
     host = null;
   }
@@ -196,7 +198,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
   if (!host) {
     host = document.createElement("div");
     host.id = ID;
-    host.setAttribute("data-mini-v", "2");
+    host.setAttribute("data-mini-v", "3");
     host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;";
     const shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
@@ -277,8 +279,8 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     shadow.appendChild(dock);
     document.documentElement.appendChild(host);
 
-    if (!window.__miniMcpShieldBound) {
-      window.__miniMcpShieldBound = true;
+    if (window.__miniMcpShieldBound !== 3) {
+      window.__miniMcpShieldBound = 3;
       const guardHumanInput = (e) => {
         if (!e.isTrusted) return;
         const h = document.getElementById("__mini_mcp_ind__");
@@ -287,6 +289,11 @@ function injectedUpdateVisualIndicator(visual, point, control) {
         if (path.some((n) => n && n.classList && n.classList.contains("dock"))) return;
         e.preventDefault();
         e.stopImmediatePropagation();
+        if (e.type === "keydown" && e.key === "Escape") {
+          try {
+            chrome.runtime.sendMessage({ type: "mini_control", action: "take_control" });
+          } catch (_) {}
+        }
       };
       for (const ev of ["keydown", "keyup", "keypress", "wheel", "contextmenu"]) {
         window.addEventListener(ev, guardHumanInput, { capture: true, passive: false });
