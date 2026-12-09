@@ -1,3 +1,4 @@
+use crate::admin_ui::{detect_tunnel_providers, normalize_public_base_url, TunnelProviderStatus};
 use crate::policy::{PermissionSet, PolicyConfig, PolicyStore, ALL_TOOLS};
 use anyhow::{anyhow, Result};
 use crossterm::{
@@ -50,40 +51,76 @@ impl Drop for TerminalGuard {
     }
 }
 
-fn notify_daemon_reload(port: u16) -> Result<()> {
+fn admin_http_request(
+    method: &str,
+    path: &str,
+    port: u16,
+    timeout_secs: u64,
+) -> Result<(bool, String)> {
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let req = format!(
-        "POST /api/admin/reload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes())?;
-    let mut buf = [0u8; 256];
-    let n = stream.read(&mut buf)?;
-    let resp = String::from_utf8_lossy(&buf[..n]);
-    let status_line = resp.lines().next().unwrap_or("").trim();
-    if is_reload_http_ok(&resp) {
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let resp = String::from_utf8_lossy(&raw).into_owned();
+    let ok = is_reload_http_ok(&resp);
+    let body = resp
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
+    Ok((ok, body))
+}
+
+fn notify_daemon_reload(port: u16) -> Result<()> {
+    let (ok, body) = admin_http_request("POST", "/api/admin/reload", port, 2)?;
+    if ok {
         Ok(())
     } else {
         Err(anyhow!(
-            "unexpected response: {}",
-            if status_line.is_empty() {
-                "empty reply"
+            "reload failed: {}",
+            if body.trim().is_empty() {
+                "unexpected HTTP status"
             } else {
-                status_line
+                body.trim()
             }
         ))
+    }
+}
+
+fn query_live_tunnel_url(port: u16) -> Option<String> {
+    let (ok, body) = admin_http_request("GET", "/api/admin/state", port, 2).ok()?;
+    if !ok {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
+    v.get("tunnel_url")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+}
+
+fn scope_row_count() -> usize {
+    if cfg!(unix) {
+        5
+    } else {
+        4
     }
 }
 
 pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
     let store = PolicyStore::load_default();
     let mut cfg: PolicyConfig = store.snapshot();
-    let mut tab: usize = 0; // 0=Tools, 1=Scope, 2=Agents
+    let mut tab: usize = 0; // 0=Tools, 1=Scope, 2=Agents, 3=URL & Tunnel
     let mut cursor_idx: usize = 0;
+    let mut live_tunnel = query_live_tunnel_url(port);
+    let mut editing_url: Option<String> = None;
+    let providers = detect_tunnel_providers();
     let mut status = format!(
-        "Loaded {}  |  Tab: switch  Space: toggle  n: new agent  s: save+reload  q: quit",
+        "Loaded {}  |  Tab: switch  Space: toggle  u: set URL  t: tunnel  s: save  q: quit",
         store.path().display()
     );
 
@@ -91,7 +128,22 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
     let _term_guard = TerminalGuard::enter(&mut out)?;
 
     loop {
-        draw(&mut out, &cfg, tab, cursor_idx, base_url, &status)?;
+        let eff_base = live_tunnel
+            .as_deref()
+            .or(cfg.public_base_url.as_deref())
+            .unwrap_or(base_url);
+        draw(
+            &mut out,
+            &cfg,
+            tab,
+            cursor_idx,
+            eff_base,
+            port,
+            live_tunnel.as_deref(),
+            editing_url.as_deref(),
+            &providers,
+            &status,
+        )?;
         if let Event::Key(k) = event::read()? {
             if k.kind != KeyEventKind::Press {
                 continue;
@@ -99,14 +151,74 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
             if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
                 break;
             }
+            if let Some(ref mut buf) = editing_url {
+                match k.code {
+                    KeyCode::Esc => {
+                        editing_url = None;
+                        status = "URL edit cancelled".into();
+                    }
+                    KeyCode::Backspace => {
+                        buf.pop();
+                    }
+                    KeyCode::Enter => {
+                        let raw = buf.clone();
+                        match normalize_public_base_url(&raw) {
+                            Ok(norm) => {
+                                cfg.public_base_url = norm.clone();
+                                editing_url = None;
+                                match store.save_config(cfg.clone()) {
+                                    Ok(saved) => {
+                                        cfg = saved;
+                                        let label = norm.as_deref().unwrap_or("localhost-only");
+                                        status = match notify_daemon_reload(port) {
+                                            Ok(()) => format!(
+                                                "Saved public URL ({label}) & hot-reloaded daemon"
+                                            ),
+                                            Err(e) => format!(
+                                                "Saved public URL ({label}), reload failed: {e}"
+                                            ),
+                                        };
+                                    }
+                                    Err(e) => status = format!("Save error: {e}"),
+                                }
+                            }
+                            Err(msg) => {
+                                status = format!("Invalid URL: {msg}");
+                            }
+                        }
+                    }
+                    KeyCode::Char(c) => {
+                        buf.push(c);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
             match k.code {
                 KeyCode::Char('q') | KeyCode::Esc => break,
                 KeyCode::Tab => {
-                    tab = (tab + 1) % 3;
+                    tab = (tab + 1) % 4;
                     cursor_idx = 0;
                 }
                 KeyCode::BackTab => {
-                    tab = (tab + 2) % 3;
+                    tab = (tab + 3) % 4;
+                    cursor_idx = 0;
+                }
+                KeyCode::Char('1') => {
+                    tab = 0;
+                    cursor_idx = 0;
+                }
+                KeyCode::Char('2') => {
+                    tab = 1;
+                    cursor_idx = 0;
+                }
+                KeyCode::Char('3') => {
+                    tab = 2;
+                    cursor_idx = 0;
+                }
+                KeyCode::Char('4') => {
+                    tab = 3;
                     cursor_idx = 0;
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
@@ -115,11 +227,82 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                 KeyCode::Down | KeyCode::Char('j') => {
                     let max_len = match tab {
                         0 => ALL_TOOLS.len().saturating_sub(1),
-                        1 => 4,
-                        _ => cfg.agents.len().saturating_sub(1),
+                        1 => scope_row_count().saturating_sub(1),
+                        2 => cfg.agents.len().saturating_sub(1),
+                        _ => 0,
                     };
                     if cursor_idx < max_len {
                         cursor_idx += 1;
+                    }
+                }
+                KeyCode::Char('u') => {
+                    tab = 3;
+                    editing_url = Some(cfg.public_base_url.clone().unwrap_or_default());
+                    status = "Type public HTTPS URL (empty clears to localhost) · Enter save · Esc cancel".into();
+                }
+                KeyCode::Char('t') => {
+                    tab = 3;
+                    if live_tunnel.is_some() {
+                        match admin_http_request("POST", "/api/admin/tunnel/stop", port, 5) {
+                            Ok((true, _)) => {
+                                live_tunnel = None;
+                                status = "Quick Tunnel stopped".into();
+                            }
+                            Ok((false, body)) => {
+                                status = format!("Stop tunnel failed: {}", body.trim())
+                            }
+                            Err(e) => {
+                                status = format!("Daemon unreachable on 127.0.0.1:{port}: {e}")
+                            }
+                        }
+                    } else if !providers.cloudflared {
+                        status = format!(
+                            "cloudflared not found — install: {}",
+                            providers.cloudflared_install_cmd
+                        );
+                    } else {
+                        status = "Starting Quick Tunnel (up to 12s)...".into();
+                        let _ = draw(
+                            &mut out,
+                            &cfg,
+                            tab,
+                            cursor_idx,
+                            eff_base,
+                            port,
+                            live_tunnel.as_deref(),
+                            None,
+                            &providers,
+                            &status,
+                        );
+                        match admin_http_request("POST", "/api/admin/tunnel/start", port, 15) {
+                            Ok((true, body)) => {
+                                let url = serde_json::from_str::<serde_json::Value>(&body)
+                                    .ok()
+                                    .and_then(|v| {
+                                        v.get("url").and_then(|u| u.as_str()).map(|s| s.to_string())
+                                    });
+                                live_tunnel = url.clone().or_else(|| query_live_tunnel_url(port));
+                                status = match live_tunnel.as_deref() {
+                                    Some(u) => format!("Quick Tunnel active: {u}"),
+                                    None => "Quick Tunnel started".into(),
+                                };
+                            }
+                            Ok((false, body)) => {
+                                let err = serde_json::from_str::<serde_json::Value>(&body)
+                                    .ok()
+                                    .and_then(|v| {
+                                        v.get("error")
+                                            .and_then(|u| u.as_str())
+                                            .map(|s| s.to_string())
+                                    })
+                                    .unwrap_or_else(|| body.trim().to_string());
+                                status = format!("Tunnel failed: {err}");
+                            }
+                            Err(e) => {
+                                status =
+                                    format!("Start mini-mcpd daemon first (127.0.0.1:{port}): {e}")
+                            }
+                        }
                     }
                 }
                 KeyCode::Char(' ') | KeyCode::Enter => match tab {
@@ -130,39 +313,50 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                             status = format!("{tool} -> {}", next.label());
                         }
                     }
-                    1 => match cursor_idx {
-                        0 => {
-                            cfg.global.max_fs_depth = (cfg.global.max_fs_depth % 12) + 1;
-                            status = format!("max_fs_depth = {}", cfg.global.max_fs_depth);
+                    1 => {
+                        let mapped = if cfg!(unix) {
+                            cursor_idx
+                        } else if cursor_idx == 0 {
+                            0
+                        } else {
+                            cursor_idx + 1
+                        };
+                        match mapped {
+                            0 => {
+                                cfg.global.max_fs_depth = (cfg.global.max_fs_depth % 12) + 1;
+                                status = format!("max_fs_depth = {}", cfg.global.max_fs_depth);
+                            }
+                            1 => {
+                                cfg.global.allow_sudo = !cfg.global.allow_sudo;
+                                status = format!("allow_sudo = {}", cfg.global.allow_sudo);
+                            }
+                            2 => {
+                                cfg.global.allow_destructive = !cfg.global.allow_destructive;
+                                status =
+                                    format!("allow_destructive = {}", cfg.global.allow_destructive);
+                            }
+                            3 => {
+                                cfg.global.allow_network_fetch = !cfg.global.allow_network_fetch;
+                                status = format!(
+                                    "allow_network_fetch = {}",
+                                    cfg.global.allow_network_fetch
+                                );
+                            }
+                            4 => {
+                                cfg.global.default_browser_profile =
+                                    match cfg.global.default_browser_profile.as_str() {
+                                        "auto" => "agent".into(),
+                                        "agent" => "user".into(),
+                                        _ => "auto".into(),
+                                    };
+                                status = format!(
+                                    "default_browser_profile = {}",
+                                    cfg.global.default_browser_profile
+                                );
+                            }
+                            _ => {}
                         }
-                        1 => {
-                            cfg.global.allow_sudo = !cfg.global.allow_sudo;
-                            status = format!("allow_sudo = {}", cfg.global.allow_sudo);
-                        }
-                        2 => {
-                            cfg.global.allow_destructive = !cfg.global.allow_destructive;
-                            status =
-                                format!("allow_destructive = {}", cfg.global.allow_destructive);
-                        }
-                        3 => {
-                            cfg.global.allow_network_fetch = !cfg.global.allow_network_fetch;
-                            status =
-                                format!("allow_network_fetch = {}", cfg.global.allow_network_fetch);
-                        }
-                        4 => {
-                            cfg.global.default_browser_profile =
-                                match cfg.global.default_browser_profile.as_str() {
-                                    "auto" => "agent".into(),
-                                    "agent" => "user".into(),
-                                    _ => "auto".into(),
-                                };
-                            status = format!(
-                                "default_browser_profile = {}",
-                                cfg.global.default_browser_profile
-                            );
-                        }
-                        _ => {}
-                    },
+                    }
                     2 => {
                         if let Some(a) = cfg.agents.get_mut(cursor_idx) {
                             a.enabled = !a.enabled;
@@ -172,6 +366,10 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                                 if a.enabled { "ENABLED" } else { "DISABLED" }
                             );
                         }
+                    }
+                    3 => {
+                        editing_url = Some(cfg.public_base_url.clone().unwrap_or_default());
+                        status = "Type public HTTPS URL (empty clears to localhost) · Enter save · Esc cancel".into();
                     }
                     _ => {}
                 },
@@ -184,20 +382,27 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                     status = "Applied READ_ONLY preset".into();
                 }
                 KeyCode::Char('n') => {
-                    let idx = cfg.agents.len() + 1;
-                    let name = format!("Agent-{idx}");
-                    match store.create_agent(name, "coder".into(), true, false, 1920, 1080) {
+                    let idx = cfg.agents.len() + 2;
+                    let name = format!("Agent {idx}");
+                    match store.create_agent(
+                        name,
+                        "coder".into(),
+                        cfg!(target_os = "linux"),
+                        false,
+                        1920,
+                        1080,
+                    ) {
                         Ok(agent) => {
                             cfg.agents.push(agent.clone());
                             tab = 2;
                             cursor_idx = cfg.agents.len().saturating_sub(1);
                             status = match notify_daemon_reload(port) {
                                 Ok(()) => format!(
-                                    "Created {} | URL: {base_url}{}",
+                                    "Created {} | URL: {eff_base}{}",
                                     agent.name, agent.secret_path
                                 ),
                                 Err(e) => format!(
-                                    "Created {} | URL: {base_url}{} (daemon reload failed: {e})",
+                                    "Created {} | URL: {eff_base}{} (daemon reload failed: {e})",
                                     agent.name, agent.secret_path
                                 ),
                             };
@@ -213,9 +418,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                                 cfg.agents.retain(|x| x.id != id);
                                 cursor_idx = cursor_idx.min(cfg.agents.len().saturating_sub(1));
                                 status = match notify_daemon_reload(port) {
-                                    Ok(()) => {
-                                        format!("Deleted agent '{id}' & tore down seat/monitor")
-                                    }
+                                    Ok(()) => format!("Deleted agent '{id}'"),
                                     Err(e) => {
                                         format!("Deleted agent '{id}' (daemon reload failed: {e})")
                                     }
@@ -253,12 +456,17 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     out: &mut io::Stdout,
     cfg: &PolicyConfig,
     tab: usize,
     cursor_idx: usize,
     base_url: &str,
+    port: u16,
+    live_tunnel: Option<&str>,
+    editing_url: Option<&str>,
+    providers: &TunnelProviderStatus,
     status: &str,
 ) -> Result<()> {
     execute!(
@@ -269,19 +477,28 @@ fn draw(
     )?;
     write!(
         out,
-        "⚡ computer-use-mini v{} — TUI Control Center\r\n",
+        ">_ computer-use-mini v{} — TUI Control Center\r\n",
         env!("CARGO_PKG_VERSION")
     )?;
     execute!(out, ResetColor)?;
 
-    let tabs = ["[1] Tools (21)", "[2] Scope & Depth", "[3] Agents & Seats"];
+    let tabs = [
+        "[1] Tools (21)",
+        "[2] Scope",
+        if cfg!(target_os = "linux") {
+            "[3] Agents & Seats"
+        } else {
+            "[3] Agents"
+        },
+        "[4] URL & Tunnel",
+    ];
     for (i, label) in tabs.iter().enumerate() {
         if i == tab {
             execute!(out, SetForegroundColor(Color::Green))?;
-            write!(out, " > {label} <  ")?;
+            write!(out, " > {label} < ")?;
             execute!(out, ResetColor)?;
         } else {
-            write!(out, "   {label}    ")?;
+            write!(out, "   {label}   ")?;
         }
     }
     write!(
@@ -307,19 +524,28 @@ fn draw(
             }
         }
         1 => {
-            let rows = [
-                format!("max_fs_depth            : {}", cfg.global.max_fs_depth),
-                format!("allow_sudo              : {}", cfg.global.allow_sudo),
-                format!("allow_destructive       : {}", cfg.global.allow_destructive),
-                format!(
-                    "allow_network_fetch     : {}",
-                    cfg.global.allow_network_fetch
-                ),
-                format!(
-                    "default_browser_profile : {}",
-                    cfg.global.default_browser_profile
-                ),
-            ];
+            let mut rows = vec![format!(
+                "max_fs_depth            : {}",
+                cfg.global.max_fs_depth
+            )];
+            if cfg!(unix) {
+                rows.push(format!(
+                    "allow_sudo              : {}",
+                    cfg.global.allow_sudo
+                ));
+            }
+            rows.push(format!(
+                "allow_destructive       : {}",
+                cfg.global.allow_destructive
+            ));
+            rows.push(format!(
+                "allow_network_fetch     : {}",
+                cfg.global.allow_network_fetch
+            ));
+            rows.push(format!(
+                "default_browser_profile : {}",
+                cfg.global.default_browser_profile
+            ));
             for (i, r) in rows.iter().enumerate() {
                 let marker = if i == cursor_idx { "▶" } else { " " };
                 write!(out, " {marker} {r}\r\n")?;
@@ -330,23 +556,87 @@ fn draw(
                 cfg.global.allowed_paths, cfg.global.denied_paths
             )?;
         }
-        _ => {
+        2 => {
             if cfg.agents.is_empty() {
-                write!(
-                    out,
-                    " No extra agents yet. Press 'n' to provision a new agent + URL + MPX seat.\r\n"
-                )?;
+                let hint = if cfg!(target_os = "linux") {
+                    " No extra agents yet. Press 'n' to provision a new agent + URL + MPX seat."
+                } else {
+                    " No extra agents yet. Press 'n' to provision a new agent + capability URL."
+                };
+                write!(out, "{hint}\r\n")?;
             } else {
                 for (i, a) in cfg.agents.iter().enumerate() {
                     let marker = if i == cursor_idx { "▶" } else { " " };
                     let st = if a.enabled { "ON " } else { "OFF" };
-                    write!(
-                        out,
-                        " {marker} [{st}] {} ({}) | seat: {} | mon: {}\r\n",
-                        a.name, a.preset, a.input_seat.status, a.virtual_monitor.status
-                    )?;
+                    if cfg!(target_os = "linux") {
+                        write!(
+                            out,
+                            " {marker} [{st}] {} ({}) | seat: {} | mon: {}\r\n",
+                            a.name, a.preset, a.input_seat.status, a.virtual_monitor.status
+                        )?;
+                    } else {
+                        write!(out, " {marker} [{st}] {} ({})\r\n", a.name, a.preset)?;
+                    }
                     write!(out, "     URL: {base_url}{}\r\n", a.secret_path)?;
                 }
+            }
+        }
+        _ => {
+            let mode = if live_tunnel.is_some() {
+                "Quick Tunnel (ephemeral HTTPS — changes on restart)"
+            } else if base_url.starts_with("https://") {
+                "Permanent Public HTTPS"
+            } else {
+                "Localhost-only (works for Claude Desktop, Cursor, VS Code)"
+            };
+            write!(out, " Mode               : {mode}\r\n")?;
+            write!(out, " Effective Base URL : {base_url}\r\n")?;
+            write!(
+                out,
+                " Permanent URL      : {}\r\n",
+                cfg.public_base_url.as_deref().unwrap_or("(not set)")
+            )?;
+            write!(
+                out,
+                " Quick Tunnel       : {}\r\n\r\n",
+                live_tunnel.unwrap_or("Inactive")
+            )?;
+            write!(
+                out,
+                " Detected Providers : cloudflared={}  tailscale={}  ngrok={}\r\n",
+                if providers.cloudflared { "yes" } else { "no" },
+                if providers.tailscale { "yes" } else { "no" },
+                if providers.ngrok { "yes" } else { "no" }
+            )?;
+            if !providers.cloudflared {
+                write!(
+                    out,
+                    " Install cloudflared: {}\r\n",
+                    providers.cloudflared_install_cmd
+                )?;
+            }
+            if providers.tailscale {
+                write!(out, " Tailscale tip      : tailscale funnel {port}\r\n")?;
+            }
+            write!(out, "\r\n")?;
+            if let Some(buf) = editing_url {
+                execute!(out, SetForegroundColor(Color::Green))?;
+                write!(out, " ▶ Set Public Base URL: {buf}_\r\n")?;
+                execute!(out, ResetColor)?;
+            } else {
+                write!(
+                    out,
+                    " Press 'u' (or Enter) to set/clear Permanent Public Base URL\r\n"
+                )?;
+                write!(
+                    out,
+                    " Press 't' to {} Quick Tunnel\r\n",
+                    if live_tunnel.is_some() {
+                        "stop"
+                    } else {
+                        "start"
+                    }
+                )?;
             }
         }
     }

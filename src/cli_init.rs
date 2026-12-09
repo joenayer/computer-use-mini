@@ -4,6 +4,7 @@
 //! agent name), detects local browser & `cloudflared`, and prints the exact
 //! ready-to-paste single-URL capability link + client config snippet.
 
+use crate::admin_ui::{detect_tunnel_providers, normalize_public_base_url};
 use crate::cli::{build_mcp_config_json, McpClient};
 use crate::policy::PolicyStore;
 use anyhow::{bail, Result};
@@ -14,6 +15,7 @@ pub struct InitOpts {
     pub name: String,
     pub preset: String,
     pub client: McpClient,
+    pub public_url: Option<String>,
     pub non_interactive: bool,
 }
 
@@ -23,6 +25,7 @@ impl Default for InitOpts {
             name: "Gemini Workstation".to_string(),
             preset: "browser".to_string(),
             client: McpClient::Gemini,
+            public_url: None,
             non_interactive: false,
         }
     }
@@ -73,6 +76,13 @@ pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
                 opts.client = McpClient::parse(val)?;
                 i += 2;
             }
+            "--url" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| anyhow::anyhow!("--url requires a value"))?;
+                opts.public_url = normalize_public_base_url(val).map_err(|e| anyhow::anyhow!(e))?;
+                i += 2;
+            }
             other => {
                 if let Some(val) = other.strip_prefix("--name=") {
                     if val.trim().is_empty() {
@@ -86,8 +96,12 @@ pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
                 } else if let Some(val) = other.strip_prefix("--client=") {
                     opts.client = McpClient::parse(val)?;
                     i += 1;
+                } else if let Some(val) = other.strip_prefix("--url=") {
+                    opts.public_url =
+                        normalize_public_base_url(val).map_err(|e| anyhow::anyhow!(e))?;
+                    i += 1;
                 } else {
-                    bail!("unknown flag '{other}' for --init (supported: --name, --preset, --client, --non-interactive)");
+                    bail!("unknown flag '{other}' for --init (supported: --name, --preset, --client, --url, --non-interactive)");
                 }
             }
         }
@@ -129,6 +143,12 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
     }
 
     let store = PolicyStore::load_default();
+    if let Some(ref url) = opts.public_url {
+        let mut cfg = store.snapshot();
+        cfg.public_base_url = Some(url.clone());
+        store.save_config(cfg)?;
+        println!("Saved permanent public base URL: {url}");
+    }
     let existing = store
         .snapshot()
         .agents
@@ -163,10 +183,32 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
     println!("\n1. Your Zero-Step Capability MCP URL:");
     println!("   {full_url}");
     if !base_url.starts_with("https://") {
-        println!(
-            "\n   Note: For cloud agents (Gemini Web, ChatGPT, Claude.ai), run `mini-mcpd --gui`"
-        );
-        println!("   and click 'Start Quick Tunnel' to get a public HTTPS URL with zero OAuth.");
+        let prov = detect_tunnel_providers();
+        println!("\n   Local apps (Claude Desktop, Cursor, VS Code) can use this localhost URL directly.");
+        if prov.cloudflared {
+            println!(
+                "   Cloud AI (Gemini Web, Claude.ai, ChatGPT): run `mini-mcpd --gui` (or `--tui`)"
+            );
+            println!(
+                "   and start a Quick Tunnel (cloudflared detected), or pass `--url https://...`."
+            );
+        } else if prov.tailscale {
+            println!("   Cloud AI (Gemini Web, Claude.ai, ChatGPT): Tailscale detected — run");
+            println!("   `tailscale funnel 8790` and save that HTTPS URL in `mini-mcpd --gui` or `--tui`,");
+            println!(
+                "   or install cloudflared: {}",
+                prov.cloudflared_install_cmd
+            );
+        } else {
+            println!("   Cloud AI (Gemini Web, Claude.ai, ChatGPT): no tunnel binary detected.");
+            println!(
+                "   Install cloudflared first: {}",
+                prov.cloudflared_install_cmd
+            );
+            println!(
+                "   Then open `mini-mcpd --gui` (or `--tui`) to start a Quick Tunnel or set a URL."
+            );
+        }
     }
 
     println!("\n2. Client Config Snippet:");
@@ -199,6 +241,7 @@ mod tests {
             "--preset=gemini-safe",
             "--client",
             "cursor",
+            "--url=mcp.example.com/",
             "--non-interactive",
         ]
         .iter()
@@ -208,6 +251,10 @@ mod tests {
         assert_eq!(parsed.name, "My Gemini");
         assert_eq!(parsed.preset, "browser");
         assert_eq!(parsed.client, McpClient::Cursor);
+        assert_eq!(
+            parsed.public_url.as_deref(),
+            Some("https://mcp.example.com")
+        );
         assert!(parsed.non_interactive);
     }
 

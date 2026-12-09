@@ -94,30 +94,169 @@ fn extract_trycloudflare_url(line: &str) -> Option<String> {
     }
 }
 
-fn resolve_cloudflared_bin() -> String {
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct TunnelProviderStatus {
+    pub cloudflared: bool,
+    pub tailscale: bool,
+    pub ngrok: bool,
+    pub cloudflared_install_cmd: &'static str,
+}
+
+fn find_on_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(bin);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        #[cfg(windows)]
+        {
+            if !bin.to_ascii_lowercase().ends_with(".exe") {
+                let exe = dir.join(format!("{bin}.exe"));
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_cloudflared_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let name = if cfg!(windows) {
+                "cloudflared.exe"
+            } else {
+                "cloudflared"
+            };
+            let sibling = dir.join(name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    let home = guard::user_home_dir();
     #[cfg(windows)]
     {
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+            let winget = PathBuf::from(local_app)
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("cloudflared.exe");
+            if winget.is_file() {
+                return Some(winget);
+            }
+        }
         for p in [
-            r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
-            r"C:\Program Files\cloudflared\cloudflared.exe",
+            home.join(".local").join("bin").join("cloudflared.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"),
+            PathBuf::from(r"C:\Program Files\cloudflared\cloudflared.exe"),
         ] {
-            if Path::new(p).exists() {
-                return p.to_string();
+            if p.is_file() {
+                return Some(p);
             }
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
         for p in [
-            "/opt/homebrew/bin/cloudflared",
-            "/usr/local/bin/cloudflared",
+            home.join(".local").join("bin").join("cloudflared"),
+            home.join("bin").join("cloudflared"),
+            PathBuf::from("/opt/homebrew/bin/cloudflared"),
+            PathBuf::from("/usr/local/bin/cloudflared"),
+            PathBuf::from("/usr/bin/cloudflared"),
         ] {
-            if Path::new(p).exists() {
-                return p.to_string();
+            if p.is_file() {
+                return Some(p);
             }
         }
     }
-    "cloudflared".to_string()
+    find_on_path("cloudflared")
+}
+
+fn resolve_cloudflared_bin() -> String {
+    find_cloudflared_path()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "cloudflared".to_string())
+}
+
+pub fn cloudflared_install_command() -> &'static str {
+    if cfg!(windows) {
+        "winget install --id Cloudflare.cloudflared -e"
+    } else if cfg!(target_os = "macos") {
+        "brew install cloudflared"
+    } else {
+        "curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o ~/.local/bin/cloudflared && chmod +x ~/.local/bin/cloudflared"
+    }
+}
+
+pub fn detect_tunnel_providers() -> TunnelProviderStatus {
+    let tailscale_extra = {
+        #[cfg(windows)]
+        {
+            Path::new(r"C:\Program Files\Tailscale\tailscale.exe").is_file()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale").is_file()
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        {
+            false
+        }
+    };
+    TunnelProviderStatus {
+        cloudflared: find_cloudflared_path().is_some(),
+        tailscale: tailscale_extra || find_on_path("tailscale").is_some(),
+        ngrok: find_on_path("ngrok").is_some(),
+        cloudflared_install_cmd: cloudflared_install_command(),
+    }
+}
+
+pub fn normalize_public_base_url(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Public URL must not contain spaces or control characters".to_string());
+    }
+    let with_scheme = if trimmed.contains("://") {
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("https://") && !lower.starts_with("http://") {
+            return Err("Public URL must start with https:// or http://".to_string());
+        }
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let normalized = with_scheme.trim_end_matches('/').to_string();
+    let after_scheme = normalized
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    let host_part = after_scheme.split('/').next().unwrap_or("");
+    let (host_only, port_opt) = match host_part.rsplit_once(':') {
+        Some((h, p)) if !host_part.ends_with(']') => (h, Some(p)),
+        _ => (host_part, None),
+    };
+    let port_ok = port_opt
+        .map(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(true);
+    let host_ok = !host_only.is_empty()
+        && !host_only.starts_with('.')
+        && !host_only.ends_with('.')
+        && host_only
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
+    if !host_ok || !port_ok {
+        return Err(
+            "Public URL must include a valid host name (e.g. https://mcp.example.com)".to_string(),
+        );
+    }
+    Ok(Some(normalized))
 }
 
 pub(super) fn start_quick_tunnel(port: u16) -> Result<String, String> {
@@ -261,5 +400,32 @@ mod tests {
             extract_trycloudflare_url("2026-01-01 INF https://example.com/not-cf"),
             None
         );
+    }
+
+    #[test]
+    fn normalize_public_base_url_handles_schemes_slashes_and_errors() {
+        assert_eq!(normalize_public_base_url("   ").unwrap(), None);
+        assert_eq!(
+            normalize_public_base_url("https://mcp.example.com///").unwrap(),
+            Some("https://mcp.example.com".to_string())
+        );
+        assert_eq!(
+            normalize_public_base_url("mcp.example.com/").unwrap(),
+            Some("https://mcp.example.com".to_string())
+        );
+        assert_eq!(
+            normalize_public_base_url("http://127.0.0.1:8790/").unwrap(),
+            Some("http://127.0.0.1:8790".to_string())
+        );
+        assert!(normalize_public_base_url("ftp://mcp.example.com").is_err());
+        assert!(normalize_public_base_url("javascript:alert(1)").is_err());
+        assert!(normalize_public_base_url("https://bad host.com").is_err());
+        assert!(normalize_public_base_url("https://user@evil.com").is_err());
+    }
+
+    #[test]
+    fn detect_tunnel_providers_returns_non_empty_install_cmd() {
+        let status = detect_tunnel_providers();
+        assert!(!status.cloudflared_install_cmd.is_empty());
     }
 }

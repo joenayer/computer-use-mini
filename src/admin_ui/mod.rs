@@ -4,7 +4,10 @@ mod tunnel;
 #[cfg(test)]
 mod tests;
 
-pub use tunnel::{active_tunnel_url, stop_quick_tunnel};
+pub use tunnel::{
+    active_tunnel_url, detect_tunnel_providers, normalize_public_base_url, stop_quick_tunnel,
+    TunnelProviderStatus,
+};
 
 use self::tunnel::start_quick_tunnel;
 use crate::guard;
@@ -384,6 +387,7 @@ pub async fn handle_admin_request(
                     "is_public_https": base_url.starts_with("https://"),
                     "tunnel_active": tunnel_url.is_some(),
                     "tunnel_url": tunnel_url,
+                    "tunnel_providers": detect_tunnel_providers(),
                     "policy_path": state.policy.path().to_string_lossy(),
                     "tools": ALL_TOOLS,
                     "palette": AGENT_COLOR_PALETTE,
@@ -669,12 +673,23 @@ pub async fn handle_admin_request(
             Ok(b) => b,
             Err(resp) => return resp,
         };
-        let Ok(cfg) = serde_json::from_slice::<PolicyConfig>(&bytes) else {
+        let Ok(mut cfg) = serde_json::from_slice::<PolicyConfig>(&bytes) else {
             return with_admin_security_headers(
                 (StatusCode::BAD_REQUEST, "Invalid policy JSON").into_response(),
                 false,
             );
         };
+        if let Some(raw_url) = cfg.public_base_url.as_deref() {
+            match normalize_public_base_url(raw_url) {
+                Ok(norm) => cfg.public_base_url = norm,
+                Err(msg) => {
+                    return with_admin_security_headers(
+                        (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response(),
+                        false,
+                    );
+                }
+            }
+        }
         return with_admin_security_headers(
             match state.policy.save_config(cfg) {
                 Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
