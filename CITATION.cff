@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use computer-use-mini in research, benchmarks, or tooling, please cite it as below."
+title: "computer-use-mini (mini-mcpd): Single-Binary Native Rust Computer-Use & Signed-In Browser MCP Server"
+type: software
+authors:
+  - name: "computer-use-mini contributors"
+repository-code: "https://github.com/joenayer/computer-use-mini"
+url: "https://github.com/joenayer/computer-use-mini"
+license: "MIT OR Apache-2.0"
+version: "0.9.6"
+keywords:
+  - mcp
+  - model-context-protocol
+  - computer-use
+  - browser-use
+  - remote-mcp
+  - rust
+  - ai-agents

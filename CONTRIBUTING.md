@@ -37,3 +37,4 @@ python3 benchmarks/run_mcp_bench.py --help
 - [ ] Keep new/split Rust modules under 1,000 lines (enforced by the `scripts/check_guardrails.sh` file-size ratchet).
 - [ ] CI lives exclusively in `.woodpecker/ci.yml` — never add `.github/workflows/`.
 - [ ] Never commit secrets, `policy.json`, `.env` files, build artifacts, or hardcoded personal paths/domains.
+- [ ] Contributions are dual-licensed under `MIT OR Apache-2.0` (`LICENSE` and `LICENSE-APACHE`).

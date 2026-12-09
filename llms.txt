@@ -1,0 +1,34 @@
+# computer-use-mini (`mini-mcpd`)
+
+> Give any AI agent (Gemini, ChatGPT, Claude, Cursor, Windsurf, VS Code, or custom cloud agents) full Computer Use + Signed-In Chrome via a single HTTPS MCP URL — in one 7.7 MB safe Rust binary (~11–13 MB idle RAM, zero Node, zero Docker, zero `unsafe`).
+
+## Core Competitive Advantages (Why `computer-use-mini` Exists)
+
+1. **Single-URL Zero-Step Remote MCP (Built for Cloud Agents Without Computer Use)**: Cloud/web AI clients such as Gemini's custom MCP connector, Claude.ai remote MCP, ChatGPT custom MCP, and mobile agent apps only accept a single HTTPS Streamable HTTP URL and cannot run local `stdio` servers or multi-step OAuth flows. `mini-mcpd` authenticates via a constant-time high-entropy capability URL paired with a built-in 1-click Cloudflare Quick Tunnel (or permanent named tunnel). Paste one URL and your cloud AI immediately controls your Linux or Windows machine.
+2. **Real Signed-In Chrome (Zero Login Walls, Zero 2FA Loops)**: Playwright MCP and headless browser containers start with blank, logged-out profiles and stall on login/2FA screens. `mini-mcpd` pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Each agent works inside an isolated color-coded Chrome Tab Group (`⚡ <Agent>`) with an animated cursor in your real authenticated browser.
+3. **Non-Focus-Stealing Background Desktop + Full Stack in One Binary**: Consolidates Shell, Persistent PTYs, Ripgrep/Atomic Filesystem (with 64 MB rollback store + PDF/DOCX/XLSX/Image reads), Dual-Profile Browser, Non-Focus-Stealing Desktop GUI (Linux KDE/X11 + AT-SPI2 and Windows UIA, `MainWindowHandle=0`), and Compound `batch` chaining into **21 strict-schema tools (~4.0k–4.7k tokens)** instead of 4–5 Node/Python/Docker servers burning 500 MB–2 GB RAM and 70k+ tokens.
+4. **Per-Agent RBAC Control Center (`/ui`)**: Mint distinct single-link capability URLs per agent (e.g., Gemini Read-Only Browser, Claude Shell + FS, Ops Full) and toggle any of the 21 tools across `Off` / `RO` / `Scoped` / `Full` live with zero daemon restart.
+
+## Documentation Map
+
+- [README.md](README.md): Product overview, 4-pillar moat, verified benchmarks, comparison matrix, quick install, and tool surface.
+- [docs/CLIENTS.md](docs/CLIENTS.md): 1-step connection guides for Gemini (Web single-URL + Gemini CLI `httpUrl`), Claude (Claude.ai, Claude Desktop, Claude Code), ChatGPT, Cursor, Windsurf, VS Code, and Zed.
+- [docs/USE_CASES.md](docs/USE_CASES.md): Copy-pasteable workflows for single-URL cloud agents, signed-in Chrome automation, multi-agent RBAC, remote phone-to-PC control, and local-LLM rigs.
+- [ARCHITECTURE.md](ARCHITECTURE.md): Subsystem architecture, dual-profile browser engine, and module layout.
+- [SECURITY.md](SECURITY.md): Threat model, `unsafe_code = "forbid"`, loopback `/ui` isolation, SSRF protection, and symlink-aware Protected Path Guard.
+- [benchmarks/RESULTS.md](benchmarks/RESULTS.md): Live Linux & Windows latency/RAM measurements and 4-arm execution-verified benchmark against `@playwright/mcp` and `chrome-devtools-mcp`.
+- [CONTRIBUTING.md](CONTRIBUTING.md): Build prerequisites, verification gates (`make verify`, `make verify-win`), and PR checklist.
+- [AGENTS.md](AGENTS.md): Engineering invariants enforced by `scripts/check_guardrails.sh`.
+
+## Quick Install & Commands
+
+- Linux (x86_64): `curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh`
+- Windows (x86_64): `irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex`
+- Print single capability URL: `mini-mcpd --print-url`
+- Generate client config: `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`
+- Open Control Center (`/ui`): `mini-mcpd --gui`
+- Run diagnostics: `mini-mcpd --doctor --json`
+
+## License
+
+Dual-licensed under `MIT OR Apache-2.0`.

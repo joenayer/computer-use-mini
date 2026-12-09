@@ -539,12 +539,17 @@ import json, pathlib, sys
 required = [
     "README.md",
     "LICENSE",
+    "LICENSE-APACHE",
+    "CITATION.cff",
+    "llms.txt",
     "CONTRIBUTING.md",
     "SECURITY.md",
     "CODE_OF_CONDUCT.md",
     "AGENTS.md",
     "ARCHITECTURE.md",
     "CHANGELOG.md",
+    "docs/CLIENTS.md",
+    "docs/USE_CASES.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
 ]
@@ -561,6 +566,10 @@ for rel in forbidden:
     if pathlib.Path(rel).exists():
         errors.append(f"forbidden private legacy file present: {rel}")
 
+cargo_txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+if 'license = "MIT OR Apache-2.0"' not in cargo_txt:
+    errors.append('Cargo.toml must declare license = "MIT OR Apache-2.0"')
+
 ext = json.loads(pathlib.Path("extension/manifest.json").read_text(encoding="utf-8"))
 if not ext.get("homepage_url"):
     errors.append("extension/manifest.json missing homepage_url")
@@ -568,7 +577,7 @@ if not ext.get("homepage_url"):
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
-print("all 10 community docs present, zero private legacy scripts, extension homepage_url set")
+print("all 15 OSS/AI-SEO docs present, dual MIT/Apache-2.0 license verified, zero private legacy scripts, extension homepage_url set")
 PY
 )"; then
   pass "13/13: Public OSS community & hygiene checks ($OSS_OUT)"
