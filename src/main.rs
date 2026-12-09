@@ -169,13 +169,16 @@ fn with_security_headers(mut resp: Response) -> Response {
     resp
 }
 
-fn cached_icon() -> Option<&'static [u8]> {
+const EMBEDDED_ICON_PNG: &[u8] = include_bytes!("../docs/assets/icon.png");
+
+fn cached_icon() -> &'static [u8] {
     static ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     ICON.get_or_init(|| {
         let p = config_dir().join("icon.png");
         fs::read(p).ok()
     })
     .as_deref()
+    .unwrap_or(EMBEDDED_ICON_PNG)
 }
 
 async fn read_body_bounded(body: Body) -> Result<axum::body::Bytes, Response> {
@@ -554,15 +557,15 @@ async fn router_handler(
     }
 
     if path == "/icon.png" {
-        if let Some(bytes) = cached_icon() {
-            return (
-                StatusCode::OK,
-                [(axum::http::header::CONTENT_TYPE, "image/png")],
-                bytes,
-            )
-                .into_response();
-        }
-        return StatusCode::NOT_FOUND.into_response();
+        return (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, "image/png"),
+                (axum::http::header::CACHE_CONTROL, "public, max-age=86400"),
+            ],
+            cached_icon(),
+        )
+            .into_response();
     }
 
     if path == "/ui" || path == "/ui/" || path == "/favicon.ico" || path.starts_with("/api/admin/")

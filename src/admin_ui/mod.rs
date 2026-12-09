@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ADMIN_HTML: &str = include_str!("ui.html");
-const ADMIN_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0f172a"/><rect x="6" y="6" width="8" height="8" rx="2" fill="#38bdf8"/><rect x="18" y="6" width="8" height="8" rx="2" fill="#818cf8"/><rect x="6" y="18" width="20" height="8" rx="2" fill="#e2e8f0"/></svg>"##;
+const ADMIN_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none"><rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="#0F172A" stroke="#2563EB" stroke-width="1.8"/><path d="M12.5 22H8.5C7.1 22 6 20.9 6 19.5V10.5C6 9.1 7.1 8 8.5 8H23.5C24.9 8 26 9.1 26 10.5V19.5C26 20.9 24.9 22 23.5 22H19.5" stroke="#F8FAFC" stroke-width="2" stroke-linecap="round"/><path d="M6.5 11.8H25.5" stroke="#F8FAFC" stroke-width="1.6"/><rect x="14" y="9.2" width="9.5" height="1.4" rx="0.7" fill="#22D3EE"/><path d="M17.3 13.2L12 20H15.8L14.5 25.8L20.3 18.2H16.5L17.3 13.2Z" fill="#F8FAFC"/></svg>"##;
 
 fn is_local_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();

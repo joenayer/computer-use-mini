@@ -16,7 +16,7 @@
 
 Shell · Interactive PTYs · Ripgrep & Atomic Filesystem (with Rollback + PDF/DOCX/XLSX) · Signed-In Chrome MV3 Extension + Native CDP · Non-Focus-Stealing Desktop GUI (Linux KDE/X11 + Windows UIA) · Built-In SaaS Control Center (`/ui`) & 1-Click Cloudflare Tunnel.
 
-[Why This Exists](#why-computer-use-mini) · [Connect Any Client](#connect-any-ai-client-in-1-step) · [Use Cases](docs/USE_CASES.md) · [Benchmarks](#verified-head-to-head-benchmarks) · [How It Compares](#how-it-compares) · [Quick Start](#quick-start) · [21 Tools](#tool-surface-21-tools) · [Security](#security-model) · [`llms.txt`](llms.txt)
+[Why This Exists](#why-computer-use-mini) · [Connect Any Client](#connect-any-ai-client-in-1-step) · [Beginner Guides](docs/guides/README.md) · [Use Cases](docs/USE_CASES.md) · [Benchmarks](#verified-head-to-head-benchmarks) · [Brand & Media](docs/BRAND.md) · [Chrome Web Store](docs/CHROME_WEB_STORE.md) · [Quick Start](#quick-start) · [21 Tools](#tool-surface-21-tools) · [Security](#security-model) · [`llms.txt`](llms.txt)
 
 </div>
 
