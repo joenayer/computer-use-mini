@@ -1,30 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
-  <defs>
-    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#172033"/>
-      <stop offset="55%" stop-color="#0F172A"/>
-      <stop offset="100%" stop-color="#090E1A"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="18" y1="18" x2="238" y2="238" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="50%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#22D3EE"/>
-    </linearGradient>
-    <linearGradient id="bolt" x1="110" y1="100" x2="148" y2="210" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E0F2FE"/>
-    </linearGradient>
-  </defs>
-  <!-- Squircle container -->
-  <rect x="10" y="10" width="236" height="236" rx="56" fill="url(#bg)" stroke="url(#rim)" stroke-width="8"/>
-  <!-- Browser / computer window frame (bottom broken for bolt) -->
-  <path d="M98 176 H68 C58.059 176 50 167.941 50 158 V84 C50 74.059 58.059 66 68 66 H188 C197.941 66 206 74.059 206 84 V158 C206 167.941 197.941 176 188 176 H156"
-        stroke="#F8FAFC" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Window top titlebar bar & address pill -->
-  <path d="M52 94 H204" stroke="#F8FAFC" stroke-width="12" stroke-linecap="round"/>
-  <rect x="64" y="72" width="38" height="16" rx="4" fill="#F8FAFC"/>
-  <rect x="112" y="75" width="76" height="10" rx="5" fill="#22D3EE" fill-opacity="0.85"/>
-  <!-- Lightning cursor bolt -->
-  <path d="M138 106 L96 160 H126 L116 206 L162 146 H132 L138 106 Z"
-        fill="url(#bolt)" stroke="#0B1120" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Tactile Swiss-Industrial Carbon Keycap -->
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="#141413" stroke="#2C2C2A" stroke-width="4"/>
+  <!-- International Rust-Vermilion tactile indicator dot -->
+  <circle cx="202" cy="54" r="14" fill="#E84A27"/>
+  <!-- Crisp warm-bone terminal-window emblem -->
+  <rect x="52" y="74" width="152" height="114" rx="14" stroke="#F5F3EE" stroke-width="12"/>
+  <line x1="54" y1="106" x2="202" y2="106" stroke="#F5F3EE" stroke-width="10"/>
+  <!-- Minimalist geometric prompt chevron -->
+  <path d="M84 128 L108 147 L84 166" stroke="#F5F3EE" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
