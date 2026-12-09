@@ -63,55 +63,351 @@ function hexToChromeGroupColor(hex) {
   return best;
 }
 
-function injectedUpdateVisualIndicator(visual, point) {
-  const ID = "__mini_mcp_ind__";
-  let root = document.getElementById(ID);
-  if (!visual || !visual.enabled || (!visual.show_border && !visual.show_cursor)) {
-    if (root) root.remove();
+/** @type {Map<number, { visual: any, groupId: number | null }>} */
+const tabVisualMeta = new Map();
+/** @type {Map<number, { promise: Promise<void>, resolve: () => void, reject: (err: Error) => void }>} */
+const pausedTabs = new Map();
+/** @type {Set<number>} */
+const disconnectedTabs = new Set();
+/** @type {Map<number, { id: string, agent_id: string, message: string }>} */
+const activeHandoffs = new Map();
+
+function buildControlState(tabId) {
+  const handoff = activeHandoffs.get(tabId);
+  if (handoff) {
+    return {
+      mode: "needs_help",
+      handoffId: handoff.id,
+      agentName: handoff.agent_id || "Agent",
+      message: handoff.message || "Agent needs your help on this tab.",
+    };
+  }
+  if (pausedTabs.has(tabId)) {
+    return { mode: "user_control" };
+  }
+  return { mode: "working" };
+}
+
+function pauseTabForHuman(tabId) {
+  if (pausedTabs.has(tabId)) return;
+  let resolveFn;
+  let rejectFn;
+  const promise = new Promise((res, rej) => {
+    resolveFn = res;
+    rejectFn = rej;
+  });
+  promise.catch(() => {});
+  pausedTabs.set(tabId, { promise, resolve: resolveFn, reject: rejectFn });
+}
+
+function resumeTabForAgent(tabId) {
+  const entry = pausedTabs.get(tabId);
+  if (entry) {
+    pausedTabs.delete(tabId);
+    entry.resolve();
+  }
+}
+
+async function disconnectAgentFromTab(tabId, ungroup = true) {
+  disconnectedTabs.add(tabId);
+  const paused = pausedTabs.get(tabId);
+  if (paused) {
+    pausedTabs.delete(tabId);
+    paused.reject(new Error("User disconnected agent from this tab"));
+  }
+  const handoff = activeHandoffs.get(tabId);
+  if (handoff) {
+    activeHandoffs.delete(tabId);
+    sendJson({ type: "handoff_resolve", id: handoff.id, approved: false, reply: "User disconnected tab" });
+  }
+  tabVisualMeta.delete(tabId);
+  if (ungroup && chrome.tabs && chrome.tabs.ungroup) {
+    try {
+      await chrome.tabs.ungroup(tabId);
+    } catch (_) {}
+  }
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const el = document.getElementById("__mini_mcp_ind__");
+        if (el) el.remove();
+      },
+    });
+  } catch (_) {}
+}
+
+async function waitIfTabPaused(tabId) {
+  if (disconnectedTabs.has(tabId)) {
+    throw new Error(`User disconnected agent from tab ${tabId}. Open a new tab or ask the user before resuming.`);
+  }
+  const paused = pausedTabs.get(tabId);
+  if (paused) {
+    await paused.promise;
+    if (disconnectedTabs.has(tabId)) {
+      throw new Error(`User disconnected agent from tab ${tabId}.`);
+    }
+  }
+}
+
+async function refreshTabOverlay(tabId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch (_) {
     return;
   }
-  const color = typeof visual.color === "string" && /^#[0-9a-f]{6}$/i.test(visual.color) ? visual.color : "#38bdf8";
-  const name = String(visual.name || "Primary").slice(0, 28);
-  if (!root) {
-    root = document.createElement("div");
-    root.id = ID;
-    root.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;";
-    document.documentElement.appendChild(root);
+  const u = String(tab.url || "");
+  if (!u.startsWith("http://") && !u.startsWith("https://")) return;
+  const meta = tabVisualMeta.get(tabId);
+  const handoff = activeHandoffs.get(tabId);
+  const visual = (meta && meta.visual) || (handoff ? { enabled: true, show_border: true, show_cursor: false, name: handoff.agent_id || "Agent", color: "#E84A27" } : null);
+  if (!visual) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: injectedUpdateVisualIndicator,
+      args: [visual, null, buildControlState(tabId)],
+    });
+  } catch (_) {}
+}
+
+function injectedUpdateVisualIndicator(visual, point, control) {
+  const ID = "__mini_mcp_ind__";
+  let host = document.getElementById(ID);
+  const mode = (control && control.mode) || "working";
+  if (mode === "remove" || (!visual && mode === "working") || (visual && !visual.enabled && mode === "working")) {
+    if (host) host.remove();
+    return;
   }
-  if (visual.show_border) {
-    root.style.boxShadow = `inset 0 0 0 2px ${color}`;
-    let badge = root.querySelector("[data-mini-badge]");
-    if (!badge) {
-      badge = document.createElement("div");
-      badge.setAttribute("data-mini-badge", "1");
-      badge.style.cssText = "position:fixed;top:10px;right:12px;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font:600 11px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;letter-spacing:.01em;box-shadow:0 4px 14px rgba(0,0,0,.35);backdrop-filter:blur(8px);";
-      root.appendChild(badge);
+  const accentColor =
+    mode === "user_control"
+      ? "#15803D"
+      : mode === "needs_help"
+        ? "#E84A27"
+        : (visual && typeof visual.color === "string" && /^#[0-9a-f]{6}$/i.test(visual.color) ? visual.color : "#E84A27");
+  const name = String((control && control.agentName) || (visual && visual.name) || "Agent").slice(0, 28);
+  const showBorder = mode !== "working" || (visual && visual.show_border !== false);
+
+  if (!host) {
+    host = document.createElement("div");
+    host.id = ID;
+    host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;";
+    const shadow = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; }
+      .frame { position:fixed; inset:0; pointer-events:none; transition:box-shadow 180ms ease; }
+      .dock {
+        position:fixed; bottom:18px; left:50%; transform:translateX(-50%);
+        pointer-events:auto; font-family:-apple-system,BlinkMacSystemFont,'DM Sans','Segoe UI',system-ui,sans-serif;
+        background:#141413; color:#F5F3EE; border:1px solid #2C2C2A; border-radius:999px;
+        box-shadow:0 10px 30px rgba(20,20,19,.32), 0 1px 0 rgba(245,243,238,.06) inset;
+        display:flex; align-items:center; gap:10px; padding:7px 10px 7px 14px;
+        max-width:min(560px, calc(100vw - 32px)); box-sizing:border-box;
+        transition:border-color 180ms ease, border-radius 180ms ease;
+      }
+      .dock.card { border-radius:14px; flex-direction:column; align-items:stretch; padding:12px 14px; gap:8px; min-width:340px; }
+      .row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+      .left { display:flex; align-items:center; gap:8px; min-width:0; }
+      .dot { width:8px; height:8px; border-radius:50%; flex:none; }
+      .dot.pulse { animation:miniPulse 1.6s ease-in-out infinite; }
+      @keyframes miniPulse { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:.45; transform:scale(.82); } }
+      .title { font-size:12.5px; font-weight:600; letter-spacing:-.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#F5F3EE; }
+      .sub { font-size:11.5px; color:#A8A49C; white-space:nowrap; }
+      .msg { font-size:12.5px; line-height:1.4; color:#EDEAE2; word-break:break-word; }
+      .actions { display:flex; align-items:center; gap:6px; flex:none; }
+      button {
+        appearance:none; border:1px solid transparent; border-radius:999px; cursor:pointer;
+        font:600 11.5px/1 -apple-system,BlinkMacSystemFont,'DM Sans','Segoe UI',system-ui,sans-serif;
+        padding:6px 12px; transition:background 120ms ease, border-color 120ms ease, transform 80ms ease;
+      }
+      button:active { transform:scale(.97); }
+      .btn-ghost { background:#232321; color:#F5F3EE; border-color:#383835; }
+      .btn-ghost:hover { background:#2E2E2B; }
+      .btn-done { background:#E84A27; color:#F5F3EE; }
+      .btn-done:hover { background:#D13E1D; }
+      .btn-done.green { background:#15803D; color:#F5F3EE; }
+      .btn-done.green:hover { background:#166534; }
+      .btn-x { background:transparent; color:#A8A49C; padding:5px 7px; font-size:14px; line-height:1; }
+      .btn-x:hover { color:#F5F3EE; background:#232321; }
+      .inp {
+        flex:1; min-width:0; background:#1D1D1B; color:#F5F3EE; border:1px solid #383835;
+        border-radius:8px; padding:6px 10px; font:400 12px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+        outline:none;
+      }
+      .inp:focus { border-color:#E84A27; }
+      .cursor-layer { position:fixed; inset:0; pointer-events:none; }
+    `;
+    const frame = document.createElement("div");
+    frame.className = "frame";
+    const cursorLayer = document.createElement("div");
+    cursorLayer.className = "cursor-layer";
+    const dock = document.createElement("div");
+    dock.className = "dock";
+    dock.setAttribute("role", "status");
+    dock.setAttribute("aria-live", "polite");
+    shadow.appendChild(style);
+    shadow.appendChild(frame);
+    shadow.appendChild(cursorLayer);
+    shadow.appendChild(dock);
+    document.documentElement.appendChild(host);
+  }
+
+  const shadow = host.shadowRoot;
+  const frame = shadow.querySelector(".frame");
+  const cursorLayer = shadow.querySelector(".cursor-layer");
+  const dock = shadow.querySelector(".dock");
+
+  if (frame) {
+    frame.style.boxShadow = showBorder ? `inset 0 0 0 2.5px ${accentColor}` : "none";
+  }
+
+  const prevMode = dock.getAttribute("data-mode");
+  const prevHandoff = dock.getAttribute("data-handoff-id") || "";
+  const nextHandoff = (control && control.handoffId) || "";
+  const prevName = dock.getAttribute("data-name") || "";
+
+  if (prevMode !== mode || prevHandoff !== nextHandoff || prevName !== name) {
+    dock.setAttribute("data-mode", mode);
+    dock.setAttribute("data-handoff-id", nextHandoff);
+    dock.setAttribute("data-name", name);
+    dock.textContent = "";
+    dock.className = mode === "needs_help" ? "dock card" : "dock";
+    dock.style.borderColor = mode === "needs_help" ? "#E84A27" : mode === "user_control" ? "#15803D" : "#2C2C2A";
+
+    const sendControl = (payload) => {
+      try {
+        chrome.runtime.sendMessage({ type: "mini_control", ...payload });
+      } catch (_) {}
+    };
+
+    if (mode === "working") {
+      const left = document.createElement("div");
+      left.className = "left";
+      const dot = document.createElement("span");
+      dot.className = "dot pulse";
+      dot.style.background = accentColor;
+      const title = document.createElement("span");
+      title.className = "title";
+      title.textContent = name;
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = "Working…";
+      left.append(dot, title, sub);
+
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const takeBtn = document.createElement("button");
+      takeBtn.className = "btn-ghost";
+      takeBtn.textContent = "Take control";
+      takeBtn.title = "Pause agent so you can sign in or interact with this tab";
+      takeBtn.onclick = (e) => { e.stopPropagation(); sendControl({ action: "take_control" }); };
+      const closeBtn = document.createElement("button");
+      closeBtn.className = "btn-x";
+      closeBtn.textContent = "×";
+      closeBtn.title = "Disconnect agent from this tab";
+      closeBtn.setAttribute("aria-label", "Disconnect agent from this tab");
+      closeBtn.onclick = (e) => { e.stopPropagation(); sendControl({ action: "disconnect" }); };
+      actions.append(takeBtn, closeBtn);
+      dock.append(left, actions);
+    } else if (mode === "user_control") {
+      const left = document.createElement("div");
+      left.className = "left";
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      dot.style.background = "#15803D";
+      const title = document.createElement("span");
+      title.className = "title";
+      title.textContent = "You're in control";
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = `${name} paused`;
+      left.append(dot, title, sub);
+
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const doneBtn = document.createElement("button");
+      doneBtn.className = "btn-done green";
+      doneBtn.textContent = "Done";
+      doneBtn.title = `Hand control back to ${name}`;
+      doneBtn.onclick = (e) => { e.stopPropagation(); sendControl({ action: "done" }); };
+      const discBtn = document.createElement("button");
+      discBtn.className = "btn-ghost";
+      discBtn.textContent = "Disconnect";
+      discBtn.onclick = (e) => { e.stopPropagation(); sendControl({ action: "disconnect" }); };
+      actions.append(doneBtn, discBtn);
+      dock.append(left, actions);
+    } else if (mode === "needs_help") {
+      const top = document.createElement("div");
+      top.className = "row";
+      const left = document.createElement("div");
+      left.className = "left";
+      const dot = document.createElement("span");
+      dot.className = "dot pulse";
+      dot.style.background = "#E84A27";
+      const title = document.createElement("span");
+      title.className = "title";
+      title.textContent = `${name} needs your help`;
+      left.append(dot, title);
+      top.appendChild(left);
+
+      const msgEl = document.createElement("div");
+      msgEl.className = "msg";
+      msgEl.textContent = (control && control.message) || "Complete this step, then click Done.";
+
+      const bottom = document.createElement("div");
+      bottom.className = "row";
+      const inp = document.createElement("input");
+      inp.className = "inp";
+      inp.type = "text";
+      inp.placeholder = "Optional note or 2FA reply…";
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const doneBtn = document.createElement("button");
+      doneBtn.className = "btn-done";
+      doneBtn.textContent = "Done";
+      doneBtn.title = `Hand control back to ${name}`;
+      doneBtn.onclick = (e) => {
+        e.stopPropagation();
+        sendControl({ action: "handoff_resolve", id: nextHandoff, approved: true, reply: inp.value || null });
+      };
+      const cancelBtn = document.createElement("button");
+      cancelBtn.className = "btn-ghost";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.onclick = (e) => {
+        e.stopPropagation();
+        sendControl({ action: "handoff_resolve", id: nextHandoff, approved: false, reply: null });
+      };
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doneBtn.click();
+        }
+      });
+      actions.append(doneBtn, cancelBtn);
+      bottom.append(inp, actions);
+      dock.append(top, msgEl, bottom);
     }
-    badge.style.background = color;
-    badge.style.color = "#081018";
-    badge.textContent = `⚡ ${name}`;
-  } else {
-    root.style.boxShadow = "none";
-    const badge = root.querySelector("[data-mini-badge]");
-    if (badge) badge.remove();
   }
-  if (visual.show_cursor && point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
-    let cur = root.querySelector("[data-mini-cursor]");
+
+  if (visual && visual.show_cursor && point && Number.isFinite(point.x) && Number.isFinite(point.y) && cursorLayer) {
+    let cur = cursorLayer.querySelector("[data-mini-cursor]");
     if (!cur) {
       cur = document.createElement("div");
       cur.setAttribute("data-mini-cursor", "1");
       cur.style.cssText = "position:fixed;top:0;left:0;will-change:transform;transition:transform 140ms cubic-bezier(.22,1,.36,1);pointer-events:none;";
-      cur.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 6px rgba(0,0,0,.45))"><path d="M4 3L19 11.2L12.2 13.1L9.6 19.8L4 3Z" fill="${color}" stroke="#081018" stroke-width="1.6" stroke-linejoin="round"/></svg><span data-mini-tag style="position:absolute;left:16px;top:16px;background:${color};color:#081018;padding:2px 6px;border-radius:6px;font:600 10px/1.1 system-ui,sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.35)"></span>`;
-      root.appendChild(cur);
+      cur.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 6px rgba(0,0,0,.45))"><path d="M4 3L19 11.2L12.2 13.1L9.6 19.8L4 3Z" fill="${accentColor}" stroke="#141413" stroke-width="1.6" stroke-linejoin="round"/></svg><span data-mini-tag style="position:absolute;left:16px;top:16px;background:#141413;color:#F5F3EE;border:1px solid ${accentColor};padding:2px 6px;border-radius:6px;font:600 10px/1.1 system-ui,sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.35)"></span>`;
+      cursorLayer.appendChild(cur);
     }
     const pathEl = cur.querySelector("path");
-    if (pathEl) pathEl.setAttribute("fill", color);
+    if (pathEl) pathEl.setAttribute("fill", accentColor);
     const tagEl = cur.querySelector("[data-mini-tag]");
-    if (tagEl) { tagEl.style.background = color; tagEl.textContent = name; }
+    if (tagEl) { tagEl.style.borderColor = accentColor; tagEl.textContent = name; }
     cur.style.transform = `translate3d(${Math.round(point.x)}px,${Math.round(point.y)}px,0)`;
     const ring = document.createElement("div");
-    ring.style.cssText = `position:fixed;left:${Math.round(point.x) - 10}px;top:${Math.round(point.y) - 10}px;width:20px;height:20px;border-radius:50%;border:2px solid ${color};opacity:.9;transform:scale(.4);transition:transform 320ms ease-out,opacity 320ms ease-out;pointer-events:none;`;
-    root.appendChild(ring);
+    ring.style.cssText = `position:fixed;left:${Math.round(point.x) - 10}px;top:${Math.round(point.y) - 10}px;width:20px;height:20px;border-radius:50%;border:2px solid ${accentColor};opacity:.9;transform:scale(.4);transition:transform 320ms ease-out,opacity 320ms ease-out;pointer-events:none;`;
+    cursorLayer.appendChild(ring);
     requestAnimationFrame(() => { ring.style.transform = "scale(2.1)"; ring.style.opacity = "0"; });
     setTimeout(() => ring.remove(), 350);
   }
@@ -119,6 +415,8 @@ function injectedUpdateVisualIndicator(visual, point) {
 
 async function applyVisualIndicator(tab, visual, point = null) {
   if (!tab || !tab.id || !visual) return;
+  if (disconnectedTabs.has(tab.id)) return;
+  let assignedGroupId = tabVisualMeta.get(tab.id)?.groupId ?? null;
   try {
     if (visual.enabled && visual.show_tab_groups && chrome.tabs && chrome.tabs.group && chrome.tabGroups) {
       const key = `${visual.id || "primary"}:${tab.windowId}`;
@@ -135,19 +433,21 @@ async function applyVisualIndicator(tab, visual, point = null) {
         groupId = await chrome.tabs.group({ tabIds: [tab.id] });
         agentTabGroups.set(key, groupId);
       }
+      assignedGroupId = groupId;
       await chrome.tabGroups.update(groupId, {
-        title: `⚡ ${String(visual.name || "Primary").slice(0, 22)}`,
+        title: String(visual.name || "Agent").slice(0, 22),
         color: hexToChromeGroupColor(visual.color),
       });
     }
   } catch (_) {}
+  tabVisualMeta.set(tab.id, { visual, groupId: assignedGroupId });
   try {
     const u = String(tab.url || "");
     if (u.startsWith("http://") || u.startsWith("https://")) {
       await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedUpdateVisualIndicator,
-        args: [visual, point],
+        args: [visual, point, buildControlState(tab.id)],
       });
     }
   } catch (_) {}
@@ -157,6 +457,29 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   lastSnapshots.delete(String(tabId));
   closingTabIds.delete(tabId);
   pendingSomCleanup.delete(tabId);
+  tabVisualMeta.delete(tabId);
+  disconnectedTabs.delete(tabId);
+  const paused = pausedTabs.get(tabId);
+  if (paused) {
+    pausedTabs.delete(tabId);
+    paused.reject(new Error("Tab closed while paused"));
+  }
+  const handoff = activeHandoffs.get(tabId);
+  if (handoff) {
+    activeHandoffs.delete(tabId);
+    sendJson({ type: "handoff_resolve", id: handoff.id, approved: false, reply: "Tab closed" });
+  }
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  const meta = tabVisualMeta.get(tabId);
+  if (changeInfo.groupId === -1 && meta && meta.groupId !== null) {
+    disconnectAgentFromTab(tabId, false);
+    return;
+  }
+  if (changeInfo.status === "complete" && (pausedTabs.has(tabId) || activeHandoffs.has(tabId) || meta)) {
+    refreshTabOverlay(tabId);
+  }
 });
 
 // Chrome MV3 enforces MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec per extension).
@@ -402,6 +725,37 @@ async function handleSocketMessage(raw) {
   }
   if (msg.type === "ping") {
     sendJson({ type: "pong" });
+    return;
+  }
+  if (msg.type === "notify") {
+    const nMethod = msg.method;
+    const nParams = msg.params || {};
+    if (nMethod === "handoff_show") {
+      let targetTabId = nParams.tab_id ? Number(nParams.tab_id) : NaN;
+      if (!Number.isFinite(targetTabId)) {
+        try {
+          const active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          if (active && active[0]) targetTabId = active[0].id;
+        } catch (_) {}
+      }
+      if (Number.isFinite(targetTabId)) {
+        disconnectedTabs.delete(targetTabId);
+        activeHandoffs.set(targetTabId, {
+          id: String(nParams.id || ""),
+          agent_id: String(nParams.agent_id || "Agent"),
+          message: String(nParams.message || "Agent needs your help"),
+        });
+        await refreshTabOverlay(targetTabId);
+      }
+    } else if (nMethod === "handoff_clear") {
+      const hid = String(nParams.id || "");
+      for (const [tid, entry] of Array.from(activeHandoffs.entries())) {
+        if (!hid || entry.id === hid) {
+          activeHandoffs.delete(tid);
+          await refreshTabOverlay(tid);
+        }
+      }
+    }
     return;
   }
 
@@ -826,7 +1180,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
     const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
     for (const el of all) {
       if (!q && rows.length >= maxEl) break;
-      if (el.id === "__mcp_som_overlay__") continue;
+      if (el.id === "__mcp_som_overlay__" || el.id === "__mini_mcp_ind__") continue;
 
       if (el.matches && el.matches(sel)) {
         const rect = el.getBoundingClientRect();
@@ -1101,6 +1455,7 @@ function diffSnapshotRows(prev, curr) {
 
 async function rpcSnapshot(params = {}, resolvedTab = null) {
   const tab = resolvedTab || (await resolveTab(params));
+  await waitIfTabPaused(tab.id);
   const mode = String(params.mode || "semantic").toLowerCase();
   const query = typeof params.query === "string" ? params.query : "";
   const maxElements = Number(params.max_elements) || 120;
@@ -1815,6 +2170,7 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
 
 async function rpcAct(params = {}) {
   let tab = await resolveTab(params);
+  await waitIfTabPaused(tab.id);
   const steps = Array.isArray(params.steps) && params.steps.length > 0
     ? params.steps
     : [params];
@@ -2443,6 +2799,7 @@ async function rpcEval(params = {}) {
     throw new Error("eval requires a non-empty 'expression'");
   }
   const tab = await resolveTab(params);
+  await waitIfTabPaused(tab.id);
 
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
@@ -2513,7 +2870,7 @@ function getStatusSnapshot() {
   };
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     if (!msg || typeof msg !== "object") {
       sendResponse({ ok: false, error: "Invalid message" });
@@ -2521,6 +2878,41 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
 
     switch (msg.type) {
+      case "mini_control": {
+        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        if (tabId === null) {
+          sendResponse({ ok: false, error: "Missing sender tab" });
+          break;
+        }
+        if (msg.action === "take_control") {
+          pauseTabForHuman(tabId);
+          await refreshTabOverlay(tabId);
+          sendResponse({ ok: true, mode: "user_control" });
+        } else if (msg.action === "done") {
+          resumeTabForAgent(tabId);
+          await refreshTabOverlay(tabId);
+          sendResponse({ ok: true, mode: "working" });
+        } else if (msg.action === "disconnect") {
+          await disconnectAgentFromTab(tabId, true);
+          sendResponse({ ok: true, disconnected: true });
+        } else if (msg.action === "handoff_resolve") {
+          const hid = String(msg.id || "");
+          activeHandoffs.delete(tabId);
+          resumeTabForAgent(tabId);
+          sendJson({
+            type: "handoff_resolve",
+            id: hid,
+            approved: msg.approved !== false,
+            reply: typeof msg.reply === "string" && msg.reply.trim() ? msg.reply.trim() : null,
+          });
+          await refreshTabOverlay(tabId);
+          sendResponse({ ok: true, resolved: true });
+        } else {
+          sendResponse({ ok: false, error: "Unknown mini_control action" });
+        }
+        break;
+      }
+
       case "get_status":
         sendResponse({ ok: true, status: getStatusSnapshot() });
         break;

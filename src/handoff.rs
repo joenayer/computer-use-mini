@@ -166,6 +166,7 @@ impl HandoffHub {
     }
 
     /// Enqueue a human-handoff request and wait until resolved or `timeout_ms` elapses.
+    #[cfg(test)]
     pub async fn request(
         &self,
         agent_id: &str,
@@ -174,6 +175,23 @@ impl HandoffHub {
         message: &str,
         timeout_ms: Option<u64>,
         notify_os: bool,
+    ) -> anyhow::Result<HandoffOutcome> {
+        self.request_with_bridge(agent_id, tab_id, url, message, timeout_ms, notify_os, None)
+            .await
+    }
+
+    /// Enqueue a human-handoff request and optionally push live `handoff_show` / `handoff_clear`
+    /// notifications to the connected Chrome extension so the user can click Done right in the tab.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_with_bridge(
+        &self,
+        agent_id: &str,
+        tab_id: Option<String>,
+        url: Option<String>,
+        message: &str,
+        timeout_ms: Option<u64>,
+        notify_os: bool,
+        ext_bridge: Option<&crate::ext_bridge::ExtensionBridge>,
     ) -> anyhow::Result<HandoffOutcome> {
         let clean_msg = truncate_chars(message, MAX_MESSAGE_CHARS);
         if clean_msg.is_empty() {
@@ -202,7 +220,7 @@ impl HandoffHub {
                 PendingEntry {
                     id: id.clone(),
                     agent_id: agent_id.to_string(),
-                    tab_id,
+                    tab_id: tab_id.clone(),
                     url,
                     message: clean_msg.clone(),
                     created_at: chrono::Utc::now().to_rfc3339(),
@@ -215,6 +233,19 @@ impl HandoffHub {
 
         if notify_os {
             send_desktop_notification(agent_id, &clean_msg);
+        }
+        if let Some(bridge) = ext_bridge {
+            let _ = bridge
+                .notify(
+                    "handoff_show",
+                    serde_json::json!({
+                        "id": id,
+                        "tab_id": tab_id,
+                        "agent_id": agent_id,
+                        "message": clean_msg,
+                    }),
+                )
+                .await;
         }
 
         // Guard ensures cleanup even if the caller's future is cancelled/dropped.
@@ -234,9 +265,9 @@ impl HandoffHub {
             id: id.clone(),
         };
 
-        match tokio::time::timeout(Duration::from_millis(clamped_timeout), rx).await {
-            Ok(Ok(res)) => Ok(HandoffOutcome {
-                id,
+        let outcome = match tokio::time::timeout(Duration::from_millis(clamped_timeout), rx).await {
+            Ok(Ok(res)) => HandoffOutcome {
+                id: id.clone(),
                 status: if res.approved {
                     "resolved"
                 } else {
@@ -245,27 +276,40 @@ impl HandoffHub {
                 approved: res.approved,
                 user_reply: res.reply,
                 elapsed_ms: started.elapsed().as_millis() as u64,
-            }),
-            Ok(Err(_)) => Ok(HandoffOutcome {
-                id,
+            },
+            Ok(Err(_)) => HandoffOutcome {
+                id: id.clone(),
                 status: "cancelled",
                 approved: false,
                 user_reply: None,
                 elapsed_ms: started.elapsed().as_millis() as u64,
-            }),
-            Err(_) => Ok(HandoffOutcome {
-                id,
+            },
+            Err(_) => HandoffOutcome {
+                id: id.clone(),
                 status: "timeout",
                 approved: false,
                 user_reply: None,
                 elapsed_ms: started.elapsed().as_millis() as u64,
-            }),
+            },
+        };
+        if let Some(bridge) = ext_bridge {
+            let _ = bridge
+                .notify(
+                    "handoff_clear",
+                    serde_json::json!({
+                        "id": id,
+                        "tab_id": tab_id,
+                    }),
+                )
+                .await;
         }
+        Ok(outcome)
     }
     /// Execute a `browser_act(action="ask_user")` call, optionally capturing a fresh snapshot after approval.
     pub async fn handle_browser_ask_user(
         &self,
         browser: &crate::browser::BrowserEngine,
+        ext_bridge: &crate::ext_bridge::ExtensionBridge,
         args: &serde_json::Value,
         agent_id: Option<&str>,
     ) -> anyhow::Result<serde_json::Value> {
@@ -282,7 +326,15 @@ impl HandoffHub {
         let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64());
         let agent = agent_id.unwrap_or("default");
         let outcome = self
-            .request(agent, tab_id.clone(), url, msg, timeout_ms, true)
+            .request_with_bridge(
+                agent,
+                tab_id.clone(),
+                url,
+                msg,
+                timeout_ms,
+                true,
+                Some(ext_bridge),
+            )
             .await?;
         let mut res = serde_json::to_value(&outcome)?;
         if outcome.approved && args.get("observe").is_some() {

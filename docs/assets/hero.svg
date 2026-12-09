@@ -1,72 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="computer-use-mini: Single-Binary Rust Computer-Use and Dual-Profile Browser MCP Server">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="computer-use-mini: Single-Binary Safe Rust Computer-Use and Signed-In Chrome MCP Server">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0B1120"/>
-      <stop offset="55%" stop-color="#0F172A"/>
-      <stop offset="100%" stop-color="#06282E"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#34D399"/>
-      <stop offset="50%" stop-color="#22D3EE"/>
-      <stop offset="100%" stop-color="#60A5FA"/>
-    </linearGradient>
-    <radialGradient id="glow1" cx="18%" cy="22%" r="48%">
-      <stop offset="0%" stop-color="#10B981" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glow2" cx="84%" cy="80%" r="45%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.20"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94A3B8" stroke-opacity="0.06" stroke-width="1"/>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#D6D3CD" stroke-opacity="0.55" stroke-width="1"/>
     </pattern>
   </defs>
+  <rect width="1200" height="320" rx="16" fill="#F5F3EE"/>
+  <rect width="1200" height="320" rx="16" fill="url(#grid)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="15" fill="none" stroke="#141413" stroke-width="1.5"/>
 
-  <rect width="1200" height="340" rx="20" fill="url(#bg)"/>
-  <rect width="1200" height="340" rx="20" fill="url(#grid)"/>
-  <rect width="1200" height="340" rx="20" fill="url(#glow1)"/>
-  <rect width="1200" height="340" rx="20" fill="url(#glow2)"/>
-  <rect x="1" y="1" width="1198" height="338" rx="19" fill="none" stroke="#334155" stroke-opacity="0.7" stroke-width="1.5"/>
+  <!-- Top editorial stamp bar -->
+  <rect x="44" y="34" width="10" height="10" rx="2" fill="#E84A27"/>
+  <text x="64" y="43" fill="#625F59" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" letter-spacing="1.2">SPEC 01  /  SINGLE-URL COMPUTER USE + SIGNED-IN CHROME</text>
+  <text x="1156" y="43" text-anchor="end" fill="#625F59" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">MIT / APACHE-2.0</text>
+  <line x1="44" y1="58" x2="1156" y2="58" stroke="#D6D3CD" stroke-width="1"/>
 
-  <g transform="translate(72, 76)">
-    <rect x="0" y="0" width="84" height="84" rx="20" fill="#111C33" stroke="url(#accent)" stroke-width="2.2"/>
-    <rect x="16" y="20" width="52" height="34" rx="6" fill="none" stroke="#22D3EE" stroke-width="2.4"/>
-    <path d="M 27 33 L 35 38 L 27 43" fill="none" stroke="#34D399" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-    <line x1="41" y1="43" x2="56" y2="43" stroke="#94A3B8" stroke-width="2.4" stroke-linecap="round"/>
-    <line x1="30" y1="64" x2="54" y2="64" stroke="#60A5FA" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Carbon Keycap App Icon -->
+  <g transform="translate(44, 86)">
+    <rect width="116" height="116" rx="24" fill="#141413"/>
+    <rect x="3" y="3" width="110" height="110" rx="21" fill="none" stroke="#2C2C2A" stroke-width="1.5"/>
+    <circle cx="94" cy="24" r="6.5" fill="#E84A27"/>
+    <rect x="24" y="36" width="68" height="52" rx="8" fill="none" stroke="#F5F3EE" stroke-width="4.5"/>
+    <line x1="24" y1="51" x2="92" y2="51" stroke="#F5F3EE" stroke-width="3.5"/>
+    <path d="M 38 63 L 50 71 L 38 79" fill="none" stroke="#F5F3EE" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="56" y1="79" x2="74" y2="79" stroke="#F5F3EE" stroke-width="4.5" stroke-linecap="round"/>
   </g>
 
-  <text x="180" y="114" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="46" font-weight="800" letter-spacing="-1.2">computer-use-mini</text>
-  <rect x="612" y="84" width="114" height="30" rx="15" fill="#064E3B" stroke="#34D399" stroke-opacity="0.6" stroke-width="1"/>
-  <text x="669" y="104" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700">mini-mcpd</text>
+  <!-- Title & Subtitle -->
+  <text x="188" y="132" fill="#141413" font-family="-apple-system, BlinkMacSystemFont, 'DM Sans', 'Segoe UI', sans-serif" font-size="52" font-weight="800" letter-spacing="-1.5">computer-use-mini</text>
+  <text x="190" y="168" fill="#2C2C2A" font-family="-apple-system, BlinkMacSystemFont, 'DM Sans', 'Segoe UI', sans-serif" font-size="20" font-weight="500">One HTTPS capability URL. Full local computer use + your real signed-in Chrome.</text>
+  <text x="190" y="198" fill="#625F59" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">Gemini  ·  Claude  ·  ChatGPT  ·  Cursor  ·  VS Code  ·  Any MCP Client</text>
 
-  <text x="180" y="152" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="19" font-weight="400">Single-binary, zero-unsafe Rust MCP server for Shell, Atomic FS, Dual-Profile CDP Browser &amp; Desktop GUI.</text>
-
-  <g transform="translate(72, 204)" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
-    <g transform="translate(0, 0)">
-      <rect width="246" height="86" rx="14" fill="#0F1B31" stroke="#1E293B" stroke-width="1.5"/>
-      <text x="20" y="34" fill="#34D399" font-size="24" font-weight="800">21 Tools</text>
-      <text x="20" y="56" fill="#CBD5E1" font-size="13" font-weight="600">~4.3k Schema Tokens</text>
-      <text x="20" y="74" fill="#64748B" font-size="11.5">17x smaller than 92-tool stacks</text>
-    </g>
-    <g transform="translate(270, 0)">
-      <rect width="246" height="86" rx="14" fill="#0F1B31" stroke="#1E293B" stroke-width="1.5"/>
-      <text x="20" y="34" fill="#22D3EE" font-size="24" font-weight="800">6.7 MB</text>
-      <text x="20" y="56" fill="#CBD5E1" font-size="13" font-weight="600">13.3 MB Live RSS</text>
-      <text x="20" y="74" fill="#64748B" font-size="11.5">20x lighter than Python + Node</text>
-    </g>
-    <g transform="translate(540, 0)">
-      <rect width="246" height="86" rx="14" fill="#0F1B31" stroke="#1E293B" stroke-width="1.5"/>
-      <text x="20" y="34" fill="#60A5FA" font-size="24" font-weight="800">0.31 ms</text>
-      <text x="20" y="56" fill="#CBD5E1" font-size="13" font-weight="600">Local Burst p50</text>
-      <text x="20" y="74" fill="#64748B" font-size="11.5">250x faster than legacy stacks</text>
-    </g>
-    <g transform="translate(810, 0)">
-      <rect width="246" height="86" rx="14" fill="#0F1B31" stroke="#1E293B" stroke-width="1.5"/>
-      <text x="20" y="34" fill="#A78BFA" font-size="24" font-weight="800">0 unsafe</text>
-      <text x="20" y="56" fill="#CBD5E1" font-size="13" font-weight="600">Hardened Guardrails</text>
-      <text x="20" y="74" fill="#64748B" font-size="11.5">Path, Command, SSRF &amp; Audit Log</text>
-    </g>
+  <!-- Metric Strip -->
+  <g transform="translate(44, 232)">
+    <rect width="260" height="54" rx="10" fill="#141413"/>
+    <text x="18" y="24" fill="#A8A49C" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" letter-spacing="0.8">SNAPSHOT LATENCY</text>
+    <text x="18" y="44" fill="#F5F3EE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">5.21 ms</text>
+    <text x="106" y="44" fill="#E84A27" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">(6.2x faster)</text>
+  </g>
+  <g transform="translate(322, 232)">
+    <rect width="266" height="54" rx="10" fill="#EDEAE2" stroke="#141413" stroke-width="1.2"/>
+    <text x="18" y="24" fill="#625F59" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" letter-spacing="0.8">END-TO-END TOKENS</text>
+    <text x="18" y="44" fill="#141413" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">-59% to -72%</text>
+    <text x="150" y="44" fill="#15803D" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">5/5 pass</text>
+  </g>
+  <g transform="translate(606, 232)">
+    <rect width="266" height="54" rx="10" fill="#EDEAE2" stroke="#141413" stroke-width="1.2"/>
+    <text x="18" y="24" fill="#625F59" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" letter-spacing="0.8">SINGLE SAFE RUST BINARY</text>
+    <text x="18" y="44" fill="#141413" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">7.8 MB  ·  ~11 MB RAM</text>
+  </g>
+  <g transform="translate(890, 232)">
+    <rect width="266" height="54" rx="10" fill="#EDEAE2" stroke="#141413" stroke-width="1.2"/>
+    <text x="18" y="24" fill="#625F59" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" letter-spacing="0.8">IN-TAB HUMAN CONTROL</text>
+    <text x="18" y="44" fill="#141413" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14.5" font-weight="700">Take Control  →  Done</text>
   </g>
 </svg>

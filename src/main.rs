@@ -837,12 +837,14 @@ async fn main() -> anyhow::Result<()> {
         .filter(|s| !s.trim().is_empty());
 
     let ext_bridge = ext_bridge::ExtensionBridge::new();
+    let handoffs = handoff::HandoffHub::new();
+    ext_bridge.attach_handoffs(handoffs.clone());
     let state = Arc::new(mcp::AppState {
         pty: shell::PtyManager::new(),
         rollbacks: fs_ops::RollbackStore::new(),
         browser: browser::BrowserEngine::with_extension(ext_bridge.clone()),
         ext_bridge,
-        handoffs: handoff::HandoffHub::new(),
+        handoffs,
         desktop: desktop::CuaClient::new(),
         sysmon: sysinfo_mod::SysMonitor::new(),
         metrics: metrics::Metrics::new(),

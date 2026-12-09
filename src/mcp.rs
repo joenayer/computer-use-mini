@@ -322,7 +322,7 @@ async fn dispatch_single(
         "browser_act" if args.get("action").and_then(|v| v.as_str()) == Some("ask_user") => {
             state
                 .handoffs
-                .handle_browser_ask_user(&state.browser, args, agent_id)
+                .handle_browser_ask_user(&state.browser, &state.ext_bridge, args, agent_id)
                 .await
         }
         "browser_act" => state.browser.act(args).await,

@@ -36,6 +36,7 @@ pub struct ExtensionBridge {
     current_conn_id: Arc<AtomicU64>,
     connected: Arc<AtomicBool>,
     meta: Arc<Mutex<ExtMeta>>,
+    handoffs: Arc<Mutex<Option<crate::handoff::HandoffHub>>>,
 }
 
 impl Default for ExtensionBridge {
@@ -54,11 +55,36 @@ impl ExtensionBridge {
             current_conn_id: Arc::new(AtomicU64::new(0)),
             connected: Arc::new(AtomicBool::new(false)),
             meta: Arc::new(Mutex::new(ExtMeta::default())),
+            handoffs: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
+    }
+
+    /// Attach the daemon's HandoffHub so in-tab Chrome "Done / Cancel" buttons
+    /// can resolve pending `browser_act(action="ask_user")` requests over WebSocket.
+    pub fn attach_handoffs(&self, handoffs: crate::handoff::HandoffHub) {
+        if let Ok(mut guard) = self.handoffs.lock() {
+            *guard = Some(handoffs);
+        }
+    }
+
+    /// Fire-and-forget one-way JSON notification pushed to the connected extension.
+    pub async fn notify(&self, method: &str, params: Value) -> bool {
+        let payload = json!({
+            "type": "notify",
+            "method": method,
+            "params": params,
+        })
+        .to_string();
+        let guard = self.active.read().await;
+        if let Some(conn) = guard.as_ref() {
+            conn.tx.send(payload).is_ok()
+        } else {
+            false
+        }
     }
 
     pub fn status(&self) -> Value {
@@ -303,6 +329,21 @@ impl ExtensionBridge {
                 }
                 "ping" => {
                     let _ = tx.send(json!({"type": "pong"}).to_string());
+                    return;
+                }
+                "handoff_resolve" => {
+                    if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
+                        let approved = val
+                            .get("approved")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true);
+                        let reply = val.get("reply").and_then(|v| v.as_str()).map(String::from);
+                        let hub = self.handoffs.lock().ok().and_then(|g| g.clone());
+                        if let Some(hub) = hub {
+                            let ok = hub.resolve(id, approved, reply);
+                            info!("In-tab extension handoff_resolve id={id} approved={approved} matched={ok}");
+                        }
+                    }
                     return;
                 }
                 _ => {}
@@ -641,5 +682,60 @@ mod tests {
         assert!(err.to_string().contains("extension disconnected"));
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn notify_and_inbound_handoff_resolve_roundtrip() {
+        let bridge = ExtensionBridge::new();
+        let hub = crate::handoff::HandoffHub::new();
+        bridge.attach_handoffs(hub.clone());
+
+        assert!(!bridge.notify("handoff_show", json!({"id": "x"})).await);
+
+        let (conn_id, tx, mut rx, _shutdown_rx) = bridge.register_connection().await;
+        assert!(
+            bridge
+                .notify("handoff_show", json!({"id": "ho-1", "message": "Sign in"}))
+                .await
+        );
+        let frame = rx.recv().await.expect("expected notify frame");
+        let parsed: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(parsed["type"], "notify");
+        assert_eq!(parsed["method"], "handoff_show");
+        assert_eq!(parsed["params"]["id"], "ho-1");
+
+        let hub_bg = hub.clone();
+        let waiter = tokio::spawn(async move {
+            hub_bg
+                .request(
+                    "gemini",
+                    Some("7".into()),
+                    None,
+                    "Finish 2FA",
+                    Some(5_000),
+                    false,
+                )
+                .await
+                .unwrap()
+        });
+        let mut hid = String::new();
+        for _ in 0..40 {
+            if let Some(first) = hub.list_pending().first() {
+                hid = first.id.clone();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!hid.is_empty());
+        bridge.handle_inbound(
+            conn_id,
+            &json!({"type": "handoff_resolve", "id": hid, "approved": true, "reply": "signed in"})
+                .to_string(),
+            &tx,
+        );
+        let outcome = waiter.await.unwrap();
+        assert_eq!(outcome.status, "resolved");
+        assert!(outcome.approved);
+        assert_eq!(outcome.user_reply.as_deref(), Some("signed in"));
     }
 }
