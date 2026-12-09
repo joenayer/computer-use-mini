@@ -541,6 +541,19 @@ impl BrowserEngine {
                 return bin;
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            for path in [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ] {
+                if std::path::Path::new(path).exists() {
+                    return path.to_string();
+                }
+            }
+        }
         #[cfg(unix)]
         {
             for candidate in [

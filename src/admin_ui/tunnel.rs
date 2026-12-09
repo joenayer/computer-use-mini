@@ -106,6 +106,17 @@ fn resolve_cloudflared_bin() -> String {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        for p in [
+            "/opt/homebrew/bin/cloudflared",
+            "/usr/local/bin/cloudflared",
+        ] {
+            if Path::new(p).exists() {
+                return p.to_string();
+            }
+        }
+    }
     "cloudflared".to_string()
 }
 

@@ -115,7 +115,7 @@ if WIN_OUT="$(python3 - <<'PY'
 import pathlib, re, sys
 
 unix_cfg_re = re.compile(
-    r'#\[cfg\([^)]*(?:unix|target_os\s*=\s*"linux"|not\(\s*(?:windows|target_os\s*=\s*"windows")\s*\))'
+    r'#\[cfg\([^)]*(?:unix|target_os\s*=\s*"(?:linux|macos)"|not\(\s*(?:windows|target_os\s*=\s*"windows")\s*\))'
 )
 unix_only_bins = (
     '"/bin/kill"', '"/bin/bash"', '"sudo"', '"which"',

@@ -22,19 +22,24 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 
 case "${OS}" in
-  Linux) ;;
+  Linux)
+    case "${ARCH}" in
+      x86_64|amd64) ASSET="computer-use-mini-linux-x86_64.tar.gz" ;;
+      *) err "unsupported Linux architecture '${ARCH}'. Build from source: cargo install --locked --git https://github.com/${REPO}" ;;
+    esac
+    ;;
+  Darwin)
+    case "${ARCH}" in
+      arm64|aarch64) ASSET="computer-use-mini-darwin-arm64.tar.gz" ;;
+      x86_64) ASSET="computer-use-mini-darwin-x86_64.tar.gz" ;;
+      *) err "unsupported macOS architecture '${ARCH}'. Build from source: cargo install --locked --git https://github.com/${REPO}" ;;
+    esac
+    ;;
   MINGW*|MSYS*|CYGWIN*)
-    err "Windows detected (${OS}). Use scripts/install.ps1 or build from source with: cargo install --path ."
+    err "Windows detected (${OS}). Use scripts/install.ps1 or build from source with: cargo install --locked --path ."
     ;;
   *)
-    err "unsupported OS '${OS}' (prebuilt binaries currently target Linux x86_64 and Windows x86_64). Build from source with: cargo install --path ."
-    ;;
-esac
-
-case "${ARCH}" in
-  x86_64|amd64) ;;
-  *)
-    err "unsupported architecture '${ARCH}' (prebuilt Linux binaries target x86_64). Build from source with: cargo install --path ."
+    err "unsupported OS '${OS}'. Build from source with: cargo install --locked --git https://github.com/${REPO}"
     ;;
 esac
 
@@ -72,7 +77,7 @@ else
   esac
 fi
 
-ARCHIVE="computer-use-mini-linux-x86_64.tar.gz"
+ARCHIVE="${ASSET}"
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
 TMPDIR="$(mktemp -d)"

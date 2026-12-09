@@ -1,3 +1,4 @@
+pub mod prompts;
 mod tool_defs;
 
 pub use tool_defs::{filtered_tool_definitions, tool_definitions};
@@ -26,6 +27,7 @@ pub struct AppState {
     pub rollbacks: RollbackStore,
     pub browser: BrowserEngine,
     pub ext_bridge: crate::ext_bridge::ExtensionBridge,
+    pub handoffs: crate::handoff::HandoffHub,
     pub desktop: CuaClient,
     pub sysmon: SysMonitor,
     pub metrics: Metrics,
@@ -317,6 +319,12 @@ async fn dispatch_single(
         "fs_list" => fs_ops::fs_list(args).await,
         "browser_tabs" => state.browser.tabs(args).await,
         "browser_snapshot" => state.browser.snapshot(args).await,
+        "browser_act" if args.get("action").and_then(|v| v.as_str()) == Some("ask_user") => {
+            state
+                .handoffs
+                .handle_browser_ask_user(&state.browser, args, agent_id)
+                .await
+        }
         "browser_act" => state.browser.act(args).await,
         "browser_eval" => state.browser.eval(args).await,
         "browser_inspect" => state.browser.inspect(args).await,
@@ -699,7 +707,8 @@ pub async fn handle_rpc_for_agent(
             Ok(json!({
                 "protocolVersion": negotiated,
                 "capabilities": {
-                    "tools": {"listChanged": false}
+                    "tools": {"listChanged": false},
+                    "prompts": {"listChanged": false}
                 },
                 "serverInfo": {
                     "name": "computer-use-mini",
@@ -710,6 +719,11 @@ pub async fn handle_rpc_for_agent(
             }))
         }
         "ping" => Ok(json!({})),
+        "prompts/list" => Ok(prompts::list_prompts()),
+        "prompts/get" => match prompts::handle_prompts_get(&id, &params) {
+            Ok(val) => Ok(val),
+            Err(err_resp) => return Some(err_resp),
+        },
         "tools/list" => Ok(json!({"tools": filtered_tool_definitions(perms)})),
         "tools/call" => {
             let Some(name) = params

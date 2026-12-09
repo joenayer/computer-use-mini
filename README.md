@@ -8,7 +8,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.6-60A5FA?style=flat-square" alt="v0.9.6" /></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-818CF8?style=flat-square" alt="Linux | Windows | macOS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-94A3B8?style=flat-square" alt="MIT OR Apache-2.0 License" /></a>
 </p>
 
@@ -29,8 +29,8 @@ Most AI agents — including **Gemini, ChatGPT, Claude.ai, and mobile/web assist
 `computer-use-mini` (`mini-mcpd`) solves all four problems in **one 7.7 MB safe Rust binary**:
 
 1. **Single-URL Zero-Step Remote MCP (Built for Gemini & Cloud Agents)**: Authenticates via a constant-time high-entropy capability URL + built-in **1-click Cloudflare Quick Tunnel** (or permanent named tunnel). Paste **one URL** into Gemini, Claude.ai, ChatGPT, Cursor, or VS Code — zero OAuth wizard, zero custom headers, zero `stdio` bridge.
-2. **Your Real Signed-In Chrome (Zero Login Walls, Zero 2FA Loops)**: Pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Your agent works inside your **real authenticated tabs** (Gmail, GitHub, Jira, Stripe, AWS, internal portals) in an isolated color-coded Tab Group (`⚡ <Agent>`) with an animated cursor — or spins up a clean sandbox on demand.
-3. **Non-Focus-Stealing Background Desktop + Full Stack in ~11–13 MB RAM**: Consolidates Shell, Persistent PTYs, Ripgrep/Atomic FS (with 64 MB rollback store), Document/Image Read, Browser, Background Desktop GUI (`MainWindowHandle=0` on Windows, X11/AT-SPI2 on Linux), and Compound `batch` chaining into **21 strict-schema tools (~4.0k–4.7k tokens)**.
+2. **Your Real Signed-In Chrome + Human 2FA/CAPTCHA Handoff**: Pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Your agent works inside your **real authenticated tabs** in an isolated color-coded Tab Group (`⚡ <Agent>`) with an animated cursor — and if a 2FA code, CAPTCHA, or approval screen appears, `browser_act(action="ask_user", message="...")` sends an OS notification and opens a live **Action Required** banner in `/ui` to pause cleanly and resume with a fresh snapshot the instant you click **Continue Agent**.
+3. **6.2x Faster Snapshots & 59%–94% Fewer Tokens in ~11–13 MB RAM**: Consolidates Shell, Persistent PTYs, Ripgrep/Atomic FS (with 64 MB rollback store), Document/Image Read, Browser, Non-Focus-Stealing Background Desktop GUI (`MainWindowHandle=0` on Windows, X11/AT-SPI2 on Linux), Compound `batch` chaining, and **5 built-in MCP Prompts (`prompts/list`)** into **21 strict-schema tools (~4.0k–4.7k tokens — 94% smaller than legacy 92-tool stacks)**, delivering **5.21 ms** snapshots (**1.58 ms / ~65 tokens** with `since="latest"` diffs) and **59%–72% fewer end-to-end LLM tokens** than Playwright MCP and Chrome DevTools MCP.
 4. **Per-Agent RBAC Control Center (`/ui`)**: Mint distinct single-link URLs per agent (*Gemini Research — Read-Only Browser*, *Claude Code — Shell + FS*, *Ops Bot — Full*), toggle any of the 21 tools (`Off` / `RO` / `Scoped` / `Full`) live with zero restart, and protect your machine with `unsafe_code = "forbid"`, symlink-aware Protected Path Guard, SSRF blocking, and rotating `audit.jsonl`.
 
 <p align="center">
@@ -71,7 +71,7 @@ Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms in `v0.9.3` (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms in `v0.9.3` (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms in `v0.9.3` (**7.7x faster**) |
-| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 140/140 Rust tests · 13/13 guardrails · 0 warnings** | — |
+| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 147/147 Rust tests · 13/13 guardrails · 0 warnings** | — |
 
 ### Same-Host Competing MCP Server Comparison
 
@@ -105,7 +105,8 @@ Full 4-arm execution-verified benchmark report, live Windows + Linux latency tab
 | Capability | `computer-use-mini` | Anthropic CUA | Playwright / Chrome DevTools MCP | Desktop Commander |
 | :--- | :---: | :---: | :---: | :---: |
 | **Single-URL Zero-Step Remote MCP (Gemini / Cloud AI)** | **Yes (1 URL + 1-Click Tunnel)** | No | No (`stdio` local) | No (`stdio` local) |
-| **Real Signed-In Chrome (MV3 + Dual-Profile CDP)** | **Yes (Zero 2FA walls)** | No | Fresh logged-out profile | No |
+| **Real Signed-In Chrome + `ask_user` 2FA/CAPTCHA Handoff** | **Yes (MV3 + Live `/ui` Banner)** | No | Fresh logged-out profile | No |
+| **Built-In MCP Prompts (`prompts/list`) & `--init` Wizard** | **Yes (5 recipes + 30s wizard)** | No | No | No |
 | **Single Native Rust Binary (Zero `unsafe`)** | **Yes (~7.7 MB, 11–13 MB RAM)** | No (VM loop) | No (Node.js) | No (Node.js) |
 | **Non-Focus-Stealing Background Desktop GUI** | **Yes (Linux X11 + Win UIA)** | Focus-stealing | No | No |
 | **Per-Agent RBAC Control Center (`/ui`) & Tab Colors** | **Yes (Live hot-reload)** | No | No | No |
@@ -129,7 +130,7 @@ Launch the embedded localhost Control Center anytime with `mini-mcpd --gui` (ope
 ### Quick Install (Prebuilt Binary + SHA256 Verification)
 
 ```bash
-# Linux (x86_64) -> ~/.local/bin/mini-mcpd
+# Linux (x86_64) or macOS (Apple Silicon / Intel) -> ~/.local/bin/mini-mcpd
 curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh
 ```
 
@@ -141,13 +142,16 @@ irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/in
 Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.6` and `MINI_MCP_INSTALL_DIR=...`, then run:
 
 ```bash
+# 30-second interactive setup (provisions a least-privilege profile + prints 1-step URL & config)
+mini-mcpd --init --preset gemini-safe --client gemini
+
 # Verify install & host health
 mini-mcpd --doctor
 
 # Launch Control Center (/ui) to copy your 1-step URL or start a Quick Tunnel
 mini-mcpd --gui
 
-# Or print a ready-to-paste client config snippet
+# Or print a ready-to-paste client config snippet anytime
 mini-mcpd --print-url
 mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>
 ```
@@ -195,7 +199,7 @@ MINI_MCP_HOST=127.0.0.1 MINI_MCP_PORT=8790 MINI_MCP_SECRET_PATH="/mcp-$(openssl 
 | **System (2)** | `about_this_machine`, `system_info` | Live CPU, RAM, disks, listening ports, systemd/Windows services, Docker containers, Tailscale IP |
 | **Shell & PTY (4)** | `shell_exec`, `pty_start`, `pty_io`, `pty_manage` | Audited `sudo --preserve-env`, child env scrubbing, process-group timeout/reaping, monotonic 512 KB ring buffer, `wait_for`, `wait_idle_ms`, `SIGINT`/`SIGTERM`/`EOF` |
 | **Filesystem (5)** | `fs_list`, `fs_read`, `fs_search`, `fs_write`, `fs_edit` | `mode="outline"` symbol extractor, UTF-8-safe `max_chars` + `next_offset`, PDF/DOCX/XLSX/Image native blocks, ripgrep search, atomic multi-file `replace_all` + `dry_run` + 64 MB rollback store |
-| **Browser (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | Extension-first MV3 bridge + dual-profile (`user` + `agent`) CDP fallback, per-agent tab groups & animated cursors, `navigate` + `wait_for(url_contains=...)` in `steps`, Shadow DOM + iframe coords, O(N) `since="latest"` diff, `mode="hybrid"` Set-of-Mark JPEG, `set_cookies` / `sync_cookies`, `mode="perf"` Web Vitals, parallel SSRF-safe `fast_fetch` |
+| **Browser (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | Extension-first MV3 bridge + dual-profile (`user` + `agent`) CDP fallback, per-agent tab groups & animated cursors, **`action="ask_user"` human 2FA/CAPTCHA handoff** (OS notification + `/ui` banner), `navigate` + `wait_for(url_contains=...)` in `steps`, Shadow DOM + iframe coords, O(N) `since="latest"` diff (`~65 tok`), `mode="hybrid"` Set-of-Mark JPEG, `set_cookies` / `sync_cookies`, `mode="perf"` Web Vitals, parallel SSRF-safe `fast_fetch` |
 | **Desktop GUI (4)** | `desktop_observe`, `desktop_act`, `desktop_clipboard`, `desktop_advanced` | Background X11/AT-SPI2 & Windows virtual mouse/keyboard (never steals focus), `wait_ms` step support, `apps` filter/limit, 1440px default screenshot cap, zoom crops, system clipboard |
 | **Orchestration (1)** | `batch` | Sequential or parallel fan-out, per-step `retries` + `retry_delay_ms`, typed `${{steps.<id>.<field>}}` interpolation, automatic native MCP image block hoisting |
 

@@ -264,14 +264,15 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_act",
-            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_ms, wait_for, emulate, block_urls). Prefer passing a 'steps' array to batch multiple navigate/fill/select/click/wait actions in 1 call (with optional observe=true|'diff'|'semantic'|'hybrid') to minimize agent turns.",
+            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_ms, wait_for, emulate, block_urls, ask_user). Use action='ask_user' with 'message' when hitting 2FA, CAPTCHA, or human approval checkpoints so the user can approve/reply in /ui and resume seamlessly. Prefer passing a 'steps' array to batch multiple actions in 1 call (with optional observe=true|'diff'|'semantic'|'hybrid') to minimize agent turns.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "navigate", "wait_ms", "wait_for", "emulate", "block_urls"]},
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "navigate", "wait_ms", "wait_for", "emulate", "block_urls", "ask_user"]},
+                    "message": {"type": "string", "description": "Prompt shown to the human in /ui and desktop notification when action='ask_user' (e.g. 2FA code, CAPTCHA, or approval)"},
                     "ref": {"type": "integer"},
                     "selector": {"type": "string"},
                     "url": {"type": "string"},

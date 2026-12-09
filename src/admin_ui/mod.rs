@@ -389,6 +389,7 @@ pub async fn handle_admin_request(
                     "palette": AGENT_COLOR_PALETTE,
                     "policy": state.policy.snapshot(),
                     "extension": state.ext_bridge.status(),
+                    "pending_handoffs": state.handoffs.list_pending(),
                     "tool_defs": build_tool_defs(),
                     "metrics": metrics_snap,
                     "host": {
@@ -445,6 +446,54 @@ pub async fn handle_admin_request(
 
     if path == "/api/admin/browser-tabs" && method == Method::GET {
         return handlers::handle_browser_tabs(&state).await;
+    }
+
+    if path == "/api/admin/handoff/resolve" && method == Method::POST {
+        let bytes = match read_body_with_limit(&headers, req.into_body(), 16 * 1024).await {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        let val: Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                return with_admin_security_headers(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": format!("invalid json: {e}")})),
+                    )
+                        .into_response(),
+                    false,
+                );
+            }
+        };
+        let Some(id) = val
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        else {
+            return with_admin_security_headers(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "missing 'id'"})),
+                )
+                    .into_response(),
+                false,
+            );
+        };
+        let approved = val
+            .get("approved")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let reply = val.get("reply").and_then(|v| v.as_str()).map(String::from);
+        let resolved = state.handoffs.resolve(id, approved, reply);
+        return with_admin_security_headers(
+            (
+                StatusCode::OK,
+                Json(json!({"ok": true, "resolved": resolved, "id": id, "approved": approved})),
+            )
+                .into_response(),
+            false,
+        );
     }
 
     if path == "/api/admin/reload-extension" && method == Method::POST {

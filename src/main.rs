@@ -3,10 +3,12 @@
 mod admin_ui;
 mod browser;
 mod cli;
+mod cli_init;
 mod desktop;
 mod ext_bridge;
 mod fs_ops;
 mod guard;
+mod handoff;
 mod mcp;
 mod mcp_activity;
 mod metrics;
@@ -637,7 +639,9 @@ async fn main() -> anyhow::Result<()> {
         match flag {
             "--help" | "-h" => {
                 println!(
-                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --tui                Launch native terminal Control Center (tools, scope, agents)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--name <agent>] [--non-interactive]
+                           30-second guided setup wizard (provisions agent & prints 1-URL link)
+      --tui                Launch native terminal Control Center (tools, scope, agents)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -666,6 +670,11 @@ async fn main() -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
+            "--init" | "init" => {
+                let opts = cli_init::parse_init_args(&cli_args[1..])?;
+                cli_init::run_init(opts, &resolve_base_url())?;
+                return Ok(());
+            }
             "--tui" | "tui" => {
                 let port: u16 = std::env::var("MINI_MCP_PORT")
                     .ok()
@@ -680,7 +689,30 @@ async fn main() -> anyhow::Result<()> {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(DEFAULT_MCP_PORT);
                 let url = format!("http://127.0.0.1:{port}/ui");
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
+                {
+                    let app_arg = format!("--app={url}");
+                    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+                    let launched = if std::path::Path::new(chrome).exists() {
+                        std::process::Command::new(chrome)
+                            .arg(&app_arg)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                    } else {
+                        std::process::Command::new("open")
+                            .arg(&url)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                    };
+                    if launched.is_err() {
+                        println!("Open {url} in your browser.");
+                    } else {
+                        println!("Opened Control Center GUI at {url}");
+                    }
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
                 {
                     let launched = std::process::Command::new("google-chrome")
                         .arg(format!("--app={url}"))
@@ -807,6 +839,7 @@ async fn main() -> anyhow::Result<()> {
         rollbacks: fs_ops::RollbackStore::new(),
         browser: browser::BrowserEngine::with_extension(ext_bridge.clone()),
         ext_bridge,
+        handoffs: handoff::HandoffHub::new(),
         desktop: desktop::CuaClient::new(),
         sysmon: sysinfo_mod::SysMonitor::new(),
         metrics: metrics::Metrics::new(),

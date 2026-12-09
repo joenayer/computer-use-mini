@@ -302,6 +302,7 @@ fn make_test_state() -> (Arc<AppState>, std::path::PathBuf) {
         rollbacks: crate::fs_ops::RollbackStore::new(),
         browser: crate::browser::BrowserEngine::with_extension(ext_bridge.clone()),
         ext_bridge,
+        handoffs: crate::handoff::HandoffHub::new(),
         desktop: crate::desktop::CuaClient::new(),
         sysmon: crate::sysinfo_mod::SysMonitor::new(),
         metrics: crate::metrics::Metrics::new(),
@@ -775,5 +776,86 @@ async fn admin_reload_extension_returns_503_when_disconnected() {
     let (st, val) = call_admin(state, Method::POST, "/api/admin/reload-extension", None).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(val["error"], json!("extension not connected"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_handoff_resolve_unblocks_pending_request() {
+    let (state, dir) = make_test_state();
+    let hub = state.handoffs.clone();
+    let waiter = tokio::spawn(async move {
+        hub.request("gemini", None, None, "Enter 2FA code", Some(10_000), false)
+            .await
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let (st, st_val) = call_admin(state.clone(), Method::GET, "/api/admin/state", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let pending = st_val["pending_handoffs"].as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    let hid = pending[0]["id"].as_str().unwrap().to_string();
+
+    let (st, r_val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/handoff/resolve",
+        Some(json!({"id": hid, "approved": true, "reply": "424242"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r_val["resolved"], json!(true));
+
+    let res = waiter.await.unwrap().unwrap();
+    assert_eq!(res.status, "resolved");
+    assert!(res.approved);
+    assert_eq!(res.user_reply.as_deref(), Some("424242"));
+    assert!(state.handoffs.list_pending().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn mcp_prompts_list_and_get_over_jsonrpc() {
+    let (state, dir) = make_test_state();
+    let perms = state.policy.snapshot().global;
+
+    let init = crate::mcp::handle_rpc_for_agent(
+        &state,
+        &perms,
+        None,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+    )
+    .await
+    .unwrap();
+    assert!(init["result"]["capabilities"]["prompts"].is_object());
+
+    let list = crate::mcp::handle_rpc_for_agent(
+        &state,
+        &perms,
+        None,
+        json!({"jsonrpc":"2.0","id":2,"method":"prompts/list","params":{}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list["result"]["prompts"].as_array().unwrap().len(), 5);
+
+    let got = crate::mcp::handle_rpc_for_agent(
+        &state,
+        &perms,
+        None,
+        json!({
+            "jsonrpc":"2.0",
+            "id":3,
+            "method":"prompts/get",
+            "params":{"name":"signed_in_browser_with_2fa","arguments":{"url":"https://billing.example.com","goal":"download invoice"}}
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(got["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("download invoice"));
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,8 +5,8 @@
 ## Core Competitive Advantages (Why `computer-use-mini` Exists)
 
 1. **Single-URL Zero-Step Remote MCP (Built for Cloud Agents Without Computer Use)**: Cloud/web AI clients such as Gemini's custom MCP connector, Claude.ai remote MCP, ChatGPT custom MCP, and mobile agent apps only accept a single HTTPS Streamable HTTP URL and cannot run local `stdio` servers or multi-step OAuth flows. `mini-mcpd` authenticates via a constant-time high-entropy capability URL paired with a built-in 1-click Cloudflare Quick Tunnel (or permanent named tunnel). Paste one URL and your cloud AI immediately controls your Linux or Windows machine.
-2. **Real Signed-In Chrome (Zero Login Walls, Zero 2FA Loops)**: Playwright MCP and headless browser containers start with blank, logged-out profiles and stall on login/2FA screens. `mini-mcpd` pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Each agent works inside an isolated color-coded Chrome Tab Group (`⚡ <Agent>`) with an animated cursor in your real authenticated browser.
-3. **Non-Focus-Stealing Background Desktop + Full Stack in One Binary**: Consolidates Shell, Persistent PTYs, Ripgrep/Atomic Filesystem (with 64 MB rollback store + PDF/DOCX/XLSX/Image reads), Dual-Profile Browser, Non-Focus-Stealing Desktop GUI (Linux KDE/X11 + AT-SPI2 and Windows UIA, `MainWindowHandle=0`), and Compound `batch` chaining into **21 strict-schema tools (~4.0k–4.7k tokens)** instead of 4–5 Node/Python/Docker servers burning 500 MB–2 GB RAM and 70k+ tokens.
+2. **Real Signed-In Chrome + Human 2FA/CAPTCHA Handoff**: Playwright MCP and headless browser containers start with blank, logged-out profiles and stall on login/2FA screens. `mini-mcpd` pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`), isolated color-coded Chrome Tab Groups (`⚡ <Agent>`), and `browser_act(action="ask_user", message="...")` to pause on 2FA/CAPTCHA with an OS notification + `/ui` **Action Required** banner and resume cleanly with a fresh snapshot.
+3. **Speed & Token Efficiency in One Binary**: Consolidates Shell, Persistent PTYs, Ripgrep/Atomic FS (with 64 MB rollback store + PDF/DOCX/XLSX/Image reads), Dual-Profile Browser, Non-Focus-Stealing Desktop GUI (Linux KDE/X11 + AT-SPI2 and Windows UIA, `MainWindowHandle=0`), Compound `batch` chaining, and **5 built-in MCP Prompts (`prompts/list`)** into **21 strict-schema tools (~4.0k–4.7k tokens — 94% smaller than legacy 92-tool stacks)**, delivering **6.2x faster browser snapshots** (`5.21 ms`, or `1.58 ms` / `~65 tokens` with `since="latest"` diffs), **0.31 ms p50** burst latency, and **59%–72% fewer end-to-end LLM tokens** than `@playwright/mcp` and `chrome-devtools-mcp`.
 4. **Per-Agent RBAC Control Center (`/ui`)**: Mint distinct single-link capability URLs per agent (e.g., Gemini Read-Only Browser, Claude Shell + FS, Ops Full) and toggle any of the 21 tools across `Off` / `RO` / `Scoped` / `Full` live with zero daemon restart.
 
 ## Documentation Map
@@ -22,8 +22,9 @@
 
 ## Quick Install & Commands
 
-- Linux (x86_64): `curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh`
+- Linux (x86_64) & macOS (arm64/x86_64): `curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh`
 - Windows (x86_64): `irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex`
+- 30-second onboarding wizard: `mini-mcpd --init --preset <gemini-safe|claude-dev|readonly|full> --client <gemini|claude|cursor|vscode>`
 - Print single capability URL: `mini-mcpd --print-url`
 - Generate client config: `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`
 - Open Control Center (`/ui`): `mini-mcpd --gui`
