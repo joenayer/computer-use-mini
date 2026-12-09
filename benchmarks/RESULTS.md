@@ -1,4 +1,27 @@
-# MCP Benchmark Results (`mini-mcpd` v0.8.1)
+# MCP Benchmark Results (`mini-mcpd` v0.9.3)
+
+## Live `v0.9.3` Task Completion & Footprint (Linux + Windows 11)
+
+Measured live on production Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_WINDOW`) hosts running `mini-mcpd` `v0.9.3` with Chrome MV3 extension `v0.9.3` connected (2026-12-08):
+
+### Transport & Browser Latency Highlights (`v0.9.3` vs. `v0.6.0`)
+
+| Metric | `mini-mcpd` `v0.6.0` | `mini-mcpd` `v0.9.3` | Improvement |
+| :--- | :---: | :---: | :---: |
+| **Native CDP 7-op Cycle (p50)** | 239.9 ms | **149.7 ms** | **-37.6%** |
+| **MV3 Extension `browser_tabs(close)` (p50)** | 51.3 ms | **0.6 ms** | **85.5x faster** |
+
+### Windows 11 Live Private RAM Footprint (`v0.9.3` vs. Competing Stacks)
+
+| Stack | Process Count | Private RAM | Ratio vs. `mini-mcpd` |
+| :--- | :---: | :---: | :---: |
+| **`mini-mcpd` `v0.9.3` (headless)** | **1 proc** | **13.45–14.46 MB** | **1.0x (baseline)** |
+| `browser-use` | multi-proc | 107.6 MB | 7.4x–8.0x higher |
+| `munim` + `supergateway` | multi-proc | 155.2 MB | 10.7x–11.5x higher |
+| `cua-driver` + proxy | multi-proc | 155.7 MB | 10.8x–11.6x higher |
+| `winremote` | multi-proc | 290.5 MB | 20.1x–21.6x higher |
+
+---
 
 ## Live Windows & Linux Footprint and Latency (`mini-mcpd` v0.8.1)
 

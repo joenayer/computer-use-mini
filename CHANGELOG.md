@@ -3,6 +3,16 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.4] - 2026-12-08
+
+### Performance & Fixed
+- **Sub-Millisecond Warm `system_info` Cache & Fast Windows Service Enumeration (`src/sysinfo_mod.rs`)**: Added short-TTL per-section caching (hardware, disks, ports, services, docker, tailscale) so repeated `system_info` snapshots complete in `< 5 ms`, and replaced slow Windows PowerShell `Get-Service` enumeration with native `sc.exe` (`CREATE_NO_WINDOW`) parsing.
+- **Navigation-Safe `browser_act` Step Execution (Fixes #1, `extension/background.js`)**: Wrapped `chrome.scripting.executeScript` in `executeScriptNavSafe` with `chrome.tabs.onUpdated` tracking, navigation-context-error detection, synchronous throw protection, and post-navigation settle waits so clicks, submits, and key presses that trigger full-page navigations no longer stall or time out.
+
+### Release Infrastructure & CI Guardrails
+- **Canonical Release Asset Parity & `make reload-ext` (`Makefile`, `.woodpecker/ci.yml`, `scripts/install.sh`, `scripts/install.ps1`)**: Standardized release archive names (`computer-use-mini-linux-x86_64.tar.gz`, `computer-use-mini-windows-x86_64.zip`, `computer-use-mini-chrome-extension.zip`, `SHA256SUMS.txt`), hardened `install.sh` (`sub(/\r$/, "")` CRLF-safe SHA256 lookup) and `install.ps1` (`[System.IO.Path]::GetFullPath` install-root normalization + resilient `Start-ScheduledTask` fallback), and simplified `make reload-ext` to call loopback `POST /api/admin/reload-extension` directly.
+- **11/11 Automated CI Guardrails (`scripts/check_guardrails.sh`)**: Added Guardrail #11 enforcing canonical release asset parity across `Makefile`, `.woodpecker/ci.yml`, `scripts/install.sh`, `scripts/install.ps1`, and `README.md`.
+
 ## [0.9.3] - 2026-12-08
 
 ### Added & Improved

@@ -41,14 +41,14 @@ if ([string]::IsNullOrWhiteSpace($Tag) -or $Tag -eq 'latest') {
         }
     }
     if ([string]::IsNullOrWhiteSpace($Tag)) {
-        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.7.1' to pin a version)."
+        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.9.4' to pin a version)."
     }
 } elseif (-not $Tag.StartsWith('v')) {
     $Tag = "v$Tag"
 }
 
-$Archive = "mini-mcpd-$Tag-windows-x86_64.zip"
-$ExtArchive = 'computer-use-mini-extension.zip'
+$Archive = 'computer-use-mini-windows-x86_64.zip'
+$ExtArchive = 'computer-use-mini-chrome-extension.zip'
 $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mini-mcpd-install-" + [System.Guid]::NewGuid().ToString('N'))
@@ -99,9 +99,40 @@ try {
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $DestPath = Join-Path $InstallDir $BinName
+
+    $RunningProcs = @(Get-Process -Name 'mini-mcpd' -ErrorAction SilentlyContinue)
+    if ($RunningProcs.Count -gt 0) {
+        Write-Host "Stopping running mini-mcpd process(es) before updating $DestPath..."
+        foreach ($Proc in $RunningProcs) {
+            try {
+                Stop-Process -Id $Proc.Id -ErrorAction SilentlyContinue
+            } catch {}
+        }
+        $Deadline = (Get-Date).AddSeconds(5)
+        while ((Get-Date) -lt $Deadline) {
+            if (-not (Get-Process -Name 'mini-mcpd' -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 200
+        }
+        $RemainingProcs = @(Get-Process -Name 'mini-mcpd' -ErrorAction SilentlyContinue)
+        if ($RemainingProcs.Count -gt 0) {
+            foreach ($Proc in $RemainingProcs) {
+                try {
+                    Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
+            Start-Sleep -Milliseconds 300
+        }
+    }
+
     Copy-Item -Path $BinSrc.FullName -Destination $DestPath -Force
 
-    $InstallRoot = Split-Path -Path $InstallDir -Parent
+    $NormalizedFullInstallDir = [System.IO.Path]::GetFullPath($InstallDir)
+    $TrimmedInstallDir = $NormalizedFullInstallDir.TrimEnd('\', '/')
+    if ((Split-Path -Path $TrimmedInstallDir -Leaf) -ieq 'bin') {
+        $InstallRoot = Split-Path -Path $TrimmedInstallDir -Parent
+    } else {
+        $InstallRoot = $TrimmedInstallDir
+    }
     if ((Test-Path $ExtArchivePath) -and $Checksums.ContainsKey($ExtArchive)) {
         $ActualExtHash = (Get-FileHash -Path $ExtArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($ActualExtHash -ne $Checksums[$ExtArchive]) {
@@ -115,20 +146,27 @@ try {
 
     if ($env:MINI_MCP_INSTALL_SERVICE -eq '1') {
         $VbsPath = Join-Path $InstallRoot 'launch-headless.vbs'
+        $EscapedRoot = $InstallRoot.Replace('"', '""')
+        $EscapedDest = $DestPath.Replace('"', '""')
         $VbsBody = @"
 Set sh = CreateObject("WScript.Shell")
-sh.CurrentDirectory = "$InstallRoot"
-sh.Run """$DestPath""", 0, False
+sh.CurrentDirectory = "$EscapedRoot"
+sh.Run """$EscapedDest""", 0, False
 "@
-        Set-Content -Path $VbsPath -Value $VbsBody -Encoding ASCII
+        Set-Content -Path $VbsPath -Value $VbsBody -Encoding Unicode
         $Action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //NoLogo `"$VbsPath`"" -WorkingDirectory $InstallRoot
         $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
         $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
         Register-ScheduledTask -TaskName 'ComputerUseMiniMcp' -Action $Action -Trigger $Trigger -Settings $Settings -Description 'computer-use-mini (mini-mcpd) headless MCP server' -Force | Out-Null
+        try {
+            Start-ScheduledTask -TaskName 'ComputerUseMiniMcp'
+        } catch {
+            Write-Warning "Registered Scheduled Task 'ComputerUseMiniMcp' but could not start it immediately: $($_.Exception.Message)"
+        }
         $StartMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
         $UrlFile = Join-Path $StartMenu 'Computer Use Mini Control Center.url'
-        Set-Content -Path $UrlFile -Value "[InternetShortcut]`r`nURL=http://127.0.0.1:8790/ui`r`n" -Encoding ASCII
-        Write-Host "Registered 100% headless Scheduled Task 'ComputerUseMiniMcp' and Start Menu GUI shortcut."
+        Set-Content -Path $UrlFile -Value "[InternetShortcut]`r`nURL=http://127.0.0.1:8790/ui`r`n" -Encoding Unicode
+        Write-Host "Registered and started 100% headless Scheduled Task 'ComputerUseMiniMcp' and Start Menu GUI shortcut."
     }
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')

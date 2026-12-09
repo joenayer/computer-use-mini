@@ -64,7 +64,7 @@ if [ -z "${TAG}" ] || [ "${TAG}" = "latest" ]; then
   if [ -z "${TAG}" ] && command -v gh >/dev/null 2>&1; then
     TAG="$(gh release view -R "${REPO}" --json tagName -q '.tagName' 2>/dev/null || true)"
   fi
-  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.7.1 to pin a version)"
+  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.9.4 to pin a version)"
 else
   case "${TAG}" in
     v*) ;;
@@ -72,7 +72,7 @@ else
   esac
 fi
 
-ARCHIVE="${BIN_NAME}-${TAG}-linux-x86_64.tar.gz"
+ARCHIVE="computer-use-mini-linux-x86_64.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
 TMPDIR="$(mktemp -d)"
@@ -90,7 +90,7 @@ if ! (curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}" \
   fi
 fi
 
-awk -v file="${ARCHIVE}" '$2 == file || $2 == "*" file { print; found=1 } END { exit !found }' \
+awk -v file="${ARCHIVE}" '{ sub(/\r$/, "") } $2 == file || $2 == "*" file { print; found=1 } END { exit !found }' \
   "${TMPDIR}/SHA256SUMS.txt" > "${TMPDIR}/expected.sha256" \
   || err "checksum entry for ${ARCHIVE} not found in SHA256SUMS.txt"
 

@@ -1,4 +1,4 @@
-.PHONY: verify verify-win test release bench-check bench-transport ext-zip e2e-live
+.PHONY: verify verify-win test release bench-check bench-transport ext-zip reload-ext e2e-live
 
 BIN := target/release/mini-mcpd
 
@@ -33,7 +33,10 @@ bench-transport:
 
 ext-zip:
 	@mkdir -p dist
-	@python3 -c 'import pathlib, zipfile; root = pathlib.Path("extension"); out = pathlib.Path("dist/computer-use-mini-extension.zip"); skip = {"__pycache__"}; zf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and not any(part.startswith(".") or part in skip for part in p.relative_to(root).parts) and not p.name.endswith(("~", ".tmp", ".swp", ".bak"))]; zf.close(); print(f"Built {out} ({out.stat().st_size} bytes)")'
+	@python3 -c 'import pathlib, zipfile; root = pathlib.Path("extension"); out = pathlib.Path("dist/computer-use-mini-chrome-extension.zip"); skip = {"__pycache__"}; zf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and not any(part.startswith(".") or part in skip for part in p.relative_to(root).parts) and not p.name.endswith(("~", ".tmp", ".swp", ".bak"))]; zf.close(); print(f"Built {out} ({out.stat().st_size} bytes)")'
+
+reload-ext:
+	@curl -fsS -X POST "http://127.0.0.1:$${MINI_MCP_PORT:-8790}/api/admin/reload-extension" -H "Origin: http://127.0.0.1:$${MINI_MCP_PORT:-8790}" && echo ""
 
 e2e-live:
 	python3 tests/e2e_suite.py --live-url http://127.0.0.1:8790

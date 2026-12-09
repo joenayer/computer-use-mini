@@ -1,12 +1,29 @@
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 use tokio::process::Command;
 
+#[derive(Clone)]
+struct StaticHostInfo {
+    hostname: String,
+    os: String,
+    kernel: String,
+}
+
+fn static_host_info() -> &'static StaticHostInfo {
+    static INFO: OnceLock<StaticHostInfo> = OnceLock::new();
+    INFO.get_or_init(|| StaticHostInfo {
+        hostname: System::host_name().unwrap_or_else(|| "localhost".into()),
+        os: System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into()),
+        kernel: System::kernel_version().unwrap_or_default(),
+    })
+}
+
 pub fn server_instructions() -> String {
-    let host = System::host_name().unwrap_or_else(|| "localhost".into());
-    let os = System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into());
+    let info = static_host_info();
+    let host = &info.hostname;
+    let os = &info.os;
     let note = std::env::var("MINI_MCP_HOST_NOTE")
         .ok()
         .map(|s| s.trim().to_string())
@@ -22,8 +39,9 @@ pub fn server_instructions() -> String {
 }
 
 pub fn about_text() -> String {
-    let host = System::host_name().unwrap_or_else(|| "localhost".into());
-    let os = System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into());
+    let info = static_host_info();
+    let host = &info.hostname;
+    let os = &info.os;
     let note = std::env::var("MINI_MCP_HOST_NOTE")
         .ok()
         .map(|s| s.trim().to_string())
@@ -49,27 +67,83 @@ Working rules:\n\
     )
 }
 
+const QUICK_CMD_TIMEOUT: Duration = Duration::from_secs(3);
+const HW_DISK_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(5);
+
+struct HardwareState {
+    sys: System,
+    cpus: usize,
+    last_cpu_refresh: Instant,
+    cached_cpu_usage_pct: f32,
+}
+
+#[derive(Clone)]
+struct CachedValue {
+    value: Value,
+    fetched_at: Instant,
+}
+
+#[derive(Default)]
+struct ProbeCache {
+    disks: Option<CachedValue>,
+    ports: Option<CachedValue>,
+    services: Option<CachedValue>,
+    docker: Option<CachedValue>,
+    tailscale: Option<CachedValue>,
+}
+
+impl ProbeCache {
+    fn get_fresh(entry: &Option<CachedValue>, ttl: Duration) -> Option<Value> {
+        entry
+            .as_ref()
+            .filter(|c| c.fetched_at.elapsed() < ttl)
+            .map(|c| c.value.clone())
+    }
+}
+
 #[derive(Clone)]
 pub struct SysMonitor {
-    sys: Arc<Mutex<System>>,
+    hw: Arc<Mutex<HardwareState>>,
+    proc_sys: Arc<Mutex<System>>,
+    cache: Arc<Mutex<ProbeCache>>,
+    cache_ttl: Duration,
 }
 
 impl SysMonitor {
     pub fn new() -> Self {
-        let mut sys = System::new_with_specifics(
+        Self::with_cache_ttl(PROBE_CACHE_TTL)
+    }
+
+    fn with_cache_ttl(cache_ttl: Duration) -> Self {
+        // Seed the baseline CPU and memory sample once at startup so subsequent
+        // snapshots compute real CPU% without ever blocking on a sleep().
+        let sys = System::new_with_specifics(
             RefreshKind::nothing()
                 .with_memory(MemoryRefreshKind::everything())
                 .with_cpu(CpuRefreshKind::everything()),
         );
-        sys.refresh_cpu_usage();
+        let cpus = sys.cpus().len();
+        let initial_cpu = sys.global_cpu_usage();
+        let _ = static_host_info();
         Self {
-            sys: Arc::new(Mutex::new(sys)),
+            hw: Arc::new(Mutex::new(HardwareState {
+                sys,
+                cpus,
+                last_cpu_refresh: Instant::now(),
+                cached_cpu_usage_pct: initial_cpu,
+            })),
+            proc_sys: Arc::new(Mutex::new(System::new_with_specifics(
+                RefreshKind::nothing(),
+            ))),
+            cache: Arc::new(Mutex::new(ProbeCache::default())),
+            cache_ttl,
         }
     }
 
     pub fn self_process_stats(&self) -> (f64, f32) {
         let pid = sysinfo::Pid::from_u32(std::process::id());
-        let mut sys = self.sys.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sys = self.proc_sys.lock().unwrap_or_else(|e| e.into_inner());
         sys.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&[pid]),
             true,
@@ -85,10 +159,37 @@ impl SysMonitor {
             (0.0, 0.0)
         }
     }
-}
 
-const QUICK_CMD_TIMEOUT: Duration = Duration::from_secs(3);
-const HW_DISK_TIMEOUT: Duration = Duration::from_secs(5);
+    fn hardware_snapshot(&self) -> Value {
+        let mut state = self.hw.lock().unwrap_or_else(|e| e.into_inner());
+        state.sys.refresh_memory();
+        let now = Instant::now();
+        if now.duration_since(state.last_cpu_refresh) >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
+            state.sys.refresh_cpu_usage();
+            state.last_cpu_refresh = now;
+            state.cached_cpu_usage_pct = state.sys.global_cpu_usage();
+        }
+        let total_gb = state.sys.total_memory() as f64 / 1_073_741_824.0;
+        let used_gb = state.sys.used_memory() as f64 / 1_073_741_824.0;
+        let avail_gb = state.sys.available_memory() as f64 / 1_073_741_824.0;
+        let cpu_pct = state.cached_cpu_usage_pct;
+        let cpus = state.cpus;
+        drop(state);
+
+        let host = static_host_info();
+        json!({
+            "hostname": host.hostname,
+            "os": host.os,
+            "kernel": host.kernel,
+            "cpus": cpus,
+            "cpu_usage_pct": format!("{:.1}", cpu_pct),
+            "mem_total_gb": format!("{:.1}", total_gb),
+            "mem_used_gb": format!("{:.1}", used_gb),
+            "mem_avail_gb": format!("{:.1}", avail_gb),
+            "uptime_secs": System::uptime(),
+        })
+    }
+}
 
 async fn run_quick_async_with_timeout(cmd: &str, args: &[&str], timeout: Duration) -> String {
     let mut c = Command::new(cmd);
@@ -109,6 +210,142 @@ async fn run_quick_async(cmd: &str, args: &[&str]) -> String {
     run_quick_async_with_timeout(cmd, args, QUICK_CMD_TIMEOUT).await
 }
 
+fn collect_disks() -> Value {
+    let d = Disks::new_with_refreshed_list();
+    let list: Vec<Value> = d
+        .iter()
+        .filter(|d| {
+            #[cfg(windows)]
+            {
+                d.total_space() > 0
+            }
+            #[cfg(not(windows))]
+            {
+                let mp = d.mount_point().to_string_lossy();
+                mp == "/"
+                    || mp.starts_with("/home")
+                    || mp.starts_with("/mnt")
+                    || mp.starts_with("/data")
+            }
+        })
+        .map(|d| {
+            let total = d.total_space() as f64 / 1_073_741_824.0;
+            let avail = d.available_space() as f64 / 1_073_741_824.0;
+            json!({
+                "mount": d.mount_point().to_string_lossy(),
+                "fs": d.file_system().to_string_lossy(),
+                "total_gb": format!("{:.1}", total),
+                "avail_gb": format!("{:.1}", avail),
+            })
+        })
+        .collect();
+    Value::Array(list)
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_sc_services(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("SERVICE_NAME:")
+                .map(|name| name.trim().to_string())
+        })
+        .filter(|name| !name.is_empty())
+        .take(40)
+        .collect()
+}
+
+async fn probe_ports() -> Value {
+    #[cfg(unix)]
+    let ports: Vec<String> = {
+        let ss = run_quick_async("ss", &["-tlnH"]).await;
+        ss.lines()
+            .filter_map(|l| l.split_whitespace().nth(3).map(|s| s.to_string()))
+            .take(40)
+            .collect()
+    };
+    #[cfg(windows)]
+    let ports: Vec<String> = {
+        let ns = run_quick_async("netstat", &["-ano", "-p", "TCP"]).await;
+        ns.lines()
+            .filter(|l| l.contains("LISTENING"))
+            .filter_map(|l| l.split_whitespace().nth(1).map(|s| s.to_string()))
+            .take(40)
+            .collect()
+    };
+    json!(ports)
+}
+
+async fn probe_services() -> Value {
+    #[cfg(unix)]
+    let svcs: Vec<String> = {
+        let user_svcs = run_quick_async(
+            "systemctl",
+            &[
+                "--user",
+                "list-units",
+                "--type=service",
+                "--state=running",
+                "--no-legend",
+                "--plain",
+            ],
+        )
+        .await;
+        user_svcs
+            .lines()
+            .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
+            .collect()
+    };
+    #[cfg(windows)]
+    let svcs: Vec<String> = {
+        // sc.exe is a native Win32 binary (~15-30ms) vs powershell.exe (~200-230ms CLR startup).
+        // Fall back to PowerShell only if sc.exe yields no SERVICE_NAME lines (e.g. localized OS).
+        let sc_out =
+            run_quick_async("sc.exe", &["query", "type=", "service", "state=", "active"]).await;
+        let parsed = parse_windows_sc_services(&sc_out);
+        if !parsed.is_empty() {
+            parsed
+        } else {
+            let out = run_quick_async(
+                "powershell.exe",
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "(Get-Service | Where-Object Status -eq Running | Select-Object -First 40 -ExpandProperty Name)",
+                ],
+            )
+            .await;
+            out.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        }
+    };
+    json!(svcs)
+}
+
+async fn probe_docker() -> Value {
+    let dk = run_quick_async("docker", &["ps", "--format", "{{.Names}} ({{.Status}})"]).await;
+    let containers: Vec<String> = dk
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    json!(containers)
+}
+
+async fn probe_tailscale() -> Value {
+    let ts = run_quick_async("tailscale", &["ip", "-4"]).await;
+    let first_line = ts
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    json!(first_line)
+}
+
 pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>) -> Value {
     let want = |name: &str| -> bool {
         match &sections {
@@ -127,181 +364,143 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     let any_valid_section =
         want_hw || want_disks || want_ports || want_services || want_docker || want_tailscale;
 
-    let sys_arc = monitor.sys.clone();
-    let hw_disk_fut = async move {
-        if !want_hw && !want_disks {
-            return Ok(Ok((None, None)));
-        }
-        tokio::time::timeout(
-            HW_DISK_TIMEOUT,
-            tokio::task::spawn_blocking(move || {
-        let hw = if want_hw {
-            let mut sys = sys_arc.lock().unwrap_or_else(|e| e.into_inner());
-            sys.refresh_memory();
-            sys.refresh_cpu_usage();
-            let total_gb = sys.total_memory() as f64 / 1_073_741_824.0;
-            let used_gb = sys.used_memory() as f64 / 1_073_741_824.0;
-            let avail_gb = sys.available_memory() as f64 / 1_073_741_824.0;
-            Some(json!({
-                "hostname": System::host_name().unwrap_or_else(|| "localhost".into()),
-                "os": System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into()),
-                "kernel": System::kernel_version().unwrap_or_default(),
-                "cpus": sys.cpus().len(),
-                "cpu_usage_pct": format!("{:.1}", sys.global_cpu_usage()),
-                "mem_total_gb": format!("{:.1}", total_gb),
-                "mem_used_gb": format!("{:.1}", used_gb),
-                "mem_avail_gb": format!("{:.1}", avail_gb),
-                "uptime_secs": System::uptime(),
-            }))
-        } else {
-            None
-        };
-
-        let disks = if want_disks {
-            let d = Disks::new_with_refreshed_list();
-            let list: Vec<Value> = d
-                .iter()
-                .filter(|d| {
-                    #[cfg(windows)]
-                    {
-                        d.total_space() > 0
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        let mp = d.mount_point().to_string_lossy();
-                        mp == "/"
-                            || mp.starts_with("/home")
-                            || mp.starts_with("/mnt")
-                            || mp.starts_with("/data")
-                    }
-                })
-                .map(|d| {
-                    let total = d.total_space() as f64 / 1_073_741_824.0;
-                    let avail = d.available_space() as f64 / 1_073_741_824.0;
-                    json!({
-                        "mount": d.mount_point().to_string_lossy(),
-                        "fs": d.file_system().to_string_lossy(),
-                        "total_gb": format!("{:.1}", total),
-                        "avail_gb": format!("{:.1}", avail),
-                    })
-                })
-                .collect();
-            Some(Value::Array(list))
-        } else {
-            None
-        };
-        (hw, disks)
-            }),
+    let ttl = monitor.cache_ttl;
+    let (cached_disks, cached_ports, cached_svcs, cached_docker, cached_ts) = {
+        let cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            if want_disks {
+                ProbeCache::get_fresh(&cache.disks, ttl)
+            } else {
+                None
+            },
+            if want_ports {
+                ProbeCache::get_fresh(&cache.ports, ttl)
+            } else {
+                None
+            },
+            if want_services {
+                ProbeCache::get_fresh(&cache.services, ttl)
+            } else {
+                None
+            },
+            if want_docker {
+                ProbeCache::get_fresh(&cache.docker, ttl)
+            } else {
+                None
+            },
+            if want_tailscale {
+                ProbeCache::get_fresh(&cache.tailscale, ttl)
+            } else {
+                None
+            },
         )
-        .await
+    };
+
+    let hw = if want_hw {
+        Some(monitor.hardware_snapshot())
+    } else {
+        None
+    };
+
+    let disks_fut = async {
+        if !want_disks {
+            return Ok(Ok(None));
+        }
+        if let Some(v) = cached_disks {
+            return Ok(Ok(Some(v)));
+        }
+        match tokio::time::timeout(HW_DISK_TIMEOUT, tokio::task::spawn_blocking(collect_disks))
+            .await
+        {
+            Ok(Ok(v)) => {
+                let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.disks = Some(CachedValue {
+                    value: v.clone(),
+                    fetched_at: Instant::now(),
+                });
+                Ok(Ok(Some(v)))
+            }
+            Ok(Err(e)) => Ok(Err(e)),
+            Err(e) => Err(e),
+        }
     };
 
     let ports_fut = async {
         if !want_ports {
             return None;
         }
-        #[cfg(unix)]
-        let ports: Vec<String> = {
-            let ss = run_quick_async("ss", &["-tlnH"]).await;
-            ss.lines()
-                .filter_map(|l| l.split_whitespace().nth(3).map(|s| s.to_string()))
-                .take(40)
-                .collect()
-        };
-        #[cfg(windows)]
-        let ports: Vec<String> = {
-            let ns = run_quick_async("netstat", &["-ano", "-p", "TCP"]).await;
-            ns.lines()
-                .filter(|l| l.contains("LISTENING"))
-                .filter_map(|l| l.split_whitespace().nth(1).map(|s| s.to_string()))
-                .take(40)
-                .collect()
-        };
-        Some(json!(ports))
+        if let Some(v) = cached_ports {
+            return Some(v);
+        }
+        let v = probe_ports().await;
+        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.ports = Some(CachedValue {
+            value: v.clone(),
+            fetched_at: Instant::now(),
+        });
+        Some(v)
     };
 
     let svcs_fut = async {
         if !want_services {
             return None;
         }
-        #[cfg(unix)]
-        let svcs: Vec<String> = {
-            let user_svcs = run_quick_async(
-                "systemctl",
-                &[
-                    "--user",
-                    "list-units",
-                    "--type=service",
-                    "--state=running",
-                    "--no-legend",
-                    "--plain",
-                ],
-            )
-            .await;
-            user_svcs
-                .lines()
-                .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
-                .collect()
-        };
-        #[cfg(windows)]
-        let svcs: Vec<String> = {
-            let out = run_quick_async(
-                "powershell.exe",
-                &[
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "(Get-Service | Where-Object Status -eq Running | Select-Object -First 40 -ExpandProperty Name)",
-                ],
-            )
-            .await;
-            out.lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect()
-        };
-        Some(json!(svcs))
+        if let Some(v) = cached_svcs {
+            return Some(v);
+        }
+        let v = probe_services().await;
+        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.services = Some(CachedValue {
+            value: v.clone(),
+            fetched_at: Instant::now(),
+        });
+        Some(v)
     };
 
     let docker_fut = async {
         if !want_docker {
             return None;
         }
-        let dk = run_quick_async("docker", &["ps", "--format", "{{.Names}} ({{.Status}})"]).await;
-        let containers: Vec<String> = dk
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|s| s.to_string())
-            .collect();
-        Some(json!(containers))
+        if let Some(v) = cached_docker {
+            return Some(v);
+        }
+        let v = probe_docker().await;
+        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.docker = Some(CachedValue {
+            value: v.clone(),
+            fetched_at: Instant::now(),
+        });
+        Some(v)
     };
 
     let ts_fut = async {
         if !want_tailscale {
             return None;
         }
-        let ts = run_quick_async("tailscale", &["ip", "-4"]).await;
-        let first_line = ts
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("");
-        Some(json!(first_line))
+        if let Some(v) = cached_ts {
+            return Some(v);
+        }
+        let v = probe_tailscale().await;
+        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.tailscale = Some(CachedValue {
+            value: v.clone(),
+            fetched_at: Instant::now(),
+        });
+        Some(v)
     };
 
-    let (hw_disk_res, ports, svcs, docker, ts) =
-        tokio::join!(hw_disk_fut, ports_fut, svcs_fut, docker_fut, ts_fut);
+    let (disks_res, ports, svcs, docker, ts) =
+        tokio::join!(disks_fut, ports_fut, svcs_fut, docker_fut, ts_fut);
 
     let mut out = serde_json::Map::new();
-    match hw_disk_res {
-        Ok(Ok((hw, disks))) => {
-            if let Some(v) = hw {
-                out.insert("hardware".into(), v);
-            }
-            if let Some(v) = disks {
-                out.insert("disks".into(), v);
-            }
+    if let Some(v) = hw {
+        out.insert("hardware".into(), v);
+    }
+    match disks_res {
+        Ok(Ok(Some(v))) => {
+            out.insert("disks".into(), v);
         }
+        Ok(Ok(None)) => {}
         Ok(Err(_)) => {
             out.insert(
                 "hardware_disks_warning".into(),
@@ -378,5 +577,122 @@ mod tests {
         let hw = get_system_info(&mon, Some(vec!["hardware".into()])).await;
         assert!(hw.get("hardware").is_some());
         assert!(hw.get("hint").is_none());
+    }
+
+    #[tokio::test]
+    async fn warm_system_info_returns_valid_fields_and_completes_under_25ms() {
+        let mon = SysMonitor::new();
+        // Prime the probe cache with an initial full snapshot.
+        let cold_start = Instant::now();
+        let cold = get_system_info(&mon, None).await;
+        let cold_elapsed = cold_start.elapsed();
+        assert!(cold.get("hardware").is_some());
+        assert!(cold.get("disks").is_some());
+
+        // Repeat warm calls must return valid host/CPU/RAM/disk fields well under 25 ms.
+        let mut warm_timings = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let start = Instant::now();
+            let snap = get_system_info(&mon, None).await;
+            let elapsed = start.elapsed();
+            warm_timings.push(elapsed);
+
+            let hw = snap.get("hardware").expect("hardware section present");
+            assert!(hw
+                .get("hostname")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty()));
+            assert!(hw
+                .get("os")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty()));
+            assert!(hw
+                .get("cpus")
+                .and_then(|v| v.as_u64())
+                .is_some_and(|n| n >= 1));
+            assert!(hw
+                .get("cpu_usage_pct")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|v| v >= 0.0));
+            assert!(hw
+                .get("mem_total_gb")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|v| v > 0.0));
+            assert!(hw
+                .get("mem_used_gb")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|v| v >= 0.0));
+            assert!(hw
+                .get("mem_avail_gb")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|v| v >= 0.0));
+            assert!(hw.get("uptime_secs").and_then(|v| v.as_u64()).is_some());
+            assert!(snap.get("disks").and_then(|v| v.as_array()).is_some());
+            assert!(snap
+                .get("listening_ports")
+                .and_then(|v| v.as_array())
+                .is_some());
+            assert!(snap
+                .get("running_user_services")
+                .and_then(|v| v.as_array())
+                .is_some());
+            assert!(snap
+                .get("docker_containers")
+                .and_then(|v| v.as_array())
+                .is_some());
+            assert!(snap
+                .get("tailscale_ipv4")
+                .and_then(|v| v.as_str())
+                .is_some());
+
+            assert!(
+                elapsed < Duration::from_millis(25),
+                "warm system_info took {elapsed:?} (cold took {cold_elapsed:?}), expected < 25ms"
+            );
+        }
+        println!("system_info cold={cold_elapsed:?} warm={warm_timings:?}");
+    }
+
+    #[tokio::test]
+    async fn expired_probe_cache_refreshes_cleanly() {
+        let mon = SysMonitor::with_cache_ttl(Duration::from_millis(1));
+        let first = get_system_info(&mon, Some(vec!["disks".into()])).await;
+        assert!(first.get("disks").and_then(|v| v.as_array()).is_some());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let second = get_system_info(&mon, Some(vec!["disks".into()])).await;
+        assert!(second.get("disks").and_then(|v| v.as_array()).is_some());
+    }
+
+    #[test]
+    fn self_process_stats_returns_valid_non_negative_values() {
+        let mon = SysMonitor::new();
+        let (rss_mb, cpu_pct) = mon.self_process_stats();
+        assert!(
+            rss_mb.is_finite() && rss_mb >= 0.0,
+            "invalid rss_mb: {rss_mb}"
+        );
+        assert!(
+            cpu_pct.is_finite() && cpu_pct >= 0.0,
+            "invalid cpu_pct: {cpu_pct}"
+        );
+    }
+
+    #[test]
+    fn parse_windows_sc_services_extracts_names_and_caps_at_40() {
+        let mut sample = String::new();
+        for i in 0..50 {
+            sample.push_str(&format!(
+                "SERVICE_NAME: Svc{i}\nDISPLAY_NAME: Service {i}\n        STATE              : 4  RUNNING\n\n"
+            ));
+        }
+        let parsed = parse_windows_sc_services(&sample);
+        assert_eq!(parsed.len(), 40);
+        assert_eq!(parsed[0], "Svc0");
+        assert_eq!(parsed[39], "Svc39");
+        assert!(parse_windows_sc_services("no matching lines").is_empty());
     }
 }

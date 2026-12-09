@@ -7,7 +7,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.3-60A5FA?style=flat-square" alt="v0.9.3" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.4-60A5FA?style=flat-square" alt="v0.9.4" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -64,10 +64,10 @@ Same model (`gpt-6.2-sol`), same 5 browser tasks + 1 hybrid task (`benchmarks/ru
 
 | MCP Server | Tools / Schema | Server RSS | Browser Pass (`T1–T5`) | Total Tokens (`T1–T5`) | `T3` Shadow DOM + Confirm |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`mini-mcpd` (browser-5 policy)** | **5 / 5.7k** | **8.9 MB** | **5/5 (100%)** | **64,924** | **12.18 s** |
-| **`mini-mcpd` (full-21 unified)** | 21 / 17.6k | **9.1 MB** | **5/5 (100%)** *(6/6 all)* | 141,290 | 15.87 s |
-| **`@playwright/mcp` 0.0.86** | 25 / 22.3k | 124.6 MB | 5/5 (100%) | 156,928 | 12.70 s |
-| **`chrome-devtools-mcp` 1.15.0** | 33 / 34.7k | 125.3 MB | 5/5 (100%) | 233,700 | 12.99 s |
+| **`mini-mcpd` (browser-5 policy)** | **5 / 5.7k** | **10.82 MB** | **5/5 (100%)** | **64,924** | **12.18 s** |
+| **`mini-mcpd` (full-21 unified)** | 21 / 17.6k | **11.69 MB** | **5/5 (100%)** *(6/6 all)* | 161,290 | 15.87 s |
+| **`@playwright/mcp` 0.0.86** | 25 / 22.3k | 124.57 MB | 5/5 (100%) | 156,928 | 12.70 s |
+| **`chrome-devtools-mcp` 1.15.0** | 33 / 34.7k | 125.30 MB | 5/5 (100%) | 233,700 | 12.99 s |
 
 Full 4-arm execution-verified benchmark report, live Windows + Linux latency tables, and reproducibility steps: [benchmarks/RESULTS.md](benchmarks/RESULTS.md). Run the lightweight loopback transport benchmark directly with `make bench-transport`.
 
@@ -92,7 +92,7 @@ Launch the embedded localhost Control Center anytime with `mini-mcpd --gui` (ope
 
 - **SaaS Control Center (`/ui`)**: Manage multiple provisioned agents with distinct **color swatches**, live full working URLs, 1-click **Copy URL**, live **Test Link** (`POST /api/admin/test-link` running a real MCP `initialize` handshake with latency readout), and instant enable/pause toggles.
 - **Per-Agent 21-Tool Toggle Matrix**: Select any agent pill and toggle any of the 21 tools across `Off` / `RO` / `Scoped` / `Full` with category switches and sub-millisecond `policy.json` hot-reload (zero daemon restart).
-- **Per-Agent Browser Tab Groups, Colors & Animated Cursors**: The zero-dependency MV3 browser extension (`extension/`) connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`), gives each agent an isolated unfocused browser window with color-coded Chrome Tab Groups (`⚡ <Agent Name>`), optional colored viewport border, and a zero-overhead animated SVG cursor with click ripple ring. Package a clean extension zip with `make ext-zip` → `dist/computer-use-mini-extension.zip`.
+- **Per-Agent Browser Tab Groups, Colors & Animated Cursors**: The zero-dependency MV3 browser extension (`extension/`) connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`), gives each agent an isolated unfocused browser window with color-coded Chrome Tab Groups (`⚡ <Agent Name>`), optional colored viewport border, and a zero-overhead animated SVG cursor with click ripple ring. Package a clean extension zip with `make ext-zip` → `dist/computer-use-mini-chrome-extension.zip`.
 - **Hybrid Semantic + Visual Grounding (`mode="hybrid"`)**: Returns a compact `[1]..[N]` ARIA/DOM (browser) or AT-SPI2 (desktop) map **plus** a lightweight Set-of-Mark annotated JPEG (`quality=55`) in a single tool call.
 - **Permanent Cloudflare Tunnel & 1-Click Quick Tunnel**: Configure a permanent named Cloudflare Tunnel via `public_base_url` in `policy.json` (or `MINI_MCP_PUBLIC_URL`), or click **Start Quick Tunnel** in `/ui` to launch an isolated headless `cloudflared tunnel --config "" --url http://127.0.0.1:8790` session (automatically locating `cloudflared.exe` across `PATH`, `%LOCALAPPDATA%`, and `%ProgramFiles%` on Windows).
 
@@ -126,7 +126,7 @@ curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scr
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.3` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
+Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.4` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
 
 ### Headless Windows 11 Deployment
 

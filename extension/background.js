@@ -1192,7 +1192,7 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
 // 3. RPC: "act" (batched steps[] + Shadow DOM / iframe + observe)
 // ---------------------------------------------------------------------------
 
-async function injectedExecuteSteps(steps) {
+function injectedExecuteSteps(steps) {
   function deepQuerySelector(root, selector) {
     if (!root) return null;
     try {
@@ -1449,50 +1449,27 @@ async function injectedExecuteSteps(steps) {
     const action = String(step.action || "").toLowerCase();
 
     try {
-      if (action === "wait_ms") {
-        const ms = Math.max(0, Math.min(Number(step.ms ?? step.wait_ms ?? 250), 15_000));
-        await new Promise((r) => setTimeout(r, ms));
-        results.push({ index: i, action, ok: true, waited_ms: ms });
-        continue;
-      }
-
-      if (action === "wait_for") {
-        const timeoutMs = Math.max(100, Math.min(Number(step.timeout_ms ?? step.ms ?? 5_000), 20_000));
-        const deadline = Date.now() + timeoutMs;
+      if (action === "__wait_for_probe") {
         const wantSel = step.selector || null;
         const wantText = step.text ? String(step.text).toLowerCase() : null;
         const wantUrl = step.url_contains ? String(step.url_contains) : null;
-        if (!wantSel && !wantText && !wantUrl) {
-          throw new Error("wait_for requires 'selector', 'text', or 'url_contains'");
-        }
-        let matched = false;
-        while (Date.now() <= deadline) {
-          let ok = true;
-          if (wantSel) {
-            const matchedEl = deepQuerySelector(document, wantSel);
-            if (!matchedEl || !matchedEl.isConnected) {
-              ok = false;
-            } else {
-              const r = matchedEl.getBoundingClientRect();
-              if (!(r.width > 0 && r.height > 0)) ok = false;
-            }
-          }
-          if (ok && wantText && !deepContainsText(document, wantText)) {
+        let ok = true;
+        if (wantSel) {
+          const matchedEl = deepQuerySelector(document, wantSel);
+          if (!matchedEl || !matchedEl.isConnected) {
             ok = false;
+          } else {
+            const r = matchedEl.getBoundingClientRect();
+            if (!(r.width > 0 && r.height > 0)) ok = false;
           }
-          if (ok && wantUrl && !String(location.href || "").includes(wantUrl)) {
-            ok = false;
-          }
-          if (ok) {
-            matched = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 80));
         }
-        if (!matched) {
-          throw new Error(`wait_for timed out after ${timeoutMs}ms`);
+        if (ok && wantText && !deepContainsText(document, wantText)) {
+          ok = false;
         }
-        results.push({ index: i, action, ok: true });
+        if (ok && wantUrl && !String(location.href || "").includes(wantUrl)) {
+          ok = false;
+        }
+        results.push({ index: i, action, ok: true, matched: ok });
         continue;
       }
 
@@ -1655,86 +1632,406 @@ async function injectedExecuteSteps(steps) {
   };
 }
 
+const ACT_NAV_WAIT_TIMEOUT_MS = 8_000;
+
+function isNavigationContextError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("frame was removed") ||
+    msg.includes("frame with id") ||
+    msg.includes("no frame with id") ||
+    msg.includes("context was destroyed") ||
+    msg.includes("execution context") ||
+    msg.includes("message port closed") ||
+    msg.includes("message channel closed") ||
+    msg.includes("receiving end does not exist") ||
+    msg.includes("back/forward cache") ||
+    msg.includes("bfcache") ||
+    msg.includes("navigat") ||
+    msg.includes("target closed")
+  );
+}
+
+function stepMayNavigate(step) {
+  const action = String(step?.action || "").toLowerCase();
+  if (action === "click" || action === "double_click" || action === "press_key" || action === "select") {
+    return true;
+  }
+  if ((action === "fill" || action === "type") && Boolean(step?.submit)) {
+    return true;
+  }
+  return false;
+}
+
+async function executeScriptNavSafe(tabId, func, args, opts = {}) {
+  const prevUrl = typeof opts.prevUrl === "string" ? opts.prevUrl : "";
+  const timeoutMs = Math.max(500, Math.min(Number(opts.timeoutMs) || ACT_NAV_WAIT_TIMEOUT_MS, 20_000));
+  const navGraceMs = 400;
+
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    let navStarted = false;
+    let navCompleted = false;
+    let navGraceTimer = null;
+
+    const cleanup = () => {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      clearTimeout(hardTimer);
+      if (navGraceTimer !== null) {
+        clearTimeout(navGraceTimer);
+        navGraceTimer = null;
+      }
+    };
+
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onUpdated = (updatedTabId, changeInfo) => {
+      if (updatedTabId !== tabId || settled) return;
+      if (changeInfo.status === "loading" || (changeInfo.url && changeInfo.url !== prevUrl)) {
+        navStarted = true;
+        if (navGraceTimer === null) {
+          navGraceTimer = setTimeout(() => {
+            done({
+              result: null,
+              navigated: true,
+              navCompleted,
+              contextDestroyed: true,
+            });
+          }, navGraceMs);
+        }
+      }
+      if (navStarted && changeInfo.status === "complete") {
+        navCompleted = true;
+      }
+    };
+
+    const hardTimer = setTimeout(() => {
+      if (navStarted) {
+        done({
+          result: null,
+          navigated: true,
+          navCompleted,
+          contextDestroyed: true,
+        });
+      } else {
+        fail(new Error(`Step execution timed out after ${timeoutMs}ms`));
+      }
+    }, timeoutMs);
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+
+    try {
+      chrome.scripting
+        .executeScript({
+          target: { tabId },
+          func,
+          args,
+        })
+        .then((res) => {
+          done({
+            result: res?.[0]?.result ?? null,
+            navigated: navStarted,
+            navCompleted,
+            contextDestroyed: false,
+          });
+        })
+        .catch(async (err) => {
+          if (settled) return;
+          if (navStarted || isNavigationContextError(err)) {
+            try {
+              await chrome.tabs.get(tabId);
+              done({
+                result: null,
+                navigated: true,
+                navCompleted,
+                contextDestroyed: true,
+              });
+              return;
+            } catch (_) {
+              // Tab was closed; fall through and surface the original error
+            }
+          }
+          fail(err);
+        });
+    } catch (err) {
+      fail(err);
+    }
+  });
+}
+
 async function rpcAct(params = {}) {
   let tab = await resolveTab(params);
   const steps = Array.isArray(params.steps) && params.steps.length > 0
     ? params.steps
     : [params];
 
-  const hasNavigate = steps.some((s) => String(s?.action || "").toLowerCase() === "navigate");
-  let mergedResult;
+  const obs = params.observe;
+  const wantObserve =
+    obs === true ||
+    (typeof obs === "string" && ["diff", "semantic", "hybrid"].includes(obs.trim().toLowerCase()));
 
-  if (!hasNavigate) {
-    const [{ result }] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: injectedExecuteSteps,
-      args: [steps],
-    });
-    mergedResult = result;
-  } else {
-    const allStepResults = [];
-    let chunk = [];
-    let chunkBase = 0;
-    let failed = false;
-    let lastUrl = tab.url || "";
-    let lastTitle = tab.title || "";
+  const allStepResults = [];
+  let failed = false;
+  let lastUrl = tab.url || "";
+  let lastTitle = tab.title || "";
 
-    const flushChunk = async () => {
-      if (chunk.length === 0) return;
-      const [{ result }] = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: injectedExecuteSteps,
-        args: [chunk],
-      });
-      if (result && Array.isArray(result.steps)) {
-        for (const r of result.steps) {
-          allStepResults.push({ ...r, index: chunkBase + (r.index ?? 0) });
+  const refreshTabState = async () => {
+    try {
+      const latest = await chrome.tabs.get(tab.id);
+      if (latest) {
+        const prev = lastUrl;
+        tab = latest;
+        if (tab.url) lastUrl = tab.url;
+        if (tab.title !== undefined) lastTitle = tab.title;
+        if (prev && tab.url && tab.url !== prev) {
+          lastSnapshots.delete(String(tab.id));
         }
       }
-      if (result?.url) lastUrl = result.url;
-      if (result?.title) lastTitle = result.title;
-      if (result && result.ok === false) failed = true;
-      chunk = [];
-    };
+    } catch (_) {
+      // ignore if tab was closed
+    }
+    return tab;
+  };
 
-    for (let i = 0; i < steps.length; i++) {
-      const s = steps[i] || {};
-      if (String(s.action || "").toLowerCase() === "navigate") {
-        await flushChunk();
-        if (failed) break;
-        const url = typeof s.url === "string" ? s.url.trim() : "";
-        if (!url) {
-          allStepResults.push({ index: i, action: "navigate", ok: false, error: "navigate step requires 'url'" });
-          failed = true;
-          break;
+  const settleNavigation = async (timeoutMs = ACT_NAV_WAIT_TIMEOUT_MS) => {
+    const loaded = await waitForTabComplete(tab.id, timeoutMs);
+    if (loaded) {
+      tab = loaded;
+    } else {
+      await refreshTabState();
+    }
+    lastSnapshots.delete(String(tab.id));
+    if (tab?.url) lastUrl = tab.url;
+    if (tab?.title !== undefined) lastTitle = tab.title;
+  };
+
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i] || {};
+    const action = String(s.action || "").toLowerCase();
+    const hasMoreSteps = i + 1 < steps.length;
+    const nextAction = hasMoreSteps ? String(steps[i + 1]?.action || "").toLowerCase() : "";
+
+    if (action === "navigate") {
+      const url = typeof s.url === "string" ? s.url.trim() : "";
+      if (!url) {
+        allStepResults.push({ index: i, action: "navigate", ok: false, error: "navigate step requires 'url'" });
+        failed = true;
+        if (s.stop_on_error !== false) break;
+        continue;
+      }
+      const waitForLoad = s.wait_for_load !== false;
+      const waitMs = Math.max(500, Math.min(Number(s.timeout_ms ?? s.wait_ms ?? 10_000), 20_000));
+      let updated = await chrome.tabs.update(tab.id, { url });
+      if (waitForLoad && url !== "about:blank") {
+        const loaded = await waitForTabComplete(tab.id, waitMs);
+        if (loaded) updated = loaded;
+      }
+      tab = updated || (await chrome.tabs.get(tab.id));
+      lastSnapshots.delete(String(tab.id));
+      lastUrl = tab.url || url;
+      lastTitle = tab.title || "";
+      allStepResults.push({ index: i, action: "navigate", ok: true, url: lastUrl });
+      continue;
+    }
+
+    if (action === "wait_ms") {
+      const ms = Math.max(0, Math.min(Number(s.ms ?? s.wait_ms ?? 250), 15_000));
+      await sleepMs(ms);
+      await refreshTabState();
+      if (tab?.status === "loading" && (hasMoreSteps || wantObserve)) {
+        await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+      }
+      allStepResults.push({ index: i, action: "wait_ms", ok: true, waited_ms: ms });
+      continue;
+    }
+
+    if (action === "wait_for") {
+      const timeoutMs = Math.max(100, Math.min(Number(s.timeout_ms ?? s.ms ?? 5_000), 20_000));
+      const wantSel = s.selector || null;
+      const wantText = s.text ? String(s.text).toLowerCase() : null;
+      const wantUrl = s.url_contains ? String(s.url_contains) : null;
+      if (!wantSel && !wantText && !wantUrl) {
+        allStepResults.push({
+          index: i,
+          action: "wait_for",
+          ok: false,
+          error: "wait_for requires 'selector', 'text', or 'url_contains'",
+        });
+        failed = true;
+        if (s.stop_on_error !== false) break;
+        continue;
+      }
+
+      const deadline = Date.now() + timeoutMs;
+      let matched = false;
+      while (Date.now() <= deadline) {
+        await refreshTabState();
+        const remaining = Math.max(50, deadline - Date.now());
+        if (!wantSel && !wantText && wantUrl) {
+          if (String(tab?.url || "").includes(wantUrl)) {
+            matched = true;
+            break;
+          }
+          await sleepMs(Math.min(80, remaining));
+          continue;
         }
-        const waitForLoad = s.wait_for_load !== false;
-        const waitMs = Math.max(500, Math.min(Number(s.timeout_ms ?? s.wait_ms ?? 10_000), 20_000));
-        let updated = await chrome.tabs.update(tab.id, { url });
-        if (waitForLoad && url !== "about:blank") {
-          const loaded = await waitForTabComplete(tab.id, waitMs);
-          if (loaded) updated = loaded;
+
+        if (tab?.status === "loading") {
+          await sleepMs(Math.min(100, remaining));
+          continue;
         }
-        tab = updated || (await chrome.tabs.get(tab.id));
-        lastSnapshots.delete(String(tab.id));
-        lastUrl = tab.url || url;
-        lastTitle = tab.title || "";
-        allStepResults.push({ index: i, action: "navigate", ok: true, url: lastUrl });
+
+        try {
+          const probe = await executeScriptNavSafe(
+            tab.id,
+            injectedExecuteSteps,
+            [[{ action: "__wait_for_probe", selector: wantSel, text: wantText, url_contains: wantUrl }]],
+            { prevUrl: lastUrl, timeoutMs: Math.min(3_000, Math.max(500, remaining)) }
+          );
+          if (probe.contextDestroyed || probe.navigated) {
+            await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
+            continue;
+          }
+          if (probe.result?.url) lastUrl = probe.result.url;
+          if (probe.result?.title !== undefined) lastTitle = probe.result.title;
+          if (probe.result?.steps?.[0]?.matched) {
+            matched = true;
+            break;
+          }
+        } catch (err) {
+          if (isNavigationContextError(err)) {
+            await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
+            continue;
+          }
+          // Ignore transient probe error while page transitions unless deadline expires
+        }
+        await sleepMs(Math.min(80, Math.max(10, deadline - Date.now())));
+      }
+
+      if (!matched) {
+        allStepResults.push({
+          index: i,
+          action: "wait_for",
+          ok: false,
+          error: `wait_for timed out after ${timeoutMs}ms`,
+        });
+        failed = true;
+        if (s.stop_on_error !== false) break;
       } else {
-        if (chunk.length === 0) chunkBase = i;
-        chunk.push(s);
+        allStepResults.push({ index: i, action: "wait_for", ok: true });
+      }
+      continue;
+    }
+
+    // Ensure any in-flight navigation from a prior step has settled before executing a DOM step.
+    if (tab?.status === "loading") {
+      await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+    }
+
+    const prevStepUrl = lastUrl;
+    const mayNav = stepMayNavigate(s);
+    let execRes = await executeScriptNavSafe(
+      tab.id,
+      injectedExecuteSteps,
+      [[s]],
+      { prevUrl: prevStepUrl, timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS }
+    );
+
+    if (execRes.contextDestroyed) {
+      if (mayNav) {
+        if (!execRes.navCompleted) {
+          await sleepMs(50);
+        }
+        await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+        allStepResults.push({ index: i, action, ok: true, navigated: true, url: lastUrl });
+        continue;
+      }
+      // A delayed navigation tore down the page right as a non-navigating step ran; wait & retry once.
+      if (!execRes.navCompleted) {
+        await sleepMs(50);
+      }
+      await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+      execRes = await executeScriptNavSafe(
+        tab.id,
+        injectedExecuteSteps,
+        [[s]],
+        { prevUrl: lastUrl, timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS }
+      );
+      if (execRes.contextDestroyed) {
+        allStepResults.push({
+          index: i,
+          action,
+          ok: false,
+          error: `${action} interrupted by page navigation`,
+        });
+        failed = true;
+        if (s.stop_on_error !== false) break;
+        continue;
       }
     }
-    if (!failed) {
-      await flushChunk();
+
+    const stepRes = execRes.result?.steps?.[0];
+    if (execRes.result?.url) lastUrl = execRes.result.url;
+    if (execRes.result?.title !== undefined) lastTitle = execRes.result.title;
+
+    if (!stepRes) {
+      allStepResults.push({ index: i, action, ok: false, error: `${action} returned no result` });
+      failed = true;
+      if (s.stop_on_error !== false) break;
+      continue;
     }
-    mergedResult = {
-      ok: !failed,
-      url: lastUrl,
-      title: lastTitle,
-      steps: allStepResults,
-    };
+
+    const recorded = { ...stepRes, index: i };
+    allStepResults.push(recorded);
+
+    if (recorded.ok === false) {
+      failed = true;
+      if (s.stop_on_error !== false) break;
+      continue;
+    }
+
+    if (mayNav) {
+      let triggeredNav = execRes.navigated;
+      if (!triggeredNav && ((hasMoreSteps && nextAction !== "wait_ms") || wantObserve)) {
+        await sleepMs(60);
+        const current = await refreshTabState();
+        if (current && (current.status === "loading" || (prevStepUrl && current.url && current.url !== prevStepUrl))) {
+          triggeredNav = true;
+        }
+      }
+      if (triggeredNav) {
+        if (!execRes.navCompleted || tab?.status === "loading") {
+          await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+        } else {
+          await refreshTabState();
+          lastSnapshots.delete(String(tab.id));
+        }
+        recorded.navigated = true;
+        recorded.url = lastUrl;
+      }
+    }
   }
+
+  await refreshTabState();
+
+  const mergedResult = {
+    ok: !failed && allStepResults.every((r) => r.ok),
+    url: lastUrl,
+    title: lastTitle,
+    steps: allStepResults,
+  };
 
   const out = {
     tab_id: String(tab.id),
@@ -1758,20 +2055,33 @@ async function rpcAct(params = {}) {
     applyVisualIndicator(tab, params._visual, pt).catch(() => {});
   }
 
-  const obs = params.observe;
-  if (obs === true || (typeof obs === "string" && ["diff", "semantic", "hybrid"].includes(obs.trim().toLowerCase()))) {
+  if (wantObserve) {
+    if (tab?.status === "loading") {
+      await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+      out.url = lastUrl;
+      out.title = lastTitle;
+    }
     const obsNorm = typeof obs === "string" ? obs.trim().toLowerCase() : "diff";
-    out.snapshot = await rpcSnapshot(
-      {
-        tab_id: String(tab.id),
-        mode: obsNorm === "diff" ? params.observe_mode || "semantic" : obsNorm,
-        since: obsNorm === "diff" ? "latest" : undefined,
-        quality: params.quality,
-        max_elements: params.max_elements || 80,
-        viewport_only: params.viewport_only === true,
-      },
-      tab
-    );
+    const snapParams = {
+      tab_id: String(tab.id),
+      mode: obsNorm === "diff" ? params.observe_mode || "semantic" : obsNorm,
+      since: obsNorm === "diff" ? "latest" : undefined,
+      quality: params.quality,
+      max_elements: params.max_elements || 80,
+      viewport_only: params.viewport_only === true,
+    };
+    try {
+      out.snapshot = await rpcSnapshot(snapParams, tab);
+    } catch (err) {
+      if (isNavigationContextError(err)) {
+        await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+        out.url = lastUrl;
+        out.title = lastTitle;
+        out.snapshot = await rpcSnapshot(snapParams, tab);
+      } else {
+        throw err;
+      }
+    }
   }
 
   return out;

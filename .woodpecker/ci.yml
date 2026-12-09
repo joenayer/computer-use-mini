@@ -21,6 +21,7 @@ steps:
       - test -x scripts/install.sh
       - python3 -m py_compile benchmarks/bench_transport.py benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py tests/benchmark_vs_legacy.py
       - python3 benchmarks/run_mcp_bench.py --help > /dev/null
+      - python3 benchmarks/bench_transport.py --help > /dev/null
 
   - name: extension-check
     image: node:22-alpine
@@ -41,10 +42,11 @@ steps:
       - ./target/release/mini-mcpd --version
       - ./target/release/mini-mcpd --check
       - |
-        REF="${CI_COMMIT_TAG:-main}"
-        NAME="mini-mcpd-${REF}-x86_64-unknown-linux-gnu"
-        mkdir -p "dist/${NAME}"
-        cp target/release/mini-mcpd LICENSE README.md "dist/${NAME}/"
-        tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
-        (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+        STAGE="dist/computer-use-mini-linux-x86_64"
+        rm -rf "${STAGE}"
+        mkdir -p "${STAGE}"
+        cp target/release/mini-mcpd LICENSE README.md "${STAGE}/"
+        tar -C dist -czf "dist/computer-use-mini-linux-x86_64.tar.gz" "computer-use-mini-linux-x86_64"
+        python3 -c 'import pathlib, zipfile; root = pathlib.Path("extension"); out = pathlib.Path("dist/computer-use-mini-chrome-extension.zip"); skip = {"__pycache__"}; zf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and not any(part.startswith(".") or part in skip for part in p.relative_to(root).parts) and not p.name.endswith(("~", ".tmp", ".swp", ".bak"))]; zf.close()'
+        (cd dist && sha256sum computer-use-mini-linux-x86_64.tar.gz computer-use-mini-chrome-extension.zip > SHA256SUMS.txt)
         ls -lh dist/
