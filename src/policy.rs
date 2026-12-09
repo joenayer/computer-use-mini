@@ -239,7 +239,7 @@ fn default_primary_color() -> String {
 }
 
 fn default_primary_name() -> String {
-    "Primary".to_string()
+    "Agent 1".to_string()
 }
 
 fn default_agent_color() -> String {
