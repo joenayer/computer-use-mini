@@ -177,7 +177,7 @@ async function refreshTabOverlay(tabId) {
 function injectedUpdateVisualIndicator(visual, point, control) {
   const ID = "__mini_mcp_ind__";
   let host = document.getElementById(ID);
-  if (host && host.getAttribute("data-mini-v") !== "3") {
+  if (host && host.getAttribute("data-mini-v") !== "4") {
     host.remove();
     host = null;
   }
@@ -198,7 +198,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
   if (!host) {
     host = document.createElement("div");
     host.id = ID;
-    host.setAttribute("data-mini-v", "3");
+    host.setAttribute("data-mini-v", "4");
     host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;";
     const shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
@@ -279,8 +279,13 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     shadow.appendChild(dock);
     document.documentElement.appendChild(host);
 
-    if (window.__miniMcpShieldBound !== 3) {
-      window.__miniMcpShieldBound = 3;
+    if (window.__miniMcpShieldBound !== 4) {
+      if (typeof window.__miniMcpShieldFn === "function") {
+        for (const ev of ["keydown", "keyup", "keypress", "wheel", "contextmenu"]) {
+          window.removeEventListener(ev, window.__miniMcpShieldFn, { capture: true });
+        }
+      }
+      window.__miniMcpShieldBound = 4;
       const guardHumanInput = (e) => {
         if (!e.isTrusted) return;
         const h = document.getElementById("__mini_mcp_ind__");
@@ -295,6 +300,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
           } catch (_) {}
         }
       };
+      window.__miniMcpShieldFn = guardHumanInput;
       for (const ev of ["keydown", "keyup", "keypress", "wheel", "contextmenu"]) {
         window.addEventListener(ev, guardHumanInput, { capture: true, passive: false });
       }
@@ -346,7 +352,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       title.textContent = name;
       const sub = document.createElement("span");
       sub.className = "sub";
-      sub.textContent = "Working · click page to take control";
+      sub.textContent = "Working · click or Esc to take control";
       left.append(dot, title, sub);
 
       const actions = document.createElement("div");

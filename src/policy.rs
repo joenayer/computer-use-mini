@@ -290,7 +290,8 @@ impl Default for VisualIndicatorConfig {
 impl VisualIndicatorConfig {
     pub fn normalize(&mut self) {
         self.primary_color = sanitize_hex_color(&self.primary_color, AGENT_COLOR_PALETTE[0]);
-        if self.primary_name.trim().is_empty() {
+        let trimmed = self.primary_name.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("primary") {
             self.primary_name = default_primary_name();
         }
     }
@@ -1291,3 +1292,25 @@ fn enforce_tool_policy_inner(
 #[cfg(test)]
 #[path = "policy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod visual_indicator_tests {
+    use super::*;
+
+    #[test]
+    fn visual_indicators_migrates_legacy_primary_name() {
+        let mut vi = VisualIndicatorConfig {
+            primary_name: "Primary".to_string(),
+            ..VisualIndicatorConfig::default()
+        };
+        vi.normalize();
+        assert_eq!(vi.primary_name, "Agent 1");
+
+        let mut custom = VisualIndicatorConfig {
+            primary_name: "Gemini".to_string(),
+            ..VisualIndicatorConfig::default()
+        };
+        custom.normalize();
+        assert_eq!(custom.primary_name, "Gemini");
+    }
+}
