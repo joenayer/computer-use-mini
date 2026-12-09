@@ -7,7 +7,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.4-60A5FA?style=flat-square" alt="v0.9.4" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.5-60A5FA?style=flat-square" alt="v0.9.5" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -32,17 +32,17 @@ Most AI computer-use stacks glue together 3–5 separate Python and Node.js MCP 
 
 ## Verified Head-to-Head Benchmarks
 
-### Live Linux & Windows Footprint & Latency (`v0.8.1`)
+### Live Linux & Windows Footprint & Latency (`v0.9.4`)
 
-Measured live on production Linux and Windows 11 hosts running `mini-mcpd` `v0.8.1` with zero console flashes (`CREATE_NO_WINDOW`):
+Measured live on production Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_WINDOW`) hosts running `mini-mcpd` `v0.9.4` with zero console flashes (`MainWindowHandle=0`):
 
-| Metric | `computer-use-mini` (`mini-mcpd` v0.8.1) | Legacy Multi-Process MCP Stacks |
+| Metric | `computer-use-mini` (`mini-mcpd` v0.9.4) | Previous (`v0.9.3`) / Legacy Multi-Process Stacks |
 | :--- | :---: | :---: |
-| **Daemon Footprint** | **1 process / 12.4 MB RAM** | 3–6 processes / **176.8–753.7 MB RAM** |
-| **`fs_list` / `browser_tabs` Latency** | **1 ms** | 40–180 ms |
-| **3-Tool `batch` Round-Trip** | **3 ms** | 120–450 ms (3 separate RPCs) |
-| **`system_info` Snapshot** | **4 ms** | 95–260 ms |
-| **`desktop_observe` (AT-SPI2 / UIA)** | **56 ms** | 180–520 ms |
+| **Windows 11 Headless Footprint** | **1 proc · `MainWindowHandle=0` · 12.74 MB PrivateMemory** (`19.81 MB` WorkingSet) | 3–6 procs / **176.8–753.7 MB RAM** |
+| **Linux Warm `system_info` (p50)** | **0.221 ms** | 102.31 ms in `v0.9.3` (**463x faster**) |
+| **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms in `v0.9.3` (**541x faster**) |
+| **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms in `v0.9.3` (**7.7x faster**) |
+| **Live E2E & Unit Gate** | **34/34 E2E PASS · 134/134 Rust tests · 0 warnings** | — |
 
 ### Same-Host Competing MCP Server Comparison
 
@@ -108,8 +108,10 @@ Launch the embedded localhost Control Center anytime with `mini-mcpd --gui` (ope
 ./target/release/mini-mcpd --mcp-config
 ./target/release/mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>
 
-# Run fast self-diagnostic checks (add --strict to exit 1 if daemon is unreachable)
-./target/release/mini-mcpd --doctor
+# Check live daemon status, trigger MV3 extension reload, or run diagnostics
+./target/release/mini-mcpd --status [--json]
+./target/release/mini-mcpd --reload-extension
+./target/release/mini-mcpd --doctor [--strict] [--json]
 ```
 
 ## Quick Start
@@ -126,7 +128,7 @@ curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scr
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.4` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
+Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.5` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
 
 ### Headless Windows 11 Deployment
 

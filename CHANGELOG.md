@@ -3,6 +3,17 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.5] - 2026-12-08
+
+### Quality-of-Life & CLI Parity
+- **CLI Ergonomics & Windows Headless Parity (`src/cli.rs`, `src/main.rs`)**: Added `--status [--json] [--port <port>]` for instant liveness/version/extension checks, `--doctor --json` + Windows headless `ComputerUseMiniMcp` Scheduled Task diagnostics (`schtasks` with `CREATE_NO_WINDOW`), `--reload-extension` for zero-curl extension reloads, and `--mcp-config --agent <id>` matching `/api/admin/mcp-config`.
+- **Control Center `/ui` QoL (`src/admin_ui/ui.html`)**: Wired a 1-click **Reload Extension** button inline in Diagnostics (disabled when disconnected, auto-refreshes state) and input-safe power-user keyboard shortcuts (`1`–`6` view switching, `/` filter focus, `r` live refresh).
+- **Chrome MV3 Extension QoL & SPA Auto-Wait (`extension/background.js`, `extension/popup.html`, `extension/popup.js`)**: Added **Open Control Center** and **Reload Bridge** popup actions, live reconnect countdown (`nextRetryAt`), toolbar disconnect badge (`!`), coalesced non-navigating step batching in `rpcAct`, and selector-scoped SPA auto-wait polling retry (`timeout_ms`).
+
+### MCP Agent Ergonomics & Maintainability
+- **Tool Schema Extraction & Actionable Hints (`src/mcp.rs`, `src/mcp/tool_defs.rs`, `src/shell.rs`, `src/fs_ops/mod.rs`)**: Extracted static MCP tool definitions into `src/mcp/tool_defs.rs` (bringing `src/mcp.rs` from 1,250 to 870 lines), added `~` expansion for `cwd` in `shell_exec` and `pty_start`, and added concise 1-line recovery hints on unknown tool calls (Levenshtein/substring suggestion), unknown PTY session IDs (active session listing), and unknown `rollback_id`s (cached count + restart note).
+- **12/12 CI Guardrails & 40-Test E2E Suite (`scripts/check_guardrails.sh`, `tests/e2e_suite.py`, `benchmarks/RESULTS.md`, `README.md`)**: Tightened Guardrail #8 (`src/mcp.rs` <= 900), added Guardrail #12 forbidding hardcoded stale extension versions, expanded `tests/e2e_suite.py` from 34 to 40 regression tests (Issue #1 navigating click, `/favicon.ico`, reload-extension CSRF, `fast_fetch` SSRF, warm `system_info` latency, proxy header rejection), and synced benchmark tables with verified `v0.9.4` Linux + Windows numbers.
+
 ## [0.9.4] - 2026-12-08
 
 ### Performance & Fixed

@@ -25,52 +25,257 @@ impl McpClient {
     }
 }
 
-pub(crate) fn parse_mcp_config_client(args: &[String]) -> anyhow::Result<Option<McpClient>> {
-    match args {
-        [] => Ok(None),
-        [flag, val] if flag == "--client" => Ok(Some(McpClient::parse(val)?)),
-        [single] if single.starts_with("--client=") => {
-            let val = single.trim_start_matches("--client=");
-            if val.trim().is_empty() {
-                anyhow::bail!("--client requires a value: claude, cursor, vscode, or gemini");
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct McpConfigArgs {
+    pub client: Option<McpClient>,
+    pub agent: Option<String>,
+}
+
+fn validate_agent_id(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        anyhow::bail!("--agent requires a non-empty agent id without whitespace");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn take_flag_value<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    flag: &str,
+    hint: &str,
+) -> anyhow::Result<Option<&'a str>> {
+    let arg = args[*idx].as_str();
+    if arg == flag {
+        let val = args
+            .get(*idx + 1)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("{flag} requires a value: {hint}"))?;
+        *idx += 2;
+        return Ok(Some(val));
+    }
+    if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+        if rest.trim().is_empty() {
+            anyhow::bail!("{flag} requires a value: {hint}");
+        }
+        *idx += 1;
+        return Ok(Some(rest));
+    }
+    Ok(None)
+}
+
+pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfigArgs> {
+    let mut out = McpConfigArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(v) = take_flag_value(
+            args,
+            &mut i,
+            "--client",
+            "claude, cursor, vscode, or gemini",
+        )? {
+            if out.client.is_some() {
+                anyhow::bail!("duplicate --client flag");
             }
-            Ok(Some(McpClient::parse(val)?))
+            out.client = Some(McpClient::parse(v)?);
+        } else if let Some(v) = take_flag_value(args, &mut i, "--agent", "<id>")? {
+            if out.agent.is_some() {
+                anyhow::bail!("duplicate --agent flag");
+            }
+            out.agent = Some(validate_agent_id(v)?);
+        } else {
+            anyhow::bail!(
+                "unexpected argument '{}' for --mcp-config. Expected optional --client <claude|cursor|vscode|gemini> and/or --agent <id>",
+                args[i]
+            );
         }
-        [flag] if flag == "--client" => {
-            anyhow::bail!("--client requires a value: claude, cursor, vscode, or gemini");
+    }
+    Ok(out)
+}
+
+pub(crate) fn resolve_mcp_config_url(
+    base_url: &str,
+    primary_secret_path: &str,
+    cfg: &policy::PolicyConfig,
+    agent: Option<&str>,
+) -> anyhow::Result<String> {
+    let effective_base = cfg
+        .public_base_url
+        .as_deref()
+        .unwrap_or(base_url)
+        .trim_end_matches('/');
+    match agent {
+        None | Some("primary") | Some("global") => {
+            Ok(format!("{effective_base}{primary_secret_path}"))
         }
-        other => anyhow::bail!(
-            "unexpected arguments for --mcp-config: {}. Expected optional --client <claude|cursor|vscode|gemini>",
-            other.join(" ")
-        ),
+        Some(target_id) => match cfg.agents.iter().find(|a| a.id == target_id) {
+            Some(a) => Ok(format!("{effective_base}{}", a.secret_path)),
+            None => anyhow::bail!("unknown target agent '{target_id}'"),
+        },
+    }
+}
+
+fn parse_port_value(raw: &str) -> anyhow::Result<u16> {
+    let port: u16 = raw
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid --port '{raw}': expected 1..=65535"))?;
+    if port == 0 {
+        anyhow::bail!("invalid --port '0': expected 1..=65535");
+    }
+    Ok(port)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct StatusArgs {
+    pub json: bool,
+    pub port: Option<u16>,
+}
+
+pub(crate) fn parse_status_args(args: &[String]) -> anyhow::Result<StatusArgs> {
+    let mut out = StatusArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--json" {
+            out.json = true;
+            i += 1;
+        } else if let Some(v) = take_flag_value(args, &mut i, "--port", "1..=65535")? {
+            out.port = Some(parse_port_value(v)?);
+        } else {
+            anyhow::bail!(
+                "unexpected argument '{}' for --status. Expected optional --json and/or --port <port>",
+                args[i]
+            );
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_reload_extension_args(args: &[String]) -> anyhow::Result<Option<u16>> {
+    let mut port = None;
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(v) = take_flag_value(args, &mut i, "--port", "1..=65535")? {
+            port = Some(parse_port_value(v)?);
+        } else {
+            anyhow::bail!(
+                "unexpected argument '{}' for --reload-extension. Expected optional --port <port>",
+                args[i]
+            );
+        }
+    }
+    Ok(port)
+}
+
+fn local_http_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(timeout)
+        .build()
+}
+
+fn format_status_line(body: &Value) -> String {
+    let version = body["version"].as_str().unwrap_or("unknown");
+    let tools = body["tools"].as_u64().unwrap_or(0);
+    let ext = &body["extension"];
+    let ext_connected = ext["connected"].as_bool().unwrap_or(false);
+    let ext_ver = ext["version"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ext_part = match (ext_connected, ext_ver) {
+        (true, Some(v)) => format!("extension v{v} (connected)"),
+        (true, None) => "extension (connected)".to_string(),
+        (false, _) => "extension (disconnected)".to_string(),
+    };
+    format!("mini-mcpd v{version} · online · {tools} tools · {ext_part}")
+}
+
+fn format_status_offline_line(port: u16) -> String {
+    format!("mini-mcpd · offline (127.0.0.1:{port})")
+}
+
+fn format_status_offline_json(port: u16, error: &str) -> Value {
+    json!({"status": "offline", "port": port, "error": error})
+}
+
+pub(crate) async fn run_status(args: StatusArgs) -> i32 {
+    let port = args
+        .port
+        .unwrap_or_else(|| crate::resolve_local_bind_url().1);
+    let url = format!("http://127.0.0.1:{port}/health");
+    let emit_offline = |err: String| -> i32 {
+        if args.json {
+            println!("{}", format_status_offline_json(port, &err));
+        } else {
+            println!("{}", format_status_offline_line(port));
+        }
+        1
+    };
+    let http = match local_http_client(Duration::from_secs(2)) {
+        Ok(c) => c,
+        Err(e) => return emit_offline(format!("HTTP client init failed: {e}")),
+    };
+    match http.get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+            Ok(body) => {
+                if args.json {
+                    println!("{body}");
+                } else {
+                    println!("{}", format_status_line(&body));
+                }
+                0
+            }
+            Err(e) => emit_offline(format!("invalid JSON from {url}: {e}")),
+        },
+        Ok(resp) => emit_offline(format!("HTTP {}", resp.status().as_u16())),
+        Err(e) => emit_offline(e.to_string()),
+    }
+}
+
+pub(crate) async fn run_reload_extension(port_override: Option<u16>) -> i32 {
+    let port = port_override.unwrap_or_else(|| crate::resolve_local_bind_url().1);
+    let origin = format!("http://127.0.0.1:{port}");
+    let url = format!("{origin}/api/admin/reload-extension");
+    let http = match local_http_client(Duration::from_secs(5)) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Failed to reload extension: HTTP client init failed: {e}");
+            return 1;
+        }
+    };
+    match http.post(&url).header("Origin", &origin).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            println!("Extension reload triggered");
+            0
+        }
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let detail = resp
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_string))
+                .unwrap_or_else(|| format!("HTTP {code}"));
+            eprintln!("Failed to reload extension (HTTP {code}): {detail}");
+            1
+        }
+        Err(e) => {
+            eprintln!("Failed to reload extension: daemon offline at 127.0.0.1:{port} ({e})");
+            1
+        }
     }
 }
 
 pub(crate) fn build_mcp_config_json(url: &str, client: Option<McpClient>) -> Value {
     match client {
-        Some(McpClient::Vscode) => json!({
-            "servers": {
-                "computer-use-mini": {
-                    "type": "http",
-                    "url": url
-                }
-            }
-        }),
-        Some(McpClient::Cursor) => json!({
-            "mcpServers": {
-                "computer-use-mini": {
-                    "url": url
-                }
-            }
-        }),
-        Some(McpClient::Claude) | Some(McpClient::Gemini) | None => json!({
-            "mcpServers": {
-                "computer-use-mini": {
-                    "type": "http",
-                    "url": url
-                }
-            }
-        }),
+        Some(McpClient::Vscode) => {
+            json!({"servers": {"computer-use-mini": {"type": "http", "url": url}}})
+        }
+        Some(McpClient::Cursor) => json!({"mcpServers": {"computer-use-mini": {"url": url}}}),
+        Some(McpClient::Claude) | Some(McpClient::Gemini) | None => {
+            json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
+        }
     }
 }
 
@@ -87,6 +292,14 @@ impl DoctorStatus {
             Self::Pass => "[PASS]",
             Self::Warn => "[WARN]",
             Self::Fail => "[FAIL]",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
         }
     }
 }
@@ -108,32 +321,21 @@ impl DoctorCheck {
     }
 }
 
-fn format_doctor_line(check: &DoctorCheck) -> String {
-    format!(
-        "{} {:<16} {}",
-        check.status.badge(),
-        check.name,
-        check.detail
-    )
-}
-
 fn format_doctor_report(checks: &[DoctorCheck]) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "mini-mcpd v{} doctor\n",
-        env!("CARGO_PKG_VERSION")
-    ));
-    let mut pass = 0usize;
-    let mut warn = 0usize;
-    let mut fail = 0usize;
-    for check in checks {
-        match check.status {
+    let mut out = format!("mini-mcpd v{} doctor\n", env!("CARGO_PKG_VERSION"));
+    let (mut pass, mut warn, mut fail) = (0usize, 0usize, 0usize);
+    for c in checks {
+        match c.status {
             DoctorStatus::Pass => pass += 1,
             DoctorStatus::Warn => warn += 1,
             DoctorStatus::Fail => fail += 1,
         }
-        out.push_str(&format_doctor_line(check));
-        out.push('\n');
+        out.push_str(&format!(
+            "{} {:<16} {}\n",
+            c.status.badge(),
+            c.name,
+            c.detail
+        ));
     }
     out.push_str(&format!(
         "Summary: {pass} passed, {warn} warnings, {fail} failed"
@@ -142,45 +344,48 @@ fn format_doctor_report(checks: &[DoctorCheck]) -> String {
 }
 
 fn doctor_exit_code(checks: &[DoctorCheck]) -> i32 {
-    if checks.iter().any(|c| c.status == DoctorStatus::Fail) {
-        1
-    } else {
-        0
-    }
+    i32::from(checks.iter().any(|c| c.status == DoctorStatus::Fail))
 }
 
-pub(crate) fn parse_doctor_strict(args: &[String]) -> anyhow::Result<bool> {
-    match args {
-        [] => Ok(false),
-        [flag] if flag == "--strict" => Ok(true),
-        other => anyhow::bail!(
-            "unexpected arguments for --doctor: {}. Expected optional --strict",
-            other.join(" ")
-        ),
+fn format_doctor_json(checks: &[DoctorCheck]) -> Value {
+    let items: Vec<Value> = checks
+        .iter()
+        .map(|c| json!({"name": c.name, "status": c.status.as_str(), "detail": c.detail}))
+        .collect();
+    json!({"ok": doctor_exit_code(checks) == 0, "version": env!("CARGO_PKG_VERSION"), "checks": items})
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DoctorArgs {
+    pub strict: bool,
+    pub json: bool,
+}
+
+pub(crate) fn parse_doctor_args(args: &[String]) -> anyhow::Result<DoctorArgs> {
+    let mut out = DoctorArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "--strict" => out.strict = true,
+            "--json" => out.json = true,
+            other => anyhow::bail!(
+                "unexpected argument '{other}' for --doctor. Expected optional --strict and/or --json"
+            ),
+        }
     }
+    Ok(out)
 }
 
 fn format_health_summary(body: &Value) -> String {
-    let version = body
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    let tools = body.get("tools").and_then(|v| v.as_u64()).unwrap_or(0);
-    let ext = body.get("extension");
-    let ext_connected = ext
-        .and_then(|e| e.get("connected"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let agent_windows = ext
-        .and_then(|e| e.get("agent_windows"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let ext_state = if ext_connected {
-        format!("connected, {agent_windows} agent windows")
+    let version = body["version"].as_str().unwrap_or("unknown");
+    let tools = body["tools"].as_u64().unwrap_or(0);
+    let ext = &body["extension"];
+    let ext_state = if ext["connected"].as_bool().unwrap_or(false) {
+        "connected"
     } else {
-        format!("disconnected, {agent_windows} agent windows")
+        "disconnected"
     };
-    format!("v{version}, {tools} tools, MV3 extension: {ext_state}")
+    let agent_windows = ext["agent_windows"].as_u64().unwrap_or(0);
+    format!("v{version}, {tools} tools, MV3 extension: {ext_state}, {agent_windows} agent windows")
 }
 
 fn check_policy_file(path: &std::path::Path) -> DoctorCheck {
@@ -398,17 +603,61 @@ fn check_systemd_service() -> DoctorCheck {
     )
 }
 
-pub(crate) async fn run_doctor(strict: bool) -> i32 {
+#[cfg(any(windows, test))]
+fn parse_schtasks_status(raw: &str) -> Option<String> {
+    raw.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("status")
+            .then(|| v.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
+#[cfg(windows)]
+fn check_windows_service() -> DoctorCheck {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "ComputerUseMiniMcp", "/FO", "LIST"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let st_str = parse_schtasks_status(&stdout).unwrap_or_else(|| "unknown".into());
+            let st = if st_str.eq_ignore_ascii_case("running") {
+                DoctorStatus::Pass
+            } else {
+                DoctorStatus::Warn
+            };
+            DoctorCheck::new("windows task", st, format!("ComputerUseMiniMcp ({st_str})"))
+        }
+        Ok(_) => DoctorCheck::new(
+            "windows task",
+            DoctorStatus::Warn,
+            "ComputerUseMiniMcp scheduled task not found",
+        ),
+        Err(e) => DoctorCheck::new(
+            "windows task",
+            DoctorStatus::Warn,
+            format!("schtasks query failed: {e}"),
+        ),
+    }
+}
+
+pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
+    let fail_st = if args.strict {
+        DoctorStatus::Fail
+    } else {
+        DoctorStatus::Warn
+    };
     let (bind_url, _port) = crate::resolve_local_bind_url();
     let health_url = format!("{bind_url}/health");
     let cua_urls = resolve_cua_probe_urls();
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(600))
-        .build();
-
-    let (health_check, cua_check) = match client {
+    let (health_check, cua_check) = match local_http_client(Duration::from_millis(600)) {
         Ok(http) => {
             let health_fut = async {
                 match http.get(&health_url).send().await {
@@ -420,21 +669,13 @@ pub(crate) async fn run_doctor(strict: bool) -> i32 {
                         ),
                         Err(e) => DoctorCheck::new(
                             "daemon /health",
-                            if strict {
-                                DoctorStatus::Fail
-                            } else {
-                                DoctorStatus::Warn
-                            },
+                            fail_st,
                             format!("invalid JSON from {health_url}: {e}"),
                         ),
                     },
                     Ok(resp) => DoctorCheck::new(
                         "daemon /health",
-                        if strict {
-                            DoctorStatus::Fail
-                        } else {
-                            DoctorStatus::Warn
-                        },
+                        fail_st,
                         format!(
                             "unexpected HTTP {} from {health_url}",
                             resp.status().as_u16()
@@ -442,11 +683,7 @@ pub(crate) async fn run_doctor(strict: bool) -> i32 {
                     ),
                     Err(_) => DoctorCheck::new(
                         "daemon /health",
-                        if strict {
-                            DoctorStatus::Fail
-                        } else {
-                            DoctorStatus::Warn
-                        },
+                        fail_st,
                         format!("unreachable at {health_url}"),
                     ),
                 }
@@ -472,11 +709,7 @@ pub(crate) async fn run_doctor(strict: bool) -> i32 {
         Err(e) => (
             DoctorCheck::new(
                 "daemon /health",
-                if strict {
-                    DoctorStatus::Fail
-                } else {
-                    DoctorStatus::Warn
-                },
+                fail_st,
                 format!("HTTP client init failed: {e}"),
             ),
             DoctorCheck::new(
@@ -487,7 +720,7 @@ pub(crate) async fn run_doctor(strict: bool) -> i32 {
         ),
     };
 
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_mut))]
     let mut checks = vec![
         DoctorCheck::new(
             "binary",
@@ -510,7 +743,18 @@ pub(crate) async fn run_doctor(strict: bool) -> i32 {
     #[cfg(target_os = "linux")]
     checks.push(check_systemd_service());
 
-    println!("{}", format_doctor_report(&checks));
+    #[cfg(windows)]
+    checks.push(check_windows_service());
+
+    if args.json {
+        let payload = format_doctor_json(&checks);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+        );
+    } else {
+        println!("{}", format_doctor_report(&checks));
+    }
     doctor_exit_code(&checks)
 }
 
@@ -519,115 +763,177 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_config_client_parsing_and_formatting() {
+    fn mcp_config_client_agent_parsing_and_formatting() {
         let url = "https://mini.example.com/mcp-secret";
 
-        // Default (omitted) preserves backward-compatible generic mcpServers JSON
-        assert_eq!(parse_mcp_config_client(&[]).unwrap(), None);
-        let default_cfg = build_mcp_config_json(url, None);
         assert_eq!(
-            default_cfg,
-            json!({
-                "mcpServers": {
-                    "computer-use-mini": {
-                        "type": "http",
-                        "url": url
-                    }
-                }
-            })
+            parse_mcp_config_args(&[]).unwrap(),
+            McpConfigArgs::default()
+        );
+        assert_eq!(
+            build_mcp_config_json(url, None),
+            json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
         );
 
-        // VS Code uses top-level `servers` + `type: "http"`
-        let vscode = parse_mcp_config_client(&["--client".into(), "vscode".into()]).unwrap();
-        assert_eq!(vscode, Some(McpClient::Vscode));
+        let vscode = parse_mcp_config_args(&["--client".into(), "vscode".into()]).unwrap();
+        assert_eq!(vscode.client, Some(McpClient::Vscode));
         assert_eq!(
-            build_mcp_config_json(url, vscode),
-            json!({
-                "servers": {
-                    "computer-use-mini": {
-                        "type": "http",
-                        "url": url
-                    }
-                }
-            })
+            build_mcp_config_json(url, vscode.client),
+            json!({"servers": {"computer-use-mini": {"type": "http", "url": url}}})
         );
 
-        // Cursor uses `mcpServers` + `url`
-        let cursor = parse_mcp_config_client(&["--client=Cursor".into()]).unwrap();
-        assert_eq!(cursor, Some(McpClient::Cursor));
+        let cursor = parse_mcp_config_args(&["--client=Cursor".into()]).unwrap();
         assert_eq!(
-            build_mcp_config_json(url, cursor),
-            json!({
-                "mcpServers": {
-                    "computer-use-mini": {
-                        "url": url
-                    }
-                }
-            })
+            build_mcp_config_json(url, cursor.client),
+            json!({"mcpServers": {"computer-use-mini": {"url": url}}})
         );
 
-        // Claude and Gemini use `mcpServers` + `url` (+ `type: "http"`)
-        let claude = parse_mcp_config_client(&["--client".into(), "claude".into()]).unwrap();
-        let gemini = parse_mcp_config_client(&["--client=gemini".into()]).unwrap();
-        assert_eq!(claude, Some(McpClient::Claude));
-        assert_eq!(gemini, Some(McpClient::Gemini));
-        assert_eq!(
-            build_mcp_config_json(url, claude)["mcpServers"]["computer-use-mini"]["url"],
-            url
-        );
-        assert_eq!(
-            build_mcp_config_json(url, gemini)["mcpServers"]["computer-use-mini"]["url"],
-            url
-        );
+        let combo =
+            parse_mcp_config_args(&["--agent=agent-1".into(), "--client".into(), "gemini".into()])
+                .unwrap();
+        assert_eq!(combo.client, Some(McpClient::Gemini));
+        assert_eq!(combo.agent.as_deref(), Some("agent-1"));
 
-        // Invalid client or missing value returns error
-        assert!(parse_mcp_config_client(&["--client".into()]).is_err());
-        assert!(parse_mcp_config_client(&["--client=".into()]).is_err());
-        assert!(parse_mcp_config_client(&["--client".into(), "unknown".into()]).is_err());
-        assert!(parse_mcp_config_client(&["--bogus".into()]).is_err());
+        let mut pol = policy::PolicyConfig::default();
+        pol.agents.push(policy::AgentProfile {
+            id: "agent-1".into(),
+            name: "Agent 1".into(),
+            enabled: true,
+            secret_path: "/mcp-agent1".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            preset: "standard".into(),
+            color: "#3b82f6".into(),
+            permissions: policy::PermissionSet::default(),
+            input_seat: Default::default(),
+            virtual_monitor: Default::default(),
+        });
+        assert_eq!(
+            resolve_mcp_config_url("https://mini.example.com", "/mcp-main", &pol, None).unwrap(),
+            "https://mini.example.com/mcp-main"
+        );
+        assert_eq!(
+            resolve_mcp_config_url(
+                "https://mini.example.com",
+                "/mcp-main",
+                &pol,
+                Some("agent-1")
+            )
+            .unwrap(),
+            "https://mini.example.com/mcp-agent1"
+        );
+        assert!(resolve_mcp_config_url(
+            "https://mini.example.com",
+            "/mcp-main",
+            &pol,
+            Some("missing")
+        )
+        .is_err());
+
+        for bad in [
+            vec!["--client".into()],
+            vec!["--client=".into()],
+            vec!["--client".into(), "unknown".into()],
+            vec!["--agent".into()],
+            vec!["--agent=".into()],
+            vec!["--agent".into(), "has space".into()],
+            vec!["--bogus".into()],
+        ] {
+            assert!(parse_mcp_config_args(&bad).is_err());
+        }
     }
 
     #[test]
-    fn doctor_formatting_strict_parsing_and_exit_codes() {
-        assert!(!parse_doctor_strict(&[]).unwrap());
-        assert!(parse_doctor_strict(&["--strict".into()]).unwrap());
-        assert!(parse_doctor_strict(&["--unknown".into()]).is_err());
+    fn status_and_reload_parsing_and_formatting() {
+        assert_eq!(parse_status_args(&[]).unwrap(), StatusArgs::default());
+        assert_eq!(
+            parse_status_args(&["--json".into(), "--port=9001".into()]).unwrap(),
+            StatusArgs {
+                json: true,
+                port: Some(9001)
+            }
+        );
+        assert_eq!(
+            parse_reload_extension_args(&["--port".into(), "8795".into()]).unwrap(),
+            Some(8795)
+        );
+        assert!(parse_status_args(&["--port=0".into()]).is_err());
+        assert!(parse_status_args(&["--nope".into()]).is_err());
+        assert!(parse_reload_extension_args(&["--json".into()]).is_err());
+
+        let online = json!({
+            "version": "0.9.5",
+            "tools": 21,
+            "extension": {"connected": true, "version": "0.9.5"}
+        });
+        assert_eq!(
+            format_status_line(&online),
+            "mini-mcpd v0.9.5 · online · 21 tools · extension v0.9.5 (connected)"
+        );
+        let offline_ext = json!({
+            "version": "0.9.5",
+            "tools": 21,
+            "extension": {"connected": false, "version": null}
+        });
+        assert_eq!(
+            format_status_line(&offline_ext),
+            "mini-mcpd v0.9.5 · online · 21 tools · extension (disconnected)"
+        );
+        assert_eq!(
+            format_status_offline_line(8790),
+            "mini-mcpd · offline (127.0.0.1:8790)"
+        );
+        assert_eq!(
+            format_status_offline_json(8790, "connection refused"),
+            json!({"status": "offline", "port": 8790, "error": "connection refused"})
+        );
+    }
+
+    #[test]
+    fn doctor_formatting_json_strict_and_schtasks() {
+        assert_eq!(parse_doctor_args(&[]).unwrap(), DoctorArgs::default());
+        assert_eq!(
+            parse_doctor_args(&["--strict".into(), "--json".into()]).unwrap(),
+            DoctorArgs {
+                strict: true,
+                json: true
+            }
+        );
+        assert!(parse_doctor_args(&["--unknown".into()]).is_err());
 
         let checks = vec![
-            DoctorCheck::new(
-                "binary",
-                DoctorStatus::Pass,
-                "v0.6.0 (bind http://127.0.0.1:8790)",
-            ),
+            DoctorCheck::new("binary", DoctorStatus::Pass, "v0.9.5"),
             DoctorCheck::new("daemon /health", DoctorStatus::Warn, "unreachable"),
         ];
         assert_eq!(doctor_exit_code(&checks), 0);
         let report = format_doctor_report(&checks);
-        assert!(report.contains("[PASS] binary"));
-        assert!(report.contains("[WARN] daemon /health"));
-        assert!(report.contains("Summary: 1 passed, 1 warnings, 0 failed"));
+        assert!(
+            report.contains("[PASS] binary") && report.contains("1 passed, 1 warnings, 0 failed")
+        );
+        let doc_json = format_doctor_json(&checks);
+        assert_eq!(doc_json["ok"], true);
+        assert_eq!(doc_json["checks"][1]["status"], "warn");
 
         let strict_checks = vec![
-            DoctorCheck::new("binary", DoctorStatus::Pass, "v0.6.0"),
+            DoctorCheck::new("binary", DoctorStatus::Pass, "v0.9.5"),
             DoctorCheck::new("daemon /health", DoctorStatus::Fail, "unreachable"),
         ];
         assert_eq!(doctor_exit_code(&strict_checks), 1);
-        let strict_report = format_doctor_report(&strict_checks);
-        assert!(strict_report.contains("[FAIL] daemon /health"));
-        assert!(strict_report.contains("Summary: 1 passed, 0 warnings, 1 failed"));
+        assert_eq!(format_doctor_json(&strict_checks)["ok"], false);
 
         let health_json = json!({
-            "version": "0.6.0",
+            "version": "0.9.5",
             "tools": 21,
-            "extension": {
-                "connected": true,
-                "agent_windows": 2
-            }
+            "extension": {"connected": true, "agent_windows": 2}
         });
         assert_eq!(
             format_health_summary(&health_json),
-            "v0.6.0, 21 tools, MV3 extension: connected, 2 agent windows"
+            "v0.9.5, 21 tools, MV3 extension: connected, 2 agent windows"
         );
+        assert_eq!(
+            parse_schtasks_status("TaskName: \\ComputerUseMiniMcp\nStatus: Running\n").as_deref(),
+            Some("Running")
+        );
+        assert_eq!(parse_schtasks_status("TaskName: \\Other\n"), None);
     }
 
     #[cfg(unix)]

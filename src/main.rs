@@ -634,14 +634,30 @@ async fn main() -> anyhow::Result<()> {
         match flag {
             "--help" | "-h" => {
                 println!(
-                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version      Print version\n      --doctor       Run fast self-diagnostic checks (add --strict to exit 1 if daemon unreachable)\n      --check        Print schema/token budget JSON\n      --print-tools  Print full 21-tool JSON schema\n      --print-url    Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>]\n                     Print ready-to-paste JSON config for MCP clients\n      --tui          Launch native terminal Control Center (tools, scope, agents)\n      --gui          Open localhost Web Control Center in app window\n  -h, --help         Print this help message",
+                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --tui                Launch native terminal Control Center (tools, scope, agents)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
             }
+            "--status" => {
+                let opts = cli::parse_status_args(&cli_args[1..])?;
+                let code = cli::run_status(opts).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+                return Ok(());
+            }
+            "--reload-extension" => {
+                let port = cli::parse_reload_extension_args(&cli_args[1..])?;
+                let code = cli::run_reload_extension(port).await;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+                return Ok(());
+            }
             "--doctor" => {
-                let strict = cli::parse_doctor_strict(&cli_args[1..])?;
-                let code = cli::run_doctor(strict).await;
+                let opts = cli::parse_doctor_args(&cli_args[1..])?;
+                let code = cli::run_doctor(opts).await;
                 if code != 0 {
                     std::process::exit(code);
                 }
@@ -724,9 +740,15 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--mcp-config" => {
-                let client = cli::parse_mcp_config_client(&cli_args[1..])?;
-                let url = resolve_capability_url();
-                let cfg = cli::build_mcp_config_json(&url, client);
+                let opts = cli::parse_mcp_config_args(&cli_args[1..])?;
+                let cfg_policy = policy::PolicyStore::load_default().snapshot();
+                let url = cli::resolve_mcp_config_url(
+                    &resolve_base_url(),
+                    &read_secret_path(),
+                    &cfg_policy,
+                    opts.agent.as_deref(),
+                )?;
+                let cfg = cli::build_mcp_config_json(&url, opts.client);
                 println!("{}", serde_json::to_string_pretty(&cfg)?);
                 return Ok(());
             }

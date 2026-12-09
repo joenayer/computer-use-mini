@@ -1,8 +1,12 @@
+mod tool_defs;
+
+pub use tool_defs::{filtered_tool_definitions, tool_definitions};
+
 use crate::browser::BrowserEngine;
 use crate::desktop::CuaClient;
 use crate::fs_ops::{self, RollbackStore};
 use crate::metrics::Metrics;
-use crate::policy::{self, PermissionSet, PolicyStore, ToolLevel};
+use crate::policy::{self, PermissionSet, PolicyStore};
 use crate::shell::{self, PtyManager};
 use crate::sysinfo_mod::{self, SysMonitor};
 use futures_util::future::join_all;
@@ -31,478 +35,58 @@ pub struct AppState {
     pub http_client: reqwest::Client,
 }
 
-fn ann(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> Value {
-    json!({
-        "readOnlyHint": read_only,
-        "destructiveHint": destructive,
-        "idempotentHint": idempotent,
-        "openWorldHint": open_world
-    })
+fn levenshtein(a: &str, b: &str) -> usize {
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b_chars.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
 }
 
-pub fn tool_definitions() -> Value {
-    static DEFS: OnceLock<Value> = OnceLock::new();
-    DEFS.get_or_init(build_tool_definitions).clone()
-}
-
-pub fn filtered_tool_definitions(perms: &PermissionSet) -> Value {
-    let all = tool_definitions();
-    let filtered: Vec<Value> = all
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| {
-            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            perms.level_for(name) != ToolLevel::Off
-        })
-        .collect();
-    Value::Array(filtered)
-}
-
-fn build_tool_definitions() -> Value {
-    json!([
-        {
-            "name": "about_this_machine",
-            "description": "READ FIRST: briefing on this host machine, available tool groups, and shared-infrastructure guardrails.",
-            "annotations": ann(true, false, true, false),
-            "inputSchema": {"type": "object", "properties": {}}
-        },
-        {
-            "name": "system_info",
-            "description": "Live hardware/OS/infra snapshot: CPU, RAM, disks, listening ports, systemd services, Docker containers, Tailscale IP.",
-            "annotations": ann(true, false, true, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "sections": {"type": "array", "items": {"type": "string"}, "description": "Optional filter: hardware, disks, ports, services, docker, tailscale, mcp"}
-                }
-            }
-        },
-        {
-            "name": "shell_exec",
-            "description": "Run a /bin/bash command with optional sudo=true, cwd, env, timeout_ms. Protected Infrastructure Guard blocks accidental stops/wipes unless confirm_destructive=true.",
-            "annotations": ann(false, true, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string"},
-                    "sudo": {"type": "boolean", "description": "Run as root via non-interactive sudo (audited)"},
-                    "cwd": {"type": "string"},
-                    "env": {"type": "object", "additionalProperties": {"type": "string"}},
-                    "timeout_ms": {"type": "integer", "default": 30000},
-                    "max_output_chars": {"type": "integer", "default": 24000},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                },
-                "required": ["command"]
-            }
-        },
-        {
-            "name": "pty_start",
-            "description": "Start a persistent interactive PTY terminal session (bash, python3, psql, ssh, TUI, long-running servers) that survives across calls.",
-            "annotations": ann(false, true, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "default": "/bin/bash"},
-                    "cwd": {"type": "string"},
-                    "cols": {"type": "integer", "default": 120},
-                    "rows": {"type": "integer", "default": 40},
-                    "wait_ms": {"type": "integer", "default": 400},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                }
-            }
-        },
-        {
-            "name": "pty_io",
-            "description": "Send input to and/or read ANSI-cleaned output from a persistent PTY session.",
-            "annotations": ann(false, true, false, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "session_id": {"type": "string"},
-                    "input": {"type": "string"},
-                    "send_enter": {"type": "boolean", "default": false},
-                    "read_mode": {"type": "string", "enum": ["new", "tail", "all"], "default": "new"},
-                    "wait_ms": {"type": "integer"},
-                    "wait_for": {"type": "string", "description": "Regex to return immediately when output matches"},
-                    "wait_idle_ms": {"type": "integer", "description": "Return early once output is idle for this many ms"},
-                    "signal": {"type": "string", "enum": ["SIGINT", "SIGTERM", "EOF"]},
-                    "max_output_chars": {"type": "integer", "default": 16000},
-                    "cols": {"type": "integer"},
-                    "rows": {"type": "integer"},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                },
-                "required": ["session_id"]
-            }
-        },
-        {
-            "name": "pty_manage",
-            "description": "List active PTY sessions, inspect top OS processes, or terminate a PTY session / PID (guarded against protected infra).",
-            "annotations": ann(false, true, false, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["list", "kill", "close", "processes"], "default": "list"},
-                    "session_id": {"type": "string"},
-                    "pid": {"type": "integer"},
-                    "filter": {"type": "string"},
-                    "limit": {"type": "integer", "default": 30},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                }
-            }
-        },
-        {
-            "name": "fs_read",
-            "description": "Read text files (offset/limit, negative offset=tail), PDFs, DOCX, XLSX, images (as native MCP image blocks), batch multiple paths, or fetch a URL.",
-            "annotations": ann(true, false, true, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "paths": {"type": "array", "items": {"type": "string"}},
-                    "url": {"type": "string"},
-                    "offset": {"type": "integer", "default": 0},
-                    "limit": {"type": "integer", "default": 500},
-                    "max_chars": {"type": "integer", "default": 32000},
-                    "mode": {"type": "string", "enum": ["full", "outline"], "default": "full", "description": "Use 'outline' for code symbols & line numbers"}
-                }
-            }
-        },
-        {
-            "name": "fs_write",
-            "description": "Write (atomic), append, mkdir, move/rename, delete, or render HTML/text to PDF (write_pdf) with symlink-aware Protected Path Guard.",
-            "annotations": ann(false, true, false, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["write", "append", "mkdir", "move", "delete", "write_pdf"], "default": "write"},
-                    "path": {"type": "string"},
-                    "content": {"type": "string"},
-                    "destination": {"type": "string"},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                },
-                "required": ["path"]
-            }
-        },
-        {
-            "name": "fs_edit",
-            "description": "Atomic surgical search/replace (single or multi-file edits array) returning unified diff + rollback_id, or undo via rollback_id.",
-            "annotations": ann(false, true, false, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "old_string": {"type": "string"},
-                    "new_string": {"type": "string"},
-                    "expected_replacements": {"type": "integer", "default": 1},
-                    "replace_all": {"type": "boolean", "default": false},
-                    "edits": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "path": {"type": "string"},
-                                "old_string": {"type": "string"},
-                                "new_string": {"type": "string"},
-                                "expected_replacements": {"type": "integer"},
-                                "replace_all": {"type": "boolean"}
-                            },
-                            "required": ["old_string", "new_string"]
-                        }
-                    },
-                    "rollback_id": {"type": "string"},
-                    "dry_run": {"type": "boolean", "default": false},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                }
-            }
-        },
-        {
-            "name": "fs_search",
-            "description": "Native ripgrep-speed file-name or content search with gitignore awareness, regex/literal mode, and glob filter.",
-            "annotations": ann(true, false, true, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "default": "."},
-                    "pattern": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["content", "files"], "default": "content"},
-                    "glob": {"type": "string"},
-                    "literal": {"type": "boolean", "default": false},
-                    "ignore_case": {"type": "boolean", "default": true},
-                    "include_hidden": {"type": "boolean", "default": false},
-                    "max_results": {"type": "integer", "default": 100}
-                },
-                "required": ["pattern"]
-            }
-        },
-        {
-            "name": "fs_list",
-            "description": "Fast directory tree listing or single-file metadata (size, kind, mode).",
-            "annotations": ann(true, false, true, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "default": "."},
-                    "depth": {"type": "integer", "default": 2},
-                    "max_items": {"type": "integer", "default": 200},
-                    "include_hidden": {"type": "boolean", "default": false}
-                }
-            }
-        },
-        {
-            "name": "browser_tabs",
-            "description": "List, open, navigate, focus, or close browser tabs (extension-first with native CDP fallback). Supports transport='auto'|'extension'|'cdp', profile='auto'|'user'|'agent', agent_id, and isolated_window (per-agent dedicated window).",
-            "annotations": ann(false, false, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
-                    "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
-                    "action": {"type": "string", "enum": ["list", "open", "navigate", "focus", "close"], "default": "list"},
-                    "tab_id": {"type": "string"},
-                    "url": {"type": "string"},
-                    "agent_id": {"type": "string"},
-                    "isolated_window": {"type": "boolean", "default": false},
-                    "wait_for_load": {"type": "boolean", "default": true},
-                    "wait_ms": {"type": "integer", "default": 2500}
-                }
-            }
-        },
-        {
-            "name": "browser_snapshot",
-            "description": "Semantic ARIA+DOM snapshot (Shadow DOM & same-origin iframes) with [N] refs, since='latest' diff, and Set-of-Mark hybrid mode. Supports mode='semantic'|'hybrid'|'visual', transport='auto'|'extension'|'cdp', and JPEG quality (default 55).",
-            "annotations": ann(true, false, true, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
-                    "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
-                    "mode": {"type": "string", "enum": ["semantic", "hybrid", "visual"], "default": "semantic"},
-                    "tab_id": {"type": "string"},
-                    "query": {"type": "string"},
-                    "since": {"type": "string", "description": "Pass 'latest' for +/- diff"},
-                    "max_elements": {"type": "integer", "default": 150},
-                    "viewport_only": {"type": "boolean", "default": false},
-                    "include_screenshot": {"type": "boolean", "default": false},
-                    "quality": {"type": "integer", "default": 55},
-                    "screenshot_quality": {"type": "integer", "default": 65},
-                    "screenshot_format": {"type": "string", "enum": ["jpeg", "webp"], "default": "jpeg"}
-                }
-            }
-        },
-        {
-            "name": "browser_act",
-            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_ms, wait_for, emulate, block_urls). Prefer passing a 'steps' array to batch multiple navigate/fill/select/click/wait actions in 1 call (with optional observe=true|'diff'|'semantic'|'hybrid') to minimize agent turns.",
-            "annotations": ann(false, false, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
-                    "tab_id": {"type": "string"},
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "navigate", "wait_ms", "wait_for", "emulate", "block_urls"]},
-                    "ref": {"type": "integer"},
-                    "selector": {"type": "string"},
-                    "url": {"type": "string"},
-                    "url_contains": {"type": "string"},
-                    "x": {"type": "number"},
-                    "y": {"type": "number"},
-                    "from_x": {"type": "number"},
-                    "from_y": {"type": "number"},
-                    "to_x": {"type": "number"},
-                    "to_y": {"type": "number"},
-                    "text": {"type": "string"},
-                    "value": {"type": "string"},
-                    "key": {"type": "string"},
-                    "modifiers": {"type": "array", "items": {"type": "string"}},
-                    "files": {"type": "array", "items": {"type": "string"}},
-                    "patterns": {"type": "array", "items": {"type": "string"}},
-                    "width": {"type": "integer"},
-                    "height": {"type": "integer"},
-                    "mobile": {"type": "boolean"},
-                    "dark_mode": {"type": "boolean"},
-                    "reduced_motion": {"type": "boolean"},
-                    "accept": {"type": "boolean"},
-                    "prompt_text": {"type": "string"},
-                    "submit": {"type": "boolean"},
-                    "delta_x": {"type": "integer"},
-                    "delta_y": {"type": "integer"},
-                    "ms": {"type": "integer"},
-                    "timeout_ms": {"type": "integer", "description": "Timeout in ms for wait_for (default 5000) or CSS selector auto-wait (default 1500, max 10000)"},
-                    "steps": {
-                        "type": "array",
-                        "description": "Batch multiple sequential actions (e.g. fill, select, click, wait_for) in a single call to minimize round-trips",
-                        "items": {
-                            "type": "object",
-                            "properties": {"action": {"type": "string"}},
-                            "required": ["action"],
-                            "additionalProperties": true
-                        }
-                    },
-                    "observe": {
-                        "anyOf": [
-                            {"type": "boolean"},
-                            {"type": "string", "enum": ["diff", "semantic", "hybrid"]}
-                        ],
-                        "default": false,
-                        "description": "Post-action observation: false (none), true or 'diff' (semantic +/- diff), 'semantic' (full semantic map), or 'hybrid' (Set-of-Mark screenshot + semantic map)"
-                    }
-                }
-            }
-        },
-        {
-            "name": "browser_eval",
-            "description": "Evaluate async JavaScript in a tab or run an authenticated fetch_url using the tab's live cookies/session.",
-            "annotations": ann(false, false, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
-                    "tab_id": {"type": "string"},
-                    "expression": {"type": "string"},
-                    "fetch_url": {"type": "string"},
-                    "method": {"type": "string", "default": "GET"},
-                    "body": {"type": "string", "description": "Optional request body string (e.g. JSON string)"}
-                }
-            }
-        },
-        {
-            "name": "browser_inspect",
-            "description": "Extract clean page text, fast_fetch a URL without launching a browser, inspect live console/network events, read cookies, or print tab to PDF.",
-            "annotations": ann(false, false, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
-                    "tab_id": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf"], "default": "text"},
-                    "url": {"type": "string"},
-                    "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs to fetch concurrently in fast_fetch mode"},
-                    "domain": {"type": "string", "description": "Optional cookie domain filter"},
-                    "cookies": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
-                    "source_profile": {"type": "string", "enum": ["user", "agent"], "default": "user"},
-                    "filter": {"type": "string"},
-                    "clear": {"type": "boolean", "default": false},
-                    "max_chars": {"type": "integer", "default": 24000},
-                    "output_path": {"type": "string"},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                }
-            }
-        },
-        {
-            "name": "desktop_observe",
-            "description": "Inspect KDE desktop via dedicated background X11/AT-SPI2 driver: windows, apps, window tree, hybrid (semantic AT-SPI2 map + lightweight 1024px screenshot in 1 call), full desktop, zoom crop, screen size, cursor, or health.",
-            "annotations": ann(true, false, true, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "mode": {"type": "string", "enum": ["windows", "apps", "window", "hybrid", "desktop", "zoom", "screen", "cursor", "health"], "default": "windows"},
-                    "app": {"type": "string"},
-                    "pid": {"type": "integer"},
-                    "window_id": {"type": "integer"},
-                    "query": {"type": "string"},
-                    "since": {"type": "string"},
-                    "include_screenshot": {"type": "boolean"},
-                    "include_accessibility_tree": {"type": "boolean"},
-                    "max_elements": {"type": "integer"},
-                    "max_image_dimension": {"type": "integer"},
-                    "filter": {"type": "string", "description": "Substring filter for mode='apps'"},
-                    "limit": {"type": "integer", "default": 50},
-                    "x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}
-                }
-            }
-        },
-        {
-            "name": "desktop_act",
-            "description": "Act on KDE desktop apps using dedicated background virtual keyboard & mouse (never steals focus): single action or multi-step 'steps' batch with observe.",
-            "annotations": ann(false, true, false, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "parallel_drag", "mouse_down", "mouse_drag", "mouse_up", "move_cursor", "set_value", "invoke_menu", "launch_app", "kill_app", "set_window_frame", "bring_to_front", "verify_state"]},
-                    "pid": {"type": "integer"},
-                    "window_id": {"type": "integer"},
-                    "element_token": {"type": "string"},
-                    "x": {"type": "number"},
-                    "y": {"type": "number"},
-                    "from_x": {"type": "number"},
-                    "from_y": {"type": "number"},
-                    "to_x": {"type": "number"},
-                    "to_y": {"type": "number"},
-                    "width": {"type": "number"},
-                    "height": {"type": "number"},
-                    "delta": {"type": "integer"},
-                    "text": {"type": "string"},
-                    "key": {"type": "string"},
-                    "keys": {"type": "array", "items": {"type": "string"}},
-                    "value": {"type": "string"},
-                    "direction": {"type": "string"},
-                    "name": {"type": "string"},
-                    "path": {"type": "array", "items": {"type": "string"}},
-                    "steps": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
-                    "observe": {"type": "object", "additionalProperties": true},
-                    "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
-                    "confirm_destructive": {"type": "boolean", "default": false}
-                }
-            }
-        },
-        {
-            "name": "desktop_clipboard",
-            "description": "Read or write the KDE system clipboard (plain text, image_path, or file_path).",
-            "annotations": ann(false, false, false, false),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["read", "write"], "default": "read"},
-                    "text": {"type": "string"},
-                    "image_path": {"type": "string"},
-                    "file_path": {"type": "string"},
-                    "include_text": {"type": "boolean", "default": true}
-                }
-            }
-        },
-        {
-            "name": "desktop_advanced",
-            "description": "Direct access to all remaining GUI/driver ops (zero capability loss): run_script, parse_visual_regions, recording, session/cursor config, permissions, and existing-profile browser_prepare/get_browser_state.",
-            "annotations": ann(false, true, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "op": {"type": "string"},
-                    "params": {"type": "object", "additionalProperties": true}
-                },
-                "required": ["op"]
-            }
-        },
-        {
-            "name": "batch",
-            "description": "Execute a mixed sequence (or parallel fan-out) of any tools in ONE round-trip. Supports step 'id', '${{steps.<id>.<field>}}' template interpolation, per-step 'retries' (0..3), parallel=true, and return_mode='all'|'last'|'errors_only'.",
-            "annotations": ann(false, true, false, true),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "calls": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "id": {"type": "string"},
-                                "tool": {"type": "string"},
-                                "args": {"type": "object", "additionalProperties": true},
-                                "retries": {"type": "integer", "minimum": 0, "maximum": 3, "default": 0},
-                                "retry_delay_ms": {"type": "integer", "minimum": 50, "maximum": 3000, "default": 250}
-                            },
-                            "required": ["tool"]
-                        }
-                    },
-                    "parallel": {"type": "boolean", "default": false},
-                    "continue_on_error": {"type": "boolean", "default": false},
-                    "return_mode": {"type": "string", "enum": ["all", "last", "errors_only"], "default": "all"}
-                },
-                "required": ["calls"]
+fn suggest_closest_tool(name: &str) -> Option<String> {
+    let needle = name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let defs = tool_definitions();
+    let arr = defs.as_array()?;
+    let mut best: Option<(usize, usize, &str)> = None;
+    for t in arr {
+        let Some(cand) = t.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let cand_lower = cand.to_ascii_lowercase();
+        let dist = levenshtein(&needle, &cand_lower);
+        let is_substr =
+            needle.len() >= 3 && (cand_lower.contains(&needle) || needle.contains(&cand_lower));
+        if dist <= 4 || is_substr {
+            let tier = if dist <= 4 { 0 } else { 1 };
+            let key = (tier, dist, cand);
+            match best {
+                Some(b) if key >= b => {}
+                _ => best = Some(key),
             }
         }
-    ])
+    }
+    best.map(|(_, _, cand)| cand.to_string())
+}
+
+fn unknown_tool_error(name: &str) -> String {
+    let total = tool_definitions().as_array().map(|a| a.len()).unwrap_or(21);
+    if let Some(best) = suggest_closest_tool(name) {
+        format!(
+            "unknown tool '{name}' (did you mean '{best}'? Call tools/list to see all {total} tools)"
+        )
+    } else {
+        format!("unknown tool '{name}' (call tools/list to see available tools)")
+    }
 }
 
 fn lookup_dot_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
@@ -740,7 +324,7 @@ async fn dispatch_single(
         "desktop_act" => state.desktop.act(args).await,
         "desktop_clipboard" => state.desktop.clipboard(args).await,
         "desktop_advanced" => state.desktop.advanced(args).await,
-        _ => Err(anyhow::anyhow!("unknown tool '{name}'")),
+        _ => Err(anyhow::anyhow!("{}", unknown_tool_error(name))),
     };
     let elapsed_us = t0.elapsed().as_micros() as u64;
     let blocked = res
@@ -1248,3 +832,39 @@ pub async fn handle_rpc_for_agent(
 #[cfg(test)]
 #[path = "mcp_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod ergonomics_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_tool_suggests_closest_match_or_tools_list() {
+        // Typo within Levenshtein distance <= 4
+        assert_eq!(suggest_closest_tool("fs_reed").as_deref(), Some("fs_read"));
+        let msg = unknown_tool_error("fs_reed");
+        assert_eq!(
+            msg,
+            "unknown tool 'fs_reed' (did you mean 'fs_read'? Call tools/list to see all 21 tools)"
+        );
+
+        // Substring match even when distance > 4
+        assert_eq!(suggest_closest_tool("shell").as_deref(), Some("shell_exec"));
+        let msg_sub = unknown_tool_error("shell");
+        assert!(msg_sub.contains("did you mean 'shell_exec'?"));
+        assert!(msg_sub.contains("Call tools/list to see all 21 tools"));
+
+        // Case-insensitive typo match
+        assert_eq!(
+            suggest_closest_tool("BROWSER_TAB").as_deref(),
+            Some("browser_tabs")
+        );
+
+        // Unrelated / empty name -> generic tools/list hint
+        assert_eq!(suggest_closest_tool("completely_unrelated_xyz_tool"), None);
+        assert_eq!(
+            unknown_tool_error("completely_unrelated_xyz_tool"),
+            "unknown tool 'completely_unrelated_xyz_tool' (call tools/list to see available tools)"
+        );
+        assert_eq!(suggest_closest_tool(""), None);
+    }
+}

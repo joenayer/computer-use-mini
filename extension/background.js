@@ -7,7 +7,7 @@ const EXTENSION_VERSION =
     chrome.runtime &&
     typeof chrome.runtime.getManifest === "function" &&
     chrome.runtime.getManifest().version) ||
-  "0.6.0";
+  "unknown";
 const KEEPALIVE_ALARM = "mcp-bridge-keepalive";
 const KEEPALIVE_INTERVAL_MS = 25_000;
 const RECONNECT_BASE_MS = 1_000;
@@ -173,6 +173,7 @@ let connecting = false;
 let reconnectTimer = null;
 let keepaliveTimer = null;
 let reconnectAttempts = 0;
+let nextRetryAt = null;
 let lastError = null;
 let lastConnectedAt = null;
 let lastPongAt = null;
@@ -270,6 +271,18 @@ function ensureKeepaliveAlarm() {
   });
 }
 
+function updateBadge(isConnected) {
+  try {
+    if (typeof chrome === "undefined" || !chrome.action) return;
+    if (isConnected) {
+      chrome.action.setBadgeText({ text: "" }).catch(() => {});
+    } else {
+      chrome.action.setBadgeBackgroundColor({ color: "#dc2626" }).catch(() => {});
+      chrome.action.setBadgeText({ text: "!" }).catch(() => {});
+    }
+  } catch (_) {}
+}
+
 function scheduleReconnect() {
   if (reconnectTimer !== null) return;
   const delay = Math.min(
@@ -277,8 +290,11 @@ function scheduleReconnect() {
     RECONNECT_BASE_MS * Math.pow(2, Math.min(reconnectAttempts, 4))
   );
   reconnectAttempts += 1;
+  nextRetryAt = Date.now() + delay;
+  updateBadge(false);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
+    nextRetryAt = null;
     connect();
   }, delay);
 }
@@ -300,6 +316,7 @@ async function connect(force = false) {
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    nextRetryAt = null;
   }
 
   connecting = true;
@@ -313,8 +330,10 @@ async function connect(force = false) {
     socket.onopen = () => {
       connecting = false;
       reconnectAttempts = 0;
+      nextRetryAt = null;
       lastError = null;
       lastConnectedAt = Date.now();
+      updateBadge(true);
       ensureKeepaliveAlarm();
       startKeepaliveTimer();
       sendJson({
@@ -331,6 +350,7 @@ async function connect(force = false) {
 
     socket.onerror = () => {
       lastError = `WebSocket error connecting to ${wsUrl}`;
+      updateBadge(false);
     };
 
     socket.onclose = (ev) => {
@@ -342,12 +362,14 @@ async function connect(force = false) {
       if (!lastError && ev && ev.reason) {
         lastError = ev.reason;
       }
+      updateBadge(false);
       scheduleReconnect();
     };
   } catch (err) {
     connecting = false;
     ws = null;
     lastError = err?.message || String(err);
+    updateBadge(false);
     scheduleReconnect();
   }
 }
@@ -1652,6 +1674,26 @@ function isNavigationContextError(err) {
   );
 }
 
+const SPA_AUTO_WAIT_MAX_MS = 5_000;
+const SPA_AUTO_WAIT_POLL_MS = 150;
+
+function isTargetNotFoundError(errMsg) {
+  const msg = String(errMsg || "").toLowerCase();
+  if (msg.includes("stale or unknown ref")) return false;
+  return (
+    msg.includes("not found") ||
+    msg.includes("matched no connected element") ||
+    msg.includes("no element found")
+  );
+}
+
+function resolveAutoWaitMs(step, params) {
+  if (step?.ref != null && !step?.selector) return 0;
+  const raw = Number(step?.timeout_ms || params?.timeout_ms || 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(SPA_AUTO_WAIT_MAX_MS, Math.round(raw));
+}
+
 function stepMayNavigate(step) {
   const action = String(step?.action || "").toLowerCase();
   if (action === "click" || action === "double_click" || action === "press_key" || action === "select") {
@@ -1935,13 +1977,184 @@ async function rpcAct(params = {}) {
       continue;
     }
 
-    // Ensure any in-flight navigation from a prior step has settled before executing a DOM step.
+    // Ensure any in-flight navigation from a prior step has settled before executing DOM step(s).
     if (tab?.status === "loading") {
       await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
     }
 
+    const pollSingleStepAutoWait = async (stepObj, stepAction, mayNavStep, initialStepRes, autoWaitMs) => {
+      let currentExecRes = null;
+      let currentStepRes = initialStepRes;
+      const deadline = Date.now() + autoWaitMs;
+      while (
+        currentStepRes &&
+        currentStepRes.ok === false &&
+        isTargetNotFoundError(currentStepRes.error) &&
+        Date.now() < deadline
+      ) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await sleepMs(Math.min(SPA_AUTO_WAIT_POLL_MS, remaining));
+        await refreshTabState();
+        if (tab?.status === "loading") {
+          await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
+        }
+        const retryExec = await executeScriptNavSafe(
+          tab.id,
+          injectedExecuteSteps,
+          [[stepObj]],
+          { prevUrl: lastUrl, timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS }
+        );
+        currentExecRes = retryExec;
+        if (retryExec.contextDestroyed) {
+          if (mayNavStep) {
+            if (!retryExec.navCompleted) {
+              await sleepMs(50);
+            }
+            await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+            return {
+              execRes: retryExec,
+              stepRes: { action: stepAction, ok: true, navigated: true, url: lastUrl },
+              contextNavHandled: true,
+            };
+          }
+          if (!retryExec.navCompleted) {
+            await sleepMs(50);
+          }
+          await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+          continue;
+        }
+        if (retryExec.result?.url) lastUrl = retryExec.result.url;
+        if (retryExec.result?.title !== undefined) lastTitle = retryExec.result.title;
+        currentStepRes = retryExec.result?.steps?.[0] || {
+          action: stepAction,
+          ok: false,
+          error: `${stepAction} returned no result`,
+        };
+      }
+      return { execRes: currentExecRes, stepRes: currentStepRes, contextNavHandled: false };
+    };
+
     const prevStepUrl = lastUrl;
     const mayNav = stepMayNavigate(s);
+
+    if (!mayNav) {
+      // Coalesce consecutive non-navigating DOM steps into one executeScriptNavSafe call.
+      const batch = [];
+      let j = i;
+      while (j < steps.length) {
+        const candidate = steps[j] || {};
+        const cAction = String(candidate.action || "").toLowerCase();
+        if (
+          cAction === "navigate" ||
+          cAction === "wait_ms" ||
+          cAction === "wait_for" ||
+          stepMayNavigate(candidate)
+        ) {
+          break;
+        }
+        batch.push({ step: candidate, index: j, action: cAction });
+        j++;
+      }
+
+      const batchSteps = batch.map((b) => b.step);
+      let execRes = await executeScriptNavSafe(
+        tab.id,
+        injectedExecuteSteps,
+        [batchSteps],
+        { prevUrl: prevStepUrl, timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS }
+      );
+
+      if (execRes.contextDestroyed) {
+        // A delayed navigation tore down the page right as a non-navigating batch ran; wait & retry once.
+        if (!execRes.navCompleted) {
+          await sleepMs(50);
+        }
+        await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+        execRes = await executeScriptNavSafe(
+          tab.id,
+          injectedExecuteSteps,
+          [batchSteps],
+          { prevUrl: lastUrl, timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS }
+        );
+        if (execRes.contextDestroyed) {
+          allStepResults.push({
+            index: batch[0].index,
+            action: batch[0].action,
+            ok: false,
+            error: `${batch[0].action} interrupted by page navigation`,
+          });
+          failed = true;
+          if (batch[0].step.stop_on_error !== false) break;
+          i = batch[0].index;
+          continue;
+        }
+      }
+
+      if (execRes.result?.url) lastUrl = execRes.result.url;
+      if (execRes.result?.title !== undefined) lastTitle = execRes.result.title;
+      const batchResults = Array.isArray(execRes.result?.steps) ? execRes.result.steps : [];
+
+      let stopOuter = false;
+      let lastProcessedIndex = batch[batch.length - 1].index;
+
+      for (let k = 0; k < batch.length; k++) {
+        const item = batch[k];
+        let stepRes = batchResults[k];
+
+        if (!stepRes) {
+          allStepResults.push({
+            index: item.index,
+            action: item.action,
+            ok: false,
+            error: `${item.action} returned no result`,
+          });
+          failed = true;
+          lastProcessedIndex = item.index;
+          if (item.step.stop_on_error !== false) {
+            stopOuter = true;
+            break;
+          }
+          continue;
+        }
+
+        if (stepRes.ok === false && isTargetNotFoundError(stepRes.error)) {
+          const autoWaitMs = resolveAutoWaitMs(item.step, params);
+          if (autoWaitMs > 0) {
+            const polled = await pollSingleStepAutoWait(
+              item.step,
+              item.action,
+              false,
+              stepRes,
+              autoWaitMs
+            );
+            stepRes = polled.stepRes;
+            if (stepRes.ok !== false && k + 1 < batch.length && batchResults.length <= k + 1) {
+              allStepResults.push({ ...stepRes, index: item.index });
+              lastProcessedIndex = item.index;
+              break;
+            }
+          }
+        }
+
+        const recorded = { ...stepRes, index: item.index };
+        allStepResults.push(recorded);
+        lastProcessedIndex = item.index;
+
+        if (recorded.ok === false) {
+          failed = true;
+          if (item.step.stop_on_error !== false) {
+            stopOuter = true;
+            break;
+          }
+        }
+      }
+
+      i = lastProcessedIndex;
+      if (stopOuter) break;
+      continue;
+    }
+
     let execRes = await executeScriptNavSafe(
       tab.id,
       injectedExecuteSteps,
@@ -1950,39 +2163,15 @@ async function rpcAct(params = {}) {
     );
 
     if (execRes.contextDestroyed) {
-      if (mayNav) {
-        if (!execRes.navCompleted) {
-          await sleepMs(50);
-        }
-        await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
-        allStepResults.push({ index: i, action, ok: true, navigated: true, url: lastUrl });
-        continue;
-      }
-      // A delayed navigation tore down the page right as a non-navigating step ran; wait & retry once.
       if (!execRes.navCompleted) {
         await sleepMs(50);
       }
       await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
-      execRes = await executeScriptNavSafe(
-        tab.id,
-        injectedExecuteSteps,
-        [[s]],
-        { prevUrl: lastUrl, timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS }
-      );
-      if (execRes.contextDestroyed) {
-        allStepResults.push({
-          index: i,
-          action,
-          ok: false,
-          error: `${action} interrupted by page navigation`,
-        });
-        failed = true;
-        if (s.stop_on_error !== false) break;
-        continue;
-      }
+      allStepResults.push({ index: i, action, ok: true, navigated: true, url: lastUrl });
+      continue;
     }
 
-    const stepRes = execRes.result?.steps?.[0];
+    let stepRes = execRes.result?.steps?.[0];
     if (execRes.result?.url) lastUrl = execRes.result.url;
     if (execRes.result?.title !== undefined) lastTitle = execRes.result.title;
 
@@ -1991,6 +2180,19 @@ async function rpcAct(params = {}) {
       failed = true;
       if (s.stop_on_error !== false) break;
       continue;
+    }
+
+    if (stepRes.ok === false && isTargetNotFoundError(stepRes.error)) {
+      const autoWaitMs = resolveAutoWaitMs(s, params);
+      if (autoWaitMs > 0) {
+        const polled = await pollSingleStepAutoWait(s, action, true, stepRes, autoWaitMs);
+        if (polled.execRes) execRes = polled.execRes;
+        stepRes = polled.stepRes;
+        if (polled.contextNavHandled) {
+          allStepResults.push({ ...stepRes, index: i });
+          continue;
+        }
+      }
     }
 
     const recorded = { ...stepRes, index: i };
@@ -2302,6 +2504,7 @@ function getStatusSnapshot() {
     lastConnectedAt,
     lastPongAt,
     reconnectAttempts,
+    nextRetryAt,
     agentWindowsCount: agentWindows.size,
     agentWindows: Array.from(agentWindows.entries()).map(([agent_id, window_id]) => ({
       agent_id,
@@ -2340,6 +2543,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse({ ok: true, status: getStatusSnapshot() });
         break;
 
+      case "reload_extension":
+        sendResponse({ ok: true, reloading: true });
+        setTimeout(() => {
+          try {
+            chrome.runtime.reload();
+          } catch (_) {}
+        }, 100);
+        break;
+
       case "close_agent_windows": {
         const ids = Array.from(agentWindows.values());
         let closed = 0;
@@ -2367,16 +2579,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 // ---------------------------------------------------------------------------
 
 chrome.runtime.onInstalled.addListener(() => {
+  updateBadge(false);
   ensureKeepaliveAlarm();
   connect();
 });
 
 chrome.runtime.onStartup.addListener(() => {
+  updateBadge(false);
   ensureKeepaliveAlarm();
   connect();
 });
 
 (async () => {
+  updateBadge(false);
   await restoreAgentWindows();
   ensureKeepaliveAlarm();
   await connect();

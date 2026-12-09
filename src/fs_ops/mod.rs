@@ -136,7 +136,18 @@ impl RollbackStore {
 
     pub fn restore(&self, id: &str, confirm_destructive: bool) -> Result<Vec<String>> {
         self.restore_if_exists(id, confirm_destructive)?
-            .ok_or_else(|| anyhow!("unknown rollback_id '{id}'"))
+            .ok_or_else(|| {
+                let count = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .snapshots
+                    .len();
+                let noun = if count == 1 { "rollback" } else { "rollbacks" };
+                anyhow!(
+                    "unknown rollback_id '{id}' ({count} recent {noun} available; rollbacks clear on daemon restart)"
+                )
+            })
     }
 }
 
@@ -345,5 +356,29 @@ mod tests {
         assert!(!inner.snapshots.contains_key(&id1));
         assert!(inner.snapshots.contains_key(&id2));
         assert_eq!(inner.total_bytes, 60);
+    }
+
+    #[test]
+    fn unknown_rollback_id_reports_cached_count_and_restart_hint() {
+        let store = RollbackStore::new();
+        let err0 = store.restore("rb-missing", false).unwrap_err().to_string();
+        assert_eq!(
+            err0,
+            "unknown rollback_id 'rb-missing' (0 recent rollbacks available; rollbacks clear on daemon restart)"
+        );
+
+        let _id1 = store.save(vec![(PathBuf::from("/tmp/rb-a"), "a".to_string())]);
+        let err1 = store.restore("rb-missing", false).unwrap_err().to_string();
+        assert_eq!(
+            err1,
+            "unknown rollback_id 'rb-missing' (1 recent rollback available; rollbacks clear on daemon restart)"
+        );
+
+        let _id2 = store.save(vec![(PathBuf::from("/tmp/rb-b"), "b".to_string())]);
+        let err2 = store.restore("rb-missing", false).unwrap_err().to_string();
+        assert_eq!(
+            err2,
+            "unknown rollback_id 'rb-missing' (2 recent rollbacks available; rollbacks clear on daemon restart)"
+        );
     }
 }

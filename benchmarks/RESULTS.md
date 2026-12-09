@@ -1,4 +1,18 @@
-# MCP Benchmark Results (`mini-mcpd` v0.9.3)
+# MCP Benchmark Results (`mini-mcpd` v0.9.4)
+
+## Live `v0.9.4` Verified Summary (Linux + Windows 11)
+
+Measured live on production Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_WINDOW`) hosts running `mini-mcpd` `v0.9.4` with Chrome MV3 extension `v0.9.4` connected:
+
+| Metric | `mini-mcpd` `v0.9.4` | Baseline (`v0.9.3`) | Improvement / Status |
+| :--- | :---: | :---: | :---: |
+| **Linux Warm `system_info` (p50)** | **0.221 ms** | 102.31 ms | **463x faster** |
+| **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms | **541x faster** |
+| **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms | **7.7x faster** |
+| **Windows 11 Headless Footprint** | **1 proc · `MainWindowHandle=0` · 12.74 MB PrivateMemory** (`19.81 MB` WorkingSet) | 13.45–14.46 MB PrivateMemory | **0 console windows** |
+| **Live E2E & Rust Gate** | **34/34 E2E PASS** (`134/134` Rust tests, `0` warnings) | — | **100% PASS** |
+
+---
 
 ## Live `v0.9.3` Task Completion & Footprint (Linux + Windows 11)
 

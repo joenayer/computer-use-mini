@@ -11,6 +11,7 @@ and NEVER touches live systemd services.
 import argparse
 import base64
 import concurrent.futures
+import http.server
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -365,6 +367,46 @@ def main() -> int:
             assert data.startswith(b"\x89PNG\r\n\x1a\n"), "invalid PNG signature"
             return f"bytes={len(data)}"
 
+        def test_favicon_ico():
+            st_get, hdrs_get, data_get, _ = runner.http_request(f"{base_url}/favicon.ico", method="GET")
+            assert st_get == 200, f"expected 200 on GET /favicon.ico, got {st_get}"
+            ct_get = next((v for k, v in hdrs_get.items() if k.lower() == "content-type"), "")
+            assert "image/svg+xml" in ct_get.lower(), f"unexpected GET content-type: {ct_get}"
+            assert len(data_get) > 0 and b"<svg" in data_get.lower(), f"empty or non-SVG /favicon.ico ({len(data_get)}B)"
+
+            st_head, hdrs_head, _, _ = runner.http_request(f"{base_url}/favicon.ico", method="HEAD")
+            assert st_head == 200, f"expected 200 on HEAD /favicon.ico, got {st_head}"
+            ct_head = next((v for k, v in hdrs_head.items() if k.lower() == "content-type"), "")
+            assert "image/svg+xml" in ct_head.lower(), f"unexpected HEAD content-type: {ct_head}"
+
+            st_evil, _, body_evil, _ = runner.http_request(
+                f"{base_url}/favicon.ico", method="GET", headers={"Host": "evil.com"}
+            )
+            assert st_evil == 403, f"expected 403 for spoofed Host: evil.com, got {st_evil}: {body_evil[:120]!r}"
+            return f"get=200 ({len(data_get)}B svg), head=200, spoofed_host=403"
+
+        def test_admin_reload_extension_csrf():
+            st, _, body, _ = runner.http_request(
+                f"{base_url}/api/admin/reload-extension",
+                method="POST",
+                body=b"{}",
+                headers={"Origin": "https://evil.com", "Content-Type": "application/json"},
+            )
+            assert st == 403, f"expected 403 for cross-origin /api/admin/reload-extension, got {st}: {body[:160]!r}"
+            return "evil Origin -> 403"
+
+        def test_admin_proxy_header_reject():
+            checks = [
+                ("/ui", {"X-Forwarded-For": "203.0.113.10"}),
+                ("/ui", {"Forwarded": "for=203.0.113.10"}),
+                ("/api/admin/state", {"X-Forwarded-For": "203.0.113.10"}),
+                ("/api/admin/state", {"Forwarded": "for=203.0.113.10"}),
+            ]
+            for route, hdrs in checks:
+                st, _, body, _ = runner.http_request(f"{base_url}{route}", headers=hdrs)
+                assert st == 403, f"expected 403 for {route} with {hdrs}, got {st}: {body[:160]!r}"
+            return "4/4 proxy-header admin requests rejected (403)"
+
         def test_oauth_mcp_401():
             body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode()
             st, _, data, _ = runner.http_request(
@@ -379,7 +421,10 @@ def main() -> int:
         runner.run_test("http.health", test_health)
         runner.run_test("http.ui_localhost_and_host_guard", test_ui_localhost_and_host_guard)
         runner.run_test("http.icon_png", test_icon_png)
+        runner.run_test("http.favicon_ico", test_favicon_ico)
         runner.run_test("http.oauth_mcp_401_proxy", test_oauth_mcp_401)
+        runner.run_test("security.admin_reload_extension_csrf", test_admin_reload_extension_csrf)
+        runner.run_test("security.admin_proxy_header_reject", test_admin_proxy_header_reject)
 
         # ------------------------------------------------------------------
         # 2. MCP Protocol: initialize, ping, tools/list, error paths
@@ -876,10 +921,26 @@ def main() -> int:
                 runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None
 
+        def test_browser_fast_fetch_ssrf():
+            ssrf_urls = [
+                "http://127.0.0.1:8790/health",
+                "http://169.254.169.254/latest/meta-data/",
+                "file:///etc/passwd",
+            ]
+            for target in ssrf_urls:
+                is_err, val, txt, _ = runner.call_tool(
+                    "browser_inspect", {"mode": "fast_fetch", "url": target}, timeout=15.0
+                )
+                blocked = is_err or (isinstance(val, dict) and val.get("blocked") is True)
+                assert blocked, f"SSRF NOT BLOCKED for {target}: is_err={is_err} val={val} txt={txt[:200]}"
+                assert "root:x:0:0" not in txt, f"sensitive file leaked for {target}"
+            return f"{len(ssrf_urls)}/{len(ssrf_urls)} SSRF targets blocked"
+
         runner.run_test("tool.browser_tabs_snap_diff_act_eval_pdf", test_browser_full)
         runner.run_test("tool.browser_snapshot_hybrid", test_browser_snapshot_hybrid)
         runner.run_test("tool.browser_act_observe_hybrid", test_browser_act_observe_hybrid)
         runner.run_test("tool.browser_act_spa_autowait", test_browser_act_spa_autowait)
+        runner.run_test("security.browser_fast_fetch_ssrf", test_browser_fast_fetch_ssrf)
 
         # ------------------------------------------------------------------
         # 8. Desktop: observe (health, windows, apps, screen), act, clipboard, advanced
@@ -1175,6 +1236,79 @@ def main() -> int:
 
         runner.run_test("workflow.browser_multipage_navigate_wait", test_workflow_browser_multipage_navigate_wait)
 
+        def test_workflow_browser_act_navigating_click():
+            class _NavFixtureHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if self.path.startswith("/page2"):
+                        body = (
+                            b"<!doctype html><html><head><title>NavSettled</title></head>"
+                            b"<body><h1>Page Two Settled</h1>"
+                            b"<button id='settled-btn'>SettledAction</button></body></html>"
+                        )
+                    else:
+                        body = (
+                            b"<!doctype html><html><head><title>NavStart</title></head>"
+                            b"<body><h1>Page One</h1>"
+                            b"<a id='go-page2' href='/page2'>Continue to Page 2</a></body></html>"
+                        )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, format, *args):
+                    pass
+
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _NavFixtureHandler)
+            fixture_port = srv.server_address[1]
+            srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            srv_thread.start()
+            tid = None
+            try:
+                page1_url = f"http://127.0.0.1:{fixture_port}/page1"
+                is_err, opened, txt, _ = runner.call_tool(
+                    "browser_tabs",
+                    {"action": "open", "profile": "agent", "url": page1_url, "wait_for_load": True},
+                    timeout=15.0,
+                )
+                assert not is_err and isinstance(opened, dict) and opened.get("tab_id"), f"open failed: {txt[:200]}"
+                tid = opened["tab_id"]
+
+                is_err, act_res, txt, dt_ms = runner.call_tool(
+                    "browser_act",
+                    {
+                        "profile": "agent",
+                        "tab_id": tid,
+                        "action": "click",
+                        "selector": "#go-page2",
+                        "observe": "semantic",
+                    },
+                    timeout=20.0,
+                )
+                assert not is_err and isinstance(act_res, dict), f"navigating click failed: {txt[:300]}"
+                lower_txt = txt.lower()
+                assert "context was destroyed" not in lower_txt and "timed out" not in lower_txt, txt[:300]
+                if "steps" in act_res:
+                    assert all(s.get("ok") is True for s in act_res["steps"]), act_res
+                else:
+                    assert act_res.get("ok") is True, act_res
+                snap = act_res.get("snapshot") or {}
+                tree = str(snap.get("tree") or "")
+                assert len(tree.strip()) > 0, f"empty semantic snapshot after navigating click: {act_res}"
+                snap_url = str(snap.get("url") or "")
+                assert ("/page2" in snap_url) or ("SettledAction" in tree) or ("Page Two Settled" in txt), (
+                    f"snapshot did not settle on /page2: url={snap_url!r}, tree={tree[:200]!r}"
+                )
+                return f"nav_click ok ({dt_ms:.1f}ms, url={snap_url or '/page2'}, snap={len(tree)}c)"
+            finally:
+                if tid:
+                    runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=5.0)
+                srv.shutdown()
+                srv.server_close()
+
+        runner.run_test("workflow.browser_act_navigating_click", test_workflow_browser_act_navigating_click)
+
         def test_workflow_fs_write_edit_verify_rollback():
             wf_path = os.path.join(tmp_dir, "workflow_chain.txt")
             is_err, val, txt, _ = runner.call_tool(
@@ -1218,6 +1352,15 @@ def main() -> int:
 
         runner.run_test("workflow.desktop_wait_and_batch_retry", test_workflow_desktop_wait_and_batch_retry)
 
+        def test_system_info_warm_cache():
+            is_err1, val1, txt1, dt1 = runner.call_tool("system_info", {})
+            assert not is_err1 and isinstance(val1, dict), f"cold system_info failed: {txt1[:200]}"
+            is_err2, val2, txt2, dt2 = runner.call_tool("system_info", {})
+            assert not is_err2 and isinstance(val2, dict), f"warm system_info failed: {txt2[:200]}"
+            assert dt2 < 50.0, f"warm system_info latency {dt2:.2f} ms >= 50 ms (cold={dt1:.2f} ms)"
+            return f"cold={dt1:.2f}ms, warm={dt2:.2f}ms (<50ms)"
+
+        runner.run_test("benchmark.system_info_warm_cache", test_system_info_warm_cache)
         runner.run_test("benchmark.concurrent_20_burst", test_concurrent_burst)
 
         if proc and proc.poll() is None:

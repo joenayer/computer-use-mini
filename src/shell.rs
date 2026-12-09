@@ -228,7 +228,7 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
     };
 
     if let Some(dir) = cwd {
-        cmd.current_dir(dir);
+        cmd.current_dir(crate::fs_ops::expand_path(dir));
     }
     for (k, val) in &env_pairs {
         cmd.env(k, val);
@@ -684,7 +684,7 @@ impl PtyManager {
                 b
             };
             if let Some(dir) = &cwd {
-                cb.cwd(dir);
+                cb.cwd(crate::fs_ops::expand_path(dir));
             }
             cb.env("TERM", "xterm-256color");
             for &var in SENSITIVE_ENV_VARS {
@@ -835,13 +835,13 @@ impl PtyManager {
             }
         }
 
-        let sess = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("unknown PTY session '{session_id}'"))?;
+        let sess = {
+            let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            match map.get(session_id).cloned() {
+                Some(s) => s,
+                None => return Err(unknown_pty_session_err(session_id, &map)),
+            }
+        };
 
         if let Some(ref text) = input {
             if !text.is_empty() {
@@ -1171,25 +1171,22 @@ impl PtyManager {
             }
             "kill" | "close" => {
                 if let Some(sid) = args.get("session_id").and_then(|v| v.as_str()) {
-                    let removed = self
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(sid);
-                    if let Some(sess) = removed {
-                        let pid = sess.pid;
-                        let reap_sess = sess.clone();
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(3),
-                            tokio::task::spawn_blocking(move || {
-                                terminate_and_reap_session(reap_sess)
-                            }),
-                        )
-                        .await;
-                        guard::log_audit("pty_kill", json!({"session_id": sid, "pid": pid}));
-                        return Ok(json!({"killed": true, "session_id": sid, "pid": pid}));
-                    }
-                    return Err(anyhow!("unknown PTY session '{sid}'"));
+                    let removed = {
+                        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                        match map.remove(sid) {
+                            Some(sess) => Ok(sess),
+                            None => Err(unknown_pty_session_err(sid, &map)),
+                        }
+                    }?;
+                    let pid = removed.pid;
+                    let reap_sess = removed.clone();
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        tokio::task::spawn_blocking(move || terminate_and_reap_session(reap_sess)),
+                    )
+                    .await;
+                    guard::log_audit("pty_kill", json!({"session_id": sid, "pid": pid}));
+                    return Ok(json!({"killed": true, "session_id": sid, "pid": pid}));
                 }
                 if let Some(pid_raw) = args.get("pid").and_then(|v| v.as_u64()) {
                     let pid_u32 = u32::try_from(pid_raw)
@@ -1306,6 +1303,108 @@ impl PtyManager {
     }
 }
 
+fn format_unknown_pty_session_err(session_id: &str, active_ids: &[String]) -> String {
+    if active_ids.is_empty() {
+        format!(
+            "unknown PTY session '{session_id}' (no active sessions. Call pty_manage(action=\"list\") or pty_start(...))"
+        )
+    } else {
+        format!(
+            "unknown PTY session '{session_id}' (active sessions: [{}])",
+            active_ids.join(", ")
+        )
+    }
+}
+
+fn unknown_pty_session_err(
+    session_id: &str,
+    sessions: &HashMap<String, Arc<PtySession>>,
+) -> anyhow::Error {
+    let mut active_ids: Vec<String> = sessions.keys().cloned().collect();
+    active_ids.sort();
+    anyhow!(
+        "{}",
+        format_unknown_pty_session_err(session_id, &active_ids)
+    )
+}
+
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod ergonomics_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shell_exec_expands_tilde_cwd() {
+        let home = guard::user_home_dir();
+        #[cfg(unix)]
+        let command = "pwd -P";
+        #[cfg(windows)]
+        let command = "(Get-Location).Path";
+
+        let res = shell_exec(&json!({
+            "command": command,
+            "cwd": "~"
+        }))
+        .await
+        .unwrap();
+        assert_eq!(res["exit_code"], 0);
+        let actual = std::path::PathBuf::from(res["stdout"].as_str().unwrap().trim());
+        let expected = std::fs::canonicalize(&home).unwrap_or(home);
+        let actual_canon = std::fs::canonicalize(&actual).unwrap_or(actual);
+        assert_eq!(actual_canon, expected);
+    }
+
+    #[tokio::test]
+    async fn pty_start_expands_tilde_cwd_and_io_hints_on_unknown_session() {
+        let mgr = PtyManager::new();
+
+        // No active sessions -> actionable suggestion to list or start
+        let err_empty = mgr
+            .io(&json!({"session_id": "pty-missing"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err_empty.contains("unknown PTY session 'pty-missing'"));
+        assert!(err_empty.contains("Call pty_manage(action=\"list\") or pty_start(...)"));
+
+        // Start a PTY with cwd: "~" and verify it runs inside user_home_dir
+        let home = guard::user_home_dir();
+        let expected = std::fs::canonicalize(&home).unwrap_or(home);
+        #[cfg(unix)]
+        let cmd = "pwd -P; sleep 5";
+        #[cfg(windows)]
+        let cmd = "(Get-Location).Path; Start-Sleep -Seconds 5";
+
+        let started = mgr
+            .start(&json!({
+                "command": cmd,
+                "cwd": "~",
+                "wait_ms": 250
+            }))
+            .await
+            .unwrap();
+        let sid = started["session_id"].as_str().unwrap().to_string();
+        let out = started["output"].as_str().unwrap_or("");
+        assert!(
+            out.contains(&expected.to_string_lossy().to_string()),
+            "expected PTY output to contain home dir '{}', got: {out:?}",
+            expected.display()
+        );
+
+        // With an active session -> hint lists active session IDs
+        let err_active = mgr
+            .io(&json!({"session_id": "pty-nope"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err_active.contains("unknown PTY session 'pty-nope'"));
+        assert!(err_active.contains(&format!("active sessions: [{sid}]")));
+
+        let _ = mgr
+            .manage(&json!({"action": "kill", "session_id": sid}))
+            .await;
+    }
+}
