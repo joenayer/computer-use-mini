@@ -39,7 +39,7 @@ SYSTEM_PROMPT = (
 
 
 def resolve_chat_url() -> str:
-    base = os.environ.get("OPENAI_BASE_URL", "http://127.0.0.1:8317/v1").rstrip("/")
+    base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     if base.endswith("/chat/completions"):
         return base
     return f"{base}/chat/completions"
@@ -49,14 +49,8 @@ def resolve_api_key() -> str:
     env_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if env_key:
         return env_key
-    cliproxy_cfg = Path.home() / "cliproxyapi" / "config.yaml"
-    if cliproxy_cfg.is_file():
-        txt = cliproxy_cfg.read_text(encoding="utf-8")
-        m = re.search(r'api-keys:\s*\n\s*-\s*["\']?([^"\'\s]+)', txt)
-        if m:
-            return m.group(1)
     raise RuntimeError(
-        "OPENAI_API_KEY is not set and ~/cliproxyapi/config.yaml fallback was not found. "
+        "OPENAI_API_KEY is not set. "
         "Export OPENAI_API_KEY (and optionally OPENAI_BASE_URL / BENCH_MODEL) to run benchmarks."
     )
 

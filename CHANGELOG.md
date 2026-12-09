@@ -3,6 +3,16 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.6] - 2026-12-09
+
+### Public Open-Source Readiness & Zero Context Leakage
+- **Complete Privacy & Context-Leakage Sanitization (`src/`, `tests/`, `benchmarks/`, `scripts/`)**: Removed all personal names, legacy host-specific directory fallbacks, and private legacy migration scripts; standardized default config/log paths under `~/.config/computer-use-mini/` with `MINI_MCP_URL_FILE`, `MINI_MCP_LOG_DIR`, and `CUA_ENV_FILE` overrides.
+- **13/13 Automated CI Guardrails (`scripts/check_guardrails.sh`)**: Replaced hardcoded personal deny literals with generic public privacy/context-leakage patterns plus optional untracked `.guardrails.local.regex` / `$MINI_MCP_PRIVATE_DENY_REGEX` hook (Guardrail #6), and added Guardrail #13 verifying all 10 OSS community docs, `extension/manifest.json` `homepage_url`, and zero private legacy ops scripts.
+- **Top-Tier OSS Metadata & Docs (`README.md`, `AGENTS.md`, `ARCHITECTURE.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `Cargo.toml`, `server.json`, `extension/manifest.json`, `docs/assets/architecture.svg`)**: Sharpened above-the-fold README positioning, added MCP Registry `remotes` metadata in `server.json`, tightened crates.io `exclude` list in `Cargo.toml`, updated `SECURITY.md` (`0.9.x`), `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1), and architecture visuals.
+
+### Fixed
+- **Windows `--doctor --json` Scheduled Task Classification (`src/cli.rs`)**: `ComputerUseMiniMcp` in `Ready` state now reports `pass` (`"ComputerUseMiniMcp (Ready; daemon live)"`) when `/health` is reachable (matching headless `wscript.exe` detached launches), covered by cross-platform unit test `doctor_classifies_windows_task_status`.
+
 ## [0.9.5] - 2026-12-08
 
 ### Quality-of-Life & CLI Parity

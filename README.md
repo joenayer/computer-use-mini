@@ -7,12 +7,14 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.5-60A5FA?style=flat-square" alt="v0.9.5" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.6-60A5FA?style=flat-square" alt="v0.9.6" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-818CF8?style=flat-square" alt="Linux | Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
 
-**Full-stack computer control — Shell, Interactive PTYs, Atomic Filesystem & Docs, Dual-Profile Native CDP + MV3 Extension Browser, and Non-Focus-Stealing Desktop GUI — compiled into one ~7 MB zero-`unsafe` Rust binary with 21 strict-schema tools and a built-in Control Center.**
+**One 7.7 MB safe Rust binary. ~13 MB idle RAM. 21 unified Computer-Use & Signed-In Chrome MCP tools. Zero Node, zero Docker, zero `unsafe`.**
+
+Full-stack computer control — Shell, Interactive PTYs, Atomic Filesystem & Docs, Dual-Profile Signed-In Chrome MV3 Extension + Native CDP Browser, and Non-Focus-Stealing Desktop GUI (Linux KDE/X11 + Windows UIA) — with a built-in Control Center (`/ui`) and 1-command client setup (`mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`).
 
 [Benchmarks](#verified-head-to-head-benchmarks) · [Industry Comparison](#how-it-compares) · [Control Center & Tunnels](#control-center--cloudflare-tunnels) · [Zero-Step Connect](#zero-step-connection) · [Quick Start](#quick-start) · [Tool Surface](#tool-surface-21-tools) · [Security](#security-model)
 
@@ -32,17 +34,17 @@ Most AI computer-use stacks glue together 3–5 separate Python and Node.js MCP 
 
 ## Verified Head-to-Head Benchmarks
 
-### Live Linux & Windows Footprint & Latency (`v0.9.4`)
+### Live Linux & Windows Footprint & Latency (`v0.9.5`–`v0.9.6`)
 
-Measured live on production Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_WINDOW`) hosts running `mini-mcpd` `v0.9.4` with zero console flashes (`MainWindowHandle=0`):
+Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_WINDOW`) hosts running `mini-mcpd` with zero console flashes (`MainWindowHandle=0`):
 
-| Metric | `computer-use-mini` (`mini-mcpd` v0.9.4) | Previous (`v0.9.3`) / Legacy Multi-Process Stacks |
+| Metric | `computer-use-mini` (`mini-mcpd` `v0.9.5`–`v0.9.6`) | Previous (`v0.9.3`) / Legacy Multi-Process Stacks |
 | :--- | :---: | :---: |
-| **Windows 11 Headless Footprint** | **1 proc · `MainWindowHandle=0` · 12.74 MB PrivateMemory** (`19.81 MB` WorkingSet) | 3–6 procs / **176.8–753.7 MB RAM** |
-| **Linux Warm `system_info` (p50)** | **0.221 ms** | 102.31 ms in `v0.9.3` (**463x faster**) |
+| **Windows 11 Headless Footprint** | **1 proc · `MainWindowHandle=0` · 12.7–13.3 MB PrivateMemory** (`19.8–20.8 MB` WorkingSet) | 3–6 procs / **176.8–753.7 MB RAM** |
+| **Linux Warm `system_info` (p50)** | **0.22–0.48 ms** | 102.31 ms in `v0.9.3` (**213x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms in `v0.9.3` (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms in `v0.9.3` (**7.7x faster**) |
-| **Live E2E & Unit Gate** | **34/34 E2E PASS · 134/134 Rust tests · 0 warnings** | — |
+| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 140/140 Rust tests · 13/13 guardrails · 0 warnings** | — |
 
 ### Same-Host Competing MCP Server Comparison
 
@@ -128,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scr
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.5` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
+Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.9.6` and `MINI_MCP_INSTALL_DIR=...`, then run `mini-mcpd --doctor` and `mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>`.
 
 ### Headless Windows 11 Deployment
 

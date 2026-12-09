@@ -13,7 +13,7 @@ fn blocks_direct_and_evasion_commands() {
     assert!(check_command_guard("rm -r -f /proc", false).is_some());
     assert!(check_command_guard("rm -r -f /sys", false).is_some());
     assert!(check_command_guard("/usr/bin/systemctl stop cloudflared", false).is_some());
-    assert!(check_command_guard("systemctl --user stop cloudflared-mini-mcp", false).is_some());
+    assert!(check_command_guard("systemctl --user stop mini-mcpd", false).is_some());
     assert!(check_command_guard("docker compose -f x.yml down", false).is_some());
     assert!(check_command_guard("docker -H unix:///var/run/docker.sock stop web", false).is_some());
     assert!(check_command_guard("docker container rm web", false).is_some());
@@ -36,7 +36,7 @@ fn allows_safe_commands() {
     assert!(check_command_guard("echo hello", false).is_none());
     assert!(check_command_guard("ls -la /etc", false).is_none());
     assert!(check_command_guard("cat /etc/os-release", false).is_none());
-    assert!(check_command_guard("systemctl --user status cloudflared-mini-mcp", false).is_none());
+    assert!(check_command_guard("systemctl --user status mini-mcpd", false).is_none());
     assert!(check_command_guard("docker ps -a", false).is_none());
     assert!(check_command_guard("docker run --rm alpine echo ok", false).is_none());
     assert!(check_command_guard("rm -rf /tmp/safe_scratch_dir", false).is_none());
@@ -99,13 +99,13 @@ fn blocks_windows_user_home_root_recursive_delete_and_allows_subdirs() {
     assert!(check_command_guard(r"rm -rf C:\Users", false).is_some());
     assert!(check_command_guard(r"rm -rf C:\Users\", false).is_some());
     assert!(check_command_guard(r"rm -rf C:\Users\*", false).is_some());
-    assert!(check_command_guard(r"rm -rf C:\Users\joel", false).is_some());
-    assert!(check_command_guard(r"rm -rf C:\Users\joel\*", false).is_some());
-    assert!(check_command_guard(r"Remove-Item -Recurse -Force C:\Users\joel", false).is_some());
-    assert!(check_command_guard(r"rm -rf C:\Users\joel\tmp\foo", false).is_none());
+    assert!(check_command_guard(r"rm -rf C:\Users\alice", false).is_some());
+    assert!(check_command_guard(r"rm -rf C:\Users\alice\*", false).is_some());
+    assert!(check_command_guard(r"Remove-Item -Recurse -Force C:\Users\alice", false).is_some());
+    assert!(check_command_guard(r"rm -rf C:\Users\alice\tmp\foo", false).is_none());
     assert!(check_path_guard(r"C:\Users", false).is_some());
-    assert!(check_path_guard(r"C:\Users\joel", false).is_some());
-    assert!(check_path_guard(r"C:\Users\joel\tmp\foo", false).is_none());
+    assert!(check_path_guard(r"C:\Users\alice", false).is_some());
+    assert!(check_path_guard(r"C:\Users\alice\tmp\foo", false).is_none());
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn blocks_powershell_evasion_vectors() {
     // Zero false positives on normal developer / Elixir / safe Windows commands
     assert!(check_command_guard("iex -S mix", false).is_none());
     assert!(check_command_guard(
-        "Remove-Item -Recurse -Force C:\\Users\\joel\\tmp\\build",
+        "Remove-Item -Recurse -Force C:\\Users\\alice\\tmp\\build",
         false
     )
     .is_none());

@@ -21,8 +21,8 @@ See [RESULTS.md](./RESULTS.md) for the full `mini-mcpd` v0.5.0 head-to-head benc
 - Python 3.10+ (stdlib only — zero third-party Python dependencies)
 - Node.js / `npx` (required only for the `playwright-mcp` and `chrome-devtools-mcp` comparison arms)
 - An OpenAI-compatible chat completions endpoint:
-  - `OPENAI_API_KEY` (falls back to `~/cliproxyapi/config.yaml` if present)
-  - `OPENAI_BASE_URL` (default: `http://127.0.0.1:8317/v1`)
+  - `OPENAI_API_KEY` (required)
+  - `OPENAI_BASE_URL` (default: `https://api.openai.com/v1`)
   - `BENCH_MODEL` (default: `gpt-4.1`, or pass `--model`)
 
 ## Running Side-by-Side

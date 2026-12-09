@@ -16,7 +16,7 @@ fn read_secret_path_from_generates_persists_and_reloads_without_staging_fallback
         "mini-mcpd-secret-test-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    let legacy = dir.join("missing-gemini-url.txt");
+    let legacy = dir.join("missing-mcp-url.txt");
     let persisted = dir.join("config").join("secret-path");
 
     // When env and legacy are missing, generates a high-entropy path and persists it

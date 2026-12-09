@@ -267,16 +267,16 @@ fn policy_agent_capability_revocation_and_concurrent_hot_reload() {
 #[test]
 fn policy_windows_verbatim_prefix_and_case_folding() {
     assert_eq!(
-        normalize_path_slashes_and_case(r"\\?\C:\Users\Joel\Work\", true),
-        "c:/users/joel/work"
+        normalize_path_slashes_and_case(r"\\?\C:\Users\Alice\Work\", true),
+        "c:/users/alice/work"
     );
     assert_eq!(
         normalize_path_slashes_and_case(r"\\.\C:\Program Files\App", true),
         "c:/program files/app"
     );
     assert_eq!(
-        normalize_path_slashes_and_case(r"\\?\C:\Users\Joel\Work\", false),
-        "C:/Users/Joel/Work"
+        normalize_path_slashes_and_case(r"\\?\C:\Users\Alice\Work\", false),
+        "C:/Users/Alice/Work"
     );
     let denied = normalize_path_slashes_and_case(r"C:\Workspace\Secrets", true);
     let target = normalize_path_slashes_and_case(r"\\?\c:\workspace\SECRETS\key.pem", true);

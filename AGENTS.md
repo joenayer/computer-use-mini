@@ -1,4 +1,4 @@
-# AGENTS.md — computer-use-mini (`mini-mcpd` v0.8.1)
+# AGENTS.md — computer-use-mini (`mini-mcpd` v0.9.6)
 
 ## Architecture
 - Single native Rust binary (`src/main.rs` + `src/cli.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
@@ -7,7 +7,7 @@
   - Modular Filesystem (`src/fs_ops/{mod,read,edit,search}.rs`)
   - Modular Extension-First + Dual-Profile CDP Browser (`src/browser/{mod,tabs,snapshot,autowait,act,inspect,cdp,dom_js,fetch}.rs`, `src/ext_bridge.rs`, `extension/`)
   - Modular Desktop (`src/desktop/`), Modular SaaS Control Center Web UI (`src/admin_ui/`), TUI (`src/tui.rs`)
-  - Compound `batch` with `${{steps.<id>.<field>}}` chaining, per-step retries & image hoisting (`src/mcp.rs`)
+  - Compound `batch` with `${{steps.<id>.<field>}}` chaining, per-step retries & image hoisting (`src/mcp.rs`, `src/mcp/tool_defs.rs`, `src/mcp_activity.rs`)
 - Guardrails, policy, and telemetry in `src/guard.rs`, `src/policy.rs`, and `src/metrics.rs`. Zero `unsafe` code (`unsafe_code = "forbid"`).
 
 ## Mandatory Verification Before Committing
@@ -25,11 +25,13 @@ make verify-win
 3. **Single Version Source of Truth**: `Cargo.toml`, `server.json`, and `extension/manifest.json` MUST match (enforced by `scripts/check_guardrails.sh` and `version_parity_across_manifests`). Never hardcode version strings in `src/admin_ui/` (`/ui`) or CLI output — always use `env!("CARGO_PKG_VERSION")`.
 4. **Windows Headless `CREATE_NO_WINDOW` Invariant**: Every Windows-reachable `Command::new(...)` call in `src/` MUST set `CREATE_NO_WINDOW` (`0x0800_0000` / `0x08000000`) via `CommandExt::creation_flags` so Windows background execution and `--gui` never flash a console window. Scheduled Task launchers MUST use `wscript.exe //B //NoLogo` with `SW_HIDE`.
 5. **Zero Tracked Build/Log/Secret Clutter**: Never track `dist/`, `logs/`, `target/`, `secrets/`, `policy.json`, `*.pyc`, `*.zip`, `*.tar.gz`, or `*.exe`.
-6. **Zero Private Data in Git**: Never commit secret URLs, tokens (`MINI_MCP_SECRET_PATH`, `gemini-url.txt`, `cua.env`), personal paths, private hostnames, or personal domains.
+6. **Zero Private Data in Git**: Never commit secret URLs, tokens (`MINI_MCP_SECRET_PATH`, `mcp-url.txt`, `cua.env`), personal home paths, private hostnames, or personal domains. Maintainers may optionally add a gitignored `.guardrails.local.regex` file (or `MINI_MCP_PRIVATE_DENY_REGEX` env var) for private host/domain checks.
 7. **Script & Benchmark Hygiene**: All `scripts/*.sh` must pass `bash -n`, `scripts/install.sh` must stay executable, and all `benchmarks/*.py` and `tests/*.py` must pass `python3 -m py_compile`.
 8. **`src/` File-Size Ratchet**: All new and split Rust modules (`src/admin_ui/*`, `src/browser/{mod,tabs,snapshot,autowait,act,inspect}.rs`, `src/desktop/*`, `src/main.rs`, `src/cli.rs`, `src/fs_ops/*`) MUST stay `<= 1,000` lines (`src/desktop/mod.rs <= 1,050`), with strict explicit ceilings on remaining pre-split files (`src/policy.rs`, `src/mcp.rs`, `src/shell.rs`, `src/browser/cdp.rs`, `src/guard.rs`).
 9. **Schema & Browser Discipline**:
    - Keep the tool surface at 21 tools; extend existing tools with additive optional fields and explicit `"type"` on every JSON Schema property.
    - Chrome MV3 `chrome.scripting.executeScript` cannot script `data:` or `about:blank` URLs — always scope `data:` tests to `profile="agent"` (CDP).
    - Headless Linux Chrome launches MUST pass `--password-store=basic` and `--use-mock-keychain` to prevent 25 s KWallet/Keyring D-Bus hangs on `Network.getCookies`.
-10. **Live Deployment Safety**: Test live changes against an isolated staging port or run `make e2e-live` immediately after atomic binary swap (`install -m 0755 ... .new && mv -f .new ...`), and reload the unpacked MV3 extension after bumping `extension/manifest.json`.
+10. **Live Deployment Safety**: Test live changes against an isolated staging port or run `make e2e-live` immediately after atomic binary swap (`install -m 0755 ... .new && mv -f .new ...`), and reload the unpacked MV3 extension via `mini-mcpd --reload-extension` after bumping `extension/manifest.json`.
+11. **Canonical Release Asset Parity & Extension Hygiene**: Release archive names across `scripts/install.sh`, `scripts/install.ps1`, `Makefile`, and `.woodpecker/ci.yml` MUST stay synchronized (Guardrail #11), and `extension/` MUST never hardcode stale version literals (Guardrail #12).
+12. **Public OSS Community Standards**: Required community docs (`README.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, issue/PR templates) and `extension/manifest.json` `homepage_url` must remain present with zero private legacy ops scripts tracked (Guardrail #13).

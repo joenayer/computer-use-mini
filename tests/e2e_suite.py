@@ -234,14 +234,24 @@ def resolve_live_secret_path(explicit: Optional[str]) -> str:
     env_p = os.environ.get("MINI_MCP_LIVE_SECRET_PATH") or os.environ.get("MINI_MCP_SECRET_PATH")
     if env_p:
         return env_p if env_p.startswith("/") else f"/{env_p}"
-    secret_file = Path.home() / "computer-use-mini" / "secrets" / "gemini-url.txt"
-    if secret_file.is_file():
-        trimmed = secret_file.read_text(encoding="utf-8").strip().rstrip("/")
+    env_url = os.environ.get("MINI_MCP_URL", "").strip().rstrip("/")
+    if env_url and "/" in env_url:
+        seg = env_url.rsplit("/", 1)[1]
+        if seg:
+            return f"/{seg}"
+    url_file_env = os.environ.get("MINI_MCP_URL_FILE", "").strip()
+    url_file = (
+        Path(url_file_env)
+        if url_file_env
+        else Path.home() / ".config" / "computer-use-mini" / "mcp-url.txt"
+    )
+    if url_file.is_file():
+        trimmed = url_file.read_text(encoding="utf-8").strip().rstrip("/")
         if "/" in trimmed:
             seg = trimmed.rsplit("/", 1)[1]
             if seg:
                 return f"/{seg}"
-    return "/mcp-staging"
+    return "/mcp"
 
 
 def main() -> int:
@@ -254,7 +264,7 @@ def main() -> int:
     parser.add_argument(
         "--secret-path",
         default="",
-        help="Optional MCP secret path when using --live-url (defaults to ~/computer-use-mini/secrets/gemini-url.txt)",
+        help="Optional MCP secret path when using --live-url (defaults to MINI_MCP_SECRET_PATH, MINI_MCP_URL, or /mcp)",
     )
     args = parser.parse_args()
 
@@ -534,7 +544,7 @@ def main() -> int:
         def test_shell_guards():
             blocked_cmds = [
                 "rm -rf /",
-                "systemctl stop cloudflared-mini-mcp",
+                "systemctl stop mini-mcpd",
                 "docker stop foo",
                 "pkill cloudflared",
             ]

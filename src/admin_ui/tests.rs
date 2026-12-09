@@ -742,13 +742,13 @@ async fn admin_guard_test_windows_path_returns_clean_normalized_resolved_path() 
         state.clone(),
         Method::POST,
         "/api/admin/guard-test",
-        Some(json!({"mode": "path", "value": r"C:\Users\joel"})),
+        Some(json!({"mode": "path", "value": r"C:\Users\alice"})),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(val["allowed"], json!(false));
     #[cfg(not(windows))]
-    assert_eq!(val["resolved_path"], json!("c:/users/joel"));
+    assert_eq!(val["resolved_path"], json!("c:/users/alice"));
 
     let (st, val) = call_admin(
         state.clone(),

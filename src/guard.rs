@@ -12,18 +12,17 @@ use std::time::Duration;
 
 pub const PROTECTED_SERVICES: &[&str] = &[
     "cloudflared",
-    "cloudflared-mini-mcp",
     "cloudflared-tunnel",
     "tailscaled",
-    "mcp-gateway",
     "mcp-cua",
     "mini-mcpd",
     "ydotoold",
-    "ydotoold-mcp",
     "sshd",
     "ssh",
     "docker",
     "containerd",
+    "systemd-journald",
+    "NetworkManager",
 ];
 
 pub const PROTECTED_PATHS: &[&str] = &[
@@ -60,7 +59,17 @@ pub fn protected_lists() -> (Vec<String>, Vec<String>) {
 }
 
 pub fn audit_log_path() -> PathBuf {
-    let dir = user_home_dir().join("computer-use-mini").join("logs");
+    let dir = std::env::var("MINI_MCP_LOG_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            user_home_dir()
+                .join(".config")
+                .join("computer-use-mini")
+                .join("logs")
+        });
     let _ = create_dir_all(&dir);
     dir.join("audit.jsonl")
 }

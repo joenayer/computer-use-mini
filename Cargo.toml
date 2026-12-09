@@ -1,6 +1,6 @@
 [package]
 name = "mini-mcpd"
-version = "0.9.5"
+version = "0.9.6"
 edition = "2021"
 rust-version = "1.85"
 description = "Single-binary native Rust Computer-Use and Dual-Profile Browser-Use MCP server"
@@ -11,7 +11,7 @@ documentation = "https://github.com/joenayer/computer-use-mini#readme"
 readme = "README.md"
 keywords = ["mcp", "model-context-protocol", "computer-use", "browser-automation", "cdp"]
 categories = ["command-line-utilities", "web-programming::http-server"]
-exclude = ["benchmarks/", "dist/", "logs/", "scripts/", "systemd/", "tests/"]
+exclude = [".github/", ".woodpecker/", "benchmarks/", "dist/", "docs/", "logs/", "scripts/", "systemd/", "tests/"]
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }

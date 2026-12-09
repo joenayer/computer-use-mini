@@ -21,6 +21,6 @@ body:
     id: version
     attributes:
       label: mini-mcpd version
-      placeholder: "mini-mcpd 0.2.5"
+      placeholder: "mini-mcpd 0.9.6"
     validations:
       required: true

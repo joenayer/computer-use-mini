@@ -1,16 +1,16 @@
-# MCP Benchmark Results (`mini-mcpd` v0.9.4)
+# MCP Benchmark Results (`mini-mcpd` v0.9.6)
 
-## Live `v0.9.4` Verified Summary (Linux + Windows 11)
+## Live `v0.9.5` / `v0.9.6` Verified Summary (Linux + Windows 11)
 
-Measured live on production Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_WINDOW`) hosts running `mini-mcpd` `v0.9.4` with Chrome MV3 extension `v0.9.4` connected:
+Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_WINDOW`) hosts running `mini-mcpd` with Chrome MV3 extension connected:
 
-| Metric | `mini-mcpd` `v0.9.4` | Baseline (`v0.9.3`) | Improvement / Status |
+| Metric | `mini-mcpd` (`v0.9.5`–`v0.9.6`) | Baseline (`v0.9.3`) | Improvement / Status |
 | :--- | :---: | :---: | :---: |
-| **Linux Warm `system_info` (p50)** | **0.221 ms** | 102.31 ms | **463x faster** |
+| **Linux Warm `system_info` (p50)** | **0.22–0.48 ms** | 102.31 ms | **213x–463x faster** |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms | **541x faster** |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms | **7.7x faster** |
-| **Windows 11 Headless Footprint** | **1 proc · `MainWindowHandle=0` · 12.74 MB PrivateMemory** (`19.81 MB` WorkingSet) | 13.45–14.46 MB PrivateMemory | **0 console windows** |
-| **Live E2E & Rust Gate** | **34/34 E2E PASS** (`134/134` Rust tests, `0` warnings) | — | **100% PASS** |
+| **Windows 11 Headless Footprint** | **1 proc · `MainWindowHandle=0` · 12.7–13.3 MB PrivateMemory** (`19.8–20.8 MB` WorkingSet) | 13.45–14.46 MB PrivateMemory | **0 console windows** |
+| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 140/140 Rust tests · 13/13 guardrails · 0 warnings** | — | **100% PASS** |
 
 ---
 
@@ -31,7 +31,7 @@ Measured live on production Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_
 | :--- | :---: | :---: | :---: |
 | **`mini-mcpd` `v0.9.3` (headless)** | **1 proc** | **13.45–14.46 MB** | **1.0x (baseline)** |
 | `browser-use` | multi-proc | 107.6 MB | 7.4x–8.0x higher |
-| `munim` + `supergateway` | multi-proc | 155.2 MB | 10.7x–11.5x higher |
+| Legacy desktop MCP + `supergateway` | multi-proc | 155.2 MB | 10.7x–11.5x higher |
 | `cua-driver` + proxy | multi-proc | 155.7 MB | 10.8x–11.6x higher |
 | `winremote` | multi-proc | 290.5 MB | 20.1x–21.6x higher |
 

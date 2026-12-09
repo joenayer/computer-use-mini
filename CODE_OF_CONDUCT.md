@@ -8,4 +8,6 @@ We pledge to make participation in `computer-use-mini` a harassment-free experie
 - Accept constructive feedback gracefully and prioritize what is best for users and maintainers.
 
 ## Enforcement
-Report unacceptable behavior to the repository maintainers via private security/maintainer channels. Maintainers may remove comments, commits, or issues that violate these standards.
+Report unacceptable behavior to the repository maintainers via [GitHub Security Advisories](https://github.com/joenayer/computer-use-mini/security/advisories/new) or the issue tracker. Maintainers may remove comments, commits, or issues that violate these standards.
+
+*Adapted from the [Contributor Covenant](https://www.contributor-covenant.org/), version 2.1.*

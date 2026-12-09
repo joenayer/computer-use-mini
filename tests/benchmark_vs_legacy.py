@@ -32,11 +32,18 @@ V2_URL = f"http://127.0.0.1:{V2_PORT}/mcp-staging"
 
 
 def get_legacy_url():
-    p = os.path.expanduser("~/computer-use-mini/secrets/gemini-url.txt")
-    with open(p, "r") as f:
-        raw = f.read().strip().rstrip("/")
-    seg = raw.rsplit("/", 1)[-1]
-    return f"http://127.0.0.1:{LEGACY_PORT}/{seg}"
+    env_url = os.environ.get("MINI_MCP_URL", "").strip()
+    if env_url:
+        return env_url
+    url_file = os.environ.get("MINI_MCP_URL_FILE", "").strip()
+    if url_file and os.path.isfile(url_file):
+        with open(url_file, "r", encoding="utf-8") as f:
+            raw = f.read().strip().rstrip("/")
+        if "/" in raw:
+            seg = raw.rsplit("/", 1)[-1]
+            if seg:
+                return f"http://127.0.0.1:{LEGACY_PORT}/{seg}"
+    return f"http://127.0.0.1:{LEGACY_PORT}/mcp"
 
 
 def get_rss_mb(pid):
@@ -127,7 +134,7 @@ def benchmark_legacy():
     metrics = {}
 
     # RSS of legacy processes
-    gw_pids = find_pids_by_pattern("computer-use-mini/gateway/gateway.py")
+    gw_pids = find_pids_by_pattern(os.environ.get("LEGACY_GATEWAY_PATTERN", "gateway.py"))
     dc_pids = find_pids_by_pattern("desktop-commander")
     cua_pids = find_pids_by_pattern("cua-driver")
     metrics["rss_gateway_mb"] = round(sum(get_rss_mb(p) for p in gw_pids), 2)

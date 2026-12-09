@@ -21,3 +21,4 @@ secrets/
 benchmarks/results*.json
 .vscode/
 .idea/
+.guardrails.local.regex

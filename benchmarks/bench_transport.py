@@ -50,9 +50,9 @@ def resolve_secret_path(explicit: Optional[str]) -> str:
         except Exception:
             pass
 
-    legacy_secret = Path.home() / "computer-use-mini" / "secrets" / "gemini-url.txt"
-    if legacy_secret.is_file():
-        trimmed = legacy_secret.read_text(encoding="utf-8").strip().rstrip("/")
+    url_file = Path(os.environ.get("MINI_MCP_URL_FILE", str(Path.home() / ".config" / "computer-use-mini" / "mcp-url.txt")))
+    if url_file.is_file():
+        trimmed = url_file.read_text(encoding="utf-8").strip().rstrip("/")
         if "/" in trimmed:
             seg = trimmed.rsplit("/", 1)[1]
             if seg:

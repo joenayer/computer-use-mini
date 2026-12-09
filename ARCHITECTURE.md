@@ -1,4 +1,4 @@
-# Architecture (`v0.8.1`)
+# Architecture (`v0.9.6`)
 
 `computer-use-mini` (`mini-mcpd`) compiles a full-stack computer-use and browser-use MCP server into a single zero-`unsafe` Rust binary (`[lints.rust] unsafe_code = "forbid"`), verified on every commit by `scripts/check_guardrails.sh`, `make verify`, and `make verify-win`.
 
@@ -8,7 +8,9 @@
 | :--- | :--- |
 | `src/main.rs` | Daemon bootstrap, Axum HTTP router, constant-time capability URL dispatch, `/ws/ext`, `/health`, `/metrics`, `/ui`, optional OAuth proxy, TCP loopback peer enforcement |
 | `src/cli.rs` | CLI subcommands & diagnostics (`--version`, `--check`, `--doctor`, `--print-url`, `--mcp-config --client`, `--print-tools`, `--tui`, `--gui` with headless Windows `--app=` launch) |
-| `src/mcp.rs` | JSON-RPC 2.0 / MCP (`2025-06-18` / `2025-03-26`) protocol handler, 21 strict-schema tool definitions, `batch` orchestration (`${{steps.<id>.<field>}}` interpolation, per-step retries, native image hoisting) |
+| `src/mcp.rs` | JSON-RPC 2.0 / MCP (`2025-06-18` / `2025-03-26`) protocol handler, tool dispatch with recovery hints, and `batch` orchestration (`${{steps.<id>.<field>}}` interpolation, per-step retries, native image hoisting) |
+| `src/mcp/tool_defs.rs` | Static 21-tool strict JSON Schema definitions and MCP annotations |
+| `src/mcp_activity.rs` | Lock-free / bounded in-memory ring buffer tracking live MCP tool calls and latency for `/ui` |
 | `src/policy.rs` | `PolicyStore` & `PermissionSet` — global and per-agent capability URLs, per-agent `agent_id`/color/visual indicators, per-tool access levels (`full` / `read_only` / `scoped` / `off`), path allow/deny lists, sudo/destructive/network gates |
 | `src/guard.rs` | Defense-in-depth guards: symlink-aware Protected Path Guard (40-hop cap), hardened command/interpreter Guard, SSRF DNS/IP/redirect filter, rotating JSONL audit log (`sync_channel(4096)`) |
 | `src/ext_bridge.rs` | Loopback WebSocket bridge (`/ws/ext`) for the MV3 browser extension (`extension/`), routing tab/snapshot/act/hybrid/tab-group/cursor commands to per-agent isolated unfocused windows |

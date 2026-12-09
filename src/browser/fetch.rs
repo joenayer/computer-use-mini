@@ -375,7 +375,7 @@ mod tests {
         let html = r#"
             <html>
                 <head>
-                    <title>Hello &amp; Welcome &mdash; Joel&#39;s Page</title>
+                    <title>Hello &amp; Welcome &mdash; Alice&#39;s Page</title>
                     <style>body { color: red; }</style>
                     <script>const x = "<style>fake</style>"; alert(1);</script>
                 </head>
@@ -388,7 +388,7 @@ mod tests {
             </html>
         "#;
         let (title, text, spa_hint) = clean_html_for_fast_fetch(html, 500);
-        assert_eq!(title, "Hello & Welcome &mdash; Joel's Page");
+        assert_eq!(title, "Hello & Welcome &mdash; Alice's Page");
         assert!(!text.contains("alert(1)"));
         assert!(!text.contains("color: red"));
         assert!(!text.contains("M0 0"));

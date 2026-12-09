@@ -98,9 +98,24 @@ fn persist_secret_path_atomic(path: &Path, secret: &str) -> std::io::Result<()> 
     Ok(())
 }
 
+fn config_dir() -> std::path::PathBuf {
+    guard::user_home_dir()
+        .join(".config")
+        .join("computer-use-mini")
+}
+
+fn url_file_path() -> std::path::PathBuf {
+    std::env::var("MINI_MCP_URL_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| config_dir().join("mcp-url.txt"))
+}
+
 fn read_secret_path_from(
     env_val: Option<&str>,
-    legacy_url_file: &Path,
+    url_file: &Path,
     persisted_secret_file: &Path,
 ) -> String {
     if let Some(raw) = env_val {
@@ -108,7 +123,7 @@ fn read_secret_path_from(
             return norm;
         }
     }
-    if let Ok(content) = fs::read_to_string(legacy_url_file) {
+    if let Ok(content) = fs::read_to_string(url_file) {
         if let Some((_, seg)) = split_capability_url(&content) {
             return seg;
         }
@@ -136,15 +151,9 @@ fn read_secret_path_from(
 
 fn read_secret_path() -> String {
     let env_val = std::env::var("MINI_MCP_SECRET_PATH").ok();
-    let legacy_path = guard::user_home_dir()
-        .join("computer-use-mini")
-        .join("secrets")
-        .join("gemini-url.txt");
-    let persisted_path = guard::user_home_dir()
-        .join(".config")
-        .join("computer-use-mini")
-        .join("secret-path");
-    read_secret_path_from(env_val.as_deref(), &legacy_path, &persisted_path)
+    let url_file = url_file_path();
+    let persisted_path = config_dir().join("secret-path");
+    read_secret_path_from(env_val.as_deref(), &url_file, &persisted_path)
 }
 
 fn with_security_headers(mut resp: Response) -> Response {
@@ -161,10 +170,7 @@ fn with_security_headers(mut resp: Response) -> Response {
 fn cached_icon() -> Option<&'static [u8]> {
     static ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     ICON.get_or_init(|| {
-        let p = guard::user_home_dir()
-            .join("computer-use-mini")
-            .join("gateway")
-            .join("icon.png");
+        let p = config_dir().join("icon.png");
         fs::read(p).ok()
     })
     .as_deref()
@@ -598,10 +604,7 @@ fn resolve_base_url() -> String {
             return trimmed.to_string();
         }
     }
-    let path = guard::user_home_dir()
-        .join("computer-use-mini")
-        .join("secrets")
-        .join("gemini-url.txt");
+    let path = url_file_path();
     if let Ok(content) = fs::read_to_string(&path) {
         if let Some((base, _)) = split_capability_url(&content) {
             return base;

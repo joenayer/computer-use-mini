@@ -838,7 +838,7 @@ impl BrowserEngine {
         let resolved = match req {
             "user" => self.probe_user_chrome().await.ok_or_else(|| {
                 anyhow!(
-                    "User Chrome profile is not reachable via ~/.config/google-chrome/DevToolsActivePort. Enable chrome://inspect/#remote-debugging in Joel's Chrome, use desktop_advanced(op='browser_prepare'), or pass profile='agent'."
+                    "User Chrome profile is not reachable via ~/.config/google-chrome/DevToolsActivePort. Enable chrome://inspect/#remote-debugging in your Chrome, use desktop_advanced(op='browser_prepare'), or pass profile='agent'."
                 )
             })?,
             "agent" => self.ensure_agent_browser().await?,
