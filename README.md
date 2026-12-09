@@ -3,13 +3,13 @@
 <img src="docs/assets/hero.svg" alt="computer-use-mini" width="100%" />
 
 <p>
-  <a href=".woodpecker/ci.yml"><img src="https://img.shields.io/badge/CI-Woodpecker-4EAA25?style=flat-square&logo=woodpeckerci&logoColor=white" alt="Woodpecker CI" /></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-F74C00?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10B981?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
-  <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-22D3EE?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.6-60A5FA?style=flat-square" alt="v0.9.6" /></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-818CF8?style=flat-square" alt="Linux | Windows | macOS" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-94A3B8?style=flat-square" alt="MIT OR Apache-2.0 License" /></a>
+  <a href=".woodpecker/ci.yml"><img src="https://img.shields.io/badge/CI-Woodpecker-15803D?style=flat-square&logo=woodpeckerci&logoColor=white" alt="Woodpecker CI" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-E84A27?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-15803D?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
+  <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-141413?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.6-E84A27?style=flat-square" alt="v0.9.6" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-2C2C2A?style=flat-square" alt="Linux | Windows | macOS" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-625F59?style=flat-square" alt="MIT OR Apache-2.0 License" /></a>
 </p>
 
 **Give Gemini, ChatGPT, Claude, Cursor, or any MCP agent full Computer Use + Signed-In Chrome via a single HTTPS URL — in one 7.7 MB safe Rust binary (~11–13 MB idle RAM, zero Node, zero Docker, zero `unsafe`).**
@@ -29,7 +29,7 @@ Most AI agents — including **Gemini, ChatGPT, Claude.ai, and mobile/web assist
 `computer-use-mini` (`mini-mcpd`) solves all four problems in **one 7.7 MB safe Rust binary**:
 
 1. **Single-URL Zero-Step Remote MCP (Built for Gemini & Cloud Agents)**: Authenticates via a constant-time high-entropy capability URL + built-in **1-click Cloudflare Quick Tunnel** (or permanent named tunnel). Paste **one URL** into Gemini, Claude.ai, ChatGPT, Cursor, or VS Code — zero OAuth wizard, zero custom headers, zero `stdio` bridge.
-2. **Your Real Signed-In Chrome + Human 2FA/CAPTCHA Handoff**: Pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Your agent works inside your **real authenticated tabs** in an isolated color-coded Tab Group (`⚡ <Agent>`) with an animated cursor — and if a 2FA code, CAPTCHA, or approval screen appears, `browser_act(action="ask_user", message="...")` sends an OS notification and opens a live **Action Required** banner in `/ui` to pause cleanly and resume with a fresh snapshot the instant you click **Continue Agent**.
+2. **Your Real Signed-In Chrome + Human 2FA/CAPTCHA Handoff**: Pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Your agent works inside your **real authenticated tabs** in an isolated color-coded Tab Group (`⚡ <Agent>`) with an animated cursor — and if a 2FA code, CAPTCHA, or approval screen appears, `browser_act(action="ask_user", message="...")` sends an OS notification surfaces a live **Needs your help** Control Pill right inside the active Chrome tab (synchronized with `/ui`), and lets you click **Take control** → **Done** (or drag the tab out of the agent's Tab Group) at any time—persisting cleanly across OAuth/SSO redirects with zero snapshot token overhead.
 3. **6.2x Faster Snapshots & 59%–94% Fewer Tokens in ~11–13 MB RAM**: Consolidates Shell, Persistent PTYs, Ripgrep/Atomic FS (with 64 MB rollback store), Document/Image Read, Browser, Non-Focus-Stealing Background Desktop GUI (`MainWindowHandle=0` on Windows, X11/AT-SPI2 on Linux), Compound `batch` chaining, and **5 built-in MCP Prompts (`prompts/list`)** into **21 strict-schema tools (~4.0k–4.7k tokens — 94% smaller than legacy 92-tool stacks)**, delivering **5.21 ms** snapshots (**1.58 ms / ~65 tokens** with `since="latest"` diffs) and **59%–72% fewer end-to-end LLM tokens** than Playwright MCP and Chrome DevTools MCP.
 4. **Per-Agent RBAC Control Center (`/ui`)**: Mint distinct single-link URLs per agent (*Gemini Research — Read-Only Browser*, *Claude Code — Shell + FS*, *Ops Bot — Full*), toggle any of the 21 tools (`Off` / `RO` / `Scoped` / `Full`) live with zero restart, and protect your machine with `unsafe_code = "forbid"`, symlink-aware Protected Path Guard, SSRF blocking, and rotating `audit.jsonl`.
 
