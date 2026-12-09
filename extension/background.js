@@ -175,6 +175,10 @@ async function refreshTabOverlay(tabId) {
 function injectedUpdateVisualIndicator(visual, point, control) {
   const ID = "__mini_mcp_ind__";
   let host = document.getElementById(ID);
+  if (host && host.getAttribute("data-mini-v") !== "2") {
+    host.remove();
+    host = null;
+  }
   const mode = (control && control.mode) || "working";
   if (mode === "remove" || (!visual && mode === "working") || (visual && !visual.enabled && mode === "working")) {
     if (host) host.remove();
@@ -192,11 +196,14 @@ function injectedUpdateVisualIndicator(visual, point, control) {
   if (!host) {
     host = document.createElement("div");
     host.id = ID;
+    host.setAttribute("data-mini-v", "2");
     host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;";
     const shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = `
       :host { all: initial; }
+      .shield { position:fixed; inset:0; pointer-events:none; background:transparent; transition:background 160ms ease; }
+      .shield.active { pointer-events:auto; cursor:pointer; background:rgba(20,20,19,.035); }
       .frame { position:fixed; inset:0; pointer-events:none; transition:box-shadow 180ms ease; }
       .dock {
         position:fixed; bottom:18px; left:50%; transform:translateX(-50%);
@@ -239,6 +246,22 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       .inp:focus { border-color:#E84A27; }
       .cursor-layer { position:fixed; inset:0; pointer-events:none; }
     `;
+    const shield = document.createElement("div");
+    shield.className = "shield";
+    shield.title = "Click anywhere to take control from the agent";
+    shield.addEventListener("pointerdown", (e) => {
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    shield.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        chrome.runtime.sendMessage({ type: "mini_control", action: "take_control" });
+      } catch (_) {}
+    });
     const frame = document.createElement("div");
     frame.className = "frame";
     const cursorLayer = document.createElement("div");
@@ -248,17 +271,40 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     dock.setAttribute("role", "status");
     dock.setAttribute("aria-live", "polite");
     shadow.appendChild(style);
+    shadow.appendChild(shield);
     shadow.appendChild(frame);
     shadow.appendChild(cursorLayer);
     shadow.appendChild(dock);
     document.documentElement.appendChild(host);
+
+    if (!window.__miniMcpShieldBound) {
+      window.__miniMcpShieldBound = true;
+      const guardHumanInput = (e) => {
+        if (!e.isTrusted) return;
+        const h = document.getElementById("__mini_mcp_ind__");
+        if (!h || h.getAttribute("data-shield-active") !== "1") return;
+        const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+        if (path.some((n) => n && n.classList && n.classList.contains("dock"))) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      };
+      for (const ev of ["keydown", "keyup", "keypress", "wheel", "contextmenu"]) {
+        window.addEventListener(ev, guardHumanInput, { capture: true, passive: false });
+      }
+    }
   }
 
   const shadow = host.shadowRoot;
+  const shield = shadow.querySelector(".shield");
   const frame = shadow.querySelector(".frame");
   const cursorLayer = shadow.querySelector(".cursor-layer");
   const dock = shadow.querySelector(".dock");
 
+  const shieldActive = mode === "working";
+  host.setAttribute("data-shield-active", shieldActive ? "1" : "0");
+  if (shield) {
+    shield.className = shieldActive ? "shield active" : "shield";
+  }
   if (frame) {
     frame.style.boxShadow = showBorder ? `inset 0 0 0 2.5px ${accentColor}` : "none";
   }
@@ -293,7 +339,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       title.textContent = name;
       const sub = document.createElement("span");
       sub.className = "sub";
-      sub.textContent = "Working…";
+      sub.textContent = "Working · click page to take control";
       left.append(dot, title, sub);
 
       const actions = document.createElement("div");
@@ -1602,7 +1648,15 @@ function injectedExecuteSteps(steps) {
     let cy = y;
     let el = null;
     for (let depth = 0; depth < 12; depth++) {
-      const hit = doc && typeof doc.elementFromPoint === "function" ? doc.elementFromPoint(cx, cy) : null;
+      const miniInd = doc && doc.getElementById ? doc.getElementById("__mini_mcp_ind__") : null;
+      const prevIndDisp = miniInd ? miniInd.style.display : null;
+      if (miniInd) miniInd.style.display = "none";
+      let hit = null;
+      try {
+        hit = doc && typeof doc.elementFromPoint === "function" ? doc.elementFromPoint(cx, cy) : null;
+      } finally {
+        if (miniInd) miniInd.style.display = prevIndDisp || "";
+      }
       if (!hit || hit === el) break;
       el = hit;
       if (el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function") {
