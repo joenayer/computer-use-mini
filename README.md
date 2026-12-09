@@ -7,31 +7,57 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-E84A27?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-15803D?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-141413?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.6-E84A27?style=flat-square" alt="v0.9.6" /></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-2C2C2A?style=flat-square" alt="Linux | Windows | macOS" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-625F59?style=flat-square" alt="MIT OR Apache-2.0 License" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.9.6-E84A27?style=flat-square&logoColor=white" alt="v0.9.6" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-2C2C2A?style=flat-square&logoColor=white" alt="Linux | Windows | macOS" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-625F59?style=flat-square&logoColor=white" alt="MIT OR Apache-2.0 License" /></a>
 </p>
 
-**Give Gemini, ChatGPT, Claude, Cursor, or any MCP agent full Computer Use + Signed-In Chrome via a single HTTPS URL — in one 7.7 MB safe Rust binary (~11–13 MB idle RAM, zero Node, zero Docker, zero `unsafe`).**
+**Connect Gemini, ChatGPT, Claude, Cursor, or any MCP client to your computer and your real signed-in Chrome with a single HTTPS link.**
 
-Shell · Interactive PTYs · Ripgrep & Atomic Filesystem (with Rollback + PDF/DOCX/XLSX) · Signed-In Chrome MV3 Extension + Native CDP · Non-Focus-Stealing Desktop GUI (Linux KDE/X11 + Windows UIA) · Built-In SaaS Control Center (`/ui`) & 1-Click Cloudflare Tunnel.
+One 7.7 MB Rust binary (~11–13 MB idle RAM, zero Node, zero Docker, zero `unsafe`).
 
-[Why This Exists](#why-computer-use-mini) · [Connect Any Client](#connect-any-ai-client-in-1-step) · [Beginner Guides](docs/guides/README.md) · [Use Cases](docs/USE_CASES.md) · [Benchmarks](#verified-head-to-head-benchmarks) · [Brand & Media](docs/BRAND.md) · [Chrome Web Store](docs/CHROME_WEB_STORE.md) · [Quick Start](#quick-start) · [21 Tools](#tool-surface-21-tools) · [Security](#security-model) · [`llms.txt`](llms.txt)
+[Start in 2 Minutes](#choose-your-setup-path) · [Beginner Guides](docs/guides/README.md) · [Why This Exists](#why-computer-use-mini) · [Connect Any Client](#connect-any-ai-client-in-1-step) · [Workflows](docs/USE_CASES.md) · [Benchmarks](#verified-head-to-head-benchmarks) · [21 Tools](#tool-surface-21-tools) · [Security](#security-model)
 
 </div>
 
 ---
 
+## Choose Your Setup Path
+
+### New to MCP or Non-Technical? (2 Minutes, No Coding)
+
+1. **Install**: Open **Terminal** (Mac/Linux) or **PowerShell** (Windows) and paste the single install line from [Quick Start](#quick-start).
+2. **Get your private link**: Run `mini-mcpd --gui`, click **Start Quick Tunnel**, and click **Copy URL**.
+3. **Paste into your AI app**: Open **Gemini**, **Claude.ai**, or **ChatGPT**, paste that one HTTPS link into Custom MCP / Connectors, and save.
+
+Want step-by-step plain-English walkthroughs (including signed-in Chrome, 2FA handoff, phone access, and folder locks)? Start with the **[Beginner Guides](docs/guides/README.md)**.
+
+### Developer / Power User (30 Seconds)
+
+```bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh
+
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
+
+# Provision a least-privilege profile + print ready-to-paste client config
+mini-mcpd --init --preset gemini-safe --client gemini
+mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>
+```
+
+---
+
 ## Why `computer-use-mini`?
 
-Most AI agents — including **Gemini, ChatGPT, Claude.ai, and mobile/web assistants** — have **no built-in computer use** and **only accept a single remote HTTPS MCP URL** (no local `stdio` servers, no 4-step OAuth dance). Meanwhile, local computer-use stacks glue together 3–5 separate Python/Node/Docker MCP servers that burn **500 MB–2 GB RAM**, **70,000+ context tokens**, hijack your mouse, and immediately stall on login/2FA walls because headless browsers start logged out.
+Cloud AI assistants like Gemini, ChatGPT, and Claude.ai have no built-in access to your local machine and typically only accept a single remote HTTPS MCP URL. Meanwhile, local computer-use setups often glue together 3–5 separate Python, Node, and Docker servers that consume 500 MB–2 GB of RAM, burn 70,000+ schema tokens, hijack your mouse, and stall on login or 2FA screens because headless browsers start logged out.
 
-`computer-use-mini` (`mini-mcpd`) solves all four problems in **one 7.7 MB safe Rust binary**:
+`computer-use-mini` (`mini-mcpd`) puts the full stack into **one 7.7 MB safe Rust binary**:
 
-1. **Single-URL Zero-Step Remote MCP (Built for Gemini & Cloud Agents)**: Authenticates via a constant-time high-entropy capability URL + built-in **1-click Cloudflare Quick Tunnel** (or permanent named tunnel). Paste **one URL** into Gemini, Claude.ai, ChatGPT, Cursor, or VS Code — zero OAuth wizard, zero custom headers, zero `stdio` bridge.
-2. **Your Real Signed-In Chrome + Human 2FA/CAPTCHA Handoff**: Pairs a zero-dependency Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Your agent works inside your **real authenticated tabs** in an isolated color-coded Tab Group (`⚡ <Agent>`) with an animated cursor — and if a 2FA code, CAPTCHA, or approval screen appears, `browser_act(action="ask_user", message="...")` sends an OS notification surfaces a live **Needs your help** Control Pill right inside the active Chrome tab (synchronized with `/ui`), and lets you click **Take control** → **Done** (or drag the tab out of the agent's Tab Group) at any time—persisting cleanly across OAuth/SSO redirects with zero snapshot token overhead.
-3. **6.2x Faster Snapshots & 59%–94% Fewer Tokens in ~11–13 MB RAM**: Consolidates Shell, Persistent PTYs, Ripgrep/Atomic FS (with 64 MB rollback store), Document/Image Read, Browser, Non-Focus-Stealing Background Desktop GUI (`MainWindowHandle=0` on Windows, X11/AT-SPI2 on Linux), Compound `batch` chaining, and **5 built-in MCP Prompts (`prompts/list`)** into **21 strict-schema tools (~4.0k–4.7k tokens — 94% smaller than legacy 92-tool stacks)**, delivering **5.21 ms** snapshots (**1.58 ms / ~65 tokens** with `since="latest"` diffs) and **59%–72% fewer end-to-end LLM tokens** than Playwright MCP and Chrome DevTools MCP.
-4. **Per-Agent RBAC Control Center (`/ui`)**: Mint distinct single-link URLs per agent (*Gemini Research — Read-Only Browser*, *Claude Code — Shell + FS*, *Ops Bot — Full*), toggle any of the 21 tools (`Off` / `RO` / `Scoped` / `Full`) live with zero restart, and protect your machine with `unsafe_code = "forbid"`, symlink-aware Protected Path Guard, SSRF blocking, and rotating `audit.jsonl`.
+1. **One HTTPS URL, Zero OAuth Dance**: Authenticates via a constant-time high-entropy capability URL with a built-in **1-click Cloudflare Quick Tunnel** (or your own permanent named tunnel). Paste one URL into Gemini, Claude.ai, ChatGPT, Cursor, or VS Code with no OAuth callback setup and no local `stdio` bridge.
+2. **Your Real Signed-In Chrome + Live Human Takeover**: Pairs a lightweight Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). AI tabs live in their own color-coded Tab Group with a floating bottom **Control Pill** (`Working...` / `Take control` / `Done`) and a matching **Controlled Tabs** panel in the Chrome toolbar popup. While an agent is working, accidental clicks and keystrokes are shielded; click **Take control** (or click anywhere on the tab) to pause the agent, handle logins/2FA/CAPTCHAs across SSO redirects, and click **Done** to hand control back.
+3. **Fast, Small, and Token-Efficient**: Combines Shell, Persistent PTYs, Ripgrep/Atomic Filesystem (with 64 MB rollback), PDF/DOCX/XLSX/Image reading, Signed-In Browser, non-focus-stealing Desktop GUI (`MainWindowHandle=0` on Windows, X11/AT-SPI2 on Linux), compound `batch` calls, and 5 built-in MCP Prompts into **21 strict-schema tools (~4.0k–4.7k tokens, 94% smaller than legacy 92-tool stacks)**. Snapshots run in **5.21 ms** (**1.58 ms / ~65 tokens** with `since="latest"` diffs), cutting end-to-end LLM token usage by **59%–72%** versus Playwright MCP and Chrome DevTools MCP.
+4. **Per-Agent Permissions & Live Control Center (`/ui`)**: Mint separate links per AI (*Gemini Research — Read-Only*, *Claude Code — Shell + FS*, *Ops — Full*), toggle any of the 21 tools (`Off` / `RO` / `Scoped` / `Full`) with zero restart, and rely on `unsafe_code = "forbid"`, symlink-aware Protected Path Guard, SSRF blocking, and rotating `audit.jsonl`.
 
 <p align="center">
   <img src="docs/assets/architecture.svg" alt="computer-use-mini Architecture" width="100%" />
@@ -41,21 +67,21 @@ Most AI agents — including **Gemini, ChatGPT, Claude.ai, and mobile/web assist
 
 | AI Client / Platform | How It Connects | Command / Action |
 | :--- | :--- | :--- |
-| **Gemini (Web / Custom MCP)** | Single HTTPS URL (Zero-Step Remote MCP) | Open `mini-mcpd --gui` → **Start Quick Tunnel** → **Copy URL** → Paste into Gemini |
-| **Claude.ai / ChatGPT Connectors** | Single HTTPS URL (Streamable HTTP) | Copy your tunnel capability URL from `/ui` → Paste into Custom MCP Connector |
+| **Gemini (Web / Custom MCP)** | Single HTTPS URL (Streamable HTTP) | Open `mini-mcpd --gui` -> **Start Quick Tunnel** -> **Copy URL** -> Paste into Gemini |
+| **Claude.ai / ChatGPT Connectors** | Single HTTPS URL (Streamable HTTP) | Copy your tunnel URL from `/ui` -> Paste into Custom MCP Connector |
 | **Gemini CLI** | Streamable HTTP (`httpUrl`, not SSE `url`) | `mini-mcpd --mcp-config --client gemini` |
 | **Claude Desktop / Claude Code** | Streamable HTTP (`url`) | `mini-mcpd --mcp-config --client claude` |
 | **Cursor / Windsurf** | Streamable HTTP (`mcpServers`) | `mini-mcpd --mcp-config --client cursor` |
 | **VS Code (Copilot MCP)** | Streamable HTTP (`servers`) | `mini-mcpd --mcp-config --client vscode` |
 
-Full client setup guides (including the Gemini CLI `httpUrl` vs `url` detail and permanent Cloudflare Tunnels): **[docs/CLIENTS.md](docs/CLIENTS.md)**.
+Full client setup guides (including Gemini CLI `httpUrl` and permanent Cloudflare Tunnels): **[docs/CLIENTS.md](docs/CLIENTS.md)**.
 
-## 60-Second Killer Use Cases
+## What People Build With It
 
-- **Give Gemini or ChatGPT full Computer Use in 1 link**: Paste one capability URL and let your cloud AI inspect Docker containers, tail logs, patch files with atomic rollback, and verify health endpoints on your workstation.
-- **Automate signed-in SaaS + local terminal together**: Cross-reference open GitHub PRs or Jira tickets in your already-logged-in Chrome tab while running unit tests in a persistent PTY — zero 2FA loops.
-- **Run a least-privilege multi-agent fleet**: Give Gemini a read-only browser URL, Claude a Shell + FS URL, and your ops bot a scoped URL — all from one `/ui` Control Center with distinct Chrome Tab Group colors.
-- **Control your home Linux or Windows PC from your phone**: Pair a permanent Cloudflare Tunnel with `mini-mcpd` (`MainWindowHandle=0`, ~11–13 MB RAM) and drive builds or read local PDFs/XLSX files from mobile Gemini/Claude.
+- **Local workstation access from Gemini or ChatGPT**: Paste one link and let your AI inspect Docker containers, tail logs, patch files with atomic rollback, and check local health endpoints.
+- **Signed-in SaaS + local terminal in one loop**: Cross-reference open GitHub PRs or Jira tickets in your already-logged-in Chrome tab while running unit tests in a persistent PTY without hitting 2FA walls.
+- **Least-privilege multi-agent setup**: Give Gemini a read-only browser link, Claude a Shell + FS link, and an ops bot a scoped link from one `/ui` Control Center with distinct Chrome Tab Group colors.
+- **Home PC access from your phone**: Pair a permanent Cloudflare Tunnel with `mini-mcpd` (`MainWindowHandle=0`, ~11–13 MB RAM) and read local PDFs/spreadsheets or check long builds from mobile Gemini or Claude.
 
 See all 6 copy-pasteable prompt recipes in **[docs/USE_CASES.md](docs/USE_CASES.md)**.
 
@@ -71,7 +97,7 @@ Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms in `v0.9.3` (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms in `v0.9.3` (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms in `v0.9.3` (**7.7x faster**) |
-| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 147/147 Rust tests · 13/13 guardrails · 0 warnings** | — |
+| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 148/148 Rust tests · 13/13 guardrails · 0 warnings** | — |
 
 ### Same-Host Competing MCP Server Comparison
 
@@ -98,32 +124,32 @@ Same model (`gpt-6.2-sol`), same 5 browser tasks + 1 hybrid task (`benchmarks/ru
 | **`@playwright/mcp` 0.0.86** | 25 / 22.3k | 124.57 MB | 5/5 (100%) | 156,928 | 12.70 s |
 | **`chrome-devtools-mcp` 1.15.0** | 33 / 34.7k | 125.30 MB | 5/5 (100%) | 233,700 | 12.99 s |
 
-Full 4-arm execution-verified benchmark report, live Windows + Linux latency tables, and reproducibility steps: [benchmarks/RESULTS.md](benchmarks/RESULTS.md). Run the lightweight loopback transport benchmark directly with `make bench-transport`.
+Full 4-arm execution-verified benchmark report and reproducibility steps: [benchmarks/RESULTS.md](benchmarks/RESULTS.md). Run the loopback transport benchmark with `make bench-transport`.
 
 ## How It Compares
 
 | Capability | `computer-use-mini` | Anthropic CUA | Playwright / Chrome DevTools MCP | Desktop Commander |
 | :--- | :---: | :---: | :---: | :---: |
-| **Single-URL Zero-Step Remote MCP (Gemini / Cloud AI)** | **Yes (1 URL + 1-Click Tunnel)** | No | No (`stdio` local) | No (`stdio` local) |
-| **Real Signed-In Chrome + `ask_user` 2FA/CAPTCHA Handoff** | **Yes (MV3 + Live `/ui` Banner)** | No | Fresh logged-out profile | No |
-| **Built-In MCP Prompts (`prompts/list`) & `--init` Wizard** | **Yes (5 recipes + 30s wizard)** | No | No | No |
+| **Single-URL Remote MCP (Gemini / Cloud AI)** | **Yes (1 URL + 1-Click Tunnel)** | No | No (`stdio` local) | No (`stdio` local) |
+| **Real Signed-In Chrome + Live Takeover / 2FA** | **Yes (MV3 + In-Tab Pill + `/ui`)** | No | Fresh logged-out profile | No |
+| **Built-In MCP Prompts (`prompts/list`) & `--init`** | **Yes (5 recipes + 30s wizard)** | No | No | No |
 | **Single Native Rust Binary (Zero `unsafe`)** | **Yes (~7.7 MB, 11–13 MB RAM)** | No (VM loop) | No (Node.js) | No (Node.js) |
 | **Non-Focus-Stealing Background Desktop GUI** | **Yes (Linux X11 + Win UIA)** | Focus-stealing | No | No |
-| **Per-Agent RBAC Control Center (`/ui`) & Tab Colors** | **Yes (Live hot-reload)** | No | No | No |
+| **Per-Agent RBAC Control Center (`/ui`)** | **Yes (Live hot-reload)** | No | No | No |
 | **Shell + Persistent Interactive PTY (`wait_idle_ms`)** | **Yes** | No | No | Partial |
-| **Atomic Multi-File Edit + `dry_run` + Rollback Store** | **Yes (64 MB FIFO)** | No | No | No |
-| **Outline Mode + PDF / DOCX / XLSX / Native Image Read** | **Yes** | No | No | No |
+| **Atomic Multi-File Edit + `dry_run` + Rollback** | **Yes (64 MB FIFO)** | No | No | No |
+| **Outline Mode + PDF / DOCX / XLSX / Image Read** | **Yes** | No | No | No |
 | **Compound `batch` + `${{steps.id.field}}` + Retries** | **Yes** | No | No | No |
 
 ## Control Center & Cloudflare Tunnels
 
-Launch the embedded localhost Control Center anytime with `mini-mcpd --gui` (opens `http://127.0.0.1:8790/ui` in Chrome/Edge `--app=` mode with zero console flash on Windows) or use the terminal interface with `mini-mcpd --tui`:
+Launch the localhost Control Center anytime with `mini-mcpd --gui` (opens `http://127.0.0.1:8790/ui` in Chrome/Edge app mode with zero console flash on Windows) or use the terminal UI with `mini-mcpd --tui`:
 
-- **SaaS Control Center (`/ui`)**: Manage multiple provisioned agents with distinct **color swatches**, live full working URLs, 1-click **Copy URL**, live **Test Link** (`POST /api/admin/test-link` running a real MCP `initialize` handshake with latency readout), and instant enable/pause toggles.
-- **Per-Agent 21-Tool Toggle Matrix**: Select any agent pill and toggle any of the 21 tools across `Off` / `RO` / `Scoped` / `Full` with category switches and sub-millisecond `policy.json` hot-reload (zero daemon restart).
-- **Per-Agent Browser Tab Groups, Colors & Animated Cursors**: The zero-dependency MV3 browser extension (`extension/`) connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`), gives each agent an isolated unfocused browser window with color-coded Chrome Tab Groups (`⚡ <Agent Name>`), optional colored viewport border, and a zero-overhead animated SVG cursor with click ripple ring. Package a clean extension zip with `make ext-zip` → `dist/computer-use-mini-chrome-extension.zip`.
-- **Hybrid Semantic + Visual Grounding (`mode="hybrid"`)**: Returns a compact `[1]..[N]` ARIA/DOM (browser) or AT-SPI2 (desktop) map **plus** a lightweight Set-of-Mark annotated JPEG (`quality=55`) in a single tool call.
-- **Permanent Cloudflare Tunnel & 1-Click Quick Tunnel**: Configure a permanent named Cloudflare Tunnel via `public_base_url` in `policy.json` (or `MINI_MCP_PUBLIC_URL`), or click **Start Quick Tunnel** in `/ui` to launch an isolated headless `cloudflared tunnel --config "" --url http://127.0.0.1:8790` session (automatically locating `cloudflared.exe` across `PATH`, `%LOCALAPPDATA%`, and `%ProgramFiles%` on Windows).
+- **Control Center (`/ui`)**: Manage multiple provisioned agents with distinct color swatches, live full working URLs, 1-click **Copy URL**, live **Test Link** (`POST /api/admin/test-link` running a real MCP `initialize` handshake with latency readout), and instant enable/pause toggles.
+- **Per-Agent 21-Tool Matrix**: Select any agent and toggle any of the 21 tools across `Off` / `RO` / `Scoped` / `Full` with category switches and instant `policy.json` hot-reload.
+- **Chrome Bridge Extension (`extension/`)**: Connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`), places agent tabs in isolated color-coded Tab Groups with an animated cursor, shields human clicks/keys while the agent is working, and offers **Take control / Done / Detach** both in the bottom-center Control Pill and in the Chrome toolbar popup. Package a clean store zip with `make ext-zip` -> `dist/computer-use-mini-chrome-extension.zip`.
+- **Hybrid Semantic + Visual Grounding (`mode="hybrid"`)**: Returns a compact `[1]..[N]` ARIA/DOM (browser) or AT-SPI2 (desktop) map plus a lightweight Set-of-Mark annotated JPEG (`quality=55`) in one tool call.
+- **Permanent Cloudflare Tunnel & 1-Click Quick Tunnel**: Configure a permanent named tunnel via `public_base_url` in `policy.json` (or `MINI_MCP_PUBLIC_URL`), or click **Start Quick Tunnel** in `/ui` to launch an isolated headless `cloudflared` session.
 
 ## Quick Start
 
@@ -199,7 +225,7 @@ MINI_MCP_HOST=127.0.0.1 MINI_MCP_PORT=8790 MINI_MCP_SECRET_PATH="/mcp-$(openssl 
 | **System (2)** | `about_this_machine`, `system_info` | Live CPU, RAM, disks, listening ports, systemd/Windows services, Docker containers, Tailscale IP |
 | **Shell & PTY (4)** | `shell_exec`, `pty_start`, `pty_io`, `pty_manage` | Audited `sudo --preserve-env`, child env scrubbing, process-group timeout/reaping, monotonic 512 KB ring buffer, `wait_for`, `wait_idle_ms`, `SIGINT`/`SIGTERM`/`EOF` |
 | **Filesystem (5)** | `fs_list`, `fs_read`, `fs_search`, `fs_write`, `fs_edit` | `mode="outline"` symbol extractor, UTF-8-safe `max_chars` + `next_offset`, PDF/DOCX/XLSX/Image native blocks, ripgrep search, atomic multi-file `replace_all` + `dry_run` + 64 MB rollback store |
-| **Browser (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | Extension-first MV3 bridge + dual-profile (`user` + `agent`) CDP fallback, per-agent tab groups & animated cursors, **`action="ask_user"` human 2FA/CAPTCHA handoff** (OS notification + `/ui` banner), `navigate` + `wait_for(url_contains=...)` in `steps`, Shadow DOM + iframe coords, O(N) `since="latest"` diff (`~65 tok`), `mode="hybrid"` Set-of-Mark JPEG, `set_cookies` / `sync_cookies`, `mode="perf"` Web Vitals, parallel SSRF-safe `fast_fetch` |
+| **Browser (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | Extension-first MV3 bridge + dual-profile (`user` + `agent`) CDP fallback, per-agent tab groups & animated cursors, **`action="ask_user"` human 2FA/CAPTCHA handoff** (in-tab Control Pill + OS notification + `/ui`), `navigate` + `wait_for(url_contains=...)` in `steps`, Shadow DOM + iframe coords, O(N) `since="latest"` diff (`~65 tok`), `mode="hybrid"` Set-of-Mark JPEG, `set_cookies` / `sync_cookies`, `mode="perf"` Web Vitals, parallel SSRF-safe `fast_fetch` |
 | **Desktop GUI (4)** | `desktop_observe`, `desktop_act`, `desktop_clipboard`, `desktop_advanced` | Background X11/AT-SPI2 & Windows virtual mouse/keyboard (never steals focus), `wait_ms` step support, `apps` filter/limit, 1440px default screenshot cap, zoom crops, system clipboard |
 | **Orchestration (1)** | `batch` | Sequential or parallel fan-out, per-step `retries` + `retry_delay_ms`, typed `${{steps.<id>.<field>}}` interpolation, automatic native MCP image block hoisting |
 
@@ -215,8 +241,8 @@ MINI_MCP_HOST=127.0.0.1 MINI_MCP_PORT=8790 MINI_MCP_SECRET_PATH="/mcp-$(openssl 
 - **SSRF Protection**: Enforces `http`/`https` only and blocks DNS-resolved loopback, private, link-local (`169.254.169.254`), CGNAT, and multicast IPs across every request and redirect hop (max 5).
 - **Rotating Audit Log**: Bounded `sync_channel(4096)` writer to `audit.jsonl` with 10 MB rotation and clean-exit flush.
 
-See [SECURITY.md](SECURITY.md) for full threat-model details, [ARCHITECTURE.md](ARCHITECTURE.md) for subsystem design, and [CONTRIBUTING.md](CONTRIBUTING.md) for local verification and self-hosted Woodpecker CI (`.woodpecker/ci.yml`) guidelines.
+See [SECURITY.md](SECURITY.md) for full threat-model details, [ARCHITECTURE.md](ARCHITECTURE.md) for subsystem design, [docs/BRAND.md](docs/BRAND.md) for visual identity, [docs/CHROME_WEB_STORE.md](docs/CHROME_WEB_STORE.md) for Chrome Web Store packaging, and [CONTRIBUTING.md](CONTRIBUTING.md) for local verification and self-hosted Woodpecker CI (`.woodpecker/ci.yml`) guidelines.
 
 ## License
 
-Dual-licensed under **[MIT](LICENSE)** or **[Apache-2.0](LICENSE-APACHE)** at your option — maximum simplicity for individual developers, with explicit patent protection for organizations. See [CITATION.cff](CITATION.cff) for research citations and [`llms.txt`](llms.txt) for AI-agent indexing.
+Dual-licensed under **[MIT](LICENSE)** or **[Apache-2.0](LICENSE-APACHE)** at your option. See [CITATION.cff](CITATION.cff) for research citations and [`llms.txt`](llms.txt) for AI-agent indexing.

@@ -25,9 +25,9 @@ This creates `dist/computer-use-mini-chrome-extension.zip` containing:
   > **computer-use-mini Bridge** pairs with the open-source `computer-use-mini` (`mini-mcpd`) local MCP server so your AI assistants (Gemini, ChatGPT, Claude, Cursor, Windsurf, VS Code) can automate your real signed-in Chrome tabs without login walls, headless browser detection, or focus stealing.
   >
   > **Key Features:**
-  > - **Isolated Color-Coded Tab Groups**: Each AI agent works inside its own dedicated Chrome Tab Group (`⚡ <Agent>`) with a live animated cursor and optional colored border so you always see what the agent is doing.
+  > - **Isolated Color-Coded Tab Groups**: Each AI agent works inside its own dedicated Chrome Tab Group (`<Agent>`) with a live animated cursor and optional colored border so you always see what the agent is doing.
   > - **6.2x Faster Snapshots & 97% Smaller Diffs**: Semantic ARIA + DOM snapshots with `since="latest"` incremental diffs keep AI responses fast and cut token usage by 59%–72%.
-  > - **Human-in-the-Loop 2FA & CAPTCHA Handoff**: When an agent hits a 2FA code, CAPTCHA, or approval screen, it pauses cleanly and notifies you in the local Control Center (`/ui`) so you can approve and resume in one click.
+  > - **Human-in-the-Loop 2FA & CAPTCHA Handoff**: When an agent hits a 2FA code, CAPTCHA, or approval screen, it pauses cleanly and surfaces an in-tab Control Pill (`Take control` / `Done`) plus a toolbar popup controller synchronized with `/ui`.
   > - **100% Local-First & Private**: Communicates strictly over localhost (`ws://127.0.0.1:8790/ws/ext`) with your local `mini-mcpd` daemon. Zero cloud telemetry, zero third-party analytics, zero external scripts.
   >
   > **Requires**: The free, open-source `computer-use-mini` (`mini-mcpd`) desktop binary (Linux, macOS, Windows): https://github.com/joenayer/computer-use-mini
@@ -37,7 +37,7 @@ This creates `dist/computer-use-mini-chrome-extension.zip` containing:
 | Asset | Required Size | Source |
 | :--- | :---: | :--- |
 | **Store Icon** | `128 × 128` PNG | `extension/icons/icon128.png` |
-| **Small Promo Tile** | `440 × 280` PNG/JPG | Crop/resize promo banner (`computer-use-mini` dark cobalt/cyan card) |
+| **Small Promo Tile** | `440 × 280` PNG/JPG | Swiss-industrial Warm Bone & Matte Carbon card (see `docs/BRAND.md`) |
 | **Marquee Promo Tile** | `1400 × 560` PNG/JPG | Wide export of promo banner |
 | **Screenshots (1–5)** | `1280 × 800` PNG/JPG | 1) Promo hero banner, 2) `/ui` Control Center overview, 3) Chrome Tab Group + animated cursor in action, 4) Per-Agent 21-Tool RBAC matrix, 5) 2FA Action Required handoff banner |
 
@@ -46,7 +46,7 @@ This creates `dist/computer-use-mini-chrome-extension.zip` containing:
 - **Single Purpose Description**:
   > Bridges user-authorized browser automation commands from the user's local `computer-use-mini` (`mini-mcpd`) MCP daemon to Chrome tabs over localhost WebSocket (`ws://127.0.0.1:8790/ws/ext`).
 - **`tabs`**: Required to list, open, focus, navigate, and close tabs that the user explicitly instructs their local AI agent to automate.
-- **`tabGroups`**: Required to organize agent-controlled tabs into visually distinct, color-coded Tab Groups (`⚡ <Agent>`) so the user can tell agent tabs apart from personal tabs.
+- **`tabGroups`**: Required to organize agent-controlled tabs into visually distinct, color-coded Tab Groups (`<Agent>`) so the user can tell agent tabs apart from personal tabs.
 - **`windows`**: Required to keep agent automation inside dedicated unfocused windows so the user's active window focus is never stolen.
 - **`scripting`**: Required to extract semantic ARIA/DOM snapshots, render the optional on-page agent cursor/border indicator, and perform DOM interactions requested by the user's local agent.
 - **`activeTab`**: Required to inspect or interact with the user's currently selected tab when explicitly requested.

@@ -2924,6 +2924,32 @@ function getStatusSnapshot() {
   };
 }
 
+async function getControlledTabsSnapshot() {
+  const out = [];
+  for (const [tabId, meta] of Array.from(tabVisualMeta.entries())) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab) {
+        tabVisualMeta.delete(tabId);
+        continue;
+      }
+      const ctrl = buildControlState(tabId);
+      out.push({
+        tabId,
+        title: tab.title || tab.url || `Tab ${tabId}`,
+        url: tab.url || "",
+        agentName: ctrl.agentName || (meta.visual && meta.visual.agent_name) || "Agent",
+        mode: ctrl.mode,
+        message: ctrl.message || "",
+        handoffId: ctrl.handoffId || null,
+      });
+    } catch (_) {
+      tabVisualMeta.delete(tabId);
+    }
+  }
+  return out;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     if (!msg || typeof msg !== "object") {
@@ -2933,7 +2959,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     switch (msg.type) {
       case "mini_control": {
-        const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null;
+        const tabId =
+          typeof msg.tabId === "number"
+            ? msg.tabId
+            : sender && sender.tab && typeof sender.tab.id === "number"
+              ? sender.tab.id
+              : null;
         if (tabId === null) {
           sendResponse({ ok: false, error: "Missing sender tab" });
           break;
@@ -2968,7 +2999,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case "get_status":
-        sendResponse({ ok: true, status: getStatusSnapshot() });
+        sendResponse({
+          ok: true,
+          status: {
+            ...getStatusSnapshot(),
+            controlledTabs: await getControlledTabsSnapshot(),
+          },
+        });
         break;
 
       case "set_ws_url": {

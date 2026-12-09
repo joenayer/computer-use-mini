@@ -18,7 +18,8 @@ You'll notice three things right away:
 - Chrome places AI tabs in their own color-coded **Tab Group** so your personal tabs stay untouched.
 - A compact floating **Control Pill** appears at the bottom-center of any active AI tab (`<Agent> · Working…`).
 - **Take control anytime**: Click **Take control** right on the pill to pause the agent cleanly (the border turns calm green: **You're in control**). Sign in, type a password, or fix a form across as many SSO redirects as needed — then click **Done** to hand control back.
-- **Instant disconnect**: Click **×** on the pill — or simply drag the tab out of the agent's Tab Group — to detach the agent from that tab immediately.
+- **Toolbar popup control**: Click the **computer-use-mini** icon in your Chrome toolbar anytime to see all **Controlled Tabs** and hit **Take control**, **Done**, **Focus**, or **Detach** from one list.
+- **Instant disconnect**: Click **×** on the pill, click **Detach** in the toolbar popup, or drag the tab out of the agent's Tab Group to detach the agent immediately.
 
 ## Step 3: Approve 2FA Codes or CAPTCHAs Right Inside the Tab
 

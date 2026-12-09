@@ -6,6 +6,8 @@ const versionEl = document.getElementById("version");
 const wsUrlInput = document.getElementById("ws-url");
 const saveUrlBtn = document.getElementById("save-url");
 const agentCountEl = document.getElementById("agent-count");
+const controlledCountEl = document.getElementById("controlled-count");
+const controlledListEl = document.getElementById("controlled-list");
 const reconnectBtn = document.getElementById("reconnect-btn");
 const closeWindowsBtn = document.getElementById("close-windows-btn");
 const openUiBtn = document.getElementById("open-ui-btn");
@@ -30,6 +32,104 @@ function deriveControlCenterUrl(wsUrl) {
 wsUrlInput.addEventListener("input", () => {
   inputDirty = true;
 });
+
+function renderControlledTabs(tabs) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  controlledCountEl.textContent = String(list.length);
+  controlledListEl.textContent = "";
+
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-note";
+    empty.textContent = "No tabs currently controlled by an agent.";
+    controlledListEl.appendChild(empty);
+    return;
+  }
+
+  for (const t of list) {
+    const item = document.createElement("div");
+    item.className = "tab-item";
+
+    const head = document.createElement("div");
+    head.className = "tab-head";
+
+    const title = document.createElement("span");
+    title.className = "tab-title";
+    title.title = t.url || t.title;
+    title.textContent = t.title || `Tab ${t.tabId}`;
+
+    const badge = document.createElement("span");
+    badge.className = t.mode === "user_control" ? "tab-badge user" : "tab-badge";
+    badge.textContent =
+      t.mode === "user_control"
+        ? "In control"
+        : t.mode === "needs_help"
+          ? "Needs help"
+          : "Working";
+
+    head.appendChild(title);
+    head.appendChild(badge);
+    item.appendChild(head);
+
+    const actions = document.createElement("div");
+    actions.className = "tab-actions";
+
+    const toggleBtn = document.createElement("button");
+    if (t.mode === "user_control") {
+      toggleBtn.className = "ok";
+      toggleBtn.textContent = "Done";
+      toggleBtn.addEventListener("click", async () => {
+        await chrome.runtime.sendMessage({ type: "mini_control", tabId: t.tabId, action: "done" });
+        refresh();
+      });
+    } else if (t.mode === "needs_help" && t.handoffId) {
+      toggleBtn.className = "ok";
+      toggleBtn.textContent = "Approve & Resume";
+      toggleBtn.addEventListener("click", async () => {
+        await chrome.runtime.sendMessage({
+          type: "mini_control",
+          tabId: t.tabId,
+          action: "handoff_resolve",
+          id: t.handoffId,
+          approved: true,
+        });
+        refresh();
+      });
+    } else {
+      toggleBtn.className = "primary";
+      toggleBtn.textContent = "Take control";
+      toggleBtn.addEventListener("click", async () => {
+        await chrome.runtime.sendMessage({ type: "mini_control", tabId: t.tabId, action: "take_control" });
+        refresh();
+      });
+    }
+
+    const focusBtn = document.createElement("button");
+    focusBtn.textContent = "Focus";
+    focusBtn.addEventListener("click", async () => {
+      try {
+        const tab = await chrome.tabs.update(t.tabId, { active: true });
+        if (tab && tab.windowId !== undefined) {
+          await chrome.windows.update(tab.windowId, { focused: true });
+        }
+      } catch (_) {}
+    });
+
+    const detachBtn = document.createElement("button");
+    detachBtn.className = "danger";
+    detachBtn.textContent = "Detach";
+    detachBtn.addEventListener("click", async () => {
+      await chrome.runtime.sendMessage({ type: "mini_control", tabId: t.tabId, action: "disconnect" });
+      refresh();
+    });
+
+    actions.appendChild(toggleBtn);
+    actions.appendChild(focusBtn);
+    actions.appendChild(detachBtn);
+    item.appendChild(actions);
+    controlledListEl.appendChild(item);
+  }
+}
 
 function renderStatus(s) {
   if (!s) return;
@@ -58,7 +158,7 @@ function renderStatus(s) {
         ? `Retrying in ${retrySecs}s · attempt ${s.reconnectAttempts || 0}`
         : `Retrying ${s.wsUrl} · attempt ${s.reconnectAttempts || 0}`;
     statusDetail.textContent = s.lastError
-      ? `${s.lastError} — ${retryLine}`
+      ? `${s.lastError} (${retryLine})`
       : retryLine;
   }
 
@@ -73,6 +173,8 @@ function renderStatus(s) {
   const count = Number(s.agentWindowsCount || 0);
   agentCountEl.textContent = String(count);
   closeWindowsBtn.disabled = count === 0;
+
+  renderControlledTabs(s.controlledTabs);
 }
 
 async function refresh() {
@@ -150,7 +252,7 @@ reloadBridgeBtn.addEventListener("click", async () => {
     await chrome.runtime.sendMessage({ type: "reload_extension" });
     statusText.textContent = "Reloading...";
     statusDetail.className = "meta";
-    statusDetail.textContent = "Restarting bridge service worker…";
+    statusDetail.textContent = "Restarting bridge service worker...";
   } catch (err) {
     statusDetail.className = "meta error";
     statusDetail.textContent = err?.message || "Reload failed";

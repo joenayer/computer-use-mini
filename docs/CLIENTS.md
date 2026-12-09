@@ -19,7 +19,7 @@ Many cloud AI platforms **do not have built-in computer use** and **only accept 
    - **Claude.ai (Remote MCP Integration)**: Add Custom Integration → paste the single HTTPS URL.
    - **ChatGPT (Custom MCP Connector)**: Settings → Connectors → Add MCP Server → paste the single HTTPS URL.
 
-> **Tip:** Mint separate capability URLs per cloud client in `/ui` so each agent gets its own color-coded Chrome Tab Group (`⚡ Gemini`, `⚡ Claude`, `⚡ ChatGPT`) and its own least-privilege tool matrix (`Off` / `RO` / `Scoped` / `Full`).
+> **Tip:** Mint separate capability URLs per cloud client in `/ui` so each agent gets its own color-coded Chrome Tab Group (`Gemini`, `Claude`, `ChatGPT`) and its own least-privilege tool matrix (`Off` / `RO` / `Scoped` / `Full`).
 
 ---
 
