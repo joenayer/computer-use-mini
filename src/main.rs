@@ -653,12 +653,12 @@ async fn main() -> anyhow::Result<()> {
     if let Some(flag) = cli_args.first().map(|s| s.as_str()) {
         match flag {
             "--help" | "-h" => {
-                println!(
+                write_stdout_line(&format!(
                     "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--name <agent>] [--url <https://...>] [--non-interactive]
                            30-second guided setup wizard (provisions agent & prints 1-URL link)
       --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                     env!("CARGO_PKG_VERSION")
-                );
+                ))?;
                 return Ok(());
             }
             "--status" => {
@@ -704,6 +704,17 @@ async fn main() -> anyhow::Result<()> {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(DEFAULT_MCP_PORT);
                 let url = format!("http://127.0.0.1:{port}/ui");
+                let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+                if std::net::TcpStream::connect_timeout(
+                    &addr,
+                    std::time::Duration::from_millis(150),
+                )
+                .is_err()
+                {
+                    eprintln!(
+                        "Note: mini-mcpd daemon is not running on 127.0.0.1:{port} yet. Start it with 'mini-mcpd' first."
+                    );
+                }
                 #[cfg(target_os = "macos")]
                 {
                     let app_arg = format!("--app={url}");
@@ -729,22 +740,38 @@ async fn main() -> anyhow::Result<()> {
                 }
                 #[cfg(all(unix, not(target_os = "macos")))]
                 {
-                    let launched = std::process::Command::new("google-chrome")
-                        .arg(format!("--app={url}"))
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                        .or_else(|_| {
-                            std::process::Command::new("xdg-open")
-                                .arg(&url)
-                                .stdout(std::process::Stdio::null())
-                                .stderr(std::process::Stdio::null())
-                                .spawn()
-                        });
-                    if launched.is_err() {
-                        println!("Open {url} in your browser.");
+                    let app_arg = format!("--app={url}");
+                    let mut launched = false;
+                    for bin in [
+                        "google-chrome",
+                        "chromium",
+                        "chromium-browser",
+                        "brave-browser",
+                        "microsoft-edge",
+                    ] {
+                        if std::process::Command::new(bin)
+                            .arg(&app_arg)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .is_ok()
+                        {
+                            launched = true;
+                            break;
+                        }
+                    }
+                    if !launched {
+                        launched = std::process::Command::new("xdg-open")
+                            .arg(&url)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .is_ok();
+                    }
+                    if !launched {
+                        write_stdout_line(&format!("Open {url} in your browser."))?;
                     } else {
-                        println!("Opened Control Center GUI at {url}");
+                        write_stdout_line(&format!("Opened Control Center GUI at {url}"))?;
                     }
                 }
                 #[cfg(windows)]
@@ -752,15 +779,25 @@ async fn main() -> anyhow::Result<()> {
                     use std::os::windows::process::CommandExt;
                     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                     let app_arg = format!("--app={url}");
-                    let candidates = [
-                        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-                        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                    let mut candidates: Vec<std::path::PathBuf> = vec![
+                        r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+                        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".into(),
+                        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".into(),
                     ];
+                    if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+                        candidates.insert(
+                            0,
+                            std::path::PathBuf::from(local_app)
+                                .join("Google")
+                                .join("Chrome")
+                                .join("Application")
+                                .join("chrome.exe"),
+                        );
+                    }
                     let mut launched = false;
-                    for bin in candidates {
-                        if std::path::Path::new(bin).exists()
+                    for bin in &candidates {
+                        if bin.exists()
                             && std::process::Command::new(bin)
                                 .arg(&app_arg)
                                 .creation_flags(CREATE_NO_WINDOW)
@@ -799,30 +836,27 @@ async fn main() -> anyhow::Result<()> {
                     opts.agent.as_deref(),
                 )?;
                 let cfg = cli::build_mcp_config_json(&url, opts.client);
-                println!("{}", serde_json::to_string_pretty(&cfg)?);
+                write_stdout_line(&serde_json::to_string_pretty(&cfg)?)?;
                 return Ok(());
             }
             "--print-tools" => {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&mcp::tool_definitions())?
-                );
+                write_stdout_line(&serde_json::to_string_pretty(&mcp::tool_definitions())?)?;
                 return Ok(());
             }
             "--check" => {
                 let defs = mcp::tool_definitions();
                 let count = defs.as_array().map(|a| a.len()).unwrap_or(0);
                 let bytes = serde_json::to_string(&defs)?.len();
-                println!(
-                    "{}",
-                    json!({
+                write_stdout_line(
+                    &json!({
                         "ok": true,
                         "version": env!("CARGO_PKG_VERSION"),
                         "tools": count,
                         "schema_bytes": bytes,
                         "est_tokens": bytes / 4
                     })
-                );
+                    .to_string(),
+                )?;
                 return Ok(());
             }
             other => {

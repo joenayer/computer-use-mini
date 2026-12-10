@@ -110,6 +110,31 @@ function resumeTabForAgent(tabId) {
   }
 }
 
+function releaseAllOverlaysOnDisconnect() {
+  for (const [tabId, paused] of pausedTabs.entries()) {
+    pausedTabs.delete(tabId);
+    try {
+      paused.reject(new Error("Daemon disconnected"));
+    } catch (_) {}
+  }
+  activeHandoffs.clear();
+  const tabIds = Array.from(tabVisualMeta.keys());
+  tabVisualMeta.clear();
+  for (const tabId of tabIds) {
+    try {
+      chrome.scripting
+        .executeScript({
+          target: { tabId },
+          func: () => {
+            const el = document.getElementById("__mini_mcp_ind__");
+            if (el) el.remove();
+          },
+        })
+        .catch(() => {});
+    } catch (_) {}
+  }
+}
+
 async function disconnectAgentFromTab(tabId, ungroup = true) {
   disconnectedTabs.add(tabId);
   const paused = pausedTabs.get(tabId);
@@ -744,6 +769,7 @@ async function connect(force = false) {
       if (!lastError && ev && ev.reason) {
         lastError = ev.reason;
       }
+      releaseAllOverlaysOnDisconnect();
       updateBadge(false);
       scheduleReconnect();
     };
