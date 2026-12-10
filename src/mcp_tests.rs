@@ -357,4 +357,8 @@ fn browser_act_schema_actions_have_cdp_and_mv3_parity() {
             "browser_act action '{act}' missing from MV3 handler extension/background.js"
         );
     }
+    assert!(
+        mv3_src.contains("params.fetch_url"),
+        "browser_eval fetch_url missing from MV3 handler extension/background.js"
+    );
 }

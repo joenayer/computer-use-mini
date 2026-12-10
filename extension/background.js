@@ -3123,9 +3123,34 @@ async function evalViaDebugger(tabId, expression) {
 }
 
 async function rpcEval(params = {}) {
+  const fetchUrl = typeof params.fetch_url === "string" ? params.fetch_url.trim() : "";
+  if (fetchUrl) {
+    const method = typeof params.method === "string" && params.method.trim() ? params.method.trim() : "GET";
+    const body = typeof params.body === "string" ? params.body : null;
+    const tab = await resolveTab(params);
+    await waitIfTabPaused(tab.id);
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      world: "MAIN",
+      func: async (url, mth, reqBody) => {
+        const init = { method: mth, credentials: "include" };
+        if (reqBody !== null) init.body = reqBody;
+        const r = await fetch(url, init);
+        const txt = await r.text();
+        return { status: r.status, ok: r.ok, body: txt.slice(0, 24000) };
+      },
+      args: [fetchUrl, method, body],
+    });
+    return {
+      tab_id: String(tab.id),
+      window_id: tab.windowId,
+      fetch: result,
+    };
+  }
+
   const expression = typeof params.expression === "string" ? params.expression : "";
   if (!expression.trim()) {
-    throw new Error("eval requires a non-empty 'expression'");
+    throw new Error("eval requires a non-empty 'expression' or 'fetch_url'");
   }
   const tab = await resolveTab(params);
   await waitIfTabPaused(tab.id);

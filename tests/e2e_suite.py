@@ -1055,7 +1055,16 @@ def main() -> int:
                 assert len(chk.get("drag", [])) >= 2, f"expected mousedown+mouseup drag events, got {chk}"
                 assert chk.get("file") == "mv3_upload_test.txt", f"expected uploaded filename mv3_upload_test.txt, got {chk}"
 
-                return "mv3 emulate=390x844/dark, block_urls=ok, drag=ok, upload=ok"
+                is_err, fev, txt_fev, _ = runner.call_tool(
+                    "browser_eval",
+                    {"tab_id": tid, "fetch_url": "https://example.com/", "method": "GET"},
+                    timeout=15.0,
+                )
+                assert not is_err and isinstance(fev, dict), f"mv3 fetch_url failed: {txt_fev[:250]}"
+                fobj = fev.get("fetch") or {}
+                assert fobj.get("status") == 200 and "Example Domain" in str(fobj.get("body", "")), f"bad fetch_url res: {fev}"
+
+                return "mv3 emulate=390x844/dark, block_urls=ok, drag=ok, upload=ok, fetch_url=200"
             finally:
                 runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None

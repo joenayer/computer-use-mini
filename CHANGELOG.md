@@ -3,6 +3,18 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.8] - 2026-12-10
+
+### Complete MV3-vs-CDP Browser Parity & WCAG AA UI Polish
+- **100% MV3 `browser_act` & `browser_eval` Parity (`extension/background.js`, `src/mcp_tests.rs`, `tests/e2e_suite.py`)**:
+  - Implemented `emulate` (`Emulation.setDeviceMetricsOverride` + `Emulation.setEmulatedMedia`), `block_urls` (`Network.enable` + `Network.setBlockedURLs`), `drag` (background-safe `PointerEvent`/`MouseEvent` + HTML5 `DragEvent` sequence without compositor stalls on unfocused X11 windows), `upload` (`DOM.enable` + `DOM.setFileInputFiles` with shadow-DOM `ref`/`selector` resolution), and `dialog` (`Page.handleJavaScriptDialog`) in the Chrome MV3 extension.
+  - Added authenticated `fetch_url` support to MV3 `rpcEval` (running `fetch(..., { credentials: "include" })` in MAIN world without triggering CSP `unsafe-eval`).
+  - Factored a shared `withDebugger()` lifecycle helper so `eval`, `upload`, and `dialog` preserve persistent `emulate`/`block_urls` debugger sessions, with automatic cleanup on tab close and daemon disconnect.
+  - Codified `browser_act_schema_actions_have_cdp_and_mv3_parity` in `src/mcp_tests.rs` (152 unit tests) and expanded `tests/e2e_suite.py` (41 live E2E tests) to verify `emulate`, `block_urls`, `drag`, `upload`, and `fetch_url` end-to-end on MV3.
+- **WCAG 2.2 AA Contrast & Accessibility Polish (`src/admin_ui/ui.html`, `extension/popup.html`, `extension/popup.js`)**:
+  - Raised primary button and skip-link contrast from `3.86:1` (`#E84A27`) to `5.10:1` (`#C83C1D`, hover `#A92E14`) in `/ui` and the extension popup, and dark-mode popup `.ok` button contrast from `2.28:1` (`#22C55E`) to `5.02:1` (`#15803D`).
+  - Added explicit `aria-label` attributes on `#onbIn`, `#gIn`, and the 2FA handoff input, raised `.sm` button minimum height to `30px`, fixed a `ReferenceError` (`t.id` → `tid`) when pressing `Enter` in `#pubU`, and added `:focus-visible`, `@media (prefers-reduced-motion: reduce)`, and `Enter`-to-save on `#ws-url` in the extension popup.
+
 ## [0.9.7] - 2026-12-10
 
 ### First-Install UX, Tunnel Discovery & Control Center Polish
