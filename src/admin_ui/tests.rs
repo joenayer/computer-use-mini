@@ -277,6 +277,13 @@ fn admin_ui_sets_security_headers_and_escapes_html() {
     );
 }
 
+fn new_agent(state: &AppState, name: &str, preset: &str) -> crate::policy::AgentProfile {
+    state
+        .policy
+        .create_agent(name.into(), preset.into(), false, false, 1920, 1080, None)
+        .unwrap()
+}
+
 fn make_test_state() -> (Arc<AppState>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "mini_mcp_admin_test_{}",
@@ -341,10 +348,7 @@ async fn call_admin(
 #[tokio::test]
 async fn admin_guard_test_endpoint_checks_command_and_path_against_target() {
     let (state, dir) = make_test_state();
-    let agent = state
-        .policy
-        .create_agent("Scoped".into(), "readonly".into(), false, false, 1920, 1080, None)
-        .unwrap();
+    let agent = new_agent(&state, "Scoped", "readonly");
 
     // Dangerous command blocked on primary
     let (st, val) = call_admin(
@@ -418,10 +422,7 @@ async fn admin_guard_test_endpoint_checks_command_and_path_against_target() {
 #[tokio::test]
 async fn admin_mcp_config_and_doctor_endpoints() {
     let (state, dir) = make_test_state();
-    let agent = state
-        .policy
-        .create_agent("Coder".into(), "coder".into(), false, false, 1920, 1080, None)
-        .unwrap();
+    let agent = new_agent(&state, "Coder", "coder");
 
     let (st, val) = call_admin(
         state.clone(),
@@ -497,10 +498,7 @@ async fn admin_mcp_config_and_doctor_endpoints() {
 #[tokio::test]
 async fn admin_agent_patch_and_rotate_persist_changes() {
     let (state, dir) = make_test_state();
-    let agent = state
-        .policy
-        .create_agent("Alpha".into(), "coder".into(), false, false, 1920, 1080, None)
-        .unwrap();
+    let agent = new_agent(&state, "Alpha", "coder");
     let old_secret = agent.secret_path.clone();
 
     // PATCH metadata
@@ -849,46 +847,6 @@ async fn mcp_prompts_list_and_get_over_jsonrpc() {
 }
 
 #[tokio::test]
-async fn admin_invalid_json_returns_structured_json_errors() {
-    let (state, dir) = make_test_state();
-    let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
-    for (method, path) in [
-        (Method::POST, "/api/admin/preset"),
-        (Method::PUT, "/api/admin/policy"),
-        (Method::POST, "/api/admin/agents"),
-    ] {
-        let req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", "127.0.0.1:8790")
-            .header("origin", "http://127.0.0.1:8790")
-            .header("sec-fetch-site", "same-origin")
-            .header("content-type", "application/json")
-            .body(Body::from("{bad-json"))
-            .unwrap();
-        let resp = handle_admin_request(
-            state.clone(),
-            peer,
-            req,
-            "https://mini.example.com".to_string(),
-            "https://mini.example.com/mcp-primary-test".to_string(),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "path={path}");
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes)
-            .unwrap_or_else(|e| panic!("expected JSON error for {path}: {e}"));
-        assert!(
-            body.get("error").and_then(|v| v.as_str()).is_some(),
-            "expected JSON error object for {path}, got {body}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
 async fn admin_uniform_json_errors_and_security_headers_across_routes() {
     let (state, dir) = make_test_state();
     let local: SocketAddr = "127.0.0.1:54321".parse().unwrap();
@@ -897,43 +855,136 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
     let primary = "https://mini.example.com/mcp-primary-test".to_string();
     let check_hdrs = |resp: &Response, csp: bool| {
         let h = resp.headers();
-        assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
-        assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
-        assert_eq!(h.get("referrer-policy").unwrap(), "no-referrer");
-        assert_eq!(h.get("cache-control").unwrap(), "no-store");
+        for (k, v) in [
+            ("x-content-type-options", "nosniff"),
+            ("x-frame-options", "DENY"),
+            ("referrer-policy", "no-referrer"),
+            ("cache-control", "no-store"),
+        ] {
+            assert_eq!(h.get(k).unwrap(), v);
+        }
         assert_eq!(h.contains_key("content-security-policy"), csp);
     };
-    let mk = |m: Method, uri: &str, hdrs: &[(&str, &str)], body: &'static str| {
-        let mut b = Request::builder().method(m).uri(uri).header("host", "127.0.0.1:8790");
-        for (k, v) in hdrs {
-            b = b.header(*k, *v);
+    let send = |peer, m: Method, uri: &str, hdr: Option<(&str, &str)>, body: &'static str| {
+        let mut b = Request::builder()
+            .method(m)
+            .uri(uri)
+            .header("host", "127.0.0.1:8790");
+        if let Some((k, v)) = hdr {
+            b = b.header(k, v);
         }
-        b.body(Body::from(body)).unwrap()
+        handle_admin_request(
+            state.clone(),
+            peer,
+            b.body(Body::from(body)).unwrap(),
+            base.clone(),
+            primary.clone(),
+        )
     };
-
-    let ui = handle_admin_request(state.clone(), local, mk(Method::GET, "/ui", &[], ""), base.clone(), primary.clone()).await;
+    let ui = send(local, Method::GET, "/ui", None, "").await;
     assert_eq!(ui.status(), StatusCode::OK);
     check_hdrs(&ui, true);
-
-    for (peer, req, want) in [
-        (local, mk(Method::GET, "/api/admin/no-such-route", &[], ""), StatusCode::NOT_FOUND),
-        (local, mk(Method::POST, "/api/admin/reload", &[("origin", "https://evil.example")], ""), StatusCode::FORBIDDEN),
-        (remote, mk(Method::GET, "/api/admin/state", &[], ""), StatusCode::FORBIDDEN),
-        (local, mk(Method::POST, "/api/admin/preset", &[("content-length", "9999999")], ""), StatusCode::PAYLOAD_TOO_LARGE),
-        (local, mk(Method::POST, "/api/admin/guard-test", &[], "{bad"), StatusCode::BAD_REQUEST),
-        (local, mk(Method::POST, "/api/admin/handoff/resolve", &[], "{bad"), StatusCode::BAD_REQUEST),
-        (local, mk(Method::POST, "/api/admin/test-link", &[], "{bad"), StatusCode::BAD_REQUEST),
+    for (peer, m, uri, hdr, body, want) in [
+        (
+            local,
+            Method::GET,
+            "/api/admin/no-such-route",
+            None,
+            "",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/reload",
+            Some(("origin", "https://evil.example")),
+            "",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            remote,
+            Method::GET,
+            "/api/admin/state",
+            None,
+            "",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/preset",
+            Some(("content-length", "9999999")),
+            "",
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/preset",
+            None,
+            "{bad",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            local,
+            Method::PUT,
+            "/api/admin/policy",
+            None,
+            "{bad",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/agents",
+            None,
+            "{bad",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/guard-test",
+            None,
+            "{bad",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/handoff/resolve",
+            None,
+            "{bad",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/test-link",
+            None,
+            "{bad",
+            StatusCode::BAD_REQUEST,
+        ),
     ] {
-        let uri = req.uri().to_string();
-        let resp = handle_admin_request(state.clone(), peer, req, base.clone(), primary.clone()).await;
+        let resp = send(peer, m, uri, hdr, body).await;
         assert_eq!(resp.status(), want, "uri={uri}");
         check_hdrs(&resp, false);
-        let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
         assert!(ct.starts_with("application/json"), "uri={uri} ct={ct}");
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("uri={uri}: {e}"));
-        assert_eq!(body["ok"], json!(false), "uri={uri} body={body}");
-        assert!(body["error"].as_str().is_some_and(|s| !s.is_empty()), "uri={uri} body={body}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let val: Value =
+            serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("uri={uri}: {e}"));
+        assert_eq!(val["ok"], json!(false), "uri={uri} val={val}");
+        assert!(
+            val["error"].as_str().is_some_and(|s| !s.is_empty()),
+            "uri={uri} val={val}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

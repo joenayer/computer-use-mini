@@ -571,7 +571,9 @@ pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> AdminRespo
             };
             AdminResponse::json_err(status, msg)
         }
-        Err(_) => AdminResponse::json_err(StatusCode::GATEWAY_TIMEOUT, "extension reload timed out"),
+        Err(_) => {
+            AdminResponse::json_err(StatusCode::GATEWAY_TIMEOUT, "extension reload timed out")
+        }
     }
 }
 

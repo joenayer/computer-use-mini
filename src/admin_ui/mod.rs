@@ -526,9 +526,10 @@ impl AdminControl {
             (&Method::POST, "/api/admin/agents") => {
                 self.handle_agent_create(&headers, req.into_body()).await
             }
-            _ => self
-                .dispatch_dynamic(&method, &path, &headers, req.into_body())
-                .await,
+            _ => {
+                self.dispatch_dynamic(&method, &path, &headers, req.into_body())
+                    .await
+            }
         }
     }
 
@@ -607,7 +608,10 @@ impl AdminControl {
         let tunnel_url = active_tunnel_url();
         let active_ptys = self.state.pty.active_count();
         let active_cdp_sessions = self.state.browser.active_session_count().await;
-        let metrics_snap = self.state.metrics.snapshot(active_ptys, active_cdp_sessions);
+        let metrics_snap = self
+            .state
+            .metrics
+            .snapshot(active_ptys, active_cdp_sessions);
         let sysmon = self.state.sysmon.clone();
         let (rss_mb, cpu_pct) = tokio::task::spawn_blocking(move || sysmon.self_process_stats())
             .await
