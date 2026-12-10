@@ -1,5 +1,6 @@
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::snapshot::{attach_snapshot_error, merge_act_snapshot};
+use super::transport::{build_observe_snapshot_args, modifier_mask};
 use super::{dom_js, parse_observe_mode, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -26,26 +27,10 @@ impl BrowserEngine {
         }
     }
 
-    fn modifier_mask(step: &Value) -> i64 {
-        let mut mask = 0i64;
-        if let Some(arr) = step.get("modifiers").and_then(|v| v.as_array()) {
-            for m in arr {
-                match m.as_str().unwrap_or("").to_lowercase().as_str() {
-                    "alt" => mask |= 1,
-                    "ctrl" | "control" => mask |= 2,
-                    "meta" | "cmd" | "command" => mask |= 4,
-                    "shift" => mask |= 8,
-                    _ => {}
-                }
-            }
-        }
-        mask
-    }
-
     /// Tool: browser_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
         let observe_mode = parse_observe_mode(args.get("observe"));
-        if self.should_use_extension(args) {
+        if self.transport.select(args).is_extension() {
             return self.act_extension(args, observe_mode).await;
         }
         let profile = self.resolve_profile(args).await?;
@@ -322,7 +307,7 @@ impl BrowserEngine {
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| anyhow!("missing 'key'"))?;
                     let (vk, code) = Self::key_info(key);
-                    let mods = Self::modifier_mask(step);
+                    let mods = modifier_mask(step);
                     let mut down = json!({"type": "keyDown", "key": key, "windowsVirtualKeyCode": vk, "modifiers": mods});
                     let mut up = json!({"type": "keyUp", "key": key, "windowsVirtualKeyCode": vk, "modifiers": mods});
                     if !code.is_empty() {
@@ -757,31 +742,7 @@ impl BrowserEngine {
             if !dialog_blocked && !matches!(last_action, Some("wait_ms") | Some("wait_for")) {
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
-            let max_elements = args
-                .get("max_elements")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(80);
-            let mut snap_args = match obs_mode {
-                "diff" => json!({
-                    "since": "latest",
-                    "max_elements": max_elements
-                }),
-                "semantic" => json!({
-                    "mode": "semantic",
-                    "max_elements": max_elements
-                }),
-                "hybrid" => json!({
-                    "mode": "hybrid",
-                    "max_elements": max_elements
-                }),
-                _ => json!({
-                    "since": "latest",
-                    "max_elements": max_elements
-                }),
-            };
-            if let Some(q) = args.get("quality") {
-                snap_args["quality"] = q.clone();
-            }
+            let snap_args = build_observe_snapshot_args(args, obs_mode, None, false);
             return match self
                 .snapshot_on_session(&profile, &tab_id, &mut sess, &snap_args)
                 .await

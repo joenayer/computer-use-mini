@@ -1,4 +1,5 @@
 use super::cdp::TabSession;
+use super::transport::ExtensionCommand;
 use super::{dom_js, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -9,8 +10,11 @@ use std::time::Duration;
 impl BrowserEngine {
     /// Tool: browser_tabs
     pub async fn tabs(&self, args: &Value) -> Result<Value> {
-        if self.should_use_extension(args) {
-            return self.call_extension("tabs", args).await;
+        if self.transport.select(args).is_extension() {
+            return self
+                .transport
+                .execute_extension(ExtensionCommand::tabs(args))
+                .await;
         }
         let action = args
             .get("action")

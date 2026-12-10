@@ -1,4 +1,5 @@
 use super::cdp::{ActiveProfile, TabSession};
+use super::transport::{normalize_screenshot_quality, ExtensionCommand};
 use super::{dom_js, BrowserEngine};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -82,8 +83,11 @@ pub(super) fn attach_snapshot_error(out: Value, err: &anyhow::Error) -> Value {
 impl BrowserEngine {
     /// Tool: browser_snapshot (Shadow DOM + same-origin iframe walker + diff + Set-of-Mark hybrid + native MCP image)
     pub async fn snapshot(&self, args: &Value) -> Result<Value> {
-        if self.should_use_extension(args) {
-            return self.call_extension("snapshot", args).await;
+        if self.transport.select(args).is_extension() {
+            return self
+                .transport
+                .execute_extension(ExtensionCommand::snapshot(args))
+                .await;
         }
         let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
@@ -129,12 +133,7 @@ impl BrowserEngine {
             "visual" => "visual",
             _ => "semantic",
         };
-        let quality = args
-            .get("quality")
-            .or_else(|| args.get("screenshot_quality"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(55)
-            .clamp(20, 95);
+        let quality = normalize_screenshot_quality(args);
 
         if mode == "visual" {
             let shot = self

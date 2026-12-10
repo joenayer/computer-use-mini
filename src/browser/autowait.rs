@@ -1,4 +1,5 @@
 use super::snapshot::{attach_snapshot_error, merge_act_snapshot};
+use super::transport::{build_observe_snapshot_args, ActExtensionRequest, ExtensionCommand};
 use super::BrowserEngine;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -78,31 +79,13 @@ fn extension_result_not_found_reason(val: &Value) -> Option<String> {
     None
 }
 
+#[cfg(test)]
 fn build_extension_step_args(
     step: &Value,
     top_args: &Value,
     resolved_tab_id: Option<&Value>,
 ) -> Value {
-    let mut obj = step.as_object().cloned().unwrap_or_default();
-    for key in ["transport", "profile"] {
-        if !obj.contains_key(key) {
-            if let Some(v) = top_args.get(key) {
-                obj.insert(key.to_string(), v.clone());
-            }
-        }
-    }
-    if !obj.contains_key("tab_id") {
-        if let Some(tid) = resolved_tab_id.or_else(|| top_args.get("tab_id")) {
-            obj.insert("tab_id".to_string(), tid.clone());
-        }
-    }
-    if !obj.contains_key("timeout_ms") {
-        if let Some(t) = top_args.get("timeout_ms") {
-            obj.insert("timeout_ms".to_string(), t.clone());
-        }
-    }
-    obj.insert("observe".to_string(), json!(false));
-    Value::Object(obj)
+    ActExtensionRequest::from_step(step, top_args, resolved_tab_id).into_value()
 }
 
 fn steps_need_selector_autowait(steps: &[Value], top_args: &Value) -> bool {
@@ -174,15 +157,22 @@ where
 impl BrowserEngine {
     async fn call_extension_act_with_autowait(
         &self,
-        act_args: &Value,
+        req: ActExtensionRequest,
         autowait_ms: Option<u64>,
     ) -> Result<Value> {
         let Some(ms) = autowait_ms.filter(|&m| m > 0) else {
-            return self.call_extension("act", act_args).await;
+            return self
+                .transport
+                .execute_extension(ExtensionCommand::act(req))
+                .await;
         };
         let last_soft_val: Mutex<Option<Value>> = Mutex::new(None);
         match poll_until_ready(Some(ms), SELECTOR_AUTOWAIT_POLL_MS, || async {
-            match self.call_extension("act", act_args).await {
+            match self
+                .transport
+                .execute_extension(ExtensionCommand::act(req.clone()))
+                .await
+            {
                 Ok(val) => {
                     if let Some(reason) = extension_result_not_found_reason(&val) {
                         *last_soft_val.lock().unwrap_or_else(|e| e.into_inner()) = Some(val);
@@ -224,38 +214,7 @@ impl BrowserEngine {
         if !dialog_blocked && !matches!(last_action, Some("wait_ms") | Some("wait_for")) {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        let max_elements = args
-            .get("max_elements")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(80);
-        let mut snap_args = match obs_mode {
-            "diff" => json!({
-                "since": "latest",
-                "max_elements": max_elements
-            }),
-            "semantic" => json!({
-                "mode": "semantic",
-                "max_elements": max_elements
-            }),
-            "hybrid" => json!({
-                "mode": "hybrid",
-                "max_elements": max_elements
-            }),
-            _ => json!({
-                "since": "latest",
-                "max_elements": max_elements
-            }),
-        };
-        for key in ["transport", "profile", "tab_id", "quality"] {
-            if let Some(v) = args.get(key) {
-                snap_args[key] = v.clone();
-            }
-        }
-        if snap_args.get("tab_id").is_none() {
-            if let Some(tid) = act_res.get("tab_id") {
-                snap_args["tab_id"] = tid.clone();
-            }
-        }
+        let snap_args = build_observe_snapshot_args(args, obs_mode, act_res.get("tab_id"), true);
         match self.snapshot(&snap_args).await {
             Ok(snap) => merge_act_snapshot(act_res, snap),
             Err(e) => attach_snapshot_error(act_res, &e),
@@ -283,10 +242,11 @@ impl BrowserEngine {
                         break;
                     }
                     last_action = Some(action);
-                    let step_args = build_extension_step_args(step, args, resolved_tab_id.as_ref());
+                    let step_req =
+                        ActExtensionRequest::from_step(step, args, resolved_tab_id.as_ref());
                     let autowait_ms = selector_autowait_timeout_ms(action, step, args);
                     let res = self
-                        .call_extension_act_with_autowait(&step_args, autowait_ms)
+                        .call_extension_act_with_autowait(step_req, autowait_ms)
                         .await
                         .map_err(|e| format_step_error(idx, steps.len(), action, step, e))?;
 
@@ -349,12 +309,9 @@ impl BrowserEngine {
 
         match observe_mode {
             Some("hybrid") | Some("semantic") => {
-                let mut act_args = args.clone();
-                if let Some(obj) = act_args.as_object_mut() {
-                    obj.insert("observe".to_string(), json!(false));
-                }
+                let act_req = ActExtensionRequest::from_args_with_observe(args, false);
                 let act_res = self
-                    .call_extension_act_with_autowait(&act_args, autowait_ms)
+                    .call_extension_act_with_autowait(act_req, autowait_ms)
                     .await?;
                 let dialog_blocked = act_res.get("pending_dialog").is_some();
                 let last_action = args.get("action").and_then(|v| v.as_str());
@@ -369,15 +326,13 @@ impl BrowserEngine {
                     .await)
             }
             Some("diff") if args.get("observe").and_then(|v| v.as_str()).is_some() => {
-                let mut act_args = args.clone();
-                if let Some(obj) = act_args.as_object_mut() {
-                    obj.insert("observe".to_string(), json!(true));
-                }
-                self.call_extension_act_with_autowait(&act_args, autowait_ms)
+                let act_req = ActExtensionRequest::from_args_with_observe(args, true);
+                self.call_extension_act_with_autowait(act_req, autowait_ms)
                     .await
             }
             _ => {
-                self.call_extension_act_with_autowait(args, autowait_ms)
+                let act_req = ActExtensionRequest::from_args(args);
+                self.call_extension_act_with_autowait(act_req, autowait_ms)
                     .await
             }
         }

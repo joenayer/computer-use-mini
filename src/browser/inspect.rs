@@ -1,3 +1,4 @@
+use super::transport::ExtensionCommand;
 use super::{atomic_write_bytes, dom_js, drain_ring_events, fetch, BrowserEngine};
 use crate::guard;
 use anyhow::{anyhow, Result};
@@ -7,8 +8,11 @@ use serde_json::{json, Value};
 impl BrowserEngine {
     /// Tool: browser_eval
     pub async fn eval(&self, args: &Value) -> Result<Value> {
-        if self.should_use_extension(args) {
-            return self.call_extension("eval", args).await;
+        if self.transport.select(args).is_extension() {
+            return self
+                .transport
+                .execute_extension(ExtensionCommand::eval(args))
+                .await;
         }
         let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
@@ -111,8 +115,11 @@ impl BrowserEngine {
             return fetch::fast_fetch_one(&self.fetch_http, url, max_chars).await;
         }
 
-        if matches!(mode, "text" | "cookies" | "perf") && self.should_use_extension(args) {
-            return self.call_extension("inspect", args).await;
+        if self.transport.select_for_inspect(args, mode).is_extension() {
+            return self
+                .transport
+                .execute_extension(ExtensionCommand::inspect(args))
+                .await;
         }
 
         let profile = self.resolve_profile(args).await?;

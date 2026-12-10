@@ -6,6 +6,7 @@ mod fetch;
 mod inspect;
 mod snapshot;
 mod tabs;
+mod transport;
 
 use anyhow::{anyhow, Result};
 use cdp::{ActiveProfile, TabSession};
@@ -90,7 +91,7 @@ pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
 pub struct BrowserEngine {
     http: Client,
     fetch_http: Client,
-    ext_bridge: crate::ext_bridge::ExtensionBridge,
+    transport: transport::BrowserTransport,
     sessions: Arc<AsyncMutex<HashMap<String, Arc<TabSession>>>>,
     last_snapshots: Arc<Mutex<HashMap<String, Vec<String>>>>,
     launch_lock: Arc<AsyncMutex<()>>,
@@ -114,56 +115,13 @@ impl BrowserEngine {
                 .timeout(Duration::from_secs(15))
                 .build()
                 .unwrap(),
-            ext_bridge,
+            transport: transport::BrowserTransport::new(ext_bridge),
             sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             last_snapshots: Arc::new(Mutex::new(HashMap::new())),
             launch_lock: Arc::new(AsyncMutex::new(())),
             agent_child: Arc::new(AsyncMutex::new(None)),
             cached_profile: Arc::new(AsyncMutex::new(None)),
         }
-    }
-
-    fn should_use_extension(&self, args: &Value) -> bool {
-        let transport = args
-            .get("transport")
-            .and_then(|v| v.as_str())
-            .unwrap_or("auto");
-        let profile = args
-            .get("profile")
-            .and_then(|v| v.as_str())
-            .unwrap_or("auto");
-        match transport {
-            "extension" => true,
-            "cdp" => false,
-            _ => profile != "agent" && self.ext_bridge.is_connected(),
-        }
-    }
-
-    fn wrap_extension_response(mut val: Value) -> Value {
-        if let Some(obj) = val.as_object_mut() {
-            obj.entry("transport".to_string())
-                .or_insert_with(|| json!("extension"));
-        }
-        let maybe_b64 = val
-            .as_object_mut()
-            .and_then(|obj| obj.remove("screenshot_jpeg_b64"))
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .filter(|s| !s.is_empty());
-        if let Some(b64) = maybe_b64 {
-            return json!({
-                "content": [
-                    {"type": "text", "text": val.to_string()},
-                    {"type": "image", "data": b64, "mimeType": "image/jpeg"}
-                ],
-                "isError": false
-            });
-        }
-        val
-    }
-
-    async fn call_extension(&self, method: &str, args: &Value) -> Result<Value> {
-        let res = self.ext_bridge.call(method, args.clone(), 25_000).await?;
-        Ok(Self::wrap_extension_response(res))
     }
 
     pub async fn shutdown(&self) {
