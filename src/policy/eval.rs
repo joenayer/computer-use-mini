@@ -1,0 +1,355 @@
+use super::{PermissionSet, ToolLevel};
+use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
+
+pub(super) fn path_matches_ct(req_path: &str, secret_path: &str) -> bool {
+    if secret_path.is_empty() {
+        return false;
+    }
+    let trimmed = req_path.trim_end_matches('/');
+    let target = secret_path.trim_end_matches('/');
+    if target.is_empty() {
+        return false;
+    }
+    if trimmed.len() == target.len() && bool::from(trimmed.as_bytes().ct_eq(target.as_bytes())) {
+        return true;
+    }
+    let t_bytes = target.as_bytes();
+    let r_bytes = req_path.as_bytes();
+    if r_bytes.len() > t_bytes.len() && r_bytes[t_bytes.len()] == b'/' {
+        return bool::from(r_bytes[..t_bytes.len()].ct_eq(t_bytes));
+    }
+    false
+}
+
+pub(super) fn normalize_path_slashes_and_case(raw_str: &str, case_insensitive: bool) -> String {
+    let s = raw_str.replace('\\', "/");
+    let stripped = s
+        .strip_prefix("//?/")
+        .or_else(|| s.strip_prefix("//./"))
+        .unwrap_or(&s);
+    let trimmed = stripped.trim_end_matches('/');
+    let out = if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    };
+    if case_insensitive {
+        out.to_ascii_lowercase()
+    } else {
+        out
+    }
+}
+
+fn norm_path_str(raw: &str) -> Result<String, &'static str> {
+    let expanded = crate::fs_ops::expand_path(raw);
+    let expanded_str = expanded.to_string_lossy();
+    let resolved = crate::guard::resolve_canonical_path(&expanded_str)?;
+    let resolved_str = resolved.to_string_lossy();
+    Ok(normalize_path_slashes_and_case(
+        &resolved_str,
+        cfg!(windows),
+    ))
+}
+
+pub(super) fn path_within(target: &str, prefix: &str) -> bool {
+    if prefix == "/" {
+        return target.starts_with('/');
+    }
+    target == prefix || target.starts_with(&format!("{prefix}/"))
+}
+
+pub(crate) fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<(), String> {
+    if raw_path.contains('\0') {
+        return Err("Policy denied path containing NUL byte".to_string());
+    }
+    let target = norm_path_str(raw_path)
+        .map_err(|reason| format!("Policy denied path '{raw_path}' ({reason})"))?;
+    for denied in &perms.denied_paths {
+        let d = norm_path_str(denied).map_err(|reason| {
+            format!(
+                "Policy denied path '{raw_path}' (invalid denied_paths entry '{denied}': {reason})"
+            )
+        })?;
+        if path_within(&target, &d) {
+            return Err(format!(
+                "Policy denied path '{raw_path}' (matches denied prefix '{denied}')"
+            ));
+        }
+    }
+    if !perms.allowed_paths.is_empty() {
+        let mut ok = false;
+        for allowed in &perms.allowed_paths {
+            if let Ok(a) = norm_path_str(allowed) {
+                if path_within(&target, &a) {
+                    ok = true;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            return Err(format!(
+                "Policy denied path '{raw_path}' (outside allowed_paths)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_path_scope_ctx(
+    perms: &PermissionSet,
+    raw_path: &str,
+    allow_batch_template: bool,
+) -> Result<(), String> {
+    if allow_batch_template && raw_path.contains("${{") {
+        return Ok(());
+    }
+    check_path_scope(perms, raw_path)
+}
+
+/// Enforce policy permissions on a single tool call, optionally clamping depth or injecting defaults.
+pub fn enforce_tool_policy(
+    perms: &PermissionSet,
+    tool: &str,
+    args: &mut Value,
+) -> Result<(), String> {
+    enforce_tool_policy_inner(perms, tool, args, false)
+}
+
+fn enforce_tool_policy_inner(
+    perms: &PermissionSet,
+    tool: &str,
+    args: &mut Value,
+    in_batch: bool,
+) -> Result<(), String> {
+    let level = perms.level_for(tool);
+    if level == ToolLevel::Off {
+        return Err(format!("Policy blocked: tool '{tool}' is disabled (OFF)"));
+    }
+
+    // Read-only enforcement
+    if level == ToolLevel::ReadOnly {
+        let allowed_ro = match tool {
+            "about_this_machine" | "system_info" | "fs_read" | "fs_search" | "fs_list"
+            | "browser_snapshot" | "desktop_observe" | "batch" => true,
+            "browser_tabs" => {
+                args.get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("list")
+                    == "list"
+            }
+            "browser_inspect" => {
+                let m = args.get("mode").and_then(|v| v.as_str()).unwrap_or("text");
+                !matches!(m, "set_cookies" | "sync_cookies" | "pdf")
+            }
+            "pty_manage" => {
+                let a = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("list");
+                matches!(a, "list" | "processes")
+            }
+            "fs_edit" => {
+                args.get("rollback_id").is_none()
+                    && args
+                        .get("dry_run")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+            }
+            _ => false,
+        };
+        if !allowed_ro {
+            return Err(format!(
+                "Policy blocked: tool '{tool}' is restricted to READ_ONLY"
+            ));
+        }
+    }
+
+    // Enforce nested calls inside `batch` up front (fail-closed)
+    if tool == "batch" {
+        if let Some(calls) = args.get_mut("calls").and_then(|v| v.as_array_mut()) {
+            for (idx, call) in calls.iter_mut().enumerate() {
+                let sub_tool = call
+                    .get("tool")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if sub_tool == "batch" {
+                    return Err(format!(
+                        "Policy blocked: nested 'batch' call at calls[{idx}] is not allowed"
+                    ));
+                }
+                if !sub_tool.is_empty() {
+                    let capped_perms;
+                    let sub_perms = if level == ToolLevel::ReadOnly
+                        && perms.level_for(&sub_tool) != ToolLevel::Off
+                    {
+                        let mut p = perms.clone();
+                        p.tools.insert(sub_tool.clone(), ToolLevel::ReadOnly);
+                        capped_perms = p;
+                        &capped_perms
+                    } else {
+                        perms
+                    };
+                    if let Some(sub_args) = call.get_mut("args") {
+                        enforce_tool_policy_inner(sub_perms, &sub_tool, sub_args, true)
+                            .map_err(|e| format!("batch calls[{idx}] ({sub_tool}): {e}"))?;
+                    } else {
+                        let mut empty = json!({});
+                        enforce_tool_policy_inner(sub_perms, &sub_tool, &mut empty, true)
+                            .map_err(|e| format!("batch calls[{idx}] ({sub_tool}): {e}"))?;
+                    }
+                }
+            }
+        }
+    }
+
+    // Sudo & destructive gates
+    if matches!(tool, "shell_exec") {
+        let want_sudo = args.get("sudo").and_then(|v| v.as_bool()).unwrap_or(false);
+        if want_sudo && (!perms.allow_sudo || level == ToolLevel::Scoped) {
+            return Err("Policy blocked: sudo execution is disabled for this agent".to_string());
+        }
+    }
+    let want_destructive = args
+        .get("confirm_destructive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || args
+            .get("params")
+            .and_then(|p| p.get("confirm_destructive"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        || args
+            .get("steps")
+            .and_then(|s| s.as_array())
+            .map(|steps| {
+                steps.iter().any(|step| {
+                    step.get("confirm_destructive")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+    if want_destructive && (!perms.allow_destructive || level == ToolLevel::Scoped) {
+        return Err(
+            "Policy blocked: confirm_destructive override is disabled for this agent".to_string(),
+        );
+    }
+
+    // Network fetch gate
+    if !perms.allow_network_fetch {
+        if tool == "fs_read" && args.get("url").and_then(|v| v.as_str()).is_some() {
+            return Err("Policy blocked: network fetch is disabled for this agent".to_string());
+        }
+        if tool == "browser_inspect"
+            && args.get("mode").and_then(|v| v.as_str()) == Some("fast_fetch")
+        {
+            return Err("Policy blocked: fast_fetch is disabled for this agent".to_string());
+        }
+    }
+
+    // Path scope checks
+    if matches!(
+        tool,
+        "fs_read" | "fs_write" | "fs_edit" | "fs_search" | "fs_list"
+    ) {
+        if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+            check_path_scope_ctx(perms, p, in_batch)?;
+        } else if matches!(tool, "fs_search" | "fs_list") {
+            check_path_scope_ctx(perms, ".", in_batch)?;
+        }
+        if let Some(dest) = args.get("destination").and_then(|v| v.as_str()) {
+            check_path_scope_ctx(perms, dest, in_batch)?;
+        }
+        if let Some(paths) = args.get("paths").and_then(|v| v.as_array()) {
+            for item in paths {
+                if let Some(p) = item.as_str() {
+                    check_path_scope_ctx(perms, p, in_batch)?;
+                }
+            }
+        }
+        if let Some(edits) = args.get("edits").and_then(|v| v.as_array()) {
+            for item in edits {
+                if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                    check_path_scope_ctx(perms, p, in_batch)?;
+                }
+            }
+        }
+    }
+    if tool == "browser_inspect" {
+        if let Some(p) = args.get("path").and_then(|v| v.as_str()) {
+            check_path_scope_ctx(perms, p, in_batch)?;
+        }
+    }
+    if matches!(tool, "shell_exec" | "pty_start") {
+        if let Some(cwd) = args.get("cwd").and_then(|v| v.as_str()) {
+            check_path_scope_ctx(perms, cwd, in_batch)?;
+        }
+    }
+    for key in [
+        "output_path",
+        "image_path",
+        "file_path",
+        "screenshot_out_file",
+    ] {
+        if let Some(p) = args.get(key).and_then(|v| v.as_str()) {
+            check_path_scope_ctx(perms, p, in_batch)?;
+        }
+    }
+    if let Some(params) = args.get("params").and_then(|v| v.as_object()) {
+        for key in [
+            "path",
+            "destination",
+            "output_path",
+            "image_path",
+            "file_path",
+            "screenshot_out_file",
+        ] {
+            if let Some(p) = params.get(key).and_then(|v| v.as_str()) {
+                check_path_scope_ctx(perms, p, in_batch)?;
+            }
+        }
+    }
+    if let Some(files) = args.get("files").and_then(|v| v.as_array()) {
+        for item in files {
+            if let Some(p) = item.as_str() {
+                check_path_scope_ctx(perms, p, in_batch)?;
+            }
+        }
+    }
+    if let Some(steps) = args.get("steps").and_then(|v| v.as_array()) {
+        for step in steps {
+            if let Some(files) = step.get("files").and_then(|v| v.as_array()) {
+                for item in files {
+                    if let Some(p) = item.as_str() {
+                        check_path_scope_ctx(perms, p, in_batch)?;
+                    }
+                }
+            }
+        }
+    }
+
+    // Depth cap on fs_list
+    if tool == "fs_list" {
+        if let Some(obj) = args.as_object_mut() {
+            let cur = obj.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
+            let capped = cur.min(perms.max_fs_depth);
+            obj.insert("depth".into(), json!(capped));
+        }
+    }
+
+    // Default browser profile injection
+    if matches!(
+        tool,
+        "browser_tabs" | "browser_snapshot" | "browser_act" | "browser_eval" | "browser_inspect"
+    ) {
+        if let Some(obj) = args.as_object_mut() {
+            if !obj.contains_key("profile") {
+                obj.insert("profile".into(), json!(perms.default_browser_profile));
+            }
+        }
+    }
+
+    Ok(())
+}

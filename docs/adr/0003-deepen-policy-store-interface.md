@@ -2,11 +2,11 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-10
-- **Scope**: `src/policy.rs`, `src/policy_tests.rs`
+- **Scope**: `src/policy/{mod,eval,isolation}.rs`, `src/policy_tests.rs`
 
 ## Context
 
-`src/policy.rs` (~1,316 lines, with a temporary Guardrail #8 ceiling of 1,350 lines) currently carries multiple distinct responsibilities in a single file:
+`src/policy.rs` (~1,325 lines, with a temporary Guardrail #8 ceiling of 1,350 lines) previously carried multiple distinct responsibilities in a single file:
 
 1. Data model and defaults (`ToolLevel`, `PermissionSet`, `AgentProfile`, `VisualIndicatorConfig`, `PolicyConfig`).
 2. Thread-safe atomic persistence and hot reload of `policy.json` (`PolicyStore`).
@@ -14,14 +14,15 @@
 4. Runtime tool and path-scope authorization (`check_path_scope`, `enforce_tool_policy`).
 5. OS-level X11 MPX input seat and `xrandr` virtual monitor provisioning/teardown (`provision_input_seat`, `provision_virtual_monitor`).
 
-Because callers inspect raw `PolicyConfig` snapshots and OS display provisioning lives beside persistence and authorization, `src/policy.rs` is close to its size ceiling and mixes pure policy logic with host side effects.
+Because callers inspect raw `PolicyConfig` snapshots and OS display provisioning lived beside persistence and authorization, `src/policy.rs` was close to its size ceiling and mixed pure policy logic with host side effects.
 
 ## Decision
 
-Deepen the `PolicyStore` interface into a clean domain boundary:
+Deepen the `PolicyStore` interface into a clean domain boundary and decompose `src/policy.rs` into a cohesive `src/policy/` module directory (every file well below the 1,000-line ceiling):
 
-- Expose high-level, intention-revealing operations on `PolicyStore` for request authentication (`resolve_for_request`), authorization (`enforce_tool_policy`), preset application, and agent CRUD/secret rotation, hiding atomic file-swap and normalization mechanics behind the store.
-- Keep OS-specific input seat and virtual monitor provisioning private inside `src/policy.rs` today (with extraction into a dedicated submodule planned as follow-up work to bring `src/policy.rs` below the 1,000-line ceiling) without changing the on-disk `policy.json` schema.
+- `src/policy/mod.rs`: `PolicyConfig`, `AgentProfile`, `PermissionSet`, `ToolLevel`, and `PolicyStore` — exposing high-level, intention-revealing operations for request authentication (`resolve_for_request`), preset application, and agent CRUD/secret rotation, hiding atomic file-swap and normalization mechanics behind the store.
+- `src/policy/eval.rs`: Pure path-scope, constant-time capability path matching (`path_matches_ct`), and tool authorization evaluation (`check_path_scope`, `enforce_tool_policy`).
+- `src/policy/isolation.rs`: Private OS-specific X11 MPX input seat and `xrandr` virtual monitor provisioning/teardown (`provision_input_seat`, `teardown_input_seat`, `provision_virtual_monitor`, `teardown_virtual_monitor`) alongside `InputSeatConfig`, `VirtualMonitorConfig`, and `VisualIndicatorConfig`, without changing the on-disk `policy.json` schema or external `crate::policy` interface.
 
 ## Consequences
 
