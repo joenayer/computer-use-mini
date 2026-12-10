@@ -1064,7 +1064,33 @@ def main() -> int:
                 fobj = fev.get("fetch") or {}
                 assert fobj.get("status") == 200 and "Example Domain" in str(fobj.get("body", "")), f"bad fetch_url res: {fev}"
 
-                return "mv3 emulate=390x844/dark, block_urls=ok, drag=ok, upload=ok, fetch_url=200"
+                # Verify MV3 press_key modifiers parity (Control + Shift)
+                is_err, _, txt_mk, _ = runner.call_tool(
+                    "browser_eval",
+                    {
+                        "tab_id": tid,
+                        "expression": "(() => { window.__keyMod = null; window.addEventListener('keydown', e => { window.__keyMod = {k: e.key, c: e.ctrlKey, s: e.shiftKey}; }, {once: true}); return true; })()",
+                    },
+                    timeout=10.0,
+                )
+                assert not is_err, f"key listener setup failed: {txt_mk[:200]}"
+                is_err, pk_res, txt_pk, _ = runner.call_tool(
+                    "browser_act",
+                    {"tab_id": tid, "action": "press_key", "key": "a", "modifiers": ["Control", "Shift"]},
+                    timeout=10.0,
+                )
+                assert not is_err and isinstance(pk_res, dict), f"press_key modifiers failed: {txt_pk[:200]}"
+                is_err, ev_pk, txt_epk, _ = runner.call_tool(
+                    "browser_eval",
+                    {"tab_id": tid, "expression": "JSON.stringify(window.__keyMod)"},
+                    timeout=10.0,
+                )
+                assert not is_err and isinstance(ev_pk, dict), f"verify press_key modifiers failed: {txt_epk[:200]}"
+                raw_pk = ev_pk.get("value") if "value" in ev_pk else ev_pk.get("result", "{}")
+                pk = json.loads(raw_pk) if isinstance(raw_pk, str) else (raw_pk or {})
+                assert pk.get("k") == "a" and pk.get("c") is True and pk.get("s") is True, f"expected ctrl+shift+a, got {pk}"
+
+                return "mv3 emulate=390x844/dark, block_urls=ok, drag=ok, upload=ok, fetch_url=200, mod_key=ok"
             finally:
                 runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None

@@ -670,7 +670,7 @@ pub async fn handle_admin_request(
         };
         let Ok(body) = serde_json::from_slice::<PresetReq>(&bytes) else {
             return with_admin_security_headers(
-                (StatusCode::BAD_REQUEST, "Invalid JSON").into_response(),
+                (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid JSON"}))).into_response(),
                 false,
             );
         };
@@ -704,7 +704,11 @@ pub async fn handle_admin_request(
         };
         let Ok(mut cfg) = serde_json::from_slice::<PolicyConfig>(&bytes) else {
             return with_admin_security_headers(
-                (StatusCode::BAD_REQUEST, "Invalid policy JSON").into_response(),
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "Invalid policy JSON"})),
+                )
+                    .into_response(),
                 false,
             );
         };
@@ -739,7 +743,7 @@ pub async fn handle_admin_request(
         };
         let Ok(body) = serde_json::from_slice::<CreateAgentReq>(&bytes) else {
             return with_admin_security_headers(
-                (StatusCode::BAD_REQUEST, "Invalid JSON").into_response(),
+                (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid JSON"}))).into_response(),
                 false,
             );
         };

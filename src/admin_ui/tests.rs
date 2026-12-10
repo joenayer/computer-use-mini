@@ -859,3 +859,43 @@ async fn mcp_prompts_list_and_get_over_jsonrpc() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_invalid_json_returns_structured_json_errors() {
+    let (state, dir) = make_test_state();
+    let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+    for (method, path) in [
+        (Method::POST, "/api/admin/preset"),
+        (Method::PUT, "/api/admin/policy"),
+        (Method::POST, "/api/admin/agents"),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1:8790")
+            .header("origin", "http://127.0.0.1:8790")
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .body(Body::from("{bad-json"))
+            .unwrap();
+        let resp = handle_admin_request(
+            state.clone(),
+            peer,
+            req,
+            "https://mini.example.com".to_string(),
+            "https://mini.example.com/mcp-primary-test".to_string(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "path={path}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("expected JSON error for {path}: {e}"));
+        assert!(
+            body.get("error").and_then(|v| v.as_str()).is_some(),
+            "expected JSON error object for {path}, got {body}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

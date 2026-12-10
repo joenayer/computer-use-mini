@@ -361,4 +361,12 @@ fn browser_act_schema_actions_have_cdp_and_mv3_parity() {
         mv3_src.contains("params.fetch_url"),
         "browser_eval fetch_url missing from MV3 handler extension/background.js"
     );
+    assert!(
+        mv3_src.contains("step.modifiers"),
+        "browser_act press_key modifiers missing from MV3 handler extension/background.js"
+    );
+    assert!(
+        mv3_src.contains("params.screenshot_quality"),
+        "browser_snapshot screenshot_quality fallback missing from MV3 handler extension/background.js"
+    );
 }

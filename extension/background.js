@@ -1606,7 +1606,8 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   const maxElements = Number(params.max_elements) || 120;
   const viewportOnly = Boolean(params.viewport_only);
   const diffMode = params.since === "latest";
-  const quality = Number(params.quality) || 55;
+  const rawQuality = Number(params.quality ?? params.screenshot_quality);
+  const quality = Number.isFinite(rawQuality) && rawQuality > 0 ? Math.max(20, Math.min(95, Math.round(rawQuality))) : 55;
   const wantScreenshot =
     mode === "hybrid" || mode === "visual" || params.include_screenshot === true;
   const wantSom = mode === "hybrid" || (params.include_screenshot === true && mode !== "visual");
@@ -1953,21 +1954,40 @@ function injectedExecuteSteps(steps) {
   function dispatchKey(el, key, step) {
     const target = el || document.activeElement || document.body;
     const win = (target.ownerDocument && target.ownerDocument.defaultView) || window;
+    const modSet = new Set(
+      Array.isArray(step.modifiers)
+        ? step.modifiers.map((m) => String(m || "").toLowerCase())
+        : []
+    );
+    const ctrlKey = Boolean(step.ctrl || step.ctrlKey || modSet.has("ctrl") || modSet.has("control"));
+    const altKey = Boolean(step.alt || step.altKey || modSet.has("alt"));
+    const shiftKey = Boolean(step.shift || step.shiftKey || modSet.has("shift"));
+    const metaKey = Boolean(
+      step.meta || step.metaKey || modSet.has("meta") || modSet.has("cmd") || modSet.has("command")
+    );
     const opts = {
       key: String(key || "Enter"),
       code: step.code || String(key || "Enter"),
       bubbles: true,
       cancelable: true,
       composed: true,
-      ctrlKey: Boolean(step.ctrl || step.ctrlKey),
-      altKey: Boolean(step.alt || step.altKey),
-      shiftKey: Boolean(step.shift || step.shiftKey),
-      metaKey: Boolean(step.meta || step.metaKey),
+      ctrlKey,
+      altKey,
+      shiftKey,
+      metaKey,
     };
     target.dispatchEvent(new win.KeyboardEvent("keydown", opts));
     target.dispatchEvent(new win.KeyboardEvent("keypress", opts));
     target.dispatchEvent(new win.KeyboardEvent("keyup", opts));
-    if (opts.key === "Enter" && target.form && typeof target.form.requestSubmit === "function") {
+    if (
+      opts.key === "Enter" &&
+      !ctrlKey &&
+      !altKey &&
+      !shiftKey &&
+      !metaKey &&
+      target.form &&
+      typeof target.form.requestSubmit === "function"
+    ) {
       target.form.requestSubmit();
     }
   }
