@@ -29,6 +29,14 @@ steps:
       - for f in extension/*.js; do node --check "$f"; done
       - test -f extension/popup.html
 
+  - name: security-audit
+    image: rust:1.98-bookworm
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - cargo install --locked cargo-audit
+      - cargo audit --file Cargo.lock
+
   - name: release-build
     image: rust:1.98-bookworm
     environment:

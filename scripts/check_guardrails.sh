@@ -68,10 +68,14 @@ PY
 fi
 
 # -----------------------------------------------------------------------------
-# 3. 3-way manifest version parity + compile-time UI version
+# 3. Full version parity (via scripts/bump_version.sh --check) + compile-time UI version
 # -----------------------------------------------------------------------------
-if PARITY_OUT="$(python3 - <<'PY'
-import json, pathlib, re, sys
+if [ ! -x scripts/bump_version.sh ]; then
+  fail "3/13: scripts/bump_version.sh is missing or not executable"
+elif ! bash scripts/bump_version.sh --check >/dev/null; then
+  fail "3/13: version parity check failed (run 'bash scripts/bump_version.sh --check' for diff table)"
+elif PARITY_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
 
 cargo_txt = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
 m = re.search(r'(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"', cargo_txt)
@@ -79,12 +83,6 @@ if not m:
     print("Could not parse [package].version from Cargo.toml", file=sys.stderr)
     sys.exit(1)
 cargo_ver = m.group(1)
-server_ver = json.loads(pathlib.Path("server.json").read_text(encoding="utf-8")).get("version")
-ext_ver = json.loads(pathlib.Path("extension/manifest.json").read_text(encoding="utf-8")).get("version")
-
-if not (cargo_ver == server_ver == ext_ver):
-    print(f"Version mismatch: Cargo.toml={cargo_ver}, server.json={server_ver}, extension/manifest.json={ext_ver}", file=sys.stderr)
-    sys.exit(1)
 
 admin_candidates = []
 if pathlib.Path("src/admin_ui/mod.rs").is_file():
@@ -103,7 +101,7 @@ if not any('env!("CARGO_PKG_VERSION")' in p.read_text(encoding="utf-8") for p in
 print(f"v{cargo_ver}")
 PY
 )"; then
-  pass "3/13: 3-way manifest version parity ($PARITY_OUT) and compile-time admin_ui version"
+  pass "3/13: 11-file version parity ($PARITY_OUT via scripts/bump_version.sh --check) and compile-time admin_ui version"
 else
   fail "3/13: manifest version parity / admin_ui version check failed"
 fi
