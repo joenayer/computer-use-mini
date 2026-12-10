@@ -13,12 +13,14 @@
       --text: #141413;
       --muted: #625F59;
       --ok: #15803D;
+      --ok-btn: #15803D;
       --ok-soft: rgba(21, 128, 61, 0.12);
       --warn: #B45309;
       --err: #B91C1C;
       --err-text: #B91C1C;
       --accent: #E84A27;
-      --accent-hover: #C83C1D;
+      --accent-btn: #C83C1D;
+      --accent-hover: #A92E14;
       --btn-hover: #E5E1D8;
       --btn-border-hover: #B8B4AC;
       --danger: #B91C1C;
@@ -35,12 +37,14 @@
         --text: #F5F3EE;
         --muted: #A19E97;
         --ok: #22C55E;
+        --ok-btn: #15803D;
         --ok-soft: rgba(34, 197, 94, 0.16);
         --warn: #F59E0B;
         --err: #EF4444;
         --err-text: #FCA5A5;
         --accent: #E84A27;
-        --accent-hover: #F05A37;
+        --accent-btn: #C83C1D;
+        --accent-hover: #A92E14;
         --btn-hover: #282826;
         --btn-border-hover: #3D3D3A;
         --danger: #FCA5A5;
@@ -141,8 +145,10 @@
       font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       outline: none;
     }
-    input[type="text"]:focus {
-      border-color: var(--accent);
+    input[type="text"]:focus-visible {
+      border-color: var(--accent-btn);
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
     .stat-row {
       display: flex;
@@ -218,18 +224,22 @@
       transition: background 0.12s ease, border-color 0.12s ease;
     }
     button:hover { background: var(--btn-hover); border-color: var(--btn-border-hover); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     button.primary {
-      background: var(--accent);
-      border-color: var(--accent);
+      background: var(--accent-btn);
+      border-color: var(--accent-btn);
       color: #fff;
       font-weight: 600;
     }
     button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
     button.ok {
-      background: var(--ok);
-      border-color: var(--ok);
+      background: var(--ok-btn);
+      border-color: var(--ok-btn);
       color: #fff;
       font-weight: 600;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
     }
     button.danger {
       color: var(--danger);

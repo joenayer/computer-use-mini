@@ -931,6 +931,62 @@ def main() -> int:
                 runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None
 
+        def test_browser_act_emulate_and_block_urls():
+            nonlocal opened_tab_id
+            is_err, tab_open, txt, _ = runner.call_tool(
+                "browser_tabs",
+                {"action": "open", "profile": "agent", "url": "https://example.com", "wait_ms": 1200},
+                timeout=20.0,
+            )
+            assert not is_err and isinstance(tab_open, dict), f"open failed: {txt[:200]}"
+            tid = str(tab_open.get("tab_id") or tab_open.get("id") or "")
+            assert tid, f"missing tab_id: {tab_open}"
+            opened_tab_id = tid
+            try:
+                is_err, emu_res, txt, _ = runner.call_tool(
+                    "browser_act",
+                    {
+                        "profile": "agent",
+                        "tab_id": tid,
+                        "action": "emulate",
+                        "width": 390,
+                        "height": 844,
+                        "mobile": True,
+                        "dark_mode": True,
+                    },
+                    timeout=15.0,
+                )
+                assert not is_err and isinstance(emu_res, dict) and emu_res.get("ok") is True, f"emulate failed: {txt[:300]}"
+                is_err, ev, txt2, _ = runner.call_tool(
+                    "browser_eval",
+                    {
+                        "profile": "agent",
+                        "tab_id": tid,
+                        "expression": "JSON.stringify({w:window.innerWidth,dark:window.matchMedia('(prefers-color-scheme: dark)').matches})",
+                    },
+                    timeout=10.0,
+                )
+                assert not is_err and isinstance(ev, dict), f"eval after emulate failed: {txt2[:200]}"
+                metrics = json.loads(ev.get("result", "{}"))
+                assert metrics.get("w") == 390, f"expected innerWidth 390, got {metrics}"
+                assert metrics.get("dark") is True, f"expected dark_mode true, got {metrics}"
+
+                is_err, blk_res, txt3, _ = runner.call_tool(
+                    "browser_act",
+                    {
+                        "profile": "agent",
+                        "tab_id": tid,
+                        "action": "block_urls",
+                        "patterns": ["*://blocked.invalid/*"],
+                    },
+                    timeout=15.0,
+                )
+                assert not is_err and isinstance(blk_res, dict) and blk_res.get("ok") is True, f"block_urls failed: {txt3[:300]}"
+                return f"emulate=390x844/dark, block_urls=ok"
+            finally:
+                runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=10.0)
+                opened_tab_id = None
+
         def test_browser_fast_fetch_ssrf():
             ssrf_urls = [
                 "http://127.0.0.1:8790/health",
@@ -950,6 +1006,7 @@ def main() -> int:
         runner.run_test("tool.browser_snapshot_hybrid", test_browser_snapshot_hybrid)
         runner.run_test("tool.browser_act_observe_hybrid", test_browser_act_observe_hybrid)
         runner.run_test("tool.browser_act_spa_autowait", test_browser_act_spa_autowait)
+        runner.run_test("tool.browser_act_emulate_and_block_urls", test_browser_act_emulate_and_block_urls)
         runner.run_test("security.browser_fast_fetch_ssrf", test_browser_fast_fetch_ssrf)
 
         # ------------------------------------------------------------------

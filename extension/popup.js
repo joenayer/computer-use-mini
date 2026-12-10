@@ -33,6 +33,12 @@ function deriveControlCenterUrl(wsUrl) {
 wsUrlInput.addEventListener("input", () => {
   inputDirty = true;
 });
+wsUrlInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    saveUrlBtn.click();
+  }
+});
 
 function renderControlledTabs(tabs) {
   const list = Array.isArray(tabs) ? tabs : [];

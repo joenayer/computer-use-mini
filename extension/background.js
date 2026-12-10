@@ -23,6 +23,29 @@ const lastSnapshots = new Map();
 const closingTabIds = new Set();
 /** @type {Map<number, Promise<void>>} tabId -> in-flight SoM overlay cleanup promise */
 const pendingSomCleanup = new Map();
+/** @type {Set<number>} tabIds with persistent chrome.debugger attached (emulate/block_urls) */
+const debuggerAttachedTabs = new Set();
+
+if (typeof chrome !== "undefined" && chrome.debugger && chrome.debugger.onDetach) {
+  chrome.debugger.onDetach.addListener((source) => {
+    if (source && typeof source.tabId === "number") {
+      debuggerAttachedTabs.delete(source.tabId);
+    }
+  });
+}
+
+async function ensureDebuggerAttached(tabId) {
+  if (debuggerAttachedTabs.has(tabId)) return;
+  try {
+    await chrome.debugger.attach({ tabId }, "1.3");
+  } catch (err) {
+    if (!String(err?.message || err).includes("Already attached")) {
+      throw err;
+    }
+  }
+  debuggerAttachedTabs.add(tabId);
+}
+
 /** @type {Map<string, number>} agentId -> Chrome tabGroupId */
 const agentTabGroups = new Map();
 
@@ -124,6 +147,12 @@ function releaseAllOverlaysOnDisconnect() {
   }
   activeHandoffs.clear();
   tabVisualMeta.clear();
+  for (const dTabId of Array.from(debuggerAttachedTabs)) {
+    debuggerAttachedTabs.delete(dTabId);
+    try {
+      chrome.debugger.detach({ tabId: dTabId }).catch(() => {});
+    } catch (_) {}
+  }
   for (const tabId of tabIds) {
     try {
       chrome.scripting
@@ -549,6 +578,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pendingSomCleanup.delete(tabId);
   tabVisualMeta.delete(tabId);
   disconnectedTabs.delete(tabId);
+  debuggerAttachedTabs.delete(tabId);
   const paused = pausedTabs.get(tabId);
   if (paused) {
     pausedTabs.delete(tabId);
@@ -2344,6 +2374,41 @@ async function rpcAct(params = {}) {
       continue;
     }
 
+    if (action === "emulate") {
+      await ensureDebuggerAttached(tab.id);
+      const target = { tabId: tab.id };
+      if (typeof s.width === "number" && typeof s.height === "number") {
+        await chrome.debugger.sendCommand(target, "Emulation.setDeviceMetricsOverride", {
+          width: Math.round(s.width),
+          height: Math.round(s.height),
+          deviceScaleFactor: typeof s.device_scale_factor === "number" ? s.device_scale_factor : 1,
+          mobile: Boolean(s.mobile),
+        });
+      }
+      const features = [];
+      if (typeof s.dark_mode === "boolean") {
+        features.push({ name: "prefers-color-scheme", value: s.dark_mode ? "dark" : "light" });
+      }
+      if (typeof s.reduced_motion === "boolean") {
+        features.push({ name: "prefers-reduced-motion", value: s.reduced_motion ? "reduce" : "no-preference" });
+      }
+      if (features.length > 0) {
+        await chrome.debugger.sendCommand(target, "Emulation.setEmulatedMedia", { features });
+      }
+      allStepResults.push({ index: i, action: "emulate", ok: true });
+      continue;
+    }
+
+    if (action === "block_urls") {
+      const patterns = Array.isArray(s.patterns) ? s.patterns.map(String) : [];
+      await ensureDebuggerAttached(tab.id);
+      const target = { tabId: tab.id };
+      await chrome.debugger.sendCommand(target, "Network.enable", {});
+      await chrome.debugger.sendCommand(target, "Network.setBlockedURLs", { urls: patterns });
+      allStepResults.push({ index: i, action: "block_urls", count: patterns.length, ok: true });
+      continue;
+    }
+
     if (action === "wait_ms") {
       const ms = Math.max(0, Math.min(Number(s.ms ?? s.wait_ms ?? 250), 15_000));
       await sleepMs(ms);
@@ -2503,6 +2568,8 @@ async function rpcAct(params = {}) {
         const cAction = String(candidate.action || "").toLowerCase();
         if (
           cAction === "navigate" ||
+          cAction === "emulate" ||
+          cAction === "block_urls" ||
           cAction === "wait_ms" ||
           cAction === "wait_for" ||
           stepMayNavigate(candidate)
@@ -2871,7 +2938,10 @@ async function rpcInspect(params = {}) {
 
 async function evalViaDebugger(tabId, expression) {
   const target = { tabId };
-  await chrome.debugger.attach(target, "1.3");
+  const keepAttached = debuggerAttachedTabs.has(tabId);
+  if (!keepAttached) {
+    await chrome.debugger.attach(target, "1.3");
+  }
   try {
     const resp = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
       expression: `(async () => { return (${expression}); })()`,
@@ -2887,9 +2957,11 @@ async function evalViaDebugger(tabId, expression) {
     }
     return resp.result ? resp.result.value : undefined;
   } finally {
-    try {
-      await chrome.debugger.detach(target);
-    } catch (_) {}
+    if (!keepAttached) {
+      try {
+        await chrome.debugger.detach(target);
+      } catch (_) {}
+    }
   }
 }
 
