@@ -31,6 +31,10 @@ fn mcp_config_client_agent_parsing_and_formatting() {
             .unwrap();
     assert_eq!(combo.client, Some(McpClient::Gemini));
     assert_eq!(combo.agent.as_deref(), Some("agent-1"));
+    assert_eq!(
+        build_mcp_config_json(url, combo.client),
+        json!({"mcpServers": {"computer-use-mini": {"httpUrl": url}}})
+    );
 
     let mut pol = policy::PolicyConfig::default();
     pol.agents.push(policy::AgentProfile {

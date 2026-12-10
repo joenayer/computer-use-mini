@@ -1,14 +1,13 @@
 [Unit]
 Description=Mini MCP v2 (native Rust unified computer-use + browser-use daemon)
-After=network-online.target mcp-cua.service mini-mcp-oauth.service
-Wants=mcp-cua.service mini-mcp-oauth.service
+After=network-online.target mcp-cua.service
+Wants=mcp-cua.service
 StartLimitIntervalSec=0
 
 [Service]
 WorkingDirectory=%h
 Environment=MINI_MCP_HOST=127.0.0.1
 Environment=MINI_MCP_PORT=8790
-Environment=OAUTH_UPSTREAM=http://127.0.0.1:8792
 Environment=DISPLAY=:0
 Environment=XDG_RUNTIME_DIR=%t
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus

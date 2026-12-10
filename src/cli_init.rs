@@ -137,7 +137,7 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
         opts.preset = normalize_init_preset(&raw_preset)?;
         let raw_client = prompt_line(
             "Primary AI client (gemini / claude / cursor / vscode)",
-            "gemini",
+            opts.client.as_str(),
         );
         opts.client = McpClient::parse(&raw_client)?;
     }
@@ -160,6 +160,12 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
             "Reusing existing agent profile '{}' (id: {}).",
             found.name, found.id
         );
+        if found.preset != opts.preset {
+            println!(
+                "Note: existing profile uses preset '{}' (requested '{}'); pass a different --name or edit permissions in `mini-mcpd --gui`.",
+                found.preset, opts.preset
+            );
+        }
         found
     } else {
         let created = store.create_agent(
@@ -176,6 +182,14 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
         );
         created
     };
+
+    let port: u16 = std::env::var("MINI_MCP_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8790);
+    if crate::tui::notify_daemon_reload(port).is_ok() {
+        println!("Reloaded running mini-mcpd daemon on 127.0.0.1:{port}.");
+    }
 
     let base_url = store.effective_base_url(fallback_base_url);
     let full_url = format!("{}{}", base_url.trim_end_matches('/'), agent.secret_path);

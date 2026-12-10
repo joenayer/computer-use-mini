@@ -29,11 +29,7 @@ case "${OS}" in
     esac
     ;;
   Darwin)
-    case "${ARCH}" in
-      arm64|aarch64) ASSET="computer-use-mini-darwin-arm64.tar.gz" ;;
-      x86_64) ASSET="computer-use-mini-darwin-x86_64.tar.gz" ;;
-      *) err "unsupported macOS architecture '${ARCH}'. Build from source: cargo install --locked --git https://github.com/${REPO}" ;;
-    esac
+    err "prebuilt macOS binaries are not yet published for releases (Linux x86_64 and Windows x86_64 are prebuilt). Install from source on macOS with: cargo install --locked --git https://github.com/${REPO}"
     ;;
   MINGW*|MSYS*|CYGWIN*)
     err "Windows detected (${OS}). Use scripts/install.ps1 or build from source with: cargo install --locked --path ."
@@ -158,7 +154,7 @@ if [ "${EXT_DL_OK}" = "1" ] && [ -f "${TMPDIR}/${EXT_ARCHIVE}" ]; then
   fi
 fi
 
-if [ "${MINI_MCP_INSTALL_DESKTOP:-0}" = "1" ]; then
+if [ "${OS}" = "Linux" ] && [ "${MINI_MCP_INSTALL_DESKTOP:-0}" = "1" ]; then
   APP_DIR="${HOME}/.local/share/applications"
   mkdir -p "${APP_DIR}"
   cat > "${APP_DIR}/computer-use-mini.desktop" <<EOF

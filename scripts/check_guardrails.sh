@@ -398,6 +398,13 @@ else:
         for pin in pins:
             if pin != expected:
                 errors.append(f"README.md MINI_MCP_VERSION={pin} does not match Cargo.toml {expected}")
+        for script_rel in ("scripts/install.sh", "scripts/install.ps1"):
+            sp = pathlib.Path(script_rel)
+            if sp.is_file():
+                s_txt = sp.read_text(encoding="utf-8")
+                for m in re.findall(r"MINI_MCP_VERSION\s*=\s*['\"]?(v\d+\.\d+\.\d+)['\"]?", s_txt):
+                    if m != expected:
+                        errors.append(f"{script_rel} MINI_MCP_VERSION={m} does not match Cargo.toml {expected}")
 
 ui_path = pathlib.Path("src/admin_ui/ui.html")
 if not ui_path.is_file():
@@ -573,6 +580,12 @@ if 'license = "MIT OR Apache-2.0"' not in cargo_txt:
 ext = json.loads(pathlib.Path("extension/manifest.json").read_text(encoding="utf-8"))
 if not ext.get("homepage_url"):
     errors.append("extension/manifest.json missing homepage_url")
+
+svc_path = pathlib.Path("systemd/mini-mcpd.service")
+if svc_path.is_file():
+    svc_txt = svc_path.read_text(encoding="utf-8")
+    if "mini-mcp-oauth.service" in svc_txt or "OAUTH_UPSTREAM=http://127.0.0.1:8792" in svc_txt:
+        errors.append("systemd/mini-mcpd.service must not reference legacy mini-mcp-oauth.service or hardcoded OAUTH_UPSTREAM=http://127.0.0.1:8792")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)

@@ -76,7 +76,7 @@ fn admin_http_request(
     Ok((ok, body))
 }
 
-fn notify_daemon_reload(port: u16) -> Result<()> {
+pub(crate) fn notify_daemon_reload(port: u16) -> Result<()> {
     let (ok, body) = admin_http_request("POST", "/api/admin/reload", port, 2)?;
     if ok {
         Ok(())

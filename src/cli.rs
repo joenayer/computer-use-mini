@@ -23,6 +23,15 @@ impl McpClient {
             ),
         }
     }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Cursor => "cursor",
+            Self::Vscode => "vscode",
+            Self::Gemini => "gemini",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -273,7 +282,8 @@ pub(crate) fn build_mcp_config_json(url: &str, client: Option<McpClient>) -> Val
             json!({"servers": {"computer-use-mini": {"type": "http", "url": url}}})
         }
         Some(McpClient::Cursor) => json!({"mcpServers": {"computer-use-mini": {"url": url}}}),
-        Some(McpClient::Claude) | Some(McpClient::Gemini) | None => {
+        Some(McpClient::Gemini) => json!({"mcpServers": {"computer-use-mini": {"httpUrl": url}}}),
+        Some(McpClient::Claude) | None => {
             json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
         }
     }
@@ -458,7 +468,13 @@ fn find_playwright_chromium(cache_root: &std::path::Path) -> Option<std::path::P
         .collect();
     dirs.sort();
     for dir in dirs.into_iter().rev() {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        let rels = [
+            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        ];
+        #[cfg(all(unix, not(target_os = "macos")))]
         let rels = ["chrome-linux/chrome", "chrome-linux64/chrome"];
         #[cfg(windows)]
         let rels = [r"chrome-win\chrome.exe", r"chrome-win64\chrome.exe"];
@@ -485,7 +501,28 @@ pub(crate) fn detect_browser_binary() -> Option<String> {
             }
         }
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        for app_bin in [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ] {
+            if std::path::Path::new(app_bin).is_file() {
+                return Some(app_bin.to_string());
+            }
+        }
+        let pw_cache = guard::user_home_dir()
+            .join("Library")
+            .join("Caches")
+            .join("ms-playwright");
+        if let Some(found) = find_playwright_chromium(&pw_cache) {
+            return Some(found.to_string_lossy().to_string());
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(found) = find_in_path(&[
             "google-chrome",

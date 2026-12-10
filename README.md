@@ -97,7 +97,7 @@ Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms in `v0.9.3` (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms in `v0.9.3` (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms in `v0.9.3` (**7.7x faster**) |
-| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 148/148 Rust tests · 13/13 guardrails · 0 warnings** | — |
+| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 151/151 Rust tests · 13/13 guardrails · 0 warnings** | — |
 
 ### Same-Host Competing MCP Server Comparison
 

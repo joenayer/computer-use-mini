@@ -77,7 +77,35 @@ Paste into `.vscode/mcp.json` or your User Settings `mcp.json`.
 
 ---
 
-## 6. Verifying the Connection
+## 6. Zed
+
+Add your single-URL capability endpoint to Zed's `settings.json` under `context_servers`:
+
+```json
+{
+  "context_servers": {
+    "computer-use-mini": {
+      "url": "http://127.0.0.1:8790/mcp-YOUR-SECRET-PATH"
+    }
+  }
+}
+```
+
+---
+
+## 7. Permanent Cloudflare Named Tunnel (Optional)
+
+If you want a permanent HTTPS URL that never changes across restarts (recommended for Gemini Web, Claude.ai, ChatGPT, and mobile access):
+
+1. Install `cloudflared` and sign in once: `cloudflared tunnel login`
+2. Create a named tunnel: `cloudflared tunnel create computer-use-mini`
+3. Route a subdomain you own: `cloudflared tunnel route dns computer-use-mini mcp.yourdomain.com`
+4. Run `cloudflared tunnel run --url http://127.0.0.1:8790 computer-use-mini` (or install it as a service)
+5. Save `https://mcp.yourdomain.com` in **Control Center (`/ui`) → Remote Access & URL**, in `mini-mcpd --tui` (`[4] URL & Tunnel`), or via `mini-mcpd --init --url https://mcp.yourdomain.com`.
+
+---
+
+## 8. Verifying the Connection
 
 From the Control Center (`/ui`), click **Test Link** on any agent to execute a real MCP `initialize` handshake and view live round-trip latency, or run:
 

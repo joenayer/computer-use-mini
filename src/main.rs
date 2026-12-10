@@ -711,9 +711,38 @@ async fn main() -> anyhow::Result<()> {
                 )
                 .is_err()
                 {
-                    eprintln!(
-                        "Note: mini-mcpd daemon is not running on 127.0.0.1:{port} yet. Start it with 'mini-mcpd' first."
-                    );
+                    let mut started = false;
+                    if let Ok(exe) = std::env::current_exe() {
+                        let mut cmd = std::process::Command::new(exe);
+                        cmd.stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null());
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                            cmd.creation_flags(CREATE_NO_WINDOW);
+                        }
+                        if cmd.spawn().is_ok() {
+                            for _ in 0..25 {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                if std::net::TcpStream::connect_timeout(
+                                    &addr,
+                                    std::time::Duration::from_millis(100),
+                                )
+                                .is_ok()
+                                {
+                                    started = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !started {
+                        eprintln!(
+                            "Note: mini-mcpd daemon is not running on 127.0.0.1:{port} yet. Start it with 'mini-mcpd' first."
+                        );
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -733,9 +762,9 @@ async fn main() -> anyhow::Result<()> {
                             .spawn()
                     };
                     if launched.is_err() {
-                        println!("Open {url} in your browser.");
+                        write_stdout_line(&format!("Open {url} in your browser."))?;
                     } else {
-                        println!("Opened Control Center GUI at {url}");
+                        write_stdout_line(&format!("Opened Control Center GUI at {url}"))?;
                     }
                 }
                 #[cfg(all(unix, not(target_os = "macos")))]
@@ -814,7 +843,7 @@ async fn main() -> anyhow::Result<()> {
                             .creation_flags(CREATE_NO_WINDOW)
                             .spawn();
                     }
-                    println!("Opened Control Center GUI at {url}");
+                    write_stdout_line(&format!("Opened Control Center GUI at {url}"))?;
                 }
                 return Ok(());
             }
