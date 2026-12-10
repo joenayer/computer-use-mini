@@ -97,6 +97,18 @@ pub(super) fn sanitize_hex_color(raw: &str, fallback: &str) -> String {
     }
 }
 
+fn default_on_finish() -> String {
+    "release".to_string()
+}
+
+pub(super) fn sanitize_on_finish(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("close") {
+        "close".to_string()
+    } else {
+        "release".to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct VisualIndicatorConfig {
     #[serde(default = "default_true")]
@@ -111,6 +123,8 @@ pub(super) struct VisualIndicatorConfig {
     pub(super) show_cursor: bool,
     #[serde(default = "default_true")]
     pub(super) show_border: bool,
+    #[serde(default = "default_on_finish")]
+    pub(super) on_finish: String,
 }
 
 impl Default for VisualIndicatorConfig {
@@ -122,6 +136,7 @@ impl Default for VisualIndicatorConfig {
             show_tab_groups: true,
             show_cursor: true,
             show_border: true,
+            on_finish: default_on_finish(),
         }
     }
 }
@@ -133,6 +148,7 @@ impl VisualIndicatorConfig {
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("primary") {
             self.primary_name = default_primary_name();
         }
+        self.on_finish = sanitize_on_finish(&self.on_finish);
     }
 }
 

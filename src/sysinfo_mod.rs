@@ -62,6 +62,7 @@ Tool groups (21 tools total):\n\
 - Compound (1): batch (chain or parallelize up to 32 mixed shell/file/browser/desktop steps in one round-trip with ${{{{steps.<id>.<field>}}}} variable interpolation)\n\n\
 Working rules:\n\
 - Shared infrastructure: never stop or remove containers, services, or processes you do not recognize. A Protected Infrastructure & Path Guard blocks accidental stops/wipes/system-file edits unless confirm_destructive=true is passed.\n\
+- Browser tab cleanup: when finished working in a browser tab, call browser_tabs(action='release') to disconnect and clear the indicator/tab group while leaving the tab open for the user, browser_tabs(action='close') to close it with no trace, or browser_tabs(action='finish') to follow the user's configured default.\n\
 - Put user-facing files in clear locations and report accurately what you did.",
         env!("CARGO_PKG_VERSION")
     )

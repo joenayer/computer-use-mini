@@ -133,10 +133,11 @@ fn enforce_tool_policy_inner(
             "about_this_machine" | "system_info" | "fs_read" | "fs_search" | "fs_list"
             | "browser_snapshot" | "desktop_observe" | "batch" => true,
             "browser_tabs" => {
-                args.get("action")
+                let a = args
+                    .get("action")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("list")
-                    == "list"
+                    .unwrap_or("list");
+                matches!(a, "list" | "release")
             }
             "browser_inspect" => {
                 let m = args.get("mode").and_then(|v| v.as_str()).unwrap_or("text");

@@ -191,23 +191,59 @@ function releaseAllOverlaysOnDisconnect() {
   }
 }
 
-async function disconnectAgentFromTab(tabId, ungroup = true) {
-  disconnectedTabs.add(tabId);
+async function pruneEmptyTabGroup(groupId) {
+  if (typeof groupId !== "number" || !chrome.tabs) return;
+  let remaining = [];
+  try {
+    remaining = await chrome.tabs.query({ groupId });
+  } catch (_) {
+    remaining = [];
+  }
+  if (!remaining || remaining.length === 0) {
+    for (const [k, gid] of agentTabGroups.entries()) {
+      if (gid === groupId) agentTabGroups.delete(k);
+    }
+  }
+}
+
+async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconnected = false } = {}) {
+  const prevGroupId = tabVisualMeta.get(tabId)?.groupId ?? null;
+  // Delete tabVisualMeta BEFORE ungrouping so chrome.tabs.onUpdated (groupId === -1)
+  // does not misclassify an agent release as a user-initiated disconnect.
+  tabVisualMeta.delete(tabId);
+  lastSnapshots.delete(String(tabId));
+  pendingSomCleanup.delete(tabId);
+  if (markDisconnected) {
+    disconnectedTabs.add(tabId);
+  } else {
+    disconnectedTabs.delete(tabId);
+  }
   const paused = pausedTabs.get(tabId);
   if (paused) {
     pausedTabs.delete(tabId);
-    paused.reject(new Error("User disconnected agent from this tab"));
+    paused.reject(new Error(markDisconnected ? "User disconnected agent from this tab" : "Agent released this tab"));
   }
   const handoff = activeHandoffs.get(tabId);
   if (handoff) {
     activeHandoffs.delete(tabId);
-    sendJson({ type: "handoff_resolve", id: handoff.id, approved: false, reply: "User disconnected tab" });
+    sendJson({
+      type: "handoff_resolve",
+      id: handoff.id,
+      approved: false,
+      reply: markDisconnected ? "User disconnected tab" : "Agent released tab",
+    });
   }
-  tabVisualMeta.delete(tabId);
+  if (debuggerAttachedTabs.has(tabId)) {
+    debuggerAttachedTabs.delete(tabId);
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch (_) {}
+  }
   if (ungroup && chrome.tabs && chrome.tabs.ungroup) {
     try {
       await chrome.tabs.ungroup(tabId);
     } catch (_) {}
+    await pruneEmptyTabGroup(prevGroupId);
   }
   try {
     await chrome.scripting.executeScript({
@@ -215,9 +251,16 @@ async function disconnectAgentFromTab(tabId, ungroup = true) {
       func: () => {
         const el = document.getElementById("__mini_mcp_ind__");
         if (el) el.remove();
+        const som = document.getElementById("__mcp_som_overlay__");
+        if (som) som.remove();
       },
     });
   } catch (_) {}
+  return prevGroupId;
+}
+
+async function disconnectAgentFromTab(tabId, ungroup = true) {
+  await cleanupTabVisualsAndDebugger(tabId, { ungroup, markDisconnected: true });
 }
 
 async function waitIfTabPaused(tabId) {
@@ -1228,61 +1271,154 @@ async function rpcTabs(params = {}) {
       };
     }
 
-    case "close": {
-      const target = await resolveTab(params);
-      const tabId = target.id;
-      const winId = target.windowId;
-      closingTabIds.add(tabId);
-      lastSnapshots.delete(String(tabId));
-      pendingSomCleanup.delete(tabId);
-
-      // Check if this tab belongs to a tracked agent window (O(1) in-memory scan)
-      let trackedAgentIds = null;
-      for (const [aid, trackedWinId] of agentWindows.entries()) {
-        if (trackedWinId === winId) {
-          if (!trackedAgentIds) trackedAgentIds = [];
-          trackedAgentIds.push(aid);
+    case "release": {
+      if (params.all === true) {
+        const visualId = params._visual?.id ? String(params._visual.id) : null;
+        const tabIds = new Set();
+        for (const [tid, meta] of tabVisualMeta.entries()) {
+          if (closingTabIds.has(tid)) continue;
+          const metaId = meta?.visual?.id ? String(meta.visual.id) : "primary";
+          if (!visualId || metaId === visualId) tabIds.add(tid);
         }
-      }
-
-      if (trackedAgentIds) {
-        // Preserve multi-agent concurrency safety: wait for tab removal and
-        // eagerly prune agentWindows if removing the last tab closed the window.
-        try {
-          await chrome.tabs.remove(tabId);
-        } finally {
-          closingTabIds.delete(tabId);
-        }
-        let pruned = false;
-        try {
-          await chrome.windows.get(winId);
-        } catch (_) {
-          for (const aid of trackedAgentIds) {
-            if (agentWindows.get(aid) === winId) {
-              agentWindows.delete(aid);
-              pruned = true;
+        if (agentId) {
+          const scopedWinId = await getValidAgentWindowId(agentId);
+          if (scopedWinId !== null) {
+            const winTabs = await chrome.tabs.query({ windowId: scopedWinId });
+            for (const t of winTabs) {
+              if (!closingTabIds.has(t.id)) tabIds.add(t.id);
             }
           }
         }
-        if (pruned) {
-          await persistAgentWindows();
+        const releasedIds = [];
+        for (const tid of tabIds) {
+          await cleanupTabVisualsAndDebugger(tid, { ungroup: true, markDisconnected: false });
+          releasedIds.push(String(tid));
         }
-      } else {
-        // Non-agent tab: dispatch close asynchronously (matching CDP Target.closeTarget)
-        // while closingTabIds hides it immediately from list/resolveTab until onRemoved fires.
-        chrome.tabs
-          .remove(tabId)
-          .catch(() => {})
-          .finally(() => {
+        return {
+          action: "release",
+          released: true,
+          left_open: true,
+          count: releasedIds.length,
+          tab_ids: releasedIds,
+        };
+      }
+      const target = await resolveTab(params);
+      await cleanupTabVisualsAndDebugger(target.id, { ungroup: true, markDisconnected: false });
+      return {
+        action: "release",
+        tab_id: String(target.id),
+        window_id: target.windowId,
+        released: true,
+        left_open: true,
+      };
+    }
+
+    case "close": {
+      const closeOne = async (tabId, winId) => {
+        const prevGroupId = await cleanupTabVisualsAndDebugger(tabId, {
+          ungroup: false,
+          markDisconnected: false,
+        });
+        closingTabIds.add(tabId);
+
+        // Check if this tab belongs to a tracked agent window (O(1) in-memory scan)
+        let trackedAgentIds = null;
+        for (const [aid, trackedWinId] of agentWindows.entries()) {
+          if (trackedWinId === winId) {
+            if (!trackedAgentIds) trackedAgentIds = [];
+            trackedAgentIds.push(aid);
+          }
+        }
+
+        if (trackedAgentIds) {
+          // Preserve multi-agent concurrency safety: wait for tab removal and
+          // eagerly prune agentWindows if removing the last tab closed the window.
+          try {
+            await chrome.tabs.remove(tabId);
+          } finally {
             closingTabIds.delete(tabId);
-          });
+          }
+          let pruned = false;
+          try {
+            await chrome.windows.get(winId);
+          } catch (_) {
+            for (const aid of trackedAgentIds) {
+              if (agentWindows.get(aid) === winId) {
+                agentWindows.delete(aid);
+                pruned = true;
+              }
+            }
+          }
+          if (pruned) {
+            await persistAgentWindows();
+          }
+        } else {
+          try {
+            await chrome.tabs.remove(tabId);
+          } catch (_) {
+          } finally {
+            closingTabIds.delete(tabId);
+          }
+        }
+        await pruneEmptyTabGroup(prevGroupId);
+      };
+
+      if (params.all === true) {
+        const visualId = params._visual?.id ? String(params._visual.id) : null;
+        const targets = new Map();
+        for (const [tid, meta] of tabVisualMeta.entries()) {
+          if (closingTabIds.has(tid)) continue;
+          const metaId = meta?.visual?.id ? String(meta.visual.id) : "primary";
+          if (!visualId || metaId === visualId) {
+            try {
+              const t = await chrome.tabs.get(tid);
+              targets.set(tid, t.windowId);
+            } catch (_) {
+              tabVisualMeta.delete(tid);
+            }
+          }
+        }
+        if (agentId) {
+          const scopedWinId = await getValidAgentWindowId(agentId);
+          if (scopedWinId !== null) {
+            const winTabs = await chrome.tabs.query({ windowId: scopedWinId });
+            for (const t of winTabs) {
+              if (!closingTabIds.has(t.id)) targets.set(t.id, t.windowId);
+            }
+          }
+        }
+        const closedIds = [];
+        for (const [tid, wid] of targets.entries()) {
+          await closeOne(tid, wid);
+          closedIds.push(String(tid));
+        }
+        return {
+          action: "close",
+          closed: true,
+          no_trace: true,
+          count: closedIds.length,
+          tab_ids: closedIds,
+        };
       }
 
+      const target = await resolveTab(params);
+      await closeOne(target.id, target.windowId);
       return {
         action: "close",
-        tab_id: String(tabId),
-        window_id: winId,
+        tab_id: String(target.id),
+        window_id: target.windowId,
         closed: true,
+        no_trace: true,
+      };
+    }
+
+    case "finish": {
+      const mode = params._visual?.on_finish === "close" ? "close" : "release";
+      const res = await rpcTabs({ ...params, action: mode });
+      return {
+        ...res,
+        requested_action: "finish",
+        resolved_action: mode,
       };
     }
 

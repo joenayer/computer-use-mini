@@ -16,10 +16,23 @@ impl BrowserEngine {
                 .execute_extension(ExtensionCommand::tabs(args))
                 .await;
         }
-        let action = args
+        let requested_action = args
             .get("action")
             .and_then(|v| v.as_str())
             .unwrap_or("list");
+        let action = if requested_action == "finish" {
+            if args
+                .pointer("/_visual/on_finish")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("close"))
+            {
+                "close"
+            } else {
+                "release"
+            }
+        } else {
+            requested_action
+        };
         let profile = self.resolve_profile(args).await?;
 
         match action {
@@ -289,48 +302,126 @@ impl BrowserEngine {
                     "tab_id": tab_id
                 }))
             }
-            "close" => {
-                let tab_id = args
-                    .get("tab_id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow!("missing 'tab_id'"))?;
-                if let Some(ref base) = profile.http_base {
-                    let resp = match self
-                        .http
-                        .get(format!("{base}/json/close/{tab_id}"))
-                        .send()
-                        .await
-                    {
-                        Ok(r) => r,
-                        Err(e) => {
-                            self.invalidate_profile_cache().await;
-                            return Err(e.into());
-                        }
-                    };
-                    if !resp.status().is_success() {
-                        self.invalidate_profile_cache().await;
-                        return Err(anyhow!("CDP /json/close HTTP {}", resp.status()));
+            "release" => {
+                let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+                if all {
+                    let evicted = self.evict_profile_tabs(&profile).await;
+                    let mut out = json!({
+                        "action": "release",
+                        "released": true,
+                        "left_open": true,
+                        "profile": profile.kind,
+                        "attach_mode": profile.attach_mode,
+                        "cdp_port": profile.cdp_port,
+                        "count": evicted.len(),
+                        "tab_ids": evicted,
+                    });
+                    if requested_action == "finish" {
+                        out["requested_action"] = json!("finish");
+                        out["resolved_action"] = json!("release");
                     }
-                } else if let Some(ref bws) = profile.browser_ws {
-                    if let Err(e) = self
-                        .browser_ws_call(bws, "Target.closeTarget", json!({"targetId": tab_id}))
-                        .await
-                    {
-                        self.invalidate_profile_cache().await;
-                        return Err(e);
-                    }
+                    return Ok(out);
                 }
-                self.evict_tab(&profile, tab_id).await;
-                Ok(json!({
-                    "closed": true,
+                let tab_id = if let Some(id) = args.get("tab_id").and_then(|v| v.as_str()) {
+                    id.to_string()
+                } else {
+                    self.list_raw_targets(&profile)
+                        .await?
+                        .first()
+                        .and_then(|t| t["id"].as_str())
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow!("missing 'tab_id' and no open tabs"))?
+                };
+                self.evict_tab(&profile, &tab_id).await;
+                let mut out = json!({
+                    "action": "release",
+                    "released": true,
+                    "left_open": true,
                     "profile": profile.kind,
                     "attach_mode": profile.attach_mode,
                     "cdp_port": profile.cdp_port,
-                    "tab_id": tab_id
-                }))
+                    "tab_id": tab_id,
+                });
+                if requested_action == "finish" {
+                    out["requested_action"] = json!("finish");
+                    out["resolved_action"] = json!("release");
+                }
+                Ok(out)
+            }
+            "close" => {
+                let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+                let tab_ids: Vec<String> = if all {
+                    self.list_raw_targets(&profile)
+                        .await?
+                        .into_iter()
+                        .filter_map(|t| t["id"].as_str().map(str::to_string))
+                        .collect()
+                } else {
+                    let tab_id = args
+                        .get("tab_id")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| anyhow!("missing 'tab_id'"))?;
+                    vec![tab_id.to_string()]
+                };
+                for tab_id in &tab_ids {
+                    if let Some(ref base) = profile.http_base {
+                        let resp = match self
+                            .http
+                            .get(format!("{base}/json/close/{tab_id}"))
+                            .send()
+                            .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => {
+                                self.invalidate_profile_cache().await;
+                                return Err(e.into());
+                            }
+                        };
+                        if !resp.status().is_success() {
+                            self.invalidate_profile_cache().await;
+                            return Err(anyhow!("CDP /json/close HTTP {}", resp.status()));
+                        }
+                    } else if let Some(ref bws) = profile.browser_ws {
+                        if let Err(e) = self
+                            .browser_ws_call(bws, "Target.closeTarget", json!({"targetId": tab_id}))
+                            .await
+                        {
+                            self.invalidate_profile_cache().await;
+                            return Err(e);
+                        }
+                    }
+                    self.evict_tab(&profile, tab_id).await;
+                }
+                let mut out = if all {
+                    json!({
+                        "action": "close",
+                        "closed": true,
+                        "no_trace": true,
+                        "profile": profile.kind,
+                        "attach_mode": profile.attach_mode,
+                        "cdp_port": profile.cdp_port,
+                        "count": tab_ids.len(),
+                        "tab_ids": tab_ids,
+                    })
+                } else {
+                    json!({
+                        "action": "close",
+                        "closed": true,
+                        "no_trace": true,
+                        "profile": profile.kind,
+                        "attach_mode": profile.attach_mode,
+                        "cdp_port": profile.cdp_port,
+                        "tab_id": tab_ids.first().cloned().unwrap_or_default(),
+                    })
+                };
+                if requested_action == "finish" {
+                    out["requested_action"] = json!("finish");
+                    out["resolved_action"] = json!("close");
+                }
+                Ok(out)
             }
             other => Err(anyhow!(
-                "unknown action '{other}'; use list, open, navigate, focus, or close"
+                "unknown action '{other}'; use list, open, navigate, focus, release, close, or finish"
             )),
         }
     }

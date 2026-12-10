@@ -224,4 +224,31 @@ impl BrowserEngine {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
     }
+
+    pub(super) async fn evict_profile_tabs(&self, profile: &ActiveProfile) -> Vec<String> {
+        let prefix = format!("{}:", profile.kind);
+        let mut removed = Vec::new();
+        {
+            let mut sessions = self.sessions.lock().await;
+            let keys: Vec<String> = sessions
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            for k in keys {
+                sessions.remove(&k);
+                if let Some(id) = k.strip_prefix(&prefix) {
+                    removed.push(id.to_string());
+                }
+            }
+        }
+        {
+            let mut snaps = self
+                .last_snapshots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            snaps.retain(|k, _| !k.starts_with(&prefix));
+        }
+        removed
+    }
 }

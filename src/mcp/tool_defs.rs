@@ -223,17 +223,18 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_tabs",
-            "description": "List, open, navigate, focus, or close browser tabs (extension-first with native CDP fallback). Supports transport='auto'|'extension'|'cdp', profile='auto'|'user'|'agent', agent_id, and isolated_window (per-agent dedicated window).",
+            "description": "Manage browser tabs (extension-first, CDP fallback). When done: action='release' disconnects & clears indicator/group (leaves tab open for user/return), action='close' closes with no trace, action='finish' uses user default; all=true targets all agent tabs.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
-                    "action": {"type": "string", "enum": ["list", "open", "navigate", "focus", "close"], "default": "list"},
+                    "action": {"type": "string", "enum": ["list", "open", "navigate", "focus", "release", "close", "finish"], "default": "list"},
                     "tab_id": {"type": "string"},
                     "url": {"type": "string"},
                     "agent_id": {"type": "string"},
+                    "all": {"type": "boolean", "default": false},
                     "isolated_window": {"type": "boolean", "default": false},
                     "wait_for_load": {"type": "boolean", "default": true},
                     "wait_ms": {"type": "integer", "default": 2500}

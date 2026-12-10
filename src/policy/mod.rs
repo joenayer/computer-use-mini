@@ -444,6 +444,7 @@ impl PolicyStore {
             "show_tab_groups": vi.show_tab_groups,
             "show_cursor": vi.show_cursor,
             "show_border": vi.show_border,
+            "on_finish": vi.on_finish,
         })
     }
 

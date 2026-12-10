@@ -526,3 +526,38 @@ fn policy_path_scope_and_tool_gates_enforced() {
     assert!(enforce_tool_policy(&browser, "browser_tabs", &mut tabs_explicit).is_ok());
     assert_eq!(tabs_explicit["profile"], json!("user"));
 }
+
+#[test]
+fn visual_on_finish_defaults_normalizes_and_readonly_allows_release() {
+    let dir = std::env::temp_dir().join(format!("mini-mcp-on-finish-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let store = PolicyStore::load_from(dir.join("policy.json"));
+
+    // Default on_finish is "release" and is projected into _visual
+    let vis = store.visual_identity(None);
+    assert_eq!(vis["on_finish"], json!("release"));
+
+    // Updating to "close" persists and projects into _visual
+    let mut cfg = store.snapshot();
+    cfg.visual_indicators.on_finish = "CLOSE".to_string();
+    store.save_config(cfg).expect("save close mode");
+    assert_eq!(store.visual_identity(None)["on_finish"], json!("close"));
+
+    // Invalid value normalizes safely back to "release"
+    let mut cfg2 = store.snapshot();
+    cfg2.visual_indicators.on_finish = "bogus".to_string();
+    store.save_config(cfg2).expect("save bogus mode");
+    assert_eq!(store.visual_identity(None)["on_finish"], json!("release"));
+
+    // ReadOnly preset permits non-destructive release, blocks close and finish
+    let ro = PermissionSet::from_preset("readonly");
+    let mut rel = json!({"action": "release", "tab_id": "123"});
+    assert!(enforce_tool_policy(&ro, "browser_tabs", &mut rel).is_ok());
+    let mut cls = json!({"action": "close", "tab_id": "123"});
+    assert!(enforce_tool_policy(&ro, "browser_tabs", &mut cls).is_err());
+    let mut fin = json!({"action": "finish", "tab_id": "123"});
+    assert!(enforce_tool_policy(&ro, "browser_tabs", &mut fin).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
