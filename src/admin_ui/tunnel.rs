@@ -182,7 +182,7 @@ fn resolve_cloudflared_bin() -> String {
         .unwrap_or_else(|| "cloudflared".to_string())
 }
 
-pub fn cloudflared_install_command() -> &'static str {
+fn cloudflared_install_command() -> &'static str {
     if cfg!(windows) {
         "winget install --id Cloudflare.cloudflared -e"
     } else if cfg!(target_os = "macos") {

@@ -17,6 +17,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -25,6 +26,107 @@ use std::time::{Duration, Instant};
 
 const ADMIN_HTML: &str = include_str!("ui.html");
 const ADMIN_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none"><rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="#141413" stroke="#2C2C2A" stroke-width="1"/><circle cx="25" cy="7" r="2.2" fill="#E84A27"/><rect x="6.5" y="9.5" width="19" height="14" rx="2.2" stroke="#F5F3EE" stroke-width="1.8"/><line x1="7" y1="13.5" x2="25" y2="13.5" stroke="#F5F3EE" stroke-width="1.5"/><path d="M10.5 16.3L13.6 18.7L10.5 21.1" stroke="#F5F3EE" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+
+enum AdminResponse {
+    Json {
+        status: StatusCode,
+        body: Value,
+    },
+    Html(String),
+    Svg {
+        body: &'static str,
+        cache_control: &'static str,
+    },
+    Text {
+        status: StatusCode,
+        body: &'static str,
+    },
+}
+
+impl AdminResponse {
+    fn json_ok(body: impl serde::Serialize) -> Self {
+        Self::json_status(StatusCode::OK, body)
+    }
+
+    fn json_status(status: StatusCode, body: impl serde::Serialize) -> Self {
+        match serde_json::to_value(body) {
+            Ok(val) => Self::Json { status, body: val },
+            Err(e) => Self::json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("serialization error: {e}"),
+            ),
+        }
+    }
+
+    fn json_err(status: StatusCode, msg: impl Into<String>) -> Self {
+        Self::Json {
+            status,
+            body: json!({ "ok": false, "error": msg.into() }),
+        }
+    }
+
+    fn html_ok(html: String) -> Self {
+        Self::Html(html)
+    }
+
+    fn svg_ok(body: &'static str, cache_control: &'static str) -> Self {
+        Self::Svg {
+            body,
+            cache_control,
+        }
+    }
+
+    fn text_err(status: StatusCode, body: &'static str) -> Self {
+        Self::Text { status, body }
+    }
+
+    #[cfg(test)]
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Json { status, .. } | Self::Text { status, .. } => *status,
+            Self::Html(_) | Self::Svg { .. } => StatusCode::OK,
+        }
+    }
+
+    fn into_http_response(self) -> Response {
+        match self {
+            Self::Json { status, body } => {
+                with_admin_security_headers((status, Json(body)).into_response(), false)
+            }
+            Self::Html(html) => {
+                let mut resp = (StatusCode::OK, html).into_response();
+                resp.headers_mut().insert(
+                    "content-type",
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                with_admin_security_headers(resp, true)
+            }
+            Self::Svg {
+                body,
+                cache_control,
+            } => {
+                let mut resp =
+                    with_admin_security_headers((StatusCode::OK, body).into_response(), false);
+                resp.headers_mut().insert(
+                    "content-type",
+                    HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+                );
+                resp.headers_mut()
+                    .insert("cache-control", HeaderValue::from_static(cache_control));
+                resp
+            }
+            Self::Text { status, body } => {
+                with_admin_security_headers((status, body).into_response(), false)
+            }
+        }
+    }
+}
+
+struct AdminControl {
+    state: Arc<AppState>,
+    base_url: String,
+    primary_url: String,
+}
 
 fn is_local_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
@@ -77,7 +179,7 @@ pub fn is_local_admin_request(headers: &HeaderMap) -> bool {
     is_local_host(host)
 }
 
-pub fn is_local_admin_peer_and_headers(peer: SocketAddr, headers: &HeaderMap) -> bool {
+fn is_local_admin_peer_and_headers(peer: SocketAddr, headers: &HeaderMap) -> bool {
     peer.ip().is_loopback() && is_local_admin_request(headers)
 }
 
@@ -177,7 +279,7 @@ fn is_allowed_test_link(
     false
 }
 
-pub(super) fn with_admin_security_headers(mut resp: Response, is_html: bool) -> Response {
+fn with_admin_security_headers(mut resp: Response, is_html: bool) -> Response {
     let h = resp.headers_mut();
     h.insert(
         "x-content-type-options",
@@ -197,20 +299,20 @@ pub(super) fn with_admin_security_headers(mut resp: Response, is_html: bool) -> 
     resp
 }
 
-pub(super) async fn read_body_with_limit(
+async fn read_body_with_limit(
     headers: &HeaderMap,
     body: Body,
     limit: usize,
-) -> Result<axum::body::Bytes, Response> {
+) -> Result<axum::body::Bytes, AdminResponse> {
     if let Some(cl) = headers
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<usize>().ok())
     {
         if cl > limit {
-            return Err(with_admin_security_headers(
-                (StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large").into_response(),
-                false,
+            return Err(AdminResponse::json_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Payload Too Large",
             ));
         }
     }
@@ -223,12 +325,20 @@ pub(super) async fn read_body_with_limit(
             } else {
                 StatusCode::BAD_REQUEST
             };
-            Err(with_admin_security_headers(
-                (status, "Invalid or oversized body").into_response(),
-                false,
-            ))
+            Err(AdminResponse::json_err(status, "Invalid or oversized body"))
         }
     }
+}
+
+async fn read_json_body<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
+    invalid_msg: &'static str,
+) -> Result<T, AdminResponse> {
+    let bytes = read_body_with_limit(headers, body, limit).await?;
+    serde_json::from_slice::<T>(&bytes)
+        .map_err(|_| AdminResponse::json_err(StatusCode::BAD_REQUEST, invalid_msg))
 }
 
 #[derive(Deserialize)]
@@ -268,14 +378,14 @@ struct TestLinkReq {
     url: String,
 }
 
-pub(super) fn local_port() -> u16 {
+fn local_port() -> u16 {
     std::env::var("MINI_MCP_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8790)
 }
 
-pub(super) fn detect_extension_dir() -> Option<String> {
+fn detect_extension_dir() -> Option<String> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -334,168 +444,221 @@ fn render_admin_html() -> String {
     ADMIN_HTML.replace("__MINI_MCP_VERSION__", env!("CARGO_PKG_VERSION"))
 }
 
-pub async fn handle_admin_request(
-    state: Arc<AppState>,
-    peer: SocketAddr,
-    req: Request<Body>,
-    base_url: String,
-    primary_url: String,
-) -> Response {
-    if !is_local_admin_peer_and_headers(peer, req.headers()) {
-        return with_admin_security_headers(
-            (
-                StatusCode::FORBIDDEN,
-                "Admin UI/API is strictly localhost-only",
-            )
-                .into_response(),
-            false,
-        );
-    }
+impl AdminControl {
+    async fn handle(self, peer: SocketAddr, req: Request<Body>) -> AdminResponse {
+        let path = req.uri().path().to_string();
+        let is_api = path.starts_with("/api/admin/");
+        if !is_local_admin_peer_and_headers(peer, req.headers()) {
+            let msg = "Admin UI/API is strictly localhost-only";
+            return if is_api {
+                AdminResponse::json_err(StatusCode::FORBIDDEN, msg)
+            } else {
+                AdminResponse::text_err(StatusCode::FORBIDDEN, msg)
+            };
+        }
 
-    let path = req.uri().path().to_string();
-    let query_str = req.uri().query().map(|s| s.to_string());
-    let method = req.method().clone();
-    let headers = req.headers().clone();
+        let query_str = req.uri().query().map(|s| s.to_string());
+        let method = req.method().clone();
+        let headers = req.headers().clone();
 
-    if path.starts_with("/api/admin/") && method != Method::GET && !is_allowed_csrf(&headers) {
-        return with_admin_security_headers(
-            (
+        if is_api && method != Method::GET && !is_allowed_csrf(&headers) {
+            return AdminResponse::json_err(
                 StatusCode::FORBIDDEN,
                 "CSRF protection: cross-site request rejected",
-            )
-                .into_response(),
-            false,
-        );
+            );
+        }
+
+        match (&method, path.as_str()) {
+            (&Method::GET | &Method::HEAD, "/favicon.ico") => {
+                let body = if method == Method::HEAD {
+                    ""
+                } else {
+                    ADMIN_FAVICON_SVG
+                };
+                AdminResponse::svg_ok(body, "public, max-age=86400")
+            }
+            (_, "/ui" | "/ui/") => AdminResponse::html_ok(render_admin_html()),
+            (&Method::GET, "/api/admin/state") => self.handle_state().await,
+            (&Method::GET, "/api/admin/audit") => {
+                handlers::handle_audit(query_str.as_deref()).await
+            }
+            (&Method::POST, "/api/admin/guard-test") => {
+                handlers::handle_guard_test(&self.state, &headers, req.into_body()).await
+            }
+            (&Method::GET, "/api/admin/ptys") => handlers::handle_ptys_list(&self.state),
+            (&Method::GET, "/api/admin/rollbacks") => handlers::handle_rollbacks_list(&self.state),
+            (&Method::GET, "/api/admin/browser-tabs") => {
+                handlers::handle_browser_tabs(&self.state).await
+            }
+            (&Method::POST, "/api/admin/handoff/resolve") => {
+                self.handle_handoff_resolve(&headers, req.into_body()).await
+            }
+            (&Method::POST, "/api/admin/reload-extension") => {
+                handlers::handle_reload_extension(&self.state).await
+            }
+            (&Method::GET, "/api/admin/mcp-config") => handlers::handle_mcp_config(
+                &self.state,
+                query_str.as_deref(),
+                &self.base_url,
+                &self.primary_url,
+            ),
+            (&Method::GET, "/api/admin/doctor") => {
+                handlers::handle_doctor(&self.state, &self.base_url)
+            }
+            (&Method::POST, "/api/admin/tunnel/start") => self.handle_tunnel_start().await,
+            (&Method::POST, "/api/admin/tunnel/stop") => self.handle_tunnel_stop().await,
+            (&Method::POST, "/api/admin/test-link") => {
+                self.handle_test_link(&headers, req.into_body()).await
+            }
+            (&Method::GET, "/api/admin/policy") => {
+                AdminResponse::json_ok(self.state.policy.snapshot())
+            }
+            (&Method::POST, "/api/admin/reload") => match self.state.policy.reload() {
+                Ok(cfg) => AdminResponse::json_ok(cfg),
+                Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            },
+            (&Method::POST, "/api/admin/preset") => {
+                self.handle_preset(&headers, req.into_body()).await
+            }
+            (&Method::PUT, "/api/admin/policy") => {
+                self.handle_policy_put(&headers, req.into_body()).await
+            }
+            (&Method::POST, "/api/admin/agents") => {
+                self.handle_agent_create(&headers, req.into_body()).await
+            }
+            _ => self
+                .dispatch_dynamic(&method, &path, &headers, req.into_body())
+                .await,
+        }
     }
 
-    if path == "/favicon.ico" && (method == Method::GET || method == Method::HEAD) {
-        let body = if method == Method::HEAD {
-            ""
+    async fn dispatch_dynamic(
+        &self,
+        method: &Method,
+        path: &str,
+        headers: &HeaderMap,
+        body: Body,
+    ) -> AdminResponse {
+        if let Some(raw_pty_id) = path.strip_prefix("/api/admin/ptys/") {
+            if *method == Method::DELETE && !raw_pty_id.is_empty() && !raw_pty_id.contains('/') {
+                return handlers::handle_pty_kill(&self.state, raw_pty_id).await;
+            }
+        }
+
+        if let Some(rest) = path.strip_prefix("/api/admin/rollbacks/") {
+            if let Some(raw_rb_id) = rest.strip_suffix("/restore") {
+                if *method == Method::POST && !raw_rb_id.is_empty() && !raw_rb_id.contains('/') {
+                    return handlers::handle_rollback_restore(&self.state, raw_rb_id).await;
+                }
+            }
+        }
+
+        if let Some(rest) = path.strip_prefix("/api/admin/agents/") {
+            if let Some(raw_agent_id) = rest.strip_suffix("/rotate") {
+                if *method == Method::POST
+                    && !raw_agent_id.is_empty()
+                    && !raw_agent_id.contains('/')
+                {
+                    return handlers::handle_agent_rotate(
+                        &self.state,
+                        raw_agent_id,
+                        &self.base_url,
+                    );
+                }
+            }
+
+            if !rest.is_empty() && !rest.contains('/') {
+                let agent_id = percent_encoding::percent_decode_str(rest)
+                    .decode_utf8_lossy()
+                    .into_owned();
+                if agent_id.trim().is_empty() {
+                    return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty agent id");
+                }
+                match *method {
+                    Method::PATCH => {
+                        return handlers::handle_agent_patch(&self.state, headers, body, &agent_id)
+                            .await;
+                    }
+                    Method::DELETE => {
+                        return match self.state.policy.delete_agent(&agent_id) {
+                            Ok(true) => AdminResponse::json_ok(json!({ "deleted": true })),
+                            Ok(false) => {
+                                AdminResponse::json_err(StatusCode::NOT_FOUND, "not found")
+                            }
+                            Err(e) => AdminResponse::json_err(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                e.to_string(),
+                            ),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if path.starts_with("/api/admin/") {
+            AdminResponse::json_err(StatusCode::NOT_FOUND, "Not Found")
         } else {
-            ADMIN_FAVICON_SVG
-        };
-        let mut resp = with_admin_security_headers((StatusCode::OK, body).into_response(), false);
-        resp.headers_mut().insert(
-            "content-type",
-            HeaderValue::from_static("image/svg+xml; charset=utf-8"),
-        );
-        resp.headers_mut().insert(
-            "cache-control",
-            HeaderValue::from_static("public, max-age=86400"),
-        );
-        return resp;
+            AdminResponse::text_err(StatusCode::NOT_FOUND, "Not Found")
+        }
     }
 
-    if path == "/ui" || path == "/ui/" {
-        let mut resp = (StatusCode::OK, render_admin_html()).into_response();
-        resp.headers_mut().insert(
-            "content-type",
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        );
-        return with_admin_security_headers(resp, true);
-    }
-
-    if path == "/api/admin/state" && method == Method::GET {
+    async fn handle_state(&self) -> AdminResponse {
         let tunnel_url = active_tunnel_url();
-        let active_ptys = state.pty.active_count();
-        let active_cdp_sessions = state.browser.active_session_count().await;
-        let metrics_snap = state.metrics.snapshot(active_ptys, active_cdp_sessions);
-        let sysmon = state.sysmon.clone();
+        let active_ptys = self.state.pty.active_count();
+        let active_cdp_sessions = self.state.browser.active_session_count().await;
+        let metrics_snap = self.state.metrics.snapshot(active_ptys, active_cdp_sessions);
+        let sysmon = self.state.sysmon.clone();
         let (rss_mb, cpu_pct) = tokio::task::spawn_blocking(move || sysmon.self_process_stats())
             .await
             .unwrap_or((0.0, 0.0));
         let (prot_paths, prot_services) = guard::protected_lists();
-        return with_admin_security_headers(
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "base_url": base_url,
-                    "primary_url": primary_url,
-                    "is_public_https": base_url.starts_with("https://"),
-                    "tunnel_active": tunnel_url.is_some(),
-                    "tunnel_url": tunnel_url,
-                    "tunnel_providers": detect_tunnel_providers(),
-                    "policy_path": state.policy.path().to_string_lossy(),
-                    "tools": ALL_TOOLS,
-                    "palette": AGENT_COLOR_PALETTE,
-                    "policy": state.policy.snapshot(),
-                    "extension": state.ext_bridge.status(),
-                    "extension_dir": detect_extension_dir(),
-                    "pending_handoffs": state.handoffs.list_pending(),
-                    "tool_defs": build_tool_defs(),
-                    "metrics": metrics_snap,
-                    "host": {
-                        "rss_mb": rss_mb,
-                        "cpu_pct": cpu_pct,
-                        "pid": std::process::id(),
-                        "os": std::env::consts::OS,
-                        "arch": std::env::consts::ARCH,
-                        "port": local_port(),
-                        "oauth_configured": state.oauth_upstream.is_some(),
-                        "ext_token_configured": ext_token_configured(),
-                    },
-                    "recent_activity": state.metrics.recent_activity(),
-                    "protected": {
-                        "paths": prot_paths,
-                        "services": prot_services,
-                    }
-                })),
-            )
-                .into_response(),
-            false,
-        );
-    }
-
-    if path == "/api/admin/audit" && method == Method::GET {
-        return handlers::handle_audit(query_str.as_deref()).await;
-    }
-
-    if path == "/api/admin/guard-test" && method == Method::POST {
-        return handlers::handle_guard_test(&state, &headers, req.into_body()).await;
-    }
-
-    if path == "/api/admin/ptys" && method == Method::GET {
-        return handlers::handle_ptys_list(&state);
-    }
-
-    if let Some(raw_pty_id) = path.strip_prefix("/api/admin/ptys/") {
-        if method == Method::DELETE && !raw_pty_id.is_empty() && !raw_pty_id.contains('/') {
-            return handlers::handle_pty_kill(&state, raw_pty_id).await;
-        }
-    }
-
-    if path == "/api/admin/rollbacks" && method == Method::GET {
-        return handlers::handle_rollbacks_list(&state);
-    }
-
-    if let Some(rest) = path.strip_prefix("/api/admin/rollbacks/") {
-        if let Some(raw_rb_id) = rest.strip_suffix("/restore") {
-            if method == Method::POST && !raw_rb_id.is_empty() && !raw_rb_id.contains('/') {
-                return handlers::handle_rollback_restore(&state, raw_rb_id).await;
+        AdminResponse::json_ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "base_url": self.base_url,
+            "primary_url": self.primary_url,
+            "is_public_https": self.base_url.starts_with("https://"),
+            "tunnel_active": tunnel_url.is_some(),
+            "tunnel_url": tunnel_url,
+            "tunnel_providers": detect_tunnel_providers(),
+            "policy_path": self.state.policy.path().to_string_lossy(),
+            "tools": ALL_TOOLS,
+            "palette": AGENT_COLOR_PALETTE,
+            "policy": self.state.policy.snapshot(),
+            "extension": self.state.ext_bridge.status(),
+            "extension_dir": detect_extension_dir(),
+            "pending_handoffs": self.state.handoffs.list_pending(),
+            "tool_defs": build_tool_defs(),
+            "metrics": metrics_snap,
+            "host": {
+                "rss_mb": rss_mb,
+                "cpu_pct": cpu_pct,
+                "pid": std::process::id(),
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "port": local_port(),
+                "oauth_configured": self.state.oauth_upstream.is_some(),
+                "ext_token_configured": ext_token_configured(),
+            },
+            "recent_activity": self.state.metrics.recent_activity(),
+            "protected": {
+                "paths": prot_paths,
+                "services": prot_services,
             }
-        }
+        }))
     }
 
-    if path == "/api/admin/browser-tabs" && method == Method::GET {
-        return handlers::handle_browser_tabs(&state).await;
-    }
-
-    if path == "/api/admin/handoff/resolve" && method == Method::POST {
-        let bytes = match read_body_with_limit(&headers, req.into_body(), 16 * 1024).await {
+    async fn handle_handoff_resolve(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
+        let bytes = match read_body_with_limit(headers, body, 16 * 1024).await {
             Ok(b) => b,
             Err(resp) => return resp,
         };
         let val: Value = match serde_json::from_slice(&bytes) {
             Ok(v) => v,
             Err(e) => {
-                return with_admin_security_headers(
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"error": format!("invalid json: {e}")})),
-                    )
-                        .into_response(),
-                    false,
+                return AdminResponse::json_err(
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid json: {e}"),
                 );
             }
         };
@@ -504,100 +667,55 @@ pub async fn handle_admin_request(
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         else {
-            return with_admin_security_headers(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": "missing 'id'"})),
-                )
-                    .into_response(),
-                false,
-            );
+            return AdminResponse::json_err(StatusCode::BAD_REQUEST, "missing 'id'");
         };
         let approved = val
             .get("approved")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         let reply = val.get("reply").and_then(|v| v.as_str()).map(String::from);
-        let resolved = state.handoffs.resolve(id, approved, reply);
-        return with_admin_security_headers(
-            (
-                StatusCode::OK,
-                Json(json!({"ok": true, "resolved": resolved, "id": id, "approved": approved})),
-            )
-                .into_response(),
-            false,
-        );
+        let resolved = self.state.handoffs.resolve(id, approved, reply);
+        AdminResponse::json_ok(json!({
+            "ok": true,
+            "resolved": resolved,
+            "id": id,
+            "approved": approved
+        }))
     }
 
-    if path == "/api/admin/reload-extension" && method == Method::POST {
-        return handlers::handle_reload_extension(&state).await;
-    }
-
-    if path == "/api/admin/mcp-config" && method == Method::GET {
-        return handlers::handle_mcp_config(&state, query_str.as_deref(), &base_url, &primary_url);
-    }
-
-    if path == "/api/admin/doctor" && method == Method::GET {
-        return handlers::handle_doctor(&state, &base_url);
-    }
-
-    if path == "/api/admin/tunnel/start" && method == Method::POST {
+    async fn handle_tunnel_start(&self) -> AdminResponse {
         let port = local_port();
-        let res = tokio::task::spawn_blocking(move || start_quick_tunnel(port)).await;
-        return with_admin_security_headers(
-            match res {
-                Ok(Ok(url)) => {
-                    (StatusCode::OK, Json(json!({"active": true, "url": url}))).into_response()
-                }
-                Ok(Err(err)) => (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"active": false, "error": err})),
-                )
-                    .into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"active": false, "error": e.to_string()})),
-                )
-                    .into_response(),
-            },
-            false,
-        );
+        match tokio::task::spawn_blocking(move || start_quick_tunnel(port)).await {
+            Ok(Ok(url)) => AdminResponse::json_ok(json!({ "active": true, "url": url })),
+            Ok(Err(err)) => AdminResponse::json_status(
+                StatusCode::BAD_REQUEST,
+                json!({ "ok": false, "active": false, "error": err }),
+            ),
+            Err(e) => AdminResponse::json_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "ok": false, "active": false, "error": e.to_string() }),
+            ),
+        }
     }
 
-    if path == "/api/admin/tunnel/stop" && method == Method::POST {
+    async fn handle_tunnel_stop(&self) -> AdminResponse {
         let _ = tokio::task::spawn_blocking(stop_quick_tunnel).await;
-        return with_admin_security_headers(
-            (StatusCode::OK, Json(json!({"active": false}))).into_response(),
-            false,
-        );
+        AdminResponse::json_ok(json!({ "active": false }))
     }
 
-    if path == "/api/admin/test-link" && method == Method::POST {
-        let bytes = match read_body_with_limit(&headers, req.into_body(), 16 * 1024).await {
+    async fn handle_test_link(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
+        let body: TestLinkReq = match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await
+        {
             Ok(b) => b,
             Err(resp) => return resp,
         };
-        let Ok(body) = serde_json::from_slice::<TestLinkReq>(&bytes) else {
-            return with_admin_security_headers(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"ok": false, "error": "Invalid JSON"})),
-                )
-                    .into_response(),
-                false,
-            );
-        };
         let target = body.url.trim().to_string();
         let port = local_port();
-        let cfg = state.policy.snapshot();
-        if !is_allowed_test_link(&target, &primary_url, &base_url, port, &cfg) {
-            return with_admin_security_headers(
-                (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({"ok": false, "error": "Link target does not match this server"})),
-                )
-                    .into_response(),
-                false,
+        let cfg = self.state.policy.snapshot();
+        if !is_allowed_test_link(&target, &self.primary_url, &self.base_url, port, &cfg) {
+            return AdminResponse::json_err(
+                StatusCode::FORBIDDEN,
+                "Link target does not match this server",
             );
         }
         let t0 = Instant::now();
@@ -605,220 +723,114 @@ pub async fn handle_admin_request(
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "control-center", "version": env!("CARGO_PKG_VERSION")}}
-        });
-        return with_admin_security_headers(
-            match state
-                .http_client
-                .post(&target)
-                .timeout(Duration::from_secs(6))
-                .json(&rpc)
-                .send()
-                .await
-            {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let latency_ms = t0.elapsed().as_millis() as u64;
-                    let ok = status == 200
-                        && resp
-                            .json::<serde_json::Value>()
-                            .await
-                            .ok()
-                            .and_then(|j| j.get("result").cloned())
-                            .is_some();
-                    (
-                        StatusCode::OK,
-                        Json(json!({"ok": ok, "status": status, "latency_ms": latency_ms})),
-                    )
-                        .into_response()
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "control-center",
+                    "version": env!("CARGO_PKG_VERSION")
                 }
-                Err(e) => (
-                    StatusCode::OK,
-                    Json(json!({"ok": false, "error": e.to_string()})),
-                )
-                    .into_response(),
-            },
-            false,
-        );
+            }
+        });
+        match self
+            .state
+            .http_client
+            .post(&target)
+            .timeout(Duration::from_secs(6))
+            .json(&rpc)
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let latency_ms = t0.elapsed().as_millis() as u64;
+                let ok = status == 200
+                    && resp
+                        .json::<Value>()
+                        .await
+                        .ok()
+                        .and_then(|j| j.get("result").cloned())
+                        .is_some();
+                AdminResponse::json_ok(json!({
+                    "ok": ok,
+                    "status": status,
+                    "latency_ms": latency_ms
+                }))
+            }
+            Err(e) => AdminResponse::json_ok(json!({ "ok": false, "error": e.to_string() })),
+        }
     }
 
-    if path == "/api/admin/policy" && method == Method::GET {
-        return with_admin_security_headers(
-            (StatusCode::OK, Json(state.policy.snapshot())).into_response(),
-            false,
-        );
-    }
-
-    if path == "/api/admin/reload" && method == Method::POST {
-        return with_admin_security_headers(
-            match state.policy.reload() {
-                Ok(cfg) => (StatusCode::OK, Json(cfg)).into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response(),
-            },
-            false,
-        );
-    }
-
-    if path == "/api/admin/preset" && method == Method::POST {
-        let bytes = match read_body_with_limit(&headers, req.into_body(), 64 * 1024).await {
+    async fn handle_preset(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
+        let body: PresetReq = match read_json_body(headers, body, 64 * 1024, "Invalid JSON").await {
             Ok(b) => b,
             Err(resp) => return resp,
-        };
-        let Ok(body) = serde_json::from_slice::<PresetReq>(&bytes) else {
-            return with_admin_security_headers(
-                (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid JSON"}))).into_response(),
-                false,
-            );
         };
         if !matches!(
             body.preset.as_str(),
             "full" | "coder" | "browser" | "readonly"
         ) {
-            return with_admin_security_headers(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": "unknown preset"})),
-                )
-                    .into_response(),
-                false,
-            );
+            return AdminResponse::json_err(StatusCode::BAD_REQUEST, "unknown preset");
         }
-        return with_admin_security_headers(
-            (
-                StatusCode::OK,
-                Json(crate::policy::PermissionSet::from_preset(&body.preset)),
-            )
-                .into_response(),
-            false,
-        );
+        AdminResponse::json_ok(crate::policy::PermissionSet::from_preset(&body.preset))
     }
 
-    if path == "/api/admin/policy" && method == Method::PUT {
-        let bytes = match read_body_with_limit(&headers, req.into_body(), 1024 * 1024).await {
-            Ok(b) => b,
-            Err(resp) => return resp,
-        };
-        let Ok(mut cfg) = serde_json::from_slice::<PolicyConfig>(&bytes) else {
-            return with_admin_security_headers(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": "Invalid policy JSON"})),
-                )
-                    .into_response(),
-                false,
-            );
-        };
+    async fn handle_policy_put(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
+        let mut cfg: PolicyConfig =
+            match read_json_body(headers, body, 1024 * 1024, "Invalid policy JSON").await {
+                Ok(c) => c,
+                Err(resp) => return resp,
+            };
         if let Some(raw_url) = cfg.public_base_url.as_deref() {
             match normalize_public_base_url(raw_url) {
                 Ok(norm) => cfg.public_base_url = norm,
-                Err(msg) => {
-                    return with_admin_security_headers(
-                        (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response(),
-                        false,
-                    );
-                }
+                Err(msg) => return AdminResponse::json_err(StatusCode::BAD_REQUEST, msg),
             }
         }
-        return with_admin_security_headers(
-            match state.policy.save_config(cfg) {
-                Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": e.to_string()})),
+        match self.state.policy.save_config(cfg) {
+            Ok(saved) => AdminResponse::json_ok(saved),
+            Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    }
+
+    async fn handle_agent_create(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
+        let body: CreateAgentReq =
+            match read_json_body(headers, body, 64 * 1024, "Invalid JSON").await {
+                Ok(b) => b,
+                Err(resp) => return resp,
+            };
+        match self.state.policy.create_agent_with_color(
+            body.name,
+            body.preset,
+            body.enable_seat,
+            body.enable_monitor,
+            body.mon_width,
+            body.mon_height,
+            body.color,
+        ) {
+            Ok(agent) => {
+                let url = format!("{}{}", self.base_url, agent.secret_path);
+                AdminResponse::json_status(
+                    StatusCode::CREATED,
+                    json!({ "agent": agent, "url": url }),
                 )
-                    .into_response(),
-            },
-            false,
-        );
-    }
-
-    if path == "/api/admin/agents" && method == Method::POST {
-        let bytes = match read_body_with_limit(&headers, req.into_body(), 64 * 1024).await {
-            Ok(b) => b,
-            Err(resp) => return resp,
-        };
-        let Ok(body) = serde_json::from_slice::<CreateAgentReq>(&bytes) else {
-            return with_admin_security_headers(
-                (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid JSON"}))).into_response(),
-                false,
-            );
-        };
-        return with_admin_security_headers(
-            match state.policy.create_agent_with_color(
-                body.name,
-                body.preset,
-                body.enable_seat,
-                body.enable_monitor,
-                body.mon_width,
-                body.mon_height,
-                body.color,
-            ) {
-                Ok(agent) => {
-                    let url = format!("{base_url}{}", agent.secret_path);
-                    (
-                        StatusCode::CREATED,
-                        Json(json!({"agent": agent, "url": url})),
-                    )
-                        .into_response()
-                }
-                Err(e) => (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response(),
-            },
-            false,
-        );
-    }
-
-    if let Some(rest) = path.strip_prefix("/api/admin/agents/") {
-        if let Some(raw_agent_id) = rest.strip_suffix("/rotate") {
-            if method == Method::POST && !raw_agent_id.is_empty() && !raw_agent_id.contains('/') {
-                return handlers::handle_agent_rotate(&state, raw_agent_id, &base_url);
             }
-        }
-
-        if !rest.is_empty() && !rest.contains('/') {
-            let agent_id = percent_encoding::percent_decode_str(rest)
-                .decode_utf8_lossy()
-                .into_owned();
-            if agent_id.trim().is_empty() {
-                return with_admin_security_headers(
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"error": "empty agent id"})),
-                    )
-                        .into_response(),
-                    false,
-                );
-            }
-            if method == Method::PATCH {
-                return handlers::handle_agent_patch(&state, &headers, req.into_body(), &agent_id)
-                    .await;
-            }
-            if method == Method::DELETE {
-                return with_admin_security_headers(
-                    match state.policy.delete_agent(&agent_id) {
-                        Ok(true) => {
-                            (StatusCode::OK, Json(json!({"deleted": true}))).into_response()
-                        }
-                        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"})))
-                            .into_response(),
-                        Err(e) => (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({"error": e.to_string()})),
-                        )
-                            .into_response(),
-                    },
-                    false,
-                );
-            }
+            Err(e) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
         }
     }
+}
 
-    with_admin_security_headers((StatusCode::NOT_FOUND, "Not Found").into_response(), false)
+pub async fn handle_admin_request(
+    state: Arc<AppState>,
+    peer: SocketAddr,
+    req: Request<Body>,
+    base_url: String,
+    primary_url: String,
+) -> Response {
+    let control = AdminControl {
+        state,
+        base_url,
+        primary_url,
+    };
+    control.handle(peer, req).await.into_http_response()
 }

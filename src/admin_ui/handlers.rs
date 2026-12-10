@@ -1,15 +1,10 @@
-use super::{
-    active_tunnel_url, ext_token_configured, local_port, read_body_with_limit,
-    with_admin_security_headers,
-};
+use super::{active_tunnel_url, ext_token_configured, local_port, read_json_body, AdminResponse};
 use crate::cli::McpClient;
 use crate::guard;
 use crate::mcp::AppState;
 use crate::policy::{PermissionSet, ToolLevel};
 use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -22,7 +17,7 @@ use std::time::Duration;
 const MAX_AUDIT_TAIL_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
-pub(super) struct GuardTestReq {
+struct GuardTestReq {
     mode: String,
     value: String,
     #[serde(default)]
@@ -30,7 +25,7 @@ pub(super) struct GuardTestReq {
 }
 
 #[derive(Deserialize)]
-pub(super) struct UpdateAgentReq {
+struct UpdateAgentReq {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -39,7 +34,7 @@ pub(super) struct UpdateAgentReq {
     enabled: Option<bool>,
 }
 
-pub(super) fn parse_query_params(query: Option<&str>) -> HashMap<String, String> {
+fn parse_query_params(query: Option<&str>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Some(q) = query else {
         return map;
@@ -163,7 +158,7 @@ pub(super) fn summarize_browser_ua(ua: &str) -> String {
         .to_string()
 }
 
-pub(super) fn evaluate_guard_test(
+fn evaluate_guard_test(
     mode: &str,
     value: &str,
     perms: &PermissionSet,
@@ -228,7 +223,7 @@ pub(super) fn evaluate_guard_test(
     }
 }
 
-pub(super) fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
+fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
     let policy_path = state.policy.path();
     let policy_check = match std::fs::metadata(policy_path) {
         Ok(meta) => {
@@ -445,7 +440,7 @@ async fn fetch_admin_browser_tabs(state: &AppState) -> (String, Vec<Value>) {
     ("none".to_string(), Vec::new())
 }
 
-pub(super) async fn handle_audit(query_str: Option<&str>) -> Response {
+pub(super) async fn handle_audit(query_str: Option<&str>) -> AdminResponse {
     let params = parse_query_params(query_str);
     let limit = params
         .get("limit")
@@ -458,37 +453,20 @@ pub(super) async fn handle_audit(query_str: Option<&str>) -> Response {
     let entries = tokio::task::spawn_blocking(move || read_audit_entries(&audit_path, limit, &q))
         .await
         .unwrap_or_default();
-    with_admin_security_headers(
-        (
-            StatusCode::OK,
-            Json(json!({
-                "entries": entries,
-                "path": audit_path_str
-            })),
-        )
-            .into_response(),
-        false,
-    )
+    AdminResponse::json_ok(json!({
+        "entries": entries,
+        "path": audit_path_str
+    }))
 }
 
 pub(super) async fn handle_guard_test(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     body: Body,
-) -> Response {
-    let bytes = match read_body_with_limit(headers, body, 16 * 1024).await {
+) -> AdminResponse {
+    let body: GuardTestReq = match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await {
         Ok(b) => b,
         Err(resp) => return resp,
-    };
-    let Ok(body) = serde_json::from_slice::<GuardTestReq>(&bytes) else {
-        return with_admin_security_headers(
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "Invalid JSON"})),
-            )
-                .into_response(),
-            false,
-        );
     };
     let cfg = state.policy.snapshot();
     let perms = match body.target.as_deref().map(str::trim) {
@@ -496,150 +474,86 @@ pub(super) async fn handle_guard_test(
         Some(aid) => match cfg.agents.into_iter().find(|a| a.id == aid) {
             Some(a) => a.permissions,
             None => {
-                return with_admin_security_headers(
-                    (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({"error": "unknown target agent"})),
-                    )
-                        .into_response(),
-                    false,
-                );
+                return AdminResponse::json_err(StatusCode::NOT_FOUND, "unknown target agent");
             }
         },
     };
-    with_admin_security_headers(
-        match evaluate_guard_test(&body.mode, &body.value, &perms) {
-            Ok(val) => (StatusCode::OK, Json(val)).into_response(),
-            Err(msg) => (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response(),
-        },
-        false,
-    )
+    match evaluate_guard_test(&body.mode, &body.value, &perms) {
+        Ok(val) => AdminResponse::json_ok(val),
+        Err(msg) => AdminResponse::json_err(StatusCode::BAD_REQUEST, msg),
+    }
 }
 
-pub(super) fn handle_ptys_list(state: &Arc<AppState>) -> Response {
+pub(super) fn handle_ptys_list(state: &Arc<AppState>) -> AdminResponse {
     let sessions = state.pty.list_sessions();
-    with_admin_security_headers(
-        (StatusCode::OK, Json(json!({ "sessions": sessions }))).into_response(),
-        false,
-    )
+    AdminResponse::json_ok(json!({ "sessions": sessions }))
 }
 
-pub(super) async fn handle_pty_kill(state: &Arc<AppState>, raw_pty_id: &str) -> Response {
+pub(super) async fn handle_pty_kill(state: &Arc<AppState>, raw_pty_id: &str) -> AdminResponse {
     let pty_id = percent_encoding::percent_decode_str(raw_pty_id)
         .decode_utf8_lossy()
         .into_owned();
     if pty_id.trim().is_empty() {
-        return with_admin_security_headers(
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "empty pty id"})),
-            )
-                .into_response(),
-            false,
-        );
+        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty pty id");
     }
-    let killed = state.pty.kill_session(&pty_id).await;
-    with_admin_security_headers(
-        if killed {
-            (StatusCode::OK, Json(json!({"killed": true}))).into_response()
-        } else {
-            (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
-        },
-        false,
-    )
+    if state.pty.kill_session(&pty_id).await {
+        AdminResponse::json_ok(json!({ "killed": true }))
+    } else {
+        AdminResponse::json_err(StatusCode::NOT_FOUND, "not found")
+    }
 }
 
-pub(super) fn handle_rollbacks_list(state: &Arc<AppState>) -> Response {
+pub(super) fn handle_rollbacks_list(state: &Arc<AppState>) -> AdminResponse {
     let rollbacks = state.rollbacks.list();
-    with_admin_security_headers(
-        (StatusCode::OK, Json(json!({ "rollbacks": rollbacks }))).into_response(),
-        false,
-    )
+    AdminResponse::json_ok(json!({ "rollbacks": rollbacks }))
 }
 
-pub(super) async fn handle_rollback_restore(state: &Arc<AppState>, raw_rb_id: &str) -> Response {
+pub(super) async fn handle_rollback_restore(
+    state: &Arc<AppState>,
+    raw_rb_id: &str,
+) -> AdminResponse {
     let rb_id = percent_encoding::percent_decode_str(raw_rb_id)
         .decode_utf8_lossy()
         .into_owned();
     if rb_id.trim().is_empty() {
-        return with_admin_security_headers(
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "empty rollback id"})),
-            )
-                .into_response(),
-            false,
-        );
+        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty rollback id");
     }
     let store = state.rollbacks.clone();
     let rb_id_clone = rb_id.clone();
-    let res =
-        tokio::task::spawn_blocking(move || store.restore_if_exists(&rb_id_clone, false)).await;
-    with_admin_security_headers(
-        match res {
-            Ok(Ok(Some(restored))) => {
-                guard::log_audit(
-                    "fs_rollback",
-                    json!({
-                        "rollback_id": rb_id,
-                        "restored": restored,
-                        "source": "admin_ui"
-                    }),
-                );
-                let primary_path = restored.first().cloned().unwrap_or_default();
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "restored": true,
-                        "path": primary_path,
-                        "paths": restored
-                    })),
-                )
-                    .into_response()
-            }
-            Ok(Ok(None)) => {
-                (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
-            }
-            Ok(Err(e)) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response(),
-        },
-        false,
-    )
+    match tokio::task::spawn_blocking(move || store.restore_if_exists(&rb_id_clone, false)).await {
+        Ok(Ok(Some(restored))) => {
+            guard::log_audit(
+                "fs_rollback",
+                json!({
+                    "rollback_id": rb_id,
+                    "restored": restored,
+                    "source": "admin_ui"
+                }),
+            );
+            let primary_path = restored.first().cloned().unwrap_or_default();
+            AdminResponse::json_ok(json!({
+                "restored": true,
+                "path": primary_path,
+                "paths": restored
+            }))
+        }
+        Ok(Ok(None)) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
+        Ok(Err(e)) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
-pub(super) async fn handle_browser_tabs(state: &Arc<AppState>) -> Response {
+pub(super) async fn handle_browser_tabs(state: &Arc<AppState>) -> AdminResponse {
     let (transport, tabs) = fetch_admin_browser_tabs(state).await;
-    with_admin_security_headers(
-        (
-            StatusCode::OK,
-            Json(json!({
-                "transport": transport,
-                "tabs": tabs
-            })),
-        )
-            .into_response(),
-        false,
-    )
+    AdminResponse::json_ok(json!({
+        "transport": transport,
+        "tabs": tabs
+    }))
 }
 
-pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> Response {
+pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> AdminResponse {
     if !state.ext_bridge.is_connected() {
-        return with_admin_security_headers(
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "extension not connected"})),
-            )
-                .into_response(),
-            false,
-        );
+        return AdminResponse::json_err(StatusCode::SERVICE_UNAVAILABLE, "extension not connected");
     }
     match tokio::time::timeout(
         Duration::from_secs(3),
@@ -647,10 +561,7 @@ pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> Response {
     )
     .await
     {
-        Ok(Ok(_)) => with_admin_security_headers(
-            (StatusCode::OK, Json(json!({"ok": true, "reloading": true}))).into_response(),
-            false,
-        ),
+        Ok(Ok(_)) => AdminResponse::json_ok(json!({ "ok": true, "reloading": true })),
         Ok(Err(e)) => {
             let msg = e.to_string();
             let status = if msg.to_ascii_lowercase().contains("not connected") {
@@ -658,19 +569,9 @@ pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> Response {
             } else {
                 StatusCode::BAD_GATEWAY
             };
-            with_admin_security_headers(
-                (status, Json(json!({"error": msg}))).into_response(),
-                false,
-            )
+            AdminResponse::json_err(status, msg)
         }
-        Err(_) => with_admin_security_headers(
-            (
-                StatusCode::GATEWAY_TIMEOUT,
-                Json(json!({"error": "extension reload timed out"})),
-            )
-                .into_response(),
-            false,
-        ),
+        Err(_) => AdminResponse::json_err(StatusCode::GATEWAY_TIMEOUT, "extension reload timed out"),
     }
 }
 
@@ -679,7 +580,7 @@ pub(super) fn handle_mcp_config(
     query_str: Option<&str>,
     base_url: &str,
     primary_url: &str,
-) -> Response {
+) -> AdminResponse {
     let params = parse_query_params(query_str);
     let client_raw = params
         .get("client")
@@ -688,16 +589,7 @@ pub(super) fn handle_mcp_config(
         .unwrap_or("claude");
     let mcp_client = match McpClient::parse(client_raw) {
         Ok(c) => c,
-        Err(e) => {
-            return with_admin_security_headers(
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": e.to_string()})),
-                )
-                    .into_response(),
-                false,
-            );
-        }
+        Err(e) => return AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
     let client_name = match mcp_client {
         McpClient::Claude => "claude",
@@ -717,76 +609,43 @@ pub(super) fn handle_mcp_config(
         match cfg.agents.into_iter().find(|a| a.id == target_raw) {
             Some(a) => format!("{base_url}{}", a.secret_path),
             None => {
-                return with_admin_security_headers(
-                    (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({"error": "unknown target agent"})),
-                    )
-                        .into_response(),
-                    false,
-                );
+                return AdminResponse::json_err(StatusCode::NOT_FOUND, "unknown target agent");
             }
         }
     };
     let config_json = crate::cli::build_mcp_config_json(&target_url, Some(mcp_client));
-    with_admin_security_headers(
-        (
-            StatusCode::OK,
-            Json(json!({
-                "client": client_name,
-                "url": target_url,
-                "config_json": config_json
-            })),
-        )
-            .into_response(),
-        false,
-    )
+    AdminResponse::json_ok(json!({
+        "client": client_name,
+        "url": target_url,
+        "config_json": config_json
+    }))
 }
 
-pub(super) fn handle_doctor(state: &Arc<AppState>, base_url: &str) -> Response {
+pub(super) fn handle_doctor(state: &Arc<AppState>, base_url: &str) -> AdminResponse {
     let port = local_port();
     let checks = run_admin_doctor(state, base_url, port);
-    with_admin_security_headers(
-        (StatusCode::OK, Json(json!({ "checks": checks }))).into_response(),
-        false,
-    )
+    AdminResponse::json_ok(json!({ "checks": checks }))
 }
 
 pub(super) fn handle_agent_rotate(
     state: &Arc<AppState>,
     raw_agent_id: &str,
     base_url: &str,
-) -> Response {
+) -> AdminResponse {
     let agent_id = percent_encoding::percent_decode_str(raw_agent_id)
         .decode_utf8_lossy()
         .into_owned();
     if agent_id.trim().is_empty() {
-        return with_admin_security_headers(
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "empty agent id"})),
-            )
-                .into_response(),
-            false,
-        );
+        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty agent id");
     }
-    with_admin_security_headers(
-        match state.policy.rotate_agent_secret(&agent_id) {
-            Ok(Some(agent)) => {
-                let url = format!("{base_url}{}", agent.secret_path);
-                (StatusCode::OK, Json(json!({"agent": agent, "url": url}))).into_response()
-            }
-            Ok(None) => {
-                (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
-            }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response(),
-        },
-        false,
-    )
+    match state.policy.rotate_agent_secret(&agent_id) {
+        Ok(Some(agent)) => {
+            let url = format!("{base_url}{}", agent.secret_path);
+            AdminResponse::json_ok(json!({ "agent": agent, "url": url }))
+        }
+        Ok(None) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 pub(super) async fn handle_agent_patch(
@@ -794,36 +653,18 @@ pub(super) async fn handle_agent_patch(
     headers: &HeaderMap,
     body: Body,
     agent_id: &str,
-) -> Response {
-    let bytes = match read_body_with_limit(headers, body, 16 * 1024).await {
+) -> AdminResponse {
+    let body: UpdateAgentReq = match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await
+    {
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let Ok(body) = serde_json::from_slice::<UpdateAgentReq>(&bytes) else {
-        return with_admin_security_headers(
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "Invalid JSON"})),
-            )
-                .into_response(),
-            false,
-        );
-    };
-    with_admin_security_headers(
-        match state
-            .policy
-            .update_agent(agent_id, body.name, body.color, body.enabled)
-        {
-            Ok(Some(agent)) => (StatusCode::OK, Json(json!({"agent": agent}))).into_response(),
-            Ok(None) => {
-                (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
-            }
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": e.to_string()})),
-            )
-                .into_response(),
-        },
-        false,
-    )
+    match state
+        .policy
+        .update_agent(agent_id, body.name, body.color, body.enabled)
+    {
+        Ok(Some(agent)) => AdminResponse::json_ok(json!({ "agent": agent })),
+        Ok(None) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    }
 }

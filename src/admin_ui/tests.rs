@@ -899,3 +899,53 @@ async fn admin_invalid_json_returns_structured_json_errors() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_uniform_json_errors_and_security_headers_across_routes() {
+    let (state, dir) = make_test_state();
+    let local: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+    let remote: SocketAddr = "203.0.113.10:54321".parse().unwrap();
+    let base = "https://mini.example.com".to_string();
+    let primary = "https://mini.example.com/mcp-primary-test".to_string();
+    let check_hdrs = |resp: &Response, csp: bool| {
+        let h = resp.headers();
+        assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(h.get("referrer-policy").unwrap(), "no-referrer");
+        assert_eq!(h.get("cache-control").unwrap(), "no-store");
+        assert_eq!(h.contains_key("content-security-policy"), csp);
+    };
+    let mk = |m: Method, uri: &str, hdrs: &[(&str, &str)], body: &'static str| {
+        let mut b = Request::builder().method(m).uri(uri).header("host", "127.0.0.1:8790");
+        for (k, v) in hdrs {
+            b = b.header(*k, *v);
+        }
+        b.body(Body::from(body)).unwrap()
+    };
+
+    let ui = handle_admin_request(state.clone(), local, mk(Method::GET, "/ui", &[], ""), base.clone(), primary.clone()).await;
+    assert_eq!(ui.status(), StatusCode::OK);
+    check_hdrs(&ui, true);
+
+    for (peer, req, want) in [
+        (local, mk(Method::GET, "/api/admin/no-such-route", &[], ""), StatusCode::NOT_FOUND),
+        (local, mk(Method::POST, "/api/admin/reload", &[("origin", "https://evil.example")], ""), StatusCode::FORBIDDEN),
+        (remote, mk(Method::GET, "/api/admin/state", &[], ""), StatusCode::FORBIDDEN),
+        (local, mk(Method::POST, "/api/admin/preset", &[("content-length", "9999999")], ""), StatusCode::PAYLOAD_TOO_LARGE),
+        (local, mk(Method::POST, "/api/admin/guard-test", &[], "{bad"), StatusCode::BAD_REQUEST),
+        (local, mk(Method::POST, "/api/admin/handoff/resolve", &[], "{bad"), StatusCode::BAD_REQUEST),
+        (local, mk(Method::POST, "/api/admin/test-link", &[], "{bad"), StatusCode::BAD_REQUEST),
+    ] {
+        let uri = req.uri().to_string();
+        let resp = handle_admin_request(state.clone(), peer, req, base.clone(), primary.clone()).await;
+        assert_eq!(resp.status(), want, "uri={uri}");
+        check_hdrs(&resp, false);
+        let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+        assert!(ct.starts_with("application/json"), "uri={uri} ct={ct}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("uri={uri}: {e}"));
+        assert_eq!(body["ok"], json!(false), "uri={uri} body={body}");
+        assert!(body["error"].as_str().is_some_and(|s| !s.is_empty()), "uri={uri} body={body}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
