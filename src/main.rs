@@ -635,6 +635,18 @@ pub(crate) fn resolve_local_bind_url() -> (String, u16) {
     (format!("http://{host}:{port}"), port)
 }
 
+fn write_stdout_line(text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = writeln!(out, "{text}") {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
@@ -642,9 +654,9 @@ async fn main() -> anyhow::Result<()> {
         match flag {
             "--help" | "-h" => {
                 println!(
-                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--name <agent>] [--non-interactive]
+                    "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--name <agent>] [--url <https://...>] [--non-interactive]
                            30-second guided setup wizard (provisions agent & prints 1-URL link)
-      --tui                Launch native terminal Control Center (tools, scope, agents)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -770,11 +782,11 @@ async fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "--version" | "-V" => {
-                println!("mini-mcpd {}", env!("CARGO_PKG_VERSION"));
+                write_stdout_line(&format!("mini-mcpd {}", env!("CARGO_PKG_VERSION")))?;
                 return Ok(());
             }
             "--print-url" => {
-                println!("{}", resolve_capability_url());
+                write_stdout_line(&resolve_capability_url())?;
                 return Ok(());
             }
             "--mcp-config" => {

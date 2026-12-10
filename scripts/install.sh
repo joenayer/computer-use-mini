@@ -69,7 +69,7 @@ if [ -z "${TAG}" ] || [ "${TAG}" = "latest" ]; then
   if [ -z "${TAG}" ] && command -v gh >/dev/null 2>&1; then
     TAG="$(gh release view -R "${REPO}" --json tagName -q '.tagName' 2>/dev/null || true)"
   fi
-  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.9.5 to pin a version)"
+  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.9.6 to pin a version)"
 else
   case "${TAG}" in
     v*) ;;
@@ -128,6 +128,35 @@ else
 fi
 
 printf 'Installed %s to %s/%s\n' "${TAG}" "${INSTALL_DIR}" "${BIN_NAME}"
+
+EXT_ARCHIVE="computer-use-mini-chrome-extension.zip"
+EXT_DIR="${MINI_MCP_EXT_DIR:-${HOME}/.local/share/computer-use-mini/extension}"
+EXT_DL_OK=0
+if curl -fsSL -o "${TMPDIR}/${EXT_ARCHIVE}" "${BASE_URL}/${EXT_ARCHIVE}" 2>/dev/null; then
+  EXT_DL_OK=1
+elif command -v gh >/dev/null 2>&1 && gh release download "${TAG}" -R "${REPO}" -D "${TMPDIR}" --clobber -p "${EXT_ARCHIVE}" >/dev/null 2>&1; then
+  EXT_DL_OK=1
+fi
+if [ "${EXT_DL_OK}" = "1" ] && [ -f "${TMPDIR}/${EXT_ARCHIVE}" ]; then
+  if awk -v file="${EXT_ARCHIVE}" '{ sub(/\r$/, "") } $2 == file || $2 == "*" file { print; found=1 } END { exit !found }' "${TMPDIR}/SHA256SUMS.txt" > "${TMPDIR}/ext.sha256" 2>/dev/null; then
+    if [ "${SHA_CMD}" = "sha256sum" ]; then
+      (cd "${TMPDIR}" && sha256sum -c ext.sha256 >/dev/null) || err "SHA256 verification failed for ${EXT_ARCHIVE}"
+    else
+      (cd "${TMPDIR}" && shasum -a 256 -c ext.sha256 >/dev/null) || err "SHA256 verification failed for ${EXT_ARCHIVE}"
+    fi
+  fi
+  mkdir -p "${EXT_DIR}"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -oq "${TMPDIR}/${EXT_ARCHIVE}" -d "${EXT_DIR}"
+    printf 'Extracted MV3 Chrome extension to %s\n' "${EXT_DIR}"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -m zipfile -e "${TMPDIR}/${EXT_ARCHIVE}" "${EXT_DIR}"
+    printf 'Extracted MV3 Chrome extension to %s\n' "${EXT_DIR}"
+  else
+    cp "${TMPDIR}/${EXT_ARCHIVE}" "${EXT_DIR}/${EXT_ARCHIVE}"
+    printf 'Saved MV3 Chrome extension zip to %s/%s (unzip it to load in chrome://extensions)\n' "${EXT_DIR}" "${EXT_ARCHIVE}"
+  fi
+fi
 
 if [ "${MINI_MCP_INSTALL_DESKTOP:-0}" = "1" ]; then
   APP_DIR="${HOME}/.local/share/applications"

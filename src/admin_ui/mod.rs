@@ -275,7 +275,35 @@ pub(super) fn local_port() -> u16 {
         .unwrap_or(8790)
 }
 
-pub(super) fn ext_token_configured() -> bool {
+pub(super) fn detect_extension_dir() -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("extension"));
+            }
+            candidates.push(dir.join("extension"));
+        }
+    }
+    candidates.push(
+        guard::user_home_dir()
+            .join(".local")
+            .join("share")
+            .join("computer-use-mini")
+            .join("extension"),
+    );
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("extension"));
+    }
+    for dir in candidates {
+        if dir.join("manifest.json").is_file() {
+            return Some(dir.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn ext_token_configured() -> bool {
     std::env::var("MINI_MCP_EXT_TOKEN")
         .ok()
         .is_some_and(|s| !s.trim().is_empty())
@@ -393,6 +421,7 @@ pub async fn handle_admin_request(
                     "palette": AGENT_COLOR_PALETTE,
                     "policy": state.policy.snapshot(),
                     "extension": state.ext_bridge.status(),
+                    "extension_dir": detect_extension_dir(),
                     "pending_handoffs": state.handoffs.list_pending(),
                     "tool_defs": build_tool_defs(),
                     "metrics": metrics_snap,
