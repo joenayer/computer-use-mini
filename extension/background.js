@@ -21,6 +21,10 @@ const pendingAgentWindows = new Map();
 const lastSnapshots = new Map();
 /** @type {Set<number>} tabIds with an async close in flight */
 const closingTabIds = new Set();
+/** @type {Set<number>} tabIds currently being released by the agent (suppresses onUpdated user-disconnect false positive) */
+const releasingTabs = new Set();
+/** @type {Map<number, number>} tabId -> monotonic visual epoch; invalidates in-flight applyVisualIndicator calls on release/close */
+const tabVisualEpoch = new Map();
 /** @type {Map<number, Promise<void>>} tabId -> in-flight SoM overlay cleanup promise */
 const pendingSomCleanup = new Map();
 /** @type {Set<number>} tabIds with persistent chrome.debugger attached (emulate/block_urls) */
@@ -207,6 +211,7 @@ async function pruneEmptyTabGroup(groupId) {
 }
 
 async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconnected = false } = {}) {
+  tabVisualEpoch.set(tabId, (tabVisualEpoch.get(tabId) || 0) + 1);
   const prevGroupId = tabVisualMeta.get(tabId)?.groupId ?? null;
   // Delete tabVisualMeta BEFORE ungrouping so chrome.tabs.onUpdated (groupId === -1)
   // does not misclassify an agent release as a user-initiated disconnect.
@@ -217,6 +222,8 @@ async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconn
     disconnectedTabs.add(tabId);
   } else {
     disconnectedTabs.delete(tabId);
+    releasingTabs.add(tabId);
+    setTimeout(() => releasingTabs.delete(tabId), 500);
   }
   const paused = pausedTabs.get(tabId);
   if (paused) {
@@ -600,7 +607,8 @@ function injectedUpdateVisualIndicator(visual, point, control) {
 
 async function applyVisualIndicator(tab, visual, point = null) {
   if (!tab || !tab.id || !visual) return;
-  if (disconnectedTabs.has(tab.id)) return;
+  if (disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) return;
+  const epoch = tabVisualEpoch.get(tab.id) || 0;
   let assignedGroupId = tabVisualMeta.get(tab.id)?.groupId ?? null;
   try {
     if (visual.enabled && visual.show_tab_groups && chrome.tabs && chrome.tabs.group && chrome.tabGroups) {
@@ -614,9 +622,21 @@ async function applyVisualIndicator(tab, visual, point = null) {
           agentTabGroups.delete(key);
         }
       }
+      if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
+        if (typeof groupId === "number") {
+          try { await chrome.tabs.ungroup(tab.id); } catch (_) {}
+          await pruneEmptyTabGroup(groupId);
+        }
+        return;
+      }
       if (groupId === null) {
         groupId = await chrome.tabs.group({ tabIds: [tab.id] });
         agentTabGroups.set(key, groupId);
+      }
+      if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
+        try { await chrome.tabs.ungroup(tab.id); } catch (_) {}
+        await pruneEmptyTabGroup(groupId);
+        return;
       }
       assignedGroupId = groupId;
       await chrome.tabGroups.update(groupId, {
@@ -625,6 +645,9 @@ async function applyVisualIndicator(tab, visual, point = null) {
       });
     }
   } catch (_) {}
+  if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) {
+    return;
+  }
   tabVisualMeta.set(tab.id, { visual, groupId: assignedGroupId });
   try {
     const u = String(tab.url || "");
@@ -641,6 +664,8 @@ async function applyVisualIndicator(tab, visual, point = null) {
 chrome.tabs.onRemoved.addListener((tabId) => {
   lastSnapshots.delete(String(tabId));
   closingTabIds.delete(tabId);
+  releasingTabs.delete(tabId);
+  tabVisualEpoch.delete(tabId);
   pendingSomCleanup.delete(tabId);
   tabVisualMeta.delete(tabId);
   disconnectedTabs.delete(tabId);
@@ -658,6 +683,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (releasingTabs.has(tabId)) return;
   const meta = tabVisualMeta.get(tabId);
   if (changeInfo.groupId === -1 && meta && meta.groupId !== null) {
     disconnectAgentFromTab(tabId, false);
