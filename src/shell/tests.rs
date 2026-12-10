@@ -1,4 +1,16 @@
-use super::*;
+#[cfg(unix)]
+use super::exec::kill_process_group_args;
+use super::exec::{fold_output, shell_exec, wrap_powershell_utf8_command, PS_UTF8_PREFIX};
+use super::pty::PtyManager;
+use super::pty_ring::{
+    check_split_line_guard, pty_enter_bytes, update_pending_line, PtyRing, MAX_PENDING_LINE_BYTES,
+    MAX_PTY_BUFFER,
+};
+use crate::guard;
+use serde_json::json;
+#[cfg(unix)]
+use std::process::Stdio;
+use std::time::Duration;
 
 #[test]
 fn pty_ring_wraparound_past_512kb_with_monotonic_cursor() {
@@ -274,4 +286,76 @@ fn powershell_utf8_wrapping_applies_only_to_windows_powershell() {
     assert!(wrapped_ci.starts_with(PS_UTF8_PREFIX));
     let pwsh = wrap_powershell_utf8_command("pwsh.exe", "echo '日本語'");
     assert_eq!(pwsh, "echo '日本語'");
+}
+
+#[tokio::test]
+async fn shell_exec_expands_tilde_cwd() {
+    let home = guard::user_home_dir();
+    #[cfg(unix)]
+    let command = "pwd -P";
+    #[cfg(windows)]
+    let command = "(Get-Location).Path";
+
+    let res = shell_exec(&json!({
+        "command": command,
+        "cwd": "~"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(res["exit_code"], 0);
+    let actual = std::path::PathBuf::from(res["stdout"].as_str().unwrap().trim());
+    let expected = std::fs::canonicalize(&home).unwrap_or(home);
+    let actual_canon = std::fs::canonicalize(&actual).unwrap_or(actual);
+    assert_eq!(actual_canon, expected);
+}
+
+#[tokio::test]
+async fn pty_start_expands_tilde_cwd_and_io_hints_on_unknown_session() {
+    let mgr = PtyManager::new();
+
+    // No active sessions -> actionable suggestion to list or start
+    let err_empty = mgr
+        .io(&json!({"session_id": "pty-missing"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_empty.contains("unknown PTY session 'pty-missing'"));
+    assert!(err_empty.contains("Call pty_manage(action=\"list\") or pty_start(...)"));
+
+    // Start a PTY with cwd: "~" and verify it runs inside user_home_dir
+    let home = guard::user_home_dir();
+    let expected = std::fs::canonicalize(&home).unwrap_or(home);
+    #[cfg(unix)]
+    let cmd = "pwd -P; sleep 5";
+    #[cfg(windows)]
+    let cmd = "(Get-Location).Path; Start-Sleep -Seconds 5";
+
+    let started = mgr
+        .start(&json!({
+            "command": cmd,
+            "cwd": "~",
+            "wait_ms": 250
+        }))
+        .await
+        .unwrap();
+    let sid = started["session_id"].as_str().unwrap().to_string();
+    let out = started["output"].as_str().unwrap_or("");
+    assert!(
+        out.contains(&expected.to_string_lossy().to_string()),
+        "expected PTY output to contain home dir '{}', got: {out:?}",
+        expected.display()
+    );
+
+    // With an active session -> hint lists active session IDs
+    let err_active = mgr
+        .io(&json!({"session_id": "pty-nope"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err_active.contains("unknown PTY session 'pty-nope'"));
+    assert!(err_active.contains(&format!("active sessions: [{sid}]")));
+
+    let _ = mgr
+        .manage(&json!({"action": "kill", "session_id": sid}))
+        .await;
 }
