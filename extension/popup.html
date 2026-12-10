@@ -240,6 +240,7 @@
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+      button:active { transform: none; }
     }
     button.danger {
       color: var(--danger);

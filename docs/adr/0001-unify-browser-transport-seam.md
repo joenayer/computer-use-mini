@@ -15,7 +15,7 @@ Previously, `BrowserEngine` (`src/browser/mod.rs`) and its submodules (`tabs.rs`
 
 ## Decision
 
-Introduce a single `BrowserTransport` seam inside `src/browser/` with explicit backend adapters (`Mv3ExtensionAdapter` and `CdpAdapter`):
+Introduce a single `BrowserTransport` seam (`src/browser/transport.rs`) exposing `SelectedTransport::{Extension, Cdp}` and typed `ExtensionCommand` requests:
 
 - Centralize backend selection (`profile`, extension connectivity, and fallback rules) in one transport dispatcher rather than per-tool `if should_use_extension(...)` branches.
 - Normalize responses (metadata tags, error formats, and binary/image payloads) at the transport boundary so every browser submodule consumes a uniform contract.

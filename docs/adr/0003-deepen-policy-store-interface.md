@@ -21,8 +21,7 @@ Because callers inspect raw `PolicyConfig` snapshots and OS display provisioning
 Deepen the `PolicyStore` interface into a clean domain boundary:
 
 - Expose high-level, intention-revealing operations on `PolicyStore` for request authentication (`resolve_for_request`), authorization (`enforce_tool_policy`), preset application, and agent CRUD/secret rotation, hiding atomic file-swap and normalization mechanics behind the store.
-- Separate pure policy/path-scope evaluation from OS-specific input seat and virtual monitor provisioning so `PolicyStore` remains deterministic and platform-agnostic.
-- Bring core policy modules below the standard 1,000-line Guardrail #8 ratchet ceiling without changing the on-disk `policy.json` schema.
+- Keep OS-specific input seat and virtual monitor provisioning private inside `src/policy.rs` today (with extraction into a dedicated submodule planned as follow-up work to bring `src/policy.rs` below the 1,000-line ceiling) without changing the on-disk `policy.json` schema.
 
 ## Consequences
 

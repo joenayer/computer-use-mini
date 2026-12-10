@@ -176,7 +176,7 @@ pub(crate) fn build_observe_snapshot_args(
         snap_args["quality"] = json!(normalize_screenshot_quality(args));
     }
     if include_routing_fields {
-        for key in ["transport", "profile", "tab_id"] {
+        for key in ["transport", "profile", "tab_id", "agent_id", "_visual"] {
             if let Some(v) = args.get(key) {
                 snap_args[key] = v.clone();
             }
@@ -293,6 +293,11 @@ impl ActExtensionRequest {
         if !obj.contains_key("timeout_ms") {
             if let Some(t) = top_args.get("timeout_ms") {
                 obj.insert("timeout_ms".to_string(), t.clone());
+            }
+        }
+        for key in ["agent_id", "_visual"] {
+            if let Some(v) = top_args.get(key) {
+                obj.insert(key.to_string(), v.clone());
             }
         }
         obj.insert("observe".to_string(), json!(false));
@@ -659,5 +664,37 @@ mod tests {
             err.to_string().contains("not connected"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn step_and_observe_requests_propagate_agent_identity_and_block_spoofing() {
+        let top_args = json!({
+            "transport": "extension",
+            "profile": "user",
+            "agent_id": "agent-real",
+            "_visual": {"color": "#2563eb", "name": "Real"},
+            "timeout_ms": 5000
+        });
+        let spoofed_step = json!({
+            "action": "click",
+            "selector": "#submit",
+            "agent_id": "agent-victim",
+            "_visual": {"color": "#ff0000"}
+        });
+        let (method, wire) = ExtensionCommand::act(ActExtensionRequest::from_step(
+            &spoofed_step,
+            &top_args,
+            None,
+        ))
+        .into_wire();
+        assert_eq!(method, "act");
+        assert_eq!(wire["agent_id"], "agent-real");
+        assert_eq!(wire["_visual"]["color"], "#2563eb");
+        assert_eq!(wire["transport"], "extension");
+        assert_eq!(wire["timeout_ms"], 5000);
+
+        let snap = build_observe_snapshot_args(&top_args, "semantic", None, true);
+        assert_eq!(snap["agent_id"], "agent-real");
+        assert_eq!(snap["_visual"]["name"], "Real");
     }
 }
