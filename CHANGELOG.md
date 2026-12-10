@@ -3,6 +3,15 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.9] - 2026-12-10
+
+### Deep Architecture Seams, UI Motion Polish & Release Supply-Chain Automation
+- **Unified `BrowserTransport` Seam (`src/browser/transport.rs`, `src/browser/{mod,act,autowait,snapshot,tabs,inspect}.rs`)**: Centralized MV3 Extension vs. Native CDP routing, typed `ExtensionCommand` wire serialization (`press_key` modifier normalization + CDP bitmask parity, `screenshot_quality` clamping `[20, 95]`, post-action `observe` snapshot construction), and spoof-resistant `agent_id`/`_visual` propagation across multi-step actions.
+- **Collapsed `AdminControl` Router & Uniform JSON Errors (`src/admin_ui/{mod,handlers,tunnel,tests}.rs`)**: Replaced 21 ad-hoc path branches and 51 scattered security-header wrappers with a single `AdminControl` + `AdminResponse` exit seam enforcing hardened security headers (`nosniff`, `DENY`, `no-referrer`, `no-store`, strict CSP on HTML) and uniform JSON `{"ok":false,"error":...}` payloads across all `/api/admin/*` error routes.
+- **Deepened `PolicyStore` Interface (`src/policy.rs`, `src/policy_tests.rs`, `src/{tui,cli_init}.rs`)**: Narrowed `src/policy.rs`'s public surface from 41 to 29 items, unified `create_agent(..., color)` and `AgentProfile::isolation_summary()`, and added 4 new policy store unit tests (163 total Rust tests, 0 Clippy warnings on Linux + Windows).
+- **UI & Motion Polish (`src/admin_ui/ui.html`, `extension/popup.html`)**: Reduced `/ui` ripple animation from `380ms` to `260ms`, anchored `.spop` color popover `transform-origin` dynamically to its trigger side, added tactile `:active { transform: scale(0.97) }` press feedback (disabled under `prefers-reduced-motion: reduce`), and gated `:hover` rules behind `@media (hover: hover) and (pointer: fine)` in `extension/popup.html` while keeping `ui.html` at `76,547 B` (`<= 76,800 B`).
+- **Release Automation, Supply-Chain CI & ADRs (`scripts/bump_version.sh`, `scripts/check_guardrails.sh`, `.woodpecker/ci.yml`, `GLOSSARY.md`, `docs/adr/0001`–`0004`)**: Added an idempotent 11-file version bumper wired directly into Guardrail #3, added a `security-audit` (`cargo audit`) step to Woodpecker CI, and authored the canonical domain glossary and Architecture Decision Records.
+
 ## [0.9.8] - 2026-12-10
 
 ### Complete MV3-vs-CDP Browser Parity & WCAG AA UI Polish
