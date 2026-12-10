@@ -351,43 +351,84 @@ impl BrowserEngine {
             "close" => {
                 let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
                 let tab_ids: Vec<String> = if all {
-                    self.list_raw_targets(&profile)
-                        .await?
-                        .into_iter()
-                        .filter_map(|t| t["id"].as_str().map(str::to_string))
-                        .collect()
+                    if profile.kind == "agent" {
+                        self.list_raw_targets(&profile)
+                            .await?
+                            .into_iter()
+                            .filter_map(|t| t["id"].as_str().map(str::to_string))
+                            .collect()
+                    } else {
+                        let prefix = format!("{}:", profile.kind);
+                        self.sessions
+                            .lock()
+                            .await
+                            .keys()
+                            .filter_map(|k| k.strip_prefix(&prefix).map(str::to_string))
+                            .collect()
+                    }
                 } else {
-                    let tab_id = args
-                        .get("tab_id")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| anyhow!("missing 'tab_id'"))?;
-                    vec![tab_id.to_string()]
+                    let tab_id = if let Some(id) = args.get("tab_id").and_then(|v| v.as_str()) {
+                        id.to_string()
+                    } else {
+                        self.list_raw_targets(&profile)
+                            .await?
+                            .first()
+                            .and_then(|t| t["id"].as_str())
+                            .map(str::to_string)
+                            .ok_or_else(|| anyhow!("missing 'tab_id' and no open tabs"))?
+                    };
+                    vec![tab_id]
                 };
                 for tab_id in &tab_ids {
                     if let Some(ref base) = profile.http_base {
-                        let resp = match self
+                        match self
                             .http
                             .get(format!("{base}/json/close/{tab_id}"))
                             .send()
                             .await
                         {
-                            Ok(r) => r,
-                            Err(e) => {
-                                self.invalidate_profile_cache().await;
-                                return Err(e.into());
+                            Ok(resp) if resp.status().is_success() => {}
+                            Ok(resp) => {
+                                let status = resp.status();
+                                if all {
+                                    tracing::warn!(
+                                        tab_id = %tab_id,
+                                        %status,
+                                        "CDP /json/close non-success during close(all); continuing"
+                                    );
+                                } else {
+                                    self.invalidate_profile_cache().await;
+                                    return Err(anyhow!("CDP /json/close HTTP {status}"));
+                                }
                             }
-                        };
-                        if !resp.status().is_success() {
-                            self.invalidate_profile_cache().await;
-                            return Err(anyhow!("CDP /json/close HTTP {}", resp.status()));
+                            Err(e) => {
+                                if all {
+                                    tracing::warn!(
+                                        tab_id = %tab_id,
+                                        error = %e,
+                                        "CDP /json/close failed during close(all); continuing"
+                                    );
+                                } else {
+                                    self.invalidate_profile_cache().await;
+                                    return Err(e.into());
+                                }
+                            }
                         }
                     } else if let Some(ref bws) = profile.browser_ws {
                         if let Err(e) = self
                             .browser_ws_call(bws, "Target.closeTarget", json!({"targetId": tab_id}))
                             .await
                         {
-                            self.invalidate_profile_cache().await;
-                            return Err(e);
+                            if all {
+                                tracing::warn!(
+                                    tab_id = %tab_id,
+                                    error = %e,
+                                    "CDP Target.closeTarget failed during close(all); continuing"
+                                );
+                            } else {
+                                self.invalidate_profile_cache().await;
+                                return Err(e);
+                            }
                         }
                     }
                     self.evict_tab(&profile, tab_id).await;

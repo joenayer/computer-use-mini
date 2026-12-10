@@ -166,6 +166,9 @@ function releaseAllOverlaysOnDisconnect() {
     ...pausedTabs.keys(),
     ...activeHandoffs.keys(),
   ]);
+  for (const tabId of tabIds) {
+    tabVisualEpoch.set(tabId, (tabVisualEpoch.get(tabId) || 0) + 1);
+  }
   for (const [tabId, paused] of pausedTabs.entries()) {
     pausedTabs.delete(tabId);
     try {
@@ -222,8 +225,10 @@ async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconn
     disconnectedTabs.add(tabId);
   } else {
     disconnectedTabs.delete(tabId);
-    releasingTabs.add(tabId);
-    setTimeout(() => releasingTabs.delete(tabId), 500);
+    if (ungroup) {
+      releasingTabs.add(tabId);
+      setTimeout(() => releasingTabs.delete(tabId), 500);
+    }
   }
   const paused = pausedTabs.get(tabId);
   if (paused) {
@@ -646,6 +651,10 @@ async function applyVisualIndicator(tab, visual, point = null) {
     }
   } catch (_) {}
   if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) {
+    if (typeof assignedGroupId === "number") {
+      try { await chrome.tabs.ungroup(tab.id); } catch (_) {}
+      await pruneEmptyTabGroup(assignedGroupId);
+    }
     return;
   }
   tabVisualMeta.set(tab.id, { visual, groupId: assignedGroupId });
@@ -657,6 +666,18 @@ async function applyVisualIndicator(tab, visual, point = null) {
         func: injectedUpdateVisualIndicator,
         args: [visual, point, buildControlState(tab.id)],
       });
+      if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            func: () => {
+              const el = document.getElementById("__mini_mcp_ind__");
+              if (el) el.remove();
+            },
+          });
+        } catch (_) {}
+        return;
+      }
     }
   } catch (_) {}
 }
@@ -683,9 +704,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (releasingTabs.has(tabId)) return;
   const meta = tabVisualMeta.get(tabId);
-  if (changeInfo.groupId === -1 && meta && meta.groupId !== null) {
+  if (!releasingTabs.has(tabId) && changeInfo.groupId === -1 && meta && meta.groupId !== null) {
     disconnectAgentFromTab(tabId, false);
     return;
   }
@@ -1341,52 +1361,51 @@ async function rpcTabs(params = {}) {
 
     case "close": {
       const closeOne = async (tabId, winId) => {
-        const prevGroupId = await cleanupTabVisualsAndDebugger(tabId, {
-          ungroup: false,
-          markDisconnected: false,
-        });
         closingTabIds.add(tabId);
+        try {
+          const prevGroupId = await cleanupTabVisualsAndDebugger(tabId, {
+            ungroup: false,
+            markDisconnected: false,
+          });
 
-        // Check if this tab belongs to a tracked agent window (O(1) in-memory scan)
-        let trackedAgentIds = null;
-        for (const [aid, trackedWinId] of agentWindows.entries()) {
-          if (trackedWinId === winId) {
-            if (!trackedAgentIds) trackedAgentIds = [];
-            trackedAgentIds.push(aid);
-          }
-        }
-
-        if (trackedAgentIds) {
-          // Preserve multi-agent concurrency safety: wait for tab removal and
-          // eagerly prune agentWindows if removing the last tab closed the window.
-          try {
-            await chrome.tabs.remove(tabId);
-          } finally {
-            closingTabIds.delete(tabId);
-          }
-          let pruned = false;
-          try {
-            await chrome.windows.get(winId);
-          } catch (_) {
-            for (const aid of trackedAgentIds) {
-              if (agentWindows.get(aid) === winId) {
-                agentWindows.delete(aid);
-                pruned = true;
-              }
+          // Check if this tab belongs to a tracked agent window (O(1) in-memory scan)
+          let trackedAgentIds = null;
+          for (const [aid, trackedWinId] of agentWindows.entries()) {
+            if (trackedWinId === winId) {
+              if (!trackedAgentIds) trackedAgentIds = [];
+              trackedAgentIds.push(aid);
             }
           }
-          if (pruned) {
-            await persistAgentWindows();
+
+          if (trackedAgentIds) {
+            // Preserve multi-agent concurrency safety: wait for tab removal and
+            // eagerly prune agentWindows if removing the last tab closed the window.
+            try {
+              await chrome.tabs.remove(tabId);
+            } catch (_) {}
+            let pruned = false;
+            try {
+              await chrome.windows.get(winId);
+            } catch (_) {
+              for (const aid of trackedAgentIds) {
+                if (agentWindows.get(aid) === winId) {
+                  agentWindows.delete(aid);
+                  pruned = true;
+                }
+              }
+            }
+            if (pruned) {
+              await persistAgentWindows();
+            }
+          } else {
+            try {
+              await chrome.tabs.remove(tabId);
+            } catch (_) {}
           }
-        } else {
-          try {
-            await chrome.tabs.remove(tabId);
-          } catch (_) {
-          } finally {
-            closingTabIds.delete(tabId);
-          }
+          await pruneEmptyTabGroup(prevGroupId);
+        } finally {
+          closingTabIds.delete(tabId);
         }
-        await pruneEmptyTabGroup(prevGroupId);
       };
 
       if (params.all === true) {

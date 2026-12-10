@@ -933,6 +933,11 @@ def main() -> int:
 
         def test_browser_act_emulate_and_block_urls():
             nonlocal opened_tab_id
+            st_adm, _, raw_adm, _ = runner.http_request(f"{base_url}/api/admin/state")
+            if st_adm == 200:
+                adm = json.loads(raw_adm)
+                if not (adm.get("extension") or {}).get("connected"):
+                    return "skipped (MV3 extension not connected on test daemon)"
             is_err, tab_open, txt, _ = runner.call_tool(
                 "browser_tabs",
                 {"action": "open", "transport": "extension", "isolated_window": True, "url": "https://example.com", "wait_ms": 1200},
@@ -1110,11 +1115,71 @@ def main() -> int:
                 assert "root:x:0:0" not in txt, f"sensitive file leaked for {target}"
             return f"{len(ssrf_urls)}/{len(ssrf_urls)} SSRF targets blocked"
 
+        def test_browser_tabs_two_phase_finish():
+            nonlocal opened_tab_id
+            st, resp, _ = runner.rpc("tools/list")
+            assert st == 200, st
+            tools = resp["result"]["tools"]
+            est_tokens = len(json.dumps(tools)) / 4.0
+            assert est_tokens < 5000, f"est tokens {est_tokens:.0f} >= 5000"
+            bt = next((t for t in tools if t["name"] == "browser_tabs"), None)
+            assert bt is not None, "browser_tabs missing from tools/list"
+            props = bt["inputSchema"]["properties"]
+            actions = set(props["action"]["enum"])
+            for req_act in ("release", "close", "finish"):
+                assert req_act in actions, f"missing action '{req_act}' in browser_tabs enum: {actions}"
+            assert "all" in props, f"missing 'all' property in browser_tabs schema: {list(props.keys())}"
+
+            st_adm, _, raw_adm, _ = runner.http_request(f"{base_url}/api/admin/state")
+            assert st_adm == 200, f"/api/admin/state returned {st_adm}"
+            adm = json.loads(raw_adm)
+            vis = adm.get("visual_indicators") or {}
+            on_finish = vis.get("on_finish")
+            assert on_finish in ("release", "close"), f"unexpected visual_indicators.on_finish: {vis}"
+
+            if not (adm.get("extension") or {}).get("connected"):
+                return f"schema+state ok (on_finish={on_finish}, ext disconnected; live tab check skipped)"
+
+            is_err, tab_open, txt, _ = runner.call_tool(
+                "browser_tabs",
+                {"action": "open", "transport": "extension", "isolated_window": True, "url": "https://example.com", "wait_ms": 1000},
+                timeout=20.0,
+            )
+            assert not is_err and isinstance(tab_open, dict), f"open failed: {txt[:200]}"
+            tid = str(tab_open.get("tab_id") or tab_open.get("id") or "")
+            assert tid, f"missing tab_id: {tab_open}"
+            opened_tab_id = tid
+            try:
+                is_err, rel, txt_rel, _ = runner.call_tool(
+                    "browser_tabs", {"action": "release", "tab_id": tid}, timeout=10.0
+                )
+                assert not is_err and isinstance(rel, dict), f"release failed: {txt_rel[:200]}"
+                assert rel.get("released") is True and rel.get("left_open") is True, f"bad release response: {rel}"
+
+                # Verify released tab stays open and allows agent return
+                is_err, ev, txt_ev, _ = runner.call_tool(
+                    "browser_eval", {"tab_id": tid, "expression": "document.title"}, timeout=10.0
+                )
+                assert not is_err and isinstance(ev, dict), f"return after release failed: {txt_ev[:200]}"
+                title_val = str(ev.get("value") if "value" in ev else ev.get("result", ""))
+                assert "Example" in title_val, f"unexpected title after release return: {ev}"
+
+                is_err, fin, txt_fin, _ = runner.call_tool(
+                    "browser_tabs", {"action": "finish", "tab_id": tid}, timeout=10.0
+                )
+                assert not is_err and isinstance(fin, dict), f"finish failed: {txt_fin[:200]}"
+                assert fin.get("requested_action") == "finish" and fin.get("resolved_action") in ("release", "close"), fin
+                return f"schema+state ok (on_finish={on_finish}), live release->return->finish({fin.get('resolved_action')})->close ok"
+            finally:
+                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
+                opened_tab_id = None
+
         runner.run_test("tool.browser_tabs_snap_diff_act_eval_pdf", test_browser_full)
         runner.run_test("tool.browser_snapshot_hybrid", test_browser_snapshot_hybrid)
         runner.run_test("tool.browser_act_observe_hybrid", test_browser_act_observe_hybrid)
         runner.run_test("tool.browser_act_spa_autowait", test_browser_act_spa_autowait)
         runner.run_test("tool.browser_act_emulate_and_block_urls", test_browser_act_emulate_and_block_urls)
+        runner.run_test("tool.browser_tabs_two_phase_finish", test_browser_tabs_two_phase_finish)
         runner.run_test("security.browser_fast_fetch_ssrf", test_browser_fast_fetch_ssrf)
 
         # ------------------------------------------------------------------

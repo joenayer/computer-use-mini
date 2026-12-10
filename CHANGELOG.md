@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.10] - 2026-12-10
+
+### Two-Phase Browser Tab Finish, Runtime Efficiency & Monolith Elimination
+- **Two-Phase Browser Tab Finish (`src/browser/tabs.rs`, `extension/background.js`, `src/admin_ui/ui.html`, `src/mcp/tool_defs.rs`, `tests/e2e_suite.py`)**: Added `release`, `close`, and policy-driven `finish` actions with `all: true` support across MV3 Extension and Native CDP, Control Center `visual_indicators.on_finish` default (`release` vs `close`), ReadOnly `release` permission, scoped CDP `close(all: true)` on non-agent profiles, per-tab error resilience in `close(all: true)`, and `tabVisualEpoch`/`releasingTabs`/`closingTabIds` race hardening.
+- **Runtime Memory, Thread-Reap & CPU% Normalization (`Cargo.toml`, `src/main.rs`, `src/system_info.rs`)**: Dropped `sysinfo` `multithread` (eliminating 32 immortal `rayon` threads), capped Tokio worker threads (`2..=4`) with `max_blocking_threads(16)` and `10s` keep-alive, and normalized process CPU% to `0..=100%` of total machine capacity on Linux and Windows.
+- **Monolith Elimination & Supply-Chain Hygiene (`src/`, `Cargo.lock`)**: Enforced the universal `<= 1,000`-line file ceiling across all `src/**/*.rs` files and upgraded yanked `serde` to `1.0.230`.
+
 ## [0.9.9] - 2026-12-10
 
 ### Deep Architecture Seams, UI Motion Polish & Release Supply-Chain Automation

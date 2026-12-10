@@ -1,6 +1,6 @@
 [package]
 name = "mini-mcpd"
-version = "0.9.9"
+version = "0.9.10"
 edition = "2021"
 rust-version = "1.85"
 description = "Single-binary safe Rust remote Computer-Use and Signed-In Chrome MCP server (1-URL zero-step connect)"
