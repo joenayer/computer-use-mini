@@ -3,6 +3,18 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.7] - 2026-12-10
+
+### First-Install UX, Tunnel Discovery & Control Center Polish
+- **Smart Tunnel Provider Detection & URL Setup (`src/admin_ui/`, `src/tui.rs`, `src/cli_init.rs`)**: Added `detect_tunnel_providers()` (`cloudflared`, `tailscale`, `ngrok` + OS-native install commands) and `normalize_public_base_url()`, upgraded the `/ui` Remote Access & URL card with Local vs Cloud guidance, live provider badges, copyable install commands, and Save & Test, added the TUI `[4] URL & Tunnel` tab with OS-gated controls (`allow_sudo` Unix-only, MPX seats Linux-only), and added `--url` support to `--init`.
+- **Zero-Friction First Launch (`src/main.rs`, `scripts/install.sh`, `src/admin_ui/ui.html`)**: `mini-mcpd --gui` now auto-starts the daemon detached in the background (with `CREATE_NO_WINDOW` on Windows) and polls loopback for up to 2.5 s before opening Chrome; `scripts/install.sh` now downloads, SHA256-verifies, and extracts the MV3 Chrome extension automatically (matching `install.ps1`), paired with a guided auto-hiding **Connect Chrome** card in `/ui`.
+- **Agent 1 Onboarding & Legacy Migration (`src/policy.rs`, `src/admin_ui/ui.html`)**: Auto-migrates legacy `"Primary"` agent labels to `"Agent 1"`, fixes Agent 1 rename persistence, and stops live 5 s `/ui` polling from clobbering active onboarding or 2FA handoff inputs.
+
+### Fixed
+- **Gemini CLI Streamable HTTP Config (`src/cli.rs`, `src/cli_tests.rs`)**: Fixed `--mcp-config --client gemini`, `--init --client gemini`, and `/api/admin/client-config?client=gemini` to emit `"httpUrl"` (Streamable HTTP) instead of `"url"` (SSE).
+- **Chrome MV3 Extension Take-Control & Overlay Lifecycle (`extension/background.js`, `extension/popup.js`)**: Added instant `Escape` takeover, blocked `mousedown`/`mouseup`/`auxclick`/`dblclick` leaks on the working input shield (preserving touch tap-to-take-control), removed stuck handoff cards on tabs without `tabVisualMeta`, released all overlays/shields on daemon disconnect and forced reconnect (`connect(true)`), and diffed popup Controlled Tabs to prevent click flicker.
+- **CLI, macOS & Packaging Hygiene (`src/cli_init.rs`, `src/cli.rs`, `src/main.rs`, `scripts/install.sh`, `systemd/mini-mcpd.service`, `docs/CLIENTS.md`, `scripts/check_guardrails.sh`)**: Added live `POST /api/admin/reload` and `--client` default preservation in `--init`, routed all CLI output flags through pipe-safe `write_stdout_line()`, added macOS `.app` / Playwright browser detection in `--doctor`, made `install.sh` fail cleanly with `cargo install` guidance on macOS and gated `.desktop` creation to Linux, removed legacy `mini-mcp-oauth.service` / `OAUTH_UPSTREAM` from `systemd/mini-mcpd.service`, added Zed and Permanent Cloudflare Named Tunnel sections to `docs/CLIENTS.md`, and codified installer version-pin and systemd hygiene checks in `scripts/check_guardrails.sh`.
+
 ## [0.9.6] - 2026-12-09
 
 ### Public Open-Source Readiness & Zero Context Leakage
