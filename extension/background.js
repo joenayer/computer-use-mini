@@ -46,6 +46,29 @@ async function ensureDebuggerAttached(tabId) {
   debuggerAttachedTabs.add(tabId);
 }
 
+async function withDebugger(tabId, fn) {
+  const target = { tabId };
+  const keepAttached = debuggerAttachedTabs.has(tabId);
+  if (!keepAttached) {
+    try {
+      await chrome.debugger.attach(target, "1.3");
+    } catch (err) {
+      if (!String(err?.message || err).includes("Already attached")) {
+        throw err;
+      }
+    }
+  }
+  try {
+    return await fn(target);
+  } finally {
+    if (!keepAttached) {
+      try {
+        await chrome.debugger.detach(target);
+      } catch (_) {}
+    }
+  }
+}
+
 /** @type {Map<string, number>} agentId -> Chrome tabGroupId */
 const agentTabGroups = new Map();
 
@@ -2409,6 +2432,148 @@ async function rpcAct(params = {}) {
       continue;
     }
 
+    if (action === "drag") {
+      const fromX = Number(s.from_x);
+      const fromY = Number(s.from_y);
+      const toX = Number(s.to_x);
+      const toY = Number(s.to_y);
+      if (![fromX, fromY, toX, toY].every(Number.isFinite)) {
+        allStepResults.push({
+          index: i,
+          action: "drag",
+          ok: false,
+          error: "drag requires finite numeric from_x, from_y, to_x, to_y",
+        });
+        failed = true;
+        if (s.stop_on_error !== false) break;
+        continue;
+      }
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: (fx, fy, tx, ty) => {
+          const startEl = document.elementFromPoint(fx, fy) || document.body || document.documentElement;
+          const endEl = document.elementFromPoint(tx, ty) || document.body || document.documentElement;
+          const mk = (x, y, buttons) => ({
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            view: window,
+            clientX: x,
+            clientY: y,
+            button: 0,
+            buttons,
+          });
+          startEl.dispatchEvent(new PointerEvent("pointerover", mk(fx, fy, 0)));
+          startEl.dispatchEvent(new MouseEvent("mouseover", mk(fx, fy, 0)));
+          startEl.dispatchEvent(new PointerEvent("pointerdown", mk(fx, fy, 1)));
+          startEl.dispatchEvent(new MouseEvent("mousedown", mk(fx, fy, 1)));
+          const steps = 5;
+          for (let k = 1; k <= steps; k++) {
+            const cx = fx + ((tx - fx) * k) / steps;
+            const cy = fy + ((ty - fy) * k) / steps;
+            const curEl = document.elementFromPoint(cx, cy) || startEl;
+            curEl.dispatchEvent(new PointerEvent("pointermove", mk(cx, cy, 1)));
+            curEl.dispatchEvent(new MouseEvent("mousemove", mk(cx, cy, 1)));
+          }
+          if (startEl.draggable && typeof DataTransfer === "function" && typeof DragEvent === "function") {
+            const dt = new DataTransfer();
+            startEl.dispatchEvent(new DragEvent("dragstart", { ...mk(fx, fy, 1), dataTransfer: dt }));
+            endEl.dispatchEvent(new DragEvent("dragenter", { ...mk(tx, ty, 1), dataTransfer: dt }));
+            endEl.dispatchEvent(new DragEvent("dragover", { ...mk(tx, ty, 1), dataTransfer: dt }));
+            endEl.dispatchEvent(new DragEvent("drop", { ...mk(tx, ty, 0), dataTransfer: dt }));
+            startEl.dispatchEvent(new DragEvent("dragend", { ...mk(tx, ty, 0), dataTransfer: dt }));
+          }
+          endEl.dispatchEvent(new PointerEvent("pointerup", mk(tx, ty, 0)));
+          endEl.dispatchEvent(new MouseEvent("mouseup", mk(tx, ty, 0)));
+        },
+        args: [fromX, fromY, toX, toY],
+      });
+      allStepResults.push({ index: i, action: "drag", ok: true });
+      continue;
+    }
+
+    if (action === "dialog") {
+      const accept = typeof s.accept === "boolean" ? s.accept : true;
+      const dlgParams = { accept };
+      if (typeof s.prompt_text === "string") {
+        dlgParams.promptText = s.prompt_text;
+      }
+      await withDebugger(tab.id, async (target) => {
+        await chrome.debugger.sendCommand(target, "Page.enable", {});
+        await chrome.debugger.sendCommand(target, "Page.handleJavaScriptDialog", dlgParams);
+      });
+      allStepResults.push({ index: i, action: "dialog", accept, ok: true });
+      continue;
+    }
+
+    if (action === "upload") {
+      const files = Array.isArray(s.files) ? s.files.map(String).filter(Boolean) : [];
+      if (files.length === 0) {
+        allStepResults.push({
+          index: i,
+          action: "upload",
+          ok: false,
+          error: "upload requires a non-empty 'files' array",
+        });
+        failed = true;
+        if (s.stop_on_error !== false) break;
+        continue;
+      }
+      const sel =
+        s.ref !== undefined && s.ref !== null
+          ? `[data-mcp-ref="${String(s.ref).replace(/"/g, '\\"')}"]`
+          : typeof s.selector === "string" && s.selector
+            ? s.selector
+            : "";
+      if (!sel) {
+        allStepResults.push({
+          index: i,
+          action: "upload",
+          ok: false,
+          error: "upload requires 'ref' or 'selector' targeting an <input type=\"file\">",
+        });
+        failed = true;
+        if (s.stop_on_error !== false) break;
+        continue;
+      }
+      const uploadRes = await withDebugger(tab.id, async (target) => {
+        const evalExpr = `(() => {
+          const sel = ${JSON.stringify(sel)};
+          function findDeep(root) {
+            try { const m = root.querySelector(sel); if (m) return m; } catch (_) {}
+            const all = root.querySelectorAll("*");
+            for (const n of all) {
+              if (n.shadowRoot) { const hit = findDeep(n.shadowRoot); if (hit) return hit; }
+            }
+            return null;
+          }
+          return findDeep(document);
+        })()`;
+        const resp = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+          expression: evalExpr,
+          returnByValue: false,
+        });
+        const objectId = resp?.result?.objectId;
+        if (!objectId) {
+          return { ok: false, error: `file input element not found for upload (${sel})` };
+        }
+        await chrome.debugger.sendCommand(target, "DOM.enable", {});
+        await chrome.debugger.sendCommand(target, "DOM.setFileInputFiles", {
+          objectId,
+          files,
+        });
+        return { ok: true };
+      });
+      if (!uploadRes.ok) {
+        allStepResults.push({ index: i, action: "upload", ok: false, error: uploadRes.error });
+        failed = true;
+        if (s.stop_on_error !== false) break;
+        continue;
+      }
+      allStepResults.push({ index: i, action: "upload", files: files.length, ok: true });
+      continue;
+    }
+
     if (action === "wait_ms") {
       const ms = Math.max(0, Math.min(Number(s.ms ?? s.wait_ms ?? 250), 15_000));
       await sleepMs(ms);
@@ -2570,6 +2735,9 @@ async function rpcAct(params = {}) {
           cAction === "navigate" ||
           cAction === "emulate" ||
           cAction === "block_urls" ||
+          cAction === "drag" ||
+          cAction === "dialog" ||
+          cAction === "upload" ||
           cAction === "wait_ms" ||
           cAction === "wait_for" ||
           stepMayNavigate(candidate)
@@ -2937,12 +3105,7 @@ async function rpcInspect(params = {}) {
 // ---------------------------------------------------------------------------
 
 async function evalViaDebugger(tabId, expression) {
-  const target = { tabId };
-  const keepAttached = debuggerAttachedTabs.has(tabId);
-  if (!keepAttached) {
-    await chrome.debugger.attach(target, "1.3");
-  }
-  try {
+  return withDebugger(tabId, async (target) => {
     const resp = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
       expression: `(async () => { return (${expression}); })()`,
       awaitPromise: true,
@@ -2956,13 +3119,7 @@ async function evalViaDebugger(tabId, expression) {
       );
     }
     return resp.result ? resp.result.value : undefined;
-  } finally {
-    if (!keepAttached) {
-      try {
-        await chrome.debugger.detach(target);
-      } catch (_) {}
-    }
-  }
+  });
 }
 
 async function rpcEval(params = {}) {

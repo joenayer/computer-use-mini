@@ -988,7 +988,74 @@ def main() -> int:
                     assert all(s.get("ok") for s in blk_res["steps"]), f"block_urls step failed: {blk_res}"
                 else:
                     assert blk_res.get("ok") is True, f"block_urls not ok: {blk_res}"
-                return f"mv3 emulate=390x844/dark, block_urls=ok"
+
+                # Inject drag listener + file input to verify MV3 drag & upload end-to-end
+                up_file = os.path.join(tmp_dir, "mv3_upload_test.txt")
+                with open(up_file, "w") as uf:
+                    uf.write("mv3-upload-ok")
+                is_err, _, txt_inj, _ = runner.call_tool(
+                    "browser_eval",
+                    {
+                        "tab_id": tid,
+                        "expression": (
+                            "(() => {"
+                            "  window.__dragLog = [];"
+                            "  window.addEventListener('mousedown', e => window.__dragLog.push(['down', Math.round(e.clientX), Math.round(e.clientY)]));"
+                            "  window.addEventListener('mouseup', e => window.__dragLog.push(['up', Math.round(e.clientX), Math.round(e.clientY)]));"
+                            "  const inp = document.createElement('input');"
+                            "  inp.type = 'file'; inp.id = 'mv3-up';"
+                            "  document.body.appendChild(inp);"
+                            "  return 'ready';"
+                            "})()"
+                        ),
+                    },
+                    timeout=10.0,
+                )
+                assert not is_err, f"inject drag/upload harness failed: {txt_inj[:200]}"
+
+                is_err, drg_res, txt_drg, _ = runner.call_tool(
+                    "browser_act",
+                    {
+                        "tab_id": tid,
+                        "action": "drag",
+                        "from_x": 40,
+                        "from_y": 40,
+                        "to_x": 180,
+                        "to_y": 120,
+                    },
+                    timeout=15.0,
+                )
+                assert not is_err and isinstance(drg_res, dict), f"drag failed: {txt_drg[:300]}"
+                assert all(s.get("ok") for s in drg_res.get("steps", [{"ok": drg_res.get("ok")}])), f"drag step failed: {drg_res}"
+
+                is_err, up_res, txt_up, _ = runner.call_tool(
+                    "browser_act",
+                    {
+                        "tab_id": tid,
+                        "action": "upload",
+                        "selector": "#mv3-up",
+                        "files": [up_file],
+                    },
+                    timeout=15.0,
+                )
+                assert not is_err and isinstance(up_res, dict), f"upload failed: {txt_up[:300]}"
+                assert all(s.get("ok") for s in up_res.get("steps", [{"ok": up_res.get("ok")}])), f"upload step failed: {up_res}"
+
+                is_err, ev_chk, txt_chk, _ = runner.call_tool(
+                    "browser_eval",
+                    {
+                        "tab_id": tid,
+                        "expression": "JSON.stringify({drag: window.__dragLog, file: document.getElementById('mv3-up')?.files?.[0]?.name || ''})",
+                    },
+                    timeout=10.0,
+                )
+                assert not is_err and isinstance(ev_chk, dict), f"verify drag/upload failed: {txt_chk[:200]}"
+                raw_chk = ev_chk.get("value") if "value" in ev_chk else ev_chk.get("result", "{}")
+                chk = json.loads(raw_chk) if isinstance(raw_chk, str) else (raw_chk or {})
+                assert len(chk.get("drag", [])) >= 2, f"expected mousedown+mouseup drag events, got {chk}"
+                assert chk.get("file") == "mv3_upload_test.txt", f"expected uploaded filename mv3_upload_test.txt, got {chk}"
+
+                return "mv3 emulate=390x844/dark, block_urls=ok, drag=ok, upload=ok"
             finally:
                 runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None

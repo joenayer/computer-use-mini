@@ -324,3 +324,37 @@ fn provisioned_agent_cannot_spoof_browser_agent_id() {
 
     let _ = std::fs::remove_file(&tmp_path);
 }
+
+#[test]
+fn browser_act_schema_actions_have_cdp_and_mv3_parity() {
+    let defs = tool_definitions();
+    let browser_act = defs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "browser_act")
+        .expect("browser_act schema present");
+    let actions = browser_act["inputSchema"]["properties"]["action"]["enum"]
+        .as_array()
+        .expect("browser_act action enum present");
+    let cdp_src = include_str!("browser/act.rs");
+    let mv3_src = include_str!("../extension/background.js");
+
+    for val in actions {
+        let act = val.as_str().expect("action string");
+        // ask_user is intercepted in Rust before transport dispatch.
+        if act == "ask_user" {
+            continue;
+        }
+        let cdp_needle = format!("\"{act}\"");
+        assert!(
+            cdp_src.contains(&cdp_needle),
+            "browser_act action '{act}' missing from CDP handler src/browser/act.rs"
+        );
+        let mv3_needle = format!("action === \"{act}\"");
+        assert!(
+            mv3_src.contains(&mv3_needle),
+            "browser_act action '{act}' missing from MV3 handler extension/background.js"
+        );
+    }
+}
