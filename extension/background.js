@@ -111,6 +111,11 @@ function resumeTabForAgent(tabId) {
 }
 
 function releaseAllOverlaysOnDisconnect() {
+  const tabIds = new Set([
+    ...tabVisualMeta.keys(),
+    ...pausedTabs.keys(),
+    ...activeHandoffs.keys(),
+  ]);
   for (const [tabId, paused] of pausedTabs.entries()) {
     pausedTabs.delete(tabId);
     try {
@@ -118,7 +123,6 @@ function releaseAllOverlaysOnDisconnect() {
     } catch (_) {}
   }
   activeHandoffs.clear();
-  const tabIds = Array.from(tabVisualMeta.keys());
   tabVisualMeta.clear();
   for (const tabId of tabIds) {
     try {
@@ -189,12 +193,12 @@ async function refreshTabOverlay(tabId) {
   const meta = tabVisualMeta.get(tabId);
   const handoff = activeHandoffs.get(tabId);
   const visual = (meta && meta.visual) || (handoff ? { enabled: true, show_border: true, show_cursor: false, name: handoff.agent_id || "Agent", color: "#E84A27" } : null);
-  if (!visual) return;
+  const control = visual ? buildControlState(tabId) : { mode: "remove" };
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
       func: injectedUpdateVisualIndicator,
-      args: [visual, null, buildControlState(tabId)],
+      args: [visual, null, control],
     });
   } catch (_) {}
 }
@@ -202,7 +206,7 @@ async function refreshTabOverlay(tabId) {
 function injectedUpdateVisualIndicator(visual, point, control) {
   const ID = "__mini_mcp_ind__";
   let host = document.getElementById(ID);
-  if (host && host.getAttribute("data-mini-v") !== "4") {
+  if (host && host.getAttribute("data-mini-v") !== "5") {
     host.remove();
     host = null;
   }
@@ -223,7 +227,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
   if (!host) {
     host = document.createElement("div");
     host.id = ID;
-    host.setAttribute("data-mini-v", "4");
+    host.setAttribute("data-mini-v", "5");
     host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483646;overflow:hidden;";
     const shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
@@ -276,11 +280,13 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     const shield = document.createElement("div");
     shield.className = "shield";
     shield.title = "Click anywhere to take control from the agent";
-    shield.addEventListener("pointerdown", (e) => {
-      if (!e.isTrusted) return;
-      e.preventDefault();
-      e.stopPropagation();
-    });
+    for (const ev of ["pointerdown", "mousedown", "mouseup", "auxclick", "dblclick"]) {
+      shield.addEventListener(ev, (e) => {
+        if (!e.isTrusted) return;
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    }
     shield.addEventListener("click", (e) => {
       if (!e.isTrusted) return;
       e.preventDefault();
@@ -715,6 +721,7 @@ async function connect(force = false) {
     } catch (_) {}
     ws = null;
     connecting = false;
+    releaseAllOverlaysOnDisconnect();
   }
   if (connecting) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
