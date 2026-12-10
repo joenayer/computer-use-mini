@@ -935,7 +935,7 @@ def main() -> int:
             nonlocal opened_tab_id
             is_err, tab_open, txt, _ = runner.call_tool(
                 "browser_tabs",
-                {"action": "open", "profile": "agent", "url": "https://example.com", "wait_ms": 1200},
+                {"action": "open", "transport": "extension", "isolated_window": True, "url": "https://example.com", "wait_ms": 1200},
                 timeout=20.0,
             )
             assert not is_err and isinstance(tab_open, dict), f"open failed: {txt[:200]}"
@@ -946,7 +946,6 @@ def main() -> int:
                 is_err, emu_res, txt, _ = runner.call_tool(
                     "browser_act",
                     {
-                        "profile": "agent",
                         "tab_id": tid,
                         "action": "emulate",
                         "width": 390,
@@ -956,35 +955,42 @@ def main() -> int:
                     },
                     timeout=15.0,
                 )
-                assert not is_err and isinstance(emu_res, dict) and emu_res.get("ok") is True, f"emulate failed: {txt[:300]}"
+                assert not is_err and isinstance(emu_res, dict), f"emulate failed: {txt[:300]}"
+                if "steps" in emu_res:
+                    assert all(s.get("ok") for s in emu_res["steps"]), f"emulate step failed: {emu_res}"
+                else:
+                    assert emu_res.get("ok") is True, f"emulate not ok: {emu_res}"
                 is_err, ev, txt2, _ = runner.call_tool(
                     "browser_eval",
                     {
-                        "profile": "agent",
                         "tab_id": tid,
                         "expression": "JSON.stringify({w:window.innerWidth,dark:window.matchMedia('(prefers-color-scheme: dark)').matches})",
                     },
                     timeout=10.0,
                 )
                 assert not is_err and isinstance(ev, dict), f"eval after emulate failed: {txt2[:200]}"
-                metrics = json.loads(ev.get("result", "{}"))
+                raw_val = ev.get("value") if "value" in ev else ev.get("result", "{}")
+                metrics = json.loads(raw_val) if isinstance(raw_val, str) else (raw_val or {})
                 assert metrics.get("w") == 390, f"expected innerWidth 390, got {metrics}"
                 assert metrics.get("dark") is True, f"expected dark_mode true, got {metrics}"
 
                 is_err, blk_res, txt3, _ = runner.call_tool(
                     "browser_act",
                     {
-                        "profile": "agent",
                         "tab_id": tid,
                         "action": "block_urls",
                         "patterns": ["*://blocked.invalid/*"],
                     },
                     timeout=15.0,
                 )
-                assert not is_err and isinstance(blk_res, dict) and blk_res.get("ok") is True, f"block_urls failed: {txt3[:300]}"
-                return f"emulate=390x844/dark, block_urls=ok"
+                assert not is_err and isinstance(blk_res, dict), f"block_urls failed: {txt3[:300]}"
+                if "steps" in blk_res:
+                    assert all(s.get("ok") for s in blk_res["steps"]), f"block_urls step failed: {blk_res}"
+                else:
+                    assert blk_res.get("ok") is True, f"block_urls not ok: {blk_res}"
+                return f"mv3 emulate=390x844/dark, block_urls=ok"
             finally:
-                runner.call_tool("browser_tabs", {"action": "close", "profile": "agent", "tab_id": tid}, timeout=10.0)
+                runner.call_tool("browser_tabs", {"action": "close", "tab_id": tid}, timeout=10.0)
                 opened_tab_id = None
 
         def test_browser_fast_fetch_ssrf():
