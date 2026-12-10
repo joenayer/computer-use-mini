@@ -209,7 +209,8 @@ fn policy_agent_capability_revocation_and_concurrent_hot_reload() {
             false,
             false,
             1920,
-            1080
+            1080,
+            None,
         )
         .is_err());
 
@@ -221,6 +222,7 @@ fn policy_agent_capability_revocation_and_concurrent_hot_reload() {
             false,
             1920,
             1080,
+            None,
         )
         .expect("create agent");
     assert!(store
@@ -281,4 +283,246 @@ fn policy_windows_verbatim_prefix_and_case_folding() {
     let denied = normalize_path_slashes_and_case(r"C:\Workspace\Secrets", true);
     let target = normalize_path_slashes_and_case(r"\\?\c:\workspace\SECRETS\key.pem", true);
     assert!(path_within(&target, &denied));
+}
+
+#[test]
+fn secret_path_matching_is_exact_and_collision_free() {
+    assert!(path_matches_ct("/s3cr3t", "/s3cr3t"));
+    assert!(path_matches_ct("/s3cr3t/", "/s3cr3t"));
+    assert!(path_matches_ct("/s3cr3t/mcp", "/s3cr3t"));
+    assert!(!path_matches_ct("/s3cr3t2", "/s3cr3t"));
+    assert!(!path_matches_ct("/s3cr3", "/s3cr3t"));
+    assert!(!path_matches_ct("/mcp", "/s3cr3t"));
+}
+
+#[test]
+fn policy_store_load_save_normalization_and_corrupt_fallback() {
+    let dir = std::env::temp_dir().join(format!(
+        "mini_mcp_policy_norm_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let path = dir.join("policy.json");
+
+    // Missing file loads normalized defaults
+    let store = PolicyStore::load_from(path.clone());
+    assert_eq!(store.path(), path.as_path());
+    let snap = store.snapshot();
+    assert_eq!(snap.global.max_fs_depth, 6);
+    assert_eq!(snap.global.default_browser_profile, "auto");
+    assert_eq!(snap.global.level_for("fs_read"), ToolLevel::Full);
+
+    // Save clamps out-of-range values and normalizes public_base_url
+    let mut cfg = store.snapshot();
+    cfg.global.max_fs_depth = 99;
+    cfg.global.default_browser_profile = "invalid_profile".into();
+    cfg.public_base_url = Some("https://mini.example.com///".into());
+    let saved = store.save_config(cfg).expect("save normalized config");
+    assert_eq!(saved.global.max_fs_depth, 12);
+    assert_eq!(saved.global.default_browser_profile, "auto");
+    assert_eq!(
+        saved.public_base_url.as_deref(),
+        Some("https://mini.example.com")
+    );
+    assert_eq!(
+        store.effective_base_url("http://127.0.0.1:8790/"),
+        "https://mini.example.com"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "policy.json must be written with 0600 mode");
+    }
+
+    // Fresh store reads back persisted normalized values
+    let reopened = PolicyStore::load_from(path.clone());
+    assert_eq!(reopened.snapshot().global.max_fs_depth, 12);
+
+    // Non-HTTP(S) public_base_url is stripped to None, falling back cleanly
+    let mut bad_url = reopened.snapshot();
+    bad_url.public_base_url = Some("ftp://invalid.example.com".into());
+    let saved_bad = reopened.save_config(bad_url).expect("save strips bad url");
+    assert_eq!(saved_bad.public_base_url, None);
+    assert_eq!(
+        reopened.effective_base_url("http://127.0.0.1:8790/"),
+        "http://127.0.0.1:8790"
+    );
+
+    // Corrupt JSON on disk falls back safely to defaults on load_from
+    fs::write(&path, "{not valid json").unwrap();
+    let recovered = PolicyStore::load_from(path.clone());
+    assert_eq!(recovered.snapshot().global.max_fs_depth, 6);
+    assert!(recovered.reload().is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn policy_store_preset_application_covers_all_presets() {
+    let full = PermissionSet::from_preset("full");
+    assert!(full.allow_sudo);
+    assert!(full.allow_destructive);
+    assert_eq!(full.max_fs_depth, 6);
+    assert_eq!(full.level_for("desktop_act"), ToolLevel::Full);
+
+    let coder = PermissionSet::from_preset("coder");
+    assert!(!coder.allow_sudo);
+    assert!(!coder.allow_destructive);
+    assert_eq!(coder.level_for("desktop_act"), ToolLevel::Off);
+    assert_eq!(coder.level_for("browser_act"), ToolLevel::Off);
+    assert_eq!(coder.level_for("shell_exec"), ToolLevel::Scoped);
+    assert_eq!(coder.level_for("fs_write"), ToolLevel::Scoped);
+    assert_eq!(coder.level_for("fs_read"), ToolLevel::Full);
+
+    let browser = PermissionSet::from_preset("browser");
+    assert!(!browser.allow_sudo);
+    assert_eq!(browser.default_browser_profile, "agent");
+    assert_eq!(browser.level_for("browser_act"), ToolLevel::Full);
+    assert_eq!(browser.level_for("shell_exec"), ToolLevel::Off);
+    assert_eq!(browser.level_for("system_info"), ToolLevel::ReadOnly);
+
+    let readonly = PermissionSet::from_preset("readonly");
+    assert!(!readonly.allow_sudo);
+    assert_eq!(readonly.max_fs_depth, 4);
+    assert_eq!(readonly.level_for("fs_read"), ToolLevel::ReadOnly);
+    assert_eq!(readonly.level_for("fs_write"), ToolLevel::Off);
+}
+
+#[test]
+fn policy_store_agent_update_rotate_and_visual_identity() {
+    let path = std::env::temp_dir().join(format!(
+        "mini_mcp_policy_agent_{}.json",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let store = PolicyStore::load_from(path.clone());
+    let primary = "/mcp-primary-token";
+
+    // Empty and oversized agent names are rejected
+    assert!(store
+        .create_agent("   ".into(), "coder".into(), false, false, 1920, 1080, None)
+        .is_err());
+    assert!(store
+        .create_agent(
+            "x".repeat(129),
+            "coder".into(),
+            false,
+            false,
+            1920,
+            1080,
+            None,
+        )
+        .is_err());
+
+    // Create with explicit uppercase hex color -> normalized lowercase
+    let agent = store
+        .create_agent(
+            "Ops Bot".into(),
+            "browser".into(),
+            false,
+            false,
+            1920,
+            1080,
+            Some("#ABCDEF".into()),
+        )
+        .expect("create agent");
+    assert_eq!(agent.isolation_summary(), ("disabled", "disabled"));
+
+    let vi_agent = store.visual_identity(Some(&agent.id));
+    assert_eq!(vi_agent["name"], json!("Ops Bot"));
+    assert_eq!(vi_agent["color"], json!("#abcdef"));
+
+    let vi_primary = store.visual_identity(None);
+    assert_eq!(vi_primary["id"], json!("primary"));
+    assert_eq!(vi_primary["name"], json!("Agent 1"));
+
+    // Primary and agent secret paths resolve to their respective identities
+    let (resolved_primary, _) = store
+        .resolve_for_request(primary, primary)
+        .expect("primary resolves");
+    assert_eq!(resolved_primary, "primary");
+    let (resolved_agent, resolved_perms) = store
+        .resolve_for_request(&agent.secret_path, primary)
+        .expect("agent resolves");
+    assert_eq!(resolved_agent, agent.id);
+    assert_eq!(resolved_perms.default_browser_profile, "agent");
+
+    // Rotate secret immediately revokes old secret and authorizes new secret
+    let old_secret = agent.secret_path.clone();
+    let rotated = store
+        .rotate_agent_secret(&agent.id)
+        .expect("rotate ok")
+        .expect("agent existed");
+    assert_ne!(rotated.secret_path, old_secret);
+    assert!(store.resolve_for_request(&old_secret, primary).is_none());
+    assert!(store
+        .resolve_for_request(&rotated.secret_path, primary)
+        .is_some());
+    assert!(store
+        .rotate_agent_secret("nonexistent")
+        .expect("rotate missing")
+        .is_none());
+
+    // Update name, color, and disable -> revokes access until re-enabled
+    let updated = store
+        .update_agent(
+            &agent.id,
+            Some("Ops Bot v2".into()),
+            Some("#123456".into()),
+            Some(false),
+        )
+        .expect("update ok")
+        .expect("agent existed");
+    assert_eq!(updated.name, "Ops Bot v2");
+    assert!(!updated.enabled);
+    assert!(store
+        .resolve_for_request(&rotated.secret_path, primary)
+        .is_none());
+    assert_eq!(
+        store.visual_identity(Some(&agent.id))["color"],
+        json!("#123456")
+    );
+    assert!(store
+        .update_agent("nonexistent", Some("X".into()), None, None)
+        .expect("update missing")
+        .is_none());
+
+    let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn policy_path_scope_and_tool_gates_enforced() {
+    let mut perms = PermissionSet::from_preset("coder");
+    perms.allowed_paths = vec!["/tmp/workspace".to_string()];
+    perms.denied_paths = vec!["/tmp/workspace/private".to_string()];
+
+    // Sibling prefix must not match allowed_paths
+    assert!(check_path_scope(&perms, "/tmp/workspace/ok.rs").is_ok());
+    assert!(check_path_scope(&perms, "/tmp/workspace2/escape.rs").is_err());
+    assert!(check_path_scope(&perms, "/tmp/workspace/private/key").is_err());
+    assert!(check_path_scope(&perms, "/tmp/workspace/bad\0name").is_err());
+
+    // Sudo and confirm_destructive blocked for coder (Scoped + allow_* = false)
+    let mut sudo_args = json!({"command": "id", "sudo": true});
+    assert!(enforce_tool_policy(&perms, "shell_exec", &mut sudo_args).is_err());
+
+    let mut nested_destr = json!({"params": {"confirm_destructive": true}});
+    assert!(enforce_tool_policy(&perms, "shell_exec", &mut nested_destr).is_err());
+
+    // Network fetch gate
+    perms.allow_network_fetch = false;
+    let mut fetch_args = json!({"url": "https://example.com"});
+    assert!(enforce_tool_policy(&perms, "fs_read", &mut fetch_args).is_err());
+    let mut fast_fetch = json!({"mode": "fast_fetch", "url": "https://example.com"});
+    assert!(enforce_tool_policy(&perms, "browser_inspect", &mut fast_fetch).is_err());
+
+    // Default browser profile injected when omitted, preserved when explicit
+    let browser = PermissionSet::from_preset("browser");
+    let mut tabs_default = json!({"action": "list"});
+    assert!(enforce_tool_policy(&browser, "browser_tabs", &mut tabs_default).is_ok());
+    assert_eq!(tabs_default["profile"], json!("agent"));
+
+    let mut tabs_explicit = json!({"action": "list", "profile": "user"});
+    assert!(enforce_tool_policy(&browser, "browser_tabs", &mut tabs_explicit).is_ok());
+    assert_eq!(tabs_explicit["profile"], json!("user"));
 }

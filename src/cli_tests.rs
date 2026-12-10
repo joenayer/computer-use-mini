@@ -37,18 +37,12 @@ fn mcp_config_client_agent_parsing_and_formatting() {
     );
 
     let mut pol = policy::PolicyConfig::default();
-    pol.agents.push(policy::AgentProfile {
-        id: "agent-1".into(),
-        name: "Agent 1".into(),
-        enabled: true,
-        secret_path: "/mcp-agent1".into(),
-        created_at: "2026-01-01T00:00:00Z".into(),
-        preset: "standard".into(),
-        color: "#3b82f6".into(),
-        permissions: policy::PermissionSet::default(),
-        input_seat: Default::default(),
-        virtual_monitor: Default::default(),
-    });
+    pol.agents.push(policy::AgentProfile::test_fixture(
+        "agent-1",
+        "Agent 1",
+        "/mcp-agent1",
+        true,
+    ));
     assert_eq!(
         resolve_mcp_config_url("https://mini.example.com", "/mcp-main", &pol, None).unwrap(),
         "https://mini.example.com/mcp-main"

@@ -155,7 +155,7 @@ impl PermissionSet {
         self.tools.get(tool).copied().unwrap_or(ToolLevel::Full)
     }
 
-    pub fn normalize(&mut self) {
+    fn normalize(&mut self) {
         for &t in ALL_TOOLS {
             self.tools.entry(t.to_string()).or_insert(ToolLevel::Full);
         }
@@ -170,33 +170,36 @@ impl PermissionSet {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct InputSeatConfig {
-    pub enabled: bool,
+struct InputSeatConfig {
+    enabled: bool,
     #[serde(default)]
-    pub name: String,
+    name: String,
     #[serde(default)]
-    pub master_pointer_id: Option<u32>,
+    master_pointer_id: Option<u32>,
     #[serde(default)]
-    pub master_keyboard_id: Option<u32>,
+    #[allow(dead_code)]
+    master_keyboard_id: Option<u32>,
     #[serde(default)]
-    pub status: String,
+    status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VirtualMonitorConfig {
-    pub enabled: bool,
+struct VirtualMonitorConfig {
+    enabled: bool,
     #[serde(default)]
-    pub name: String,
+    name: String,
     #[serde(default = "default_mon_width")]
-    pub width: u32,
+    width: u32,
     #[serde(default = "default_mon_height")]
-    pub height: u32,
+    #[allow(dead_code)]
+    height: u32,
     #[serde(default = "default_mon_offset_x")]
-    pub offset_x: i32,
+    offset_x: i32,
     #[serde(default)]
-    pub offset_y: i32,
+    #[allow(dead_code)]
+    offset_y: i32,
     #[serde(default)]
-    pub status: String,
+    status: String,
 }
 
 fn default_mon_width() -> u32 {
@@ -246,7 +249,7 @@ fn default_agent_color() -> String {
     AGENT_COLOR_PALETTE[1].to_string()
 }
 
-pub fn sanitize_hex_color(raw: &str, fallback: &str) -> String {
+fn sanitize_hex_color(raw: &str, fallback: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.len() == 7
         && trimmed.starts_with('#')
@@ -259,19 +262,19 @@ pub fn sanitize_hex_color(raw: &str, fallback: &str) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VisualIndicatorConfig {
+struct VisualIndicatorConfig {
     #[serde(default = "default_true")]
-    pub enabled: bool,
+    enabled: bool,
     #[serde(default = "default_primary_color")]
-    pub primary_color: String,
+    primary_color: String,
     #[serde(default = "default_primary_name")]
-    pub primary_name: String,
+    primary_name: String,
     #[serde(default = "default_true")]
-    pub show_tab_groups: bool,
+    show_tab_groups: bool,
     #[serde(default = "default_true")]
-    pub show_cursor: bool,
+    show_cursor: bool,
     #[serde(default = "default_true")]
-    pub show_border: bool,
+    show_border: bool,
 }
 
 impl Default for VisualIndicatorConfig {
@@ -288,7 +291,7 @@ impl Default for VisualIndicatorConfig {
 }
 
 impl VisualIndicatorConfig {
-    pub fn normalize(&mut self) {
+    fn normalize(&mut self) {
         self.primary_color = sanitize_hex_color(&self.primary_color, AGENT_COLOR_PALETTE[0]);
         let trimmed = self.primary_name.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("primary") {
@@ -303,25 +306,51 @@ pub struct AgentProfile {
     pub name: String,
     pub enabled: bool,
     pub secret_path: String,
-    pub created_at: String,
+    #[allow(dead_code)]
+    created_at: String,
     pub preset: String,
     #[serde(default = "default_agent_color")]
-    pub color: String,
+    color: String,
     pub permissions: PermissionSet,
     #[serde(default)]
-    pub input_seat: InputSeatConfig,
+    input_seat: InputSeatConfig,
     #[serde(default)]
-    pub virtual_monitor: VirtualMonitorConfig,
+    virtual_monitor: VirtualMonitorConfig,
+}
+
+impl AgentProfile {
+    /// Returns `(input_seat_status, virtual_monitor_status)` for display without
+    /// exposing internal X11 isolation configuration structs.
+    pub fn isolation_summary(&self) -> (&str, &str) {
+        (&self.input_seat.status, &self.virtual_monitor.status)
+    }
+
+    #[cfg(test)]
+    pub fn test_fixture(id: &str, name: &str, secret_path: &str, enabled: bool) -> Self {
+        Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            enabled,
+            secret_path: secret_path.to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            preset: "full".to_string(),
+            color: default_agent_color(),
+            permissions: PermissionSet::default(),
+            input_seat: InputSeatConfig::default(),
+            virtual_monitor: VirtualMonitorConfig::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyConfig {
     #[serde(default = "default_schema_version")]
-    pub version: u32,
+    #[allow(dead_code)]
+    version: u32,
     #[serde(default)]
     pub public_base_url: Option<String>,
     #[serde(default)]
-    pub visual_indicators: VisualIndicatorConfig,
+    visual_indicators: VisualIndicatorConfig,
     #[serde(default)]
     pub global: PermissionSet,
     #[serde(default)]
@@ -345,7 +374,7 @@ impl Default for PolicyConfig {
 }
 
 impl PolicyConfig {
-    pub fn normalize(&mut self) {
+    fn normalize(&mut self) {
         if let Some(ref mut u) = self.public_base_url {
             let trimmed = u.trim().trim_end_matches('/').to_string();
             if trimmed.is_empty()
@@ -536,28 +565,8 @@ impl PolicyStore {
         })
     }
 
-    pub fn create_agent(
-        &self,
-        name: String,
-        preset: String,
-        enable_seat: bool,
-        enable_monitor: bool,
-        mon_width: u32,
-        mon_height: u32,
-    ) -> Result<AgentProfile> {
-        self.create_agent_with_color(
-            name,
-            preset,
-            enable_seat,
-            enable_monitor,
-            mon_width,
-            mon_height,
-            None,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
-    pub fn create_agent_with_color(
+    pub fn create_agent(
         &self,
         name: String,
         preset: String,
@@ -755,7 +764,7 @@ impl PolicyStore {
     }
 }
 
-pub fn path_matches_ct(req_path: &str, secret_path: &str) -> bool {
+fn path_matches_ct(req_path: &str, secret_path: &str) -> bool {
     if secret_path.is_empty() {
         return false;
     }
@@ -776,7 +785,7 @@ pub fn path_matches_ct(req_path: &str, secret_path: &str) -> bool {
 }
 
 /// Provision an isolated X11 MPX virtual master pointer + keyboard pair for an agent.
-pub fn provision_input_seat(seat_name: &str) -> InputSeatConfig {
+fn provision_input_seat(seat_name: &str) -> InputSeatConfig {
     #[cfg(unix)]
     {
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
@@ -860,7 +869,7 @@ fn lookup_xinput_master_ids(display: &str, seat_name: &str) -> (Option<u32>, Opt
     (ptr_id, kbd_id)
 }
 
-pub fn teardown_input_seat(seat: &InputSeatConfig) {
+fn teardown_input_seat(seat: &InputSeatConfig) {
     #[cfg(unix)]
     {
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
@@ -883,7 +892,7 @@ pub fn teardown_input_seat(seat: &InputSeatConfig) {
 }
 
 /// Provision an optional isolated virtual monitor via `xrandr --setmonitor`.
-pub fn provision_virtual_monitor(
+fn provision_virtual_monitor(
     name: &str,
     width: u32,
     height: u32,
@@ -937,7 +946,7 @@ pub fn provision_virtual_monitor(
     }
 }
 
-pub fn teardown_virtual_monitor(mon: &VirtualMonitorConfig) {
+fn teardown_virtual_monitor(mon: &VirtualMonitorConfig) {
     #[cfg(unix)]
     {
         if mon.name.is_empty() {

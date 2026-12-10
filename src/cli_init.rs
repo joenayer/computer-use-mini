@@ -175,6 +175,7 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
             false,
             1920,
             1080,
+            None,
         )?;
         println!(
             "Created agent profile '{}' (id: {}, preset: {}).",

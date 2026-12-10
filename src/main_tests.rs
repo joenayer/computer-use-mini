@@ -1,16 +1,6 @@
 use super::*;
 
 #[test]
-fn secret_path_matching_is_exact_and_collision_free() {
-    assert!(policy::path_matches_ct("/s3cr3t", "/s3cr3t"));
-    assert!(policy::path_matches_ct("/s3cr3t/", "/s3cr3t"));
-    assert!(policy::path_matches_ct("/s3cr3t/mcp", "/s3cr3t"));
-    assert!(!policy::path_matches_ct("/s3cr3t2", "/s3cr3t"));
-    assert!(!policy::path_matches_ct("/s3cr3", "/s3cr3t"));
-    assert!(!policy::path_matches_ct("/mcp", "/s3cr3t"));
-}
-
-#[test]
 fn read_secret_path_from_generates_persists_and_reloads_without_staging_fallback() {
     let dir = std::env::temp_dir().join(format!(
         "mini-mcpd-secret-test-{}",

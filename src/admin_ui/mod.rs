@@ -799,7 +799,7 @@ impl AdminControl {
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-        match self.state.policy.create_agent_with_color(
+        match self.state.policy.create_agent(
             body.name,
             body.preset,
             body.enable_seat,

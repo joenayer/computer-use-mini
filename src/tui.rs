@@ -391,6 +391,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                         false,
                         1920,
                         1080,
+                        None,
                     ) {
                         Ok(agent) => {
                             cfg.agents.push(agent.clone());
@@ -569,10 +570,11 @@ fn draw(
                     let marker = if i == cursor_idx { "▶" } else { " " };
                     let st = if a.enabled { "ON " } else { "OFF" };
                     if cfg!(target_os = "linux") {
+                        let (seat_status, mon_status) = a.isolation_summary();
                         write!(
                             out,
                             " {marker} [{st}] {} ({}) | seat: {} | mon: {}\r\n",
-                            a.name, a.preset, a.input_seat.status, a.virtual_monitor.status
+                            a.name, a.preset, seat_status, mon_status
                         )?;
                     } else {
                         write!(out, " {marker} [{st}] {} ({})\r\n", a.name, a.preset)?;

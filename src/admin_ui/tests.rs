@@ -1,6 +1,6 @@
 use super::handlers::{read_audit_entries, read_audit_entries_with_cap, summarize_browser_ua};
 use super::*;
-use crate::policy::{AgentProfile, InputSeatConfig, PermissionSet, VirtualMonitorConfig};
+use crate::policy::AgentProfile;
 use axum::http::header::{HeaderName, HOST, ORIGIN};
 
 fn hdrs(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -89,30 +89,18 @@ fn test_link_allowlist_blocks_ssrf_host_suffix_userinfo_and_foreign_ports() {
     let base = "https://mini.example.com";
     let primary = "https://mini.example.com/mcp-primary123";
     let mut cfg = PolicyConfig::default();
-    cfg.agents.push(AgentProfile {
-        id: "research".into(),
-        name: "Research".into(),
-        enabled: true,
-        secret_path: "/mcp-agent-active".into(),
-        created_at: "2026-01-01T00:00:00Z".into(),
-        preset: "browser".into(),
-        color: "#10b981".into(),
-        permissions: PermissionSet::default(),
-        input_seat: InputSeatConfig::default(),
-        virtual_monitor: VirtualMonitorConfig::default(),
-    });
-    cfg.agents.push(AgentProfile {
-        id: "paused".into(),
-        name: "Paused".into(),
-        enabled: false,
-        secret_path: "/mcp-agent-paused".into(),
-        created_at: "2026-01-01T00:00:00Z".into(),
-        preset: "readonly".into(),
-        color: "#f59e0b".into(),
-        permissions: PermissionSet::default(),
-        input_seat: InputSeatConfig::default(),
-        virtual_monitor: VirtualMonitorConfig::default(),
-    });
+    cfg.agents.push(AgentProfile::test_fixture(
+        "research",
+        "Research",
+        "/mcp-agent-active",
+        true,
+    ));
+    cfg.agents.push(AgentProfile::test_fixture(
+        "paused",
+        "Paused",
+        "/mcp-agent-paused",
+        false,
+    ));
 
     // Allowed exact targets
     assert!(is_allowed_test_link(primary, primary, base, 8790, &cfg));
@@ -355,7 +343,7 @@ async fn admin_guard_test_endpoint_checks_command_and_path_against_target() {
     let (state, dir) = make_test_state();
     let agent = state
         .policy
-        .create_agent("Scoped".into(), "readonly".into(), false, false, 1920, 1080)
+        .create_agent("Scoped".into(), "readonly".into(), false, false, 1920, 1080, None)
         .unwrap();
 
     // Dangerous command blocked on primary
@@ -432,7 +420,7 @@ async fn admin_mcp_config_and_doctor_endpoints() {
     let (state, dir) = make_test_state();
     let agent = state
         .policy
-        .create_agent("Coder".into(), "coder".into(), false, false, 1920, 1080)
+        .create_agent("Coder".into(), "coder".into(), false, false, 1920, 1080, None)
         .unwrap();
 
     let (st, val) = call_admin(
@@ -511,7 +499,7 @@ async fn admin_agent_patch_and_rotate_persist_changes() {
     let (state, dir) = make_test_state();
     let agent = state
         .policy
-        .create_agent("Alpha".into(), "coder".into(), false, false, 1920, 1080)
+        .create_agent("Alpha".into(), "coder".into(), false, false, 1920, 1080, None)
         .unwrap();
     let old_secret = agent.secret_path.clone();
 
