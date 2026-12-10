@@ -277,12 +277,8 @@ import pathlib, sys
 
 MAX_NEW = 1000
 CEILINGS = {
-    "src/policy.rs": 1350,
     "src/mcp.rs": 900,
-    "src/shell.rs": 1550,
-    "src/browser/cdp.rs": 1350,
     "src/guard.rs": 900,
-    "src/desktop/mod.rs": 1050,
 }
 
 violations = []
