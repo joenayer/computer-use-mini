@@ -70,6 +70,15 @@ Working rules:\n\
 const QUICK_CMD_TIMEOUT: Duration = Duration::from_secs(3);
 const HW_DISK_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(5);
+const MIN_PROC_CPU_INTERVAL: Duration = Duration::from_millis(500);
+
+struct ProcStatsState {
+    sys: System,
+    cpus: usize,
+    last_refresh: Instant,
+    cached_rss_mb: f64,
+    cached_cpu_pct: f32,
+}
 
 struct HardwareState {
     sys: System,
@@ -105,7 +114,7 @@ impl ProbeCache {
 #[derive(Clone)]
 pub struct SysMonitor {
     hw: Arc<Mutex<HardwareState>>,
-    proc_sys: Arc<Mutex<System>>,
+    proc_stats: Arc<Mutex<ProcStatsState>>,
     cache: Arc<Mutex<ProbeCache>>,
     cache_ttl: Duration,
 }
@@ -123,9 +132,22 @@ impl SysMonitor {
                 .with_memory(MemoryRefreshKind::everything())
                 .with_cpu(CpuRefreshKind::everything()),
         );
-        let cpus = sys.cpus().len();
+        let cpus = sys.cpus().len().max(1);
         let initial_cpu = sys.global_cpu_usage();
         let _ = static_host_info();
+        let pid = sysinfo::Pid::from_u32(std::process::id());
+        let mut psys = System::new_with_specifics(RefreshKind::nothing());
+        psys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing()
+                .with_memory()
+                .with_cpu(),
+        );
+        let initial_rss = psys
+            .process(pid)
+            .map(|p| (p.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0)
+            .unwrap_or(0.0);
         Self {
             hw: Arc::new(Mutex::new(HardwareState {
                 sys,
@@ -133,9 +155,13 @@ impl SysMonitor {
                 last_cpu_refresh: Instant::now(),
                 cached_cpu_usage_pct: initial_cpu,
             })),
-            proc_sys: Arc::new(Mutex::new(System::new_with_specifics(
-                RefreshKind::nothing(),
-            ))),
+            proc_stats: Arc::new(Mutex::new(ProcStatsState {
+                sys: psys,
+                cpus,
+                last_refresh: Instant::now(),
+                cached_rss_mb: initial_rss,
+                cached_cpu_pct: 0.0,
+            })),
             cache: Arc::new(Mutex::new(ProbeCache::default())),
             cache_ttl,
         }
@@ -143,21 +169,29 @@ impl SysMonitor {
 
     pub fn self_process_stats(&self) -> (f64, f32) {
         let pid = sysinfo::Pid::from_u32(std::process::id());
-        let mut sys = self.proc_sys.lock().unwrap_or_else(|e| e.into_inner());
-        sys.refresh_processes_specifics(
-            sysinfo::ProcessesToUpdate::Some(&[pid]),
-            true,
-            sysinfo::ProcessRefreshKind::nothing()
-                .with_memory()
-                .with_cpu(),
-        );
-        if let Some(proc) = sys.process(pid) {
-            let rss_mb = (proc.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0;
-            let cpu_pct = (proc.cpu_usage() * 10.0).round() / 10.0;
-            (rss_mb, cpu_pct)
-        } else {
-            (0.0, 0.0)
+        let mut st = self.proc_stats.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if now.duration_since(st.last_refresh) >= MIN_PROC_CPU_INTERVAL || st.cached_rss_mb <= 0.0 {
+            st.sys.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[pid]),
+                true,
+                sysinfo::ProcessRefreshKind::nothing()
+                    .with_memory()
+                    .with_cpu(),
+            );
+            let cpus = st.cpus.max(1) as f32;
+            if let Some((rss_mb, cpu_pct)) = st.sys.process(pid).map(|proc| {
+                let rss = (proc.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0;
+                // Normalize per-core Linux/macOS CPU% into 0..=100% total-machine CPU%.
+                let normalized = (proc.cpu_usage() / cpus).clamp(0.0, 100.0);
+                (rss, (normalized * 10.0).round() / 10.0)
+            }) {
+                st.cached_rss_mb = rss_mb;
+                st.cached_cpu_pct = cpu_pct;
+            }
+            st.last_refresh = now;
         }
+        (st.cached_rss_mb, st.cached_cpu_pct)
     }
 
     fn hardware_snapshot(&self) -> Value {

@@ -9,7 +9,7 @@
 `computer-use-mini` exposes five browser MCP tools (`browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect`) that operate over two distinct backends:
 
 1. **MV3 Extension Adapter** (`src/ext_bridge.rs` + `extension/background.js`) over `/ws/ext` for signed-in `profile="user"` tabs without `--remote-debugging-port`.
-2. **CDP Adapter** (`src/browser/cdp.rs`) over native Chrome DevTools Protocol WebSockets for isolated `profile="agent"` headless Chromium sessions and fallback when the extension is disconnected.
+2. **CDP Adapter** (`src/browser/cdp/`) over native Chrome DevTools Protocol WebSockets for isolated `profile="agent"` headless Chromium sessions and fallback when the extension is disconnected.
 
 Previously, `BrowserEngine` (`src/browser/mod.rs`) and its submodules (`tabs.rs`, `snapshot.rs`, `act.rs`, `inspect.rs`) each checked `should_use_extension(&args)` inline and branched between `call_extension(...)` and direct CDP calls. That scattered routing caused subtle parity drift between the two backends (such as `press_key` modifiers, `screenshot_quality`, `emulate`, `block_urls`, and `fetch_url` landing in CDP before MV3) and made transport-level testing tightly coupled to live browser processes.
 

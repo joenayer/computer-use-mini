@@ -3,12 +3,12 @@
 ## Architecture
 - Single native Rust binary (`src/main.rs` + `src/cli.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
 - 21 strict-schema annotated tools across modular subsystems:
-  - System (`src/sysinfo_mod.rs`), Shell/PTY (`src/shell.rs`)
+  - System (`src/sysinfo_mod.rs`), Shell/PTY (`src/shell/`)
   - Modular Filesystem (`src/fs_ops/{mod,read,edit,search}.rs`)
   - Modular Extension-First + Dual-Profile CDP Browser (`src/browser/{mod,tabs,snapshot,autowait,act,inspect,cdp,dom_js,fetch}.rs`, `src/ext_bridge.rs`, `extension/`)
   - Modular Desktop (`src/desktop/`), Modular SaaS Control Center Web UI (`src/admin_ui/`), TUI (`src/tui.rs`)
   - Compound `batch` with `${{steps.<id>.<field>}}` chaining, per-step retries & image hoisting (`src/mcp.rs`, `src/mcp/tool_defs.rs`, `src/mcp_activity.rs`)
-- Guardrails, policy, and telemetry in `src/guard.rs`, `src/policy.rs`, and `src/metrics.rs`. Zero `unsafe` code (`unsafe_code = "forbid"`).
+- Guardrails, policy, and telemetry in `src/guard.rs`, `src/policy/`, and `src/metrics.rs`. Zero `unsafe` code (`unsafe_code = "forbid"`).
 
 ## Mandatory Verification Before Committing
 ```bash
@@ -27,7 +27,7 @@ make verify-win
 5. **Zero Tracked Build/Log/Secret Clutter**: Never track `dist/`, `logs/`, `target/`, `secrets/`, `policy.json`, `*.pyc`, `*.zip`, `*.tar.gz`, or `*.exe`.
 6. **Zero Private Data in Git**: Never commit secret URLs, tokens (`MINI_MCP_SECRET_PATH`, `mcp-url.txt`, `cua.env`), personal home paths, private hostnames, or personal domains. Maintainers may optionally add a gitignored `.guardrails.local.regex` file (or `MINI_MCP_PRIVATE_DENY_REGEX` env var) for private host/domain checks.
 7. **Script & Benchmark Hygiene**: All `scripts/*.sh` must pass `bash -n`, `scripts/install.sh` must stay executable, and all `benchmarks/*.py` and `tests/*.py` must pass `python3 -m py_compile`.
-8. **`src/` File-Size Ratchet**: All new and split Rust modules (`src/admin_ui/*`, `src/browser/{mod,tabs,snapshot,autowait,act,inspect}.rs`, `src/desktop/*`, `src/main.rs`, `src/cli.rs`, `src/fs_ops/*`) MUST stay `<= 1,000` lines (`src/desktop/mod.rs <= 1,050`), with strict explicit ceilings on remaining pre-split files (`src/policy.rs`, `src/mcp.rs`, `src/shell.rs`, `src/browser/cdp.rs`, `src/guard.rs`).
+8. **`src/` File-Size Ratchet**: All new and split Rust modules (`src/admin_ui/*`, `src/browser/{mod,tabs,snapshot,autowait,act,inspect}.rs`, `src/desktop/*`, `src/main.rs`, `src/cli.rs`, `src/fs_ops/*`) MUST stay `<= 1,000` lines (`src/desktop/mod.rs <= 1,050`), with strict explicit ceilings on remaining pre-split files (`src/policy/`, `src/mcp.rs`, `src/shell/`, `src/browser/cdp.rs`, `src/guard.rs`).
 9. **Schema & Browser Discipline**:
    - Keep the tool surface at 21 tools; extend existing tools with additive optional fields and explicit `"type"` on every JSON Schema property.
    - Chrome MV3 `chrome.scripting.executeScript` cannot script `data:` or `about:blank` URLs — always scope `data:` tests to `profile="agent"` (CDP).
