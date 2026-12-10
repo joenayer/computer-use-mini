@@ -1133,7 +1133,7 @@ def main() -> int:
             st_adm, _, raw_adm, _ = runner.http_request(f"{base_url}/api/admin/state")
             assert st_adm == 200, f"/api/admin/state returned {st_adm}"
             adm = json.loads(raw_adm)
-            vis = adm.get("visual_indicators") or {}
+            vis = adm.get("visual_indicators") or (adm.get("policy") or {}).get("visual_indicators") or {}
             on_finish = vis.get("on_finish")
             assert on_finish in ("release", "close"), f"unexpected visual_indicators.on_finish: {vis}"
 
