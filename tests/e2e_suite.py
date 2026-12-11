@@ -1592,6 +1592,63 @@ def main() -> int:
 
         runner.run_test("workflow.desktop_wait_and_batch_retry", test_workflow_desktop_wait_and_batch_retry)
 
+        def test_auto_update_api_and_policy():
+            st, _, raw, _ = runner.http_request(f"{base_url}/api/admin/state")
+            assert st == 200, f"/api/admin/state returned {st}: {raw[:200]!r}"
+            state_obj = json.loads(raw)
+
+            upd = state_obj.get("update")
+            assert isinstance(upd, dict), f"missing 'update' object in /api/admin/state: {list(state_obj.keys())}"
+            assert isinstance(upd.get("current_version"), str) and upd["current_version"], f"bad current_version: {upd}"
+            assert isinstance(upd.get("state"), str) and upd["state"], f"bad update.state: {upd}"
+            assert isinstance(upd.get("update_available"), bool), f"bad update.update_available: {upd}"
+
+            orig_policy = state_obj.get("policy")
+            assert isinstance(orig_policy, dict), "missing 'policy' object in /api/admin/state"
+            au = orig_policy.get("auto_update")
+            assert isinstance(au, dict), f"missing policy.auto_update: {list(orig_policy.keys())}"
+            assert isinstance(au.get("enabled"), bool), f"bad auto_update.enabled: {au}"
+            assert au.get("channel") in ("stable", "prerelease"), f"bad auto_update.channel: {au}"
+            assert isinstance(au.get("check_interval_hours"), int), f"bad auto_update.check_interval_hours: {au}"
+
+            mutated = json.loads(json.dumps(orig_policy))
+            mutated["auto_update"] = {
+                "enabled": not au["enabled"],
+                "channel": "  PRERELEASE  ",
+                "check_interval_hours": 999,
+                "auto_reload_extension": au.get("auto_reload_extension", True),
+                "extension_dir": "   ",
+            }
+            csrf_headers = {
+                "Content-Type": "application/json",
+                "Origin": base_url,
+                "Sec-Fetch-Site": "same-origin",
+            }
+            try:
+                st_put, _, raw_put, _ = runner.http_request(
+                    f"{base_url}/api/admin/policy",
+                    method="PUT",
+                    body=json.dumps(mutated).encode("utf-8"),
+                    headers=csrf_headers,
+                )
+                assert st_put == 200, f"PUT /api/admin/policy failed ({st_put}): {raw_put[:240]!r}"
+                saved_au = (json.loads(raw_put).get("auto_update") or {})
+                assert saved_au.get("enabled") is (not au["enabled"]), f"enabled mismatch: {saved_au}"
+                assert saved_au.get("channel") == "prerelease", f"channel not normalized: {saved_au}"
+                assert saved_au.get("check_interval_hours") == 168, f"interval not clamped to 168: {saved_au}"
+                assert saved_au.get("extension_dir") is None, f"blank extension_dir not cleared: {saved_au}"
+            finally:
+                st_rst, _, raw_rst, _ = runner.http_request(
+                    f"{base_url}/api/admin/policy",
+                    method="PUT",
+                    body=json.dumps(orig_policy).encode("utf-8"),
+                    headers=csrf_headers,
+                )
+                assert st_rst == 200, f"failed to restore original policy ({st_rst}): {raw_rst[:200]!r}"
+            return f"update(v{upd['current_version']}, state={upd['state']}) + policy.auto_update roundtrip/normalize ok"
+
+        runner.run_test("admin.auto_update_api_and_policy", test_auto_update_api_and_policy)
+
         def test_system_info_warm_cache():
             is_err1, val1, txt1, dt1 = runner.call_tool("system_info", {})
             assert not is_err1 and isinstance(val1, dict), f"cold system_info failed: {txt1[:200]}"

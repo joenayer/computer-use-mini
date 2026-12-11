@@ -1,0 +1,269 @@
+use crate::{cli, cli_init, mcp, policy, tui, updater};
+use serde_json::json;
+
+pub(crate) fn write_stdout_line(text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = writeln!(out, "{text}") {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn launch_gui(port: u16) -> anyhow::Result<()> {
+    let url = format!("http://127.0.0.1:{port}/ui");
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+    if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150)).is_err() {
+        let mut started = false;
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            if cmd.spawn().is_ok() {
+                for _ in 0..25 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if std::net::TcpStream::connect_timeout(
+                        &addr,
+                        std::time::Duration::from_millis(100),
+                    )
+                    .is_ok()
+                    {
+                        started = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !started {
+            eprintln!(
+                "Note: mini-mcpd daemon is not running on 127.0.0.1:{port} yet. Start it with 'mini-mcpd' first."
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app_arg = format!("--app={url}");
+        let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+        let launched = if std::path::Path::new(chrome).exists() {
+            std::process::Command::new(chrome)
+                .arg(&app_arg)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        } else {
+            std::process::Command::new("open")
+                .arg(&url)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        };
+        if launched.is_err() {
+            write_stdout_line(&format!("Open {url} in your browser."))?;
+        } else {
+            write_stdout_line(&format!("Opened Control Center GUI at {url}"))?;
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let app_arg = format!("--app={url}");
+        let mut launched = false;
+        for bin in [
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "brave-browser",
+            "microsoft-edge",
+        ] {
+            if std::process::Command::new(bin)
+                .arg(&app_arg)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                launched = true;
+                break;
+            }
+        }
+        if !launched {
+            launched = std::process::Command::new("xdg-open")
+                .arg(&url)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok();
+        }
+        if !launched {
+            write_stdout_line(&format!("Open {url} in your browser."))?;
+        } else {
+            write_stdout_line(&format!("Opened Control Center GUI at {url}"))?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let app_arg = format!("--app={url}");
+        let mut candidates: Vec<std::path::PathBuf> = vec![
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe".into(),
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".into(),
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".into(),
+        ];
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+            candidates.insert(
+                0,
+                std::path::PathBuf::from(local_app)
+                    .join("Google")
+                    .join("Chrome")
+                    .join("Application")
+                    .join("chrome.exe"),
+            );
+        }
+        let mut launched = false;
+        for bin in &candidates {
+            if bin.exists()
+                && std::process::Command::new(bin)
+                    .arg(&app_arg)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .is_ok()
+            {
+                launched = true;
+                break;
+            }
+        }
+        if !launched {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", &url])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+        write_stdout_line(&format!("Opened Control Center GUI at {url}"))?;
+    }
+    Ok(())
+}
+
+/// Dispatches CLI flags/subcommands. Returns `Ok(true)` if handled and the process should exit.
+pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool> {
+    let Some(flag) = cli_args.first().map(|s| s.as_str()) else {
+        return Ok(false);
+    };
+    match flag {
+        "--help" | "-h" => {
+            write_stdout_line(&format!(
+                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+                env!("CARGO_PKG_VERSION")
+            ))?;
+            Ok(true)
+        }
+        "--status" => {
+            let opts = cli::parse_status_args(&cli_args[1..])?;
+            let code = cli::run_status(opts).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(true)
+        }
+        "--reload-extension" => {
+            let port = cli::parse_reload_extension_args(&cli_args[1..])?;
+            let code = cli::run_reload_extension(port).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(true)
+        }
+        "--update" | "update" => {
+            let opts = cli::parse_update_args(&cli_args[1..])?;
+            let code =
+                updater::run_cli_update(opts.check_only, opts.version, opts.no_restart).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(true)
+        }
+        "--doctor" => {
+            let opts = cli::parse_doctor_args(&cli_args[1..])?;
+            let code = cli::run_doctor(opts).await;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(true)
+        }
+        "--init" | "init" => {
+            let opts = cli_init::parse_init_args(&cli_args[1..])?;
+            cli_init::run_init(opts, &crate::resolve_base_url())?;
+            Ok(true)
+        }
+        "--tui" | "tui" => {
+            let port: u16 = std::env::var("MINI_MCP_PORT")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(crate::DEFAULT_MCP_PORT);
+            tui::run_tui(&crate::resolve_base_url(), port)?;
+            Ok(true)
+        }
+        "--gui" | "gui" => {
+            let port: u16 = std::env::var("MINI_MCP_PORT")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(crate::DEFAULT_MCP_PORT);
+            launch_gui(port)?;
+            Ok(true)
+        }
+        "--version" | "-V" => {
+            write_stdout_line(&format!("mini-mcpd {}", env!("CARGO_PKG_VERSION")))?;
+            Ok(true)
+        }
+        "--print-url" => {
+            write_stdout_line(&crate::resolve_capability_url())?;
+            Ok(true)
+        }
+        "--mcp-config" => {
+            let opts = cli::parse_mcp_config_args(&cli_args[1..])?;
+            let cfg_policy = policy::PolicyStore::load_default().snapshot();
+            let url = cli::resolve_mcp_config_url(
+                &crate::resolve_base_url(),
+                &crate::read_secret_path(),
+                &cfg_policy,
+                opts.agent.as_deref(),
+            )?;
+            let cfg = cli::build_mcp_config_json(&url, opts.client);
+            write_stdout_line(&serde_json::to_string_pretty(&cfg)?)?;
+            Ok(true)
+        }
+        "--print-tools" => {
+            write_stdout_line(&serde_json::to_string_pretty(&mcp::tool_definitions())?)?;
+            Ok(true)
+        }
+        "--check" => {
+            let defs = mcp::tool_definitions();
+            let count = defs.as_array().map(|a| a.len()).unwrap_or(0);
+            let bytes = serde_json::to_string(&defs)?.len();
+            write_stdout_line(
+                &json!({
+                    "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "tools": count,
+                    "schema_bytes": bytes,
+                    "est_tokens": bytes / 4
+                })
+                .to_string(),
+            )?;
+            Ok(true)
+        }
+        other => {
+            anyhow::bail!("unknown argument '{other}'. Run 'mini-mcpd --help' for usage.");
+        }
+    }
+}

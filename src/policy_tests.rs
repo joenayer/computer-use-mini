@@ -561,3 +561,45 @@ fn visual_on_finish_defaults_normalizes_and_readonly_allows_release() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn auto_update_config_defaults_backcompat_and_normalization() {
+    // Defaults
+    let def = AutoUpdateConfig::default();
+    assert!(!def.enabled);
+    assert_eq!(def.channel, "stable");
+    assert_eq!(def.check_interval_hours, 6);
+    assert!(def.auto_reload_extension);
+    assert_eq!(def.extension_dir, None);
+
+    // Backwards compatibility: existing policy.json without `auto_update` field
+    let legacy_json = r#"{"version": 1, "agents": []}"#;
+    let mut parsed: PolicyConfig = serde_json::from_str(legacy_json).expect("parse legacy policy");
+    parsed.normalize();
+    assert_eq!(parsed.auto_update, AutoUpdateConfig::default());
+
+    // Normalization clamping & sanitization
+    let mut cfg = AutoUpdateConfig {
+        enabled: true,
+        channel: "  PRERELEASE ".to_string(),
+        check_interval_hours: 0,
+        auto_reload_extension: false,
+        extension_dir: Some("   ".to_string()),
+    };
+    cfg.normalize();
+    assert_eq!(cfg.channel, "prerelease");
+    assert_eq!(cfg.check_interval_hours, 1);
+    assert_eq!(cfg.extension_dir, None);
+
+    let mut cfg_hi = AutoUpdateConfig {
+        enabled: true,
+        channel: "nightly".to_string(),
+        check_interval_hours: 999,
+        auto_reload_extension: true,
+        extension_dir: Some("  /opt/ext  ".to_string()),
+    };
+    cfg_hi.normalize();
+    assert_eq!(cfg_hi.channel, "stable");
+    assert_eq!(cfg_hi.check_interval_hours, 168);
+    assert_eq!(cfg_hi.extension_dir.as_deref(), Some("/opt/ext"));
+}

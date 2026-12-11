@@ -337,6 +337,16 @@ if "__MINI_MCP_VERSION__" not in html:
 if re.search(r'transition\s*:\s*all\b', html, re.IGNORECASE):
     errors.append("forbidden CSS 'transition: all' found")
 
+style_match = re.search(r'<style(?:\s[^>]*)?>(.*?)</style>', html, re.DOTALL | re.IGNORECASE)
+if style_match:
+    style_css = style_match.group(1)
+    self_ref = re.search(r'--([a-zA-Z0-9_-]+)\s*:\s*var\(--\1\)', style_css)
+    if self_ref:
+        errors.append(f"self-referential CSS variable detected: {self_ref.group(0)}")
+    unitless_mq = re.search(r'@media\s*\(\s*(?:max|min)-(?:width|height)\s*:\s*[1-9]\d*\s*\)', style_css)
+    if unitless_mq:
+        errors.append(f"unitless @media query length detected (missing px): {unitless_mq.group(0)}")
+
 node_bin = shutil.which("node")
 js_note = "node not installed (JS syntax check skipped)"
 if node_bin:

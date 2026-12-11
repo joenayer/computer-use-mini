@@ -1,4 +1,7 @@
-use super::{active_tunnel_url, ext_token_configured, local_port, read_json_body, AdminResponse};
+use super::{
+    active_tunnel_url, ext_token_configured, local_port, read_body_with_limit, read_json_body,
+    AdminResponse,
+};
 use crate::cli::McpClient;
 use crate::guard;
 use crate::mcp::AppState;
@@ -648,6 +651,73 @@ pub(super) fn handle_agent_rotate(
         Ok(None) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
         Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateApplyReq {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    no_restart: bool,
+}
+
+pub(super) async fn handle_update_check(state: &Arc<AppState>) -> AdminResponse {
+    match state.updater.check_now().await {
+        Ok(status) => AdminResponse::json_ok(status),
+        Err(e) => AdminResponse::json_err(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+pub(super) async fn handle_update_apply(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    body: Body,
+) -> AdminResponse {
+    let bytes = match read_body_with_limit(headers, body, 16 * 1024).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let req: UpdateApplyReq = if bytes.is_empty() {
+        UpdateApplyReq::default()
+    } else {
+        match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                return AdminResponse::json_err(StatusCode::BAD_REQUEST, "Invalid JSON");
+            }
+        }
+    };
+    let version = req
+        .version
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref v) = version {
+        if !crate::updater::github::is_valid_release_tag(v) {
+            return AdminResponse::json_err(StatusCode::BAD_REQUEST, "invalid release version tag");
+        }
+    }
+    if req.no_restart {
+        return match state.updater.apply_now(version, true).await {
+            Ok(status) => AdminResponse::json_ok(status),
+            Err(e) => AdminResponse::json_err(StatusCode::BAD_GATEWAY, e.to_string()),
+        };
+    }
+    let updater = state.updater.clone();
+    let version_for_task = version.clone();
+    tokio::spawn(async move {
+        if let Err(e) = updater.apply_now(version_for_task, false).await {
+            tracing::warn!(error = %e, "Admin update apply failed");
+        }
+    });
+    AdminResponse::json_status(
+        StatusCode::ACCEPTED,
+        json!({
+            "ok": true,
+            "status": "applying",
+            "version": version,
+            "no_restart": false
+        }),
+    )
 }
 
 pub(super) async fn handle_agent_patch(

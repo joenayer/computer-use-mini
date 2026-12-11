@@ -496,6 +496,12 @@ impl AdminControl {
             (&Method::POST, "/api/admin/reload-extension") => {
                 handlers::handle_reload_extension(&self.state).await
             }
+            (&Method::POST, "/api/admin/update/check") => {
+                handlers::handle_update_check(&self.state).await
+            }
+            (&Method::POST, "/api/admin/update/apply") => {
+                handlers::handle_update_apply(&self.state, &headers, req.into_body()).await
+            }
             (&Method::GET, "/api/admin/mcp-config") => handlers::handle_mcp_config(
                 &self.state,
                 query_str.as_deref(),
@@ -629,6 +635,7 @@ impl AdminControl {
             "tools": ALL_TOOLS,
             "palette": AGENT_COLOR_PALETTE,
             "policy": self.state.policy.snapshot(),
+            "update": self.state.updater.status_json(),
             "extension": self.state.ext_bridge.status(),
             "extension_dir": detect_extension_dir(),
             "pending_handoffs": self.state.handoffs.list_pending(),

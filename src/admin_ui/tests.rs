@@ -251,7 +251,9 @@ fn admin_ui_sets_security_headers_and_escapes_html() {
     assert!(rendered.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
     assert!(!rendered.contains("__MINI_MCP_VERSION__"));
     assert!(
-        ADMIN_HTML.contains("const X=s=>") || ADMIN_HTML.contains("function esc(s)"),
+        ADMIN_HTML.contains("const X=s=>")
+            || ADMIN_HTML.contains(",X=s=>")
+            || ADMIN_HTML.contains("function esc(s)"),
         "HTML escape helper must be present in ui.html"
     );
     assert!(
@@ -290,10 +292,18 @@ fn make_test_state() -> (Arc<AppState>, std::path::PathBuf) {
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    let policy_path = dir.join("policy.json");
     let ext_bridge = crate::ext_bridge::ExtensionBridge::new();
+    let pty = crate::shell::PtyManager::new();
+    let policy = crate::policy::PolicyStore::load_from(dir.join("policy.json"));
+    let updater = Arc::new(crate::updater::UpdateManager::new(
+        policy.clone(),
+        ext_bridge.clone(),
+        pty.clone(),
+        8790,
+        Arc::new(tokio::sync::Notify::new()),
+    ));
     let state = Arc::new(AppState {
-        pty: crate::shell::PtyManager::new(),
+        pty,
         rollbacks: crate::fs_ops::RollbackStore::new(),
         browser: crate::browser::BrowserEngine::with_extension(ext_bridge.clone()),
         ext_bridge,
@@ -301,7 +311,8 @@ fn make_test_state() -> (Arc<AppState>, std::path::PathBuf) {
         desktop: crate::desktop::CuaClient::new(),
         sysmon: crate::sysinfo_mod::SysMonitor::new(),
         metrics: crate::metrics::Metrics::new(),
-        policy: crate::policy::PolicyStore::load_from(policy_path),
+        policy,
+        updater,
         secret_path: "/mcp-primary-test".to_string(),
         oauth_upstream: None,
         http_client: reqwest::Client::new(),
@@ -884,6 +895,7 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
     let ui = send(local, Method::GET, "/ui", None, "").await;
     assert_eq!(ui.status(), StatusCode::OK);
     check_hdrs(&ui, true);
+    let (br, fb) = (StatusCode::BAD_REQUEST, StatusCode::FORBIDDEN);
     for (peer, m, uri, hdr, body, want) in [
         (
             local,
@@ -899,16 +911,9 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
             "/api/admin/reload",
             Some(("origin", "https://evil.example")),
             "",
-            StatusCode::FORBIDDEN,
+            fb,
         ),
-        (
-            remote,
-            Method::GET,
-            "/api/admin/state",
-            None,
-            "",
-            StatusCode::FORBIDDEN,
-        ),
+        (remote, Method::GET, "/api/admin/state", None, "", fb),
         (
             local,
             Method::POST,
@@ -917,37 +922,16 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
             "",
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
-        (
-            local,
-            Method::POST,
-            "/api/admin/preset",
-            None,
-            "{bad",
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            local,
-            Method::PUT,
-            "/api/admin/policy",
-            None,
-            "{bad",
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            local,
-            Method::POST,
-            "/api/admin/agents",
-            None,
-            "{bad",
-            StatusCode::BAD_REQUEST,
-        ),
+        (local, Method::POST, "/api/admin/preset", None, "{bad", br),
+        (local, Method::PUT, "/api/admin/policy", None, "{bad", br),
+        (local, Method::POST, "/api/admin/agents", None, "{bad", br),
         (
             local,
             Method::POST,
             "/api/admin/guard-test",
             None,
             "{bad",
-            StatusCode::BAD_REQUEST,
+            br,
         ),
         (
             local,
@@ -955,7 +939,7 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
             "/api/admin/handoff/resolve",
             None,
             "{bad",
-            StatusCode::BAD_REQUEST,
+            br,
         ),
         (
             local,
@@ -963,7 +947,15 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
             "/api/admin/test-link",
             None,
             "{bad",
-            StatusCode::BAD_REQUEST,
+            br,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/update/apply",
+            None,
+            "{bad",
+            br,
         ),
     ] {
         let resp = send(peer, m, uri, hdr, body).await;

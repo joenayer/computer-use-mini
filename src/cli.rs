@@ -141,6 +141,42 @@ pub(crate) struct StatusArgs {
     pub port: Option<u16>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct UpdateArgs {
+    pub check_only: bool,
+    pub version: Option<String>,
+    pub no_restart: bool,
+}
+
+pub(crate) fn parse_update_args(args: &[String]) -> anyhow::Result<UpdateArgs> {
+    let mut out = UpdateArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--check" {
+            out.check_only = true;
+            i += 1;
+        } else if args[i] == "--no-restart" {
+            out.no_restart = true;
+            i += 1;
+        } else if let Some(v) = take_flag_value(args, &mut i, "--version", "<tag>")? {
+            if out.version.is_some() {
+                anyhow::bail!("duplicate --version flag");
+            }
+            let trimmed = v.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+                anyhow::bail!("--version requires a non-empty tag without whitespace");
+            }
+            out.version = Some(trimmed.to_string());
+        } else {
+            anyhow::bail!(
+                "unexpected argument '{}' for --update. Expected optional --check, --version <tag>, and/or --no-restart",
+                args[i]
+            );
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn parse_status_args(args: &[String]) -> anyhow::Result<StatusArgs> {
     let mut out = StatusArgs::default();
     let mut i = 0;

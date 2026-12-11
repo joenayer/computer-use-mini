@@ -32,6 +32,7 @@ pub struct AppState {
     pub sysmon: SysMonitor,
     pub metrics: Metrics,
     pub policy: PolicyStore,
+    pub updater: std::sync::Arc<crate::updater::UpdateManager>,
     pub secret_path: String,
     pub oauth_upstream: Option<String>,
     pub http_client: reqwest::Client,

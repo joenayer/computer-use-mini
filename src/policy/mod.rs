@@ -224,6 +224,60 @@ impl AgentProfile {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoUpdateConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_update_channel")]
+    pub channel: String,
+    #[serde(default = "default_check_interval_hours")]
+    pub check_interval_hours: u32,
+    #[serde(default = "default_true")]
+    pub auto_reload_extension: bool,
+    #[serde(default)]
+    pub extension_dir: Option<String>,
+}
+
+fn default_update_channel() -> String {
+    "stable".to_string()
+}
+
+fn default_check_interval_hours() -> u32 {
+    6
+}
+
+impl Default for AutoUpdateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            channel: default_update_channel(),
+            check_interval_hours: default_check_interval_hours(),
+            auto_reload_extension: true,
+            extension_dir: None,
+        }
+    }
+}
+
+impl AutoUpdateConfig {
+    pub fn normalize(&mut self) {
+        self.check_interval_hours = self.check_interval_hours.clamp(1, 168);
+        let ch = self.channel.trim().to_ascii_lowercase();
+        self.channel = if ch == "prerelease" {
+            "prerelease".to_string()
+        } else {
+            "stable".to_string()
+        };
+        if let Some(ref mut dir) = self.extension_dir {
+            let trimmed = dir.trim().to_string();
+            if trimmed.is_empty() {
+                self.extension_dir = None;
+            } else {
+                *dir = trimmed;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyConfig {
     #[serde(default = "default_schema_version")]
@@ -233,6 +287,8 @@ pub struct PolicyConfig {
     pub public_base_url: Option<String>,
     #[serde(default)]
     visual_indicators: VisualIndicatorConfig,
+    #[serde(default)]
+    pub auto_update: AutoUpdateConfig,
     #[serde(default)]
     pub global: PermissionSet,
     #[serde(default)]
@@ -249,6 +305,7 @@ impl Default for PolicyConfig {
             version: 1,
             public_base_url: None,
             visual_indicators: VisualIndicatorConfig::default(),
+            auto_update: AutoUpdateConfig::default(),
             global: PermissionSet::default(),
             agents: Vec::new(),
         }
@@ -268,6 +325,7 @@ impl PolicyConfig {
             }
         }
         self.visual_indicators.normalize();
+        self.auto_update.normalize();
         self.global.normalize();
         for (idx, a) in self.agents.iter_mut().enumerate() {
             let fallback = AGENT_COLOR_PALETTE[(idx + 1) % AGENT_COLOR_PALETTE.len()];

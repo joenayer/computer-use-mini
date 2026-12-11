@@ -1,4 +1,4 @@
-# MCP Benchmark Results (`mini-mcpd` v0.9.10)
+# MCP Benchmark Results (`mini-mcpd` v0.10.0)
 
 ## Live `v0.9.5` / `v0.9.6` Verified Summary (Linux + Windows 11)
 

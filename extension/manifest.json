@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "computer-use-mini Bridge",
-  "version": "0.9.10",
+  "version": "0.10.0",
   "homepage_url": "https://github.com/joenayer/computer-use-mini",
   "description": "Zero-dependency MV3 browser bridge for computer-use-mini (mini-mcpd) with per-agent window isolation and Set-of-Mark snapshots.",
   "permissions": [

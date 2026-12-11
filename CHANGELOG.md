@@ -3,6 +3,14 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-10
+
+### Automatic Updates, CLI Updater, Control Center Updates Panel & CLI Refactor
+- **Automatic Updates (`src/updater/`)**: Added a zero-`unsafe`, zero-new-dependency self-updater featuring pure-Rust FIPS 180-4 SHA-256 + `subtle` constant-time checksum verification, public & private GitHub Releases auth (`MINI_MCP_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token`) with ETag caching and strict release tag validation, symlink/path-traversal guards on archive extraction, atomic binary swap + `.bak` rollback + detached restart on Linux (systemd-aware and standalone PID-wait) and 100% headless Windows (`swap-mini-mcpd.ps1` with quoted VBS launch and lock-safe process stop/rollback), automatic Chrome MV3 extension extraction + pending reload on reconnect, and a jittered background update loop with active-session idle checks.
+- **CLI Self-Update (`src/cli.rs`, `src/cli_dispatch.rs`, `src/updater/mod.rs`)**: Added `mini-mcpd --update [--check] [--version <tag>] [--no-restart]` (and `update` subcommand) with clean non-recursive daemon restart.
+- **Control Center Updates Panel (`src/admin_ui/ui.html`, `src/admin_ui/handlers.rs`, `scripts/check_guardrails.sh`)**: Added `#auCard` with auto-update toggle, channel/interval selectors, Check Now / Update Now actions, and header update pill; compacted `ui.html` to ~75.5 KB (>1.3 KB headroom) and added CSS self-reference and unitless `@media` length checks to Guardrail #9.
+- **CLI Modularization & Toolchain Pin (`src/main.rs`, `src/cli_dispatch.rs`, `rust-toolchain.toml`)**: Extracted CLI dispatch from `src/main.rs` into `src/cli_dispatch.rs` (keeping all `src/**/*.rs` files under the 1,000-line ceiling) and added `rust-toolchain.toml`.
+
 ## [0.9.10] - 2026-12-10
 
 ### Two-Phase Browser Tab Finish, Runtime Efficiency & Monolith Elimination
