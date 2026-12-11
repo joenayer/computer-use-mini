@@ -496,6 +496,12 @@ impl AdminControl {
             (&Method::POST, "/api/admin/reload-extension") => {
                 handlers::handle_reload_extension(&self.state).await
             }
+            (&Method::POST, "/api/admin/open-chrome-extensions") => {
+                handlers::handle_open_chrome_extensions()
+            }
+            (&Method::POST, "/api/admin/open-extension-dir") => {
+                handlers::handle_open_extension_dir(&self.state)
+            }
             (&Method::POST, "/api/admin/update/check") => {
                 handlers::handle_update_check(&self.state).await
             }

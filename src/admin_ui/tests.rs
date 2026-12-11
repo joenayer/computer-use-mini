@@ -957,6 +957,22 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
             "{bad",
             br,
         ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/open-chrome-extensions",
+            Some(("origin", "https://evil.com")),
+            "{}",
+            fb,
+        ),
+        (
+            local,
+            Method::POST,
+            "/api/admin/open-extension-dir",
+            Some(("origin", "https://evil.com")),
+            "{}",
+            fb,
+        ),
     ] {
         let resp = send(peer, m, uri, hdr, body).await;
         assert_eq!(resp.status(), want, "uri={uri}");

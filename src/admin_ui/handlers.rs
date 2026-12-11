@@ -580,6 +580,87 @@ pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> AdminRespo
     }
 }
 
+pub(super) fn handle_open_chrome_extensions() -> AdminResponse {
+    let Some(bin) = crate::cli::detect_browser_binary() else {
+        return AdminResponse::json_err(
+            StatusCode::NOT_FOUND,
+            "No Chromium-based browser found — open chrome://extensions manually",
+        );
+    };
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.arg("chrome://extensions")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.spawn() {
+        Ok(_) => AdminResponse::json_ok(json!({
+            "ok": true,
+            "opened": "chrome://extensions",
+            "browser": bin
+        })),
+        Err(e) => AdminResponse::json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to launch browser: {e}"),
+        ),
+    }
+}
+
+pub(super) fn handle_open_extension_dir(state: &Arc<AppState>) -> AdminResponse {
+    let configured = state.policy.snapshot().auto_update.extension_dir;
+    let Some(dir) = crate::updater::apply::resolve_extension_dir(configured.as_deref()) else {
+        return AdminResponse::json_err(
+            StatusCode::NOT_FOUND,
+            "Extension folder not found on this host",
+        );
+    };
+    if !dir.is_dir() || !dir.join("manifest.json").is_file() {
+        return AdminResponse::json_err(
+            StatusCode::NOT_FOUND,
+            "Extension folder is missing manifest.json",
+        );
+    }
+    #[cfg(target_os = "macos")]
+    let spawn_res = std::process::Command::new("open")
+        .arg(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawn_res = std::process::Command::new("xdg-open")
+        .arg(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    #[cfg(windows)]
+    let spawn_res = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+    };
+    match spawn_res {
+        Ok(_) => AdminResponse::json_ok(json!({
+            "ok": true,
+            "path": dir.to_string_lossy()
+        })),
+        Err(e) => AdminResponse::json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to open extension folder: {e}"),
+        ),
+    }
+}
+
 pub(super) fn handle_mcp_config(
     state: &Arc<AppState>,
     query_str: Option<&str>,

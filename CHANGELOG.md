@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.1] - 2026-12-10
+
+### SaaS Chrome Extension Onboarding, 24h Auto-Update Default & Installer Polish
+- **Guided 3-Step Chrome Extension Onboarding (`src/admin_ui/{mod,handlers,ui.html,tests}.rs`, `tests/e2e_suite.py`)**: Added loopback-only, CSRF-protected `POST /api/admin/open-chrome-extensions` (spawns detected Chromium-family browser directly to `chrome://extensions`, bypassing browser blocks on `chrome://` links) and `POST /api/admin/open-extension-dir` (validates `manifest.json` and opens the native file manager `xdg-open` / `open` / `explorer.exe` with `CREATE_NO_WINDOW` on Windows). Upgraded `/ui` Overview `#onbExt` into a live 3-step onboarding card (**Open `chrome://extensions`** + **Open Folder** + **Copy Path** + live waiting badge that auto-clears on connect).
+- **Once-Daily Auto-Update Default (`src/policy/mod.rs`, `src/policy_tests.rs`, `src/admin_ui/ui.html`, `README.md`)**: Changed default `auto_update.check_interval_hours` from `6` to `24` (once daily).
+- **Installer & Chrome Web Store Polish (`scripts/install.sh`, `scripts/install.ps1`, `docs/CHROME_WEB_STORE.md`)**: Updated installer closing `Next steps:` to include `--gui` 1-click Chrome extension setup and `--update --check`, and added a Staged Unlisted-to-Public Chrome Web Store rollout section.
+
 ## [0.10.0] - 2026-12-10
 
 ### Automatic Updates, CLI Updater, Control Center Updates Panel & CLI Refactor

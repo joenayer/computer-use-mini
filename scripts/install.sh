@@ -65,7 +65,7 @@ if [ -z "${TAG}" ] || [ "${TAG}" = "latest" ]; then
   if [ -z "${TAG}" ] && command -v gh >/dev/null 2>&1; then
     TAG="$(gh release view -R "${REPO}" --json tagName -q '.tagName' 2>/dev/null || true)"
   fi
-  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.10.0 to pin a version)"
+  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.10.1 to pin a version)"
 else
   case "${TAG}" in
     v*) ;;
@@ -180,5 +180,7 @@ case ":${PATH}:" in
 esac
 
 printf '\nNext steps:\n'
-printf '  %s --doctor\n' "${BIN_NAME}"
-printf '  %s --mcp-config --client claude|cursor|vscode|gemini\n' "${BIN_NAME}"
+printf '  %s --doctor                                            # verify install & host health\n' "${BIN_NAME}"
+printf '  %s --gui                                               # open Control Center & 1-click Chrome extension setup\n' "${BIN_NAME}"
+printf '  %s --mcp-config --client claude|cursor|vscode|gemini   # print client config snippet\n' "${BIN_NAME}"
+printf '  %s --update --check                                    # check for SHA-256 verified updates\n' "${BIN_NAME}"

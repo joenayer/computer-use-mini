@@ -57,3 +57,9 @@ This creates `dist/computer-use-mini-chrome-extension.zip` containing:
 - **`<all_urls>` host permission**: Required because users instruct their local AI agent to automate arbitrary websites they visit (GitHub, Jira, Gmail, Stripe, internal dev localhost apps, etc.).
 - **Remote Code**: **No** — the extension contains zero remote code and zero external CDNs.
 - **Data Usage Certification**: Check all boxes confirming zero data is collected, sold, or transmitted to third parties (all traffic stays on `127.0.0.1` loopback between Chrome and the user's local `mini-mcpd` process).
+
+## 5. Rollout & One-Click Control Center Integration
+
+1. **Upload as Unlisted First**: Publish the initial listing as **Unlisted** to verify Chrome Web Store review approval (especially for `debugger` + `<all_urls>`) and test 1-click install on a clean Chrome profile.
+2. **Switch to Public**: Once verified, promote the listing to **Public** so any user can install directly without Developer Mode.
+3. **Wire One-Click Install in `/ui`**: Replace the unpacked folder onboarding step in `src/admin_ui/ui.html` (`rExtOnb`) with a direct `Install from Chrome Web Store` button pointing to the published store URL while keeping the local unpacked fallback for offline/dev builds.

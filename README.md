@@ -7,7 +7,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-E84A27?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-15803D?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-141413?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.0-E84A27?style=flat-square&logoColor=white" alt="v0.10.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.1-E84A27?style=flat-square&logoColor=white" alt="v0.10.1" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-2C2C2A?style=flat-square&logoColor=white" alt="Linux | Windows | macOS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-625F59?style=flat-square&logoColor=white" alt="MIT OR Apache-2.0 License" /></a>
 </p>
@@ -147,10 +147,10 @@ Launch the localhost Control Center anytime with `mini-mcpd --gui` (opens `http:
 
 - **Control Center (`/ui`)**: Manage multiple provisioned agents with distinct color swatches, live full working URLs, 1-click **Copy URL**, live **Test Link** (`POST /api/admin/test-link` running a real MCP `initialize` handshake with latency readout), and instant enable/pause toggles.
 - **Per-Agent 21-Tool Matrix**: Select any agent and toggle any of the 21 tools across `Off` / `RO` / `Scoped` / `Full` with category switches and instant `policy.json` hot-reload.
-- **Chrome Bridge Extension (`extension/`)**: Connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`), places agent tabs in isolated color-coded Tab Groups with an animated cursor, shields human clicks/keys while the agent is working, and offers **Take control / Done / Detach** both in the bottom-center Control Pill and in the Chrome toolbar popup. Package a clean store zip with `make ext-zip` -> `dist/computer-use-mini-chrome-extension.zip`.
+- **Chrome Bridge Extension (`extension/`)**: Connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`), places agent tabs in isolated color-coded Tab Groups with an animated cursor, shields human clicks/keys while the agent is working, and offers **Take control / Done / Detach** both in the bottom-center Control Pill and in the Chrome toolbar popup. First-time setup is guided directly from the `/ui` Control Center (**Open `chrome://extensions`** + **Open Folder** drag-and-drop + live auto-connect indicator), or package a clean store zip with `make ext-zip` -> `dist/computer-use-mini-chrome-extension.zip` (see [docs/CHROME_WEB_STORE.md](docs/CHROME_WEB_STORE.md)).
 - **Hybrid Semantic + Visual Grounding (`mode="hybrid"`)**: Returns a compact `[1]..[N]` ARIA/DOM (browser) or AT-SPI2 (desktop) map plus a lightweight Set-of-Mark annotated JPEG (`quality=55`) in one tool call.
 - **Permanent Cloudflare Tunnel & 1-Click Quick Tunnel**: Configure a permanent named tunnel via `public_base_url` in `policy.json` (or `MINI_MCP_PUBLIC_URL`), or click **Start Quick Tunnel** in `/ui` to launch an isolated headless `cloudflared` session.
-- **Automatic Updates**: Check for or apply SHA-256 verified GitHub releases anytime via `mini-mcpd --update` (`--check`, `--version <tag>`, `--no-restart`), from the **Updates** panel in `/ui` (Security tab), or automatically in the background when enabled under `auto_update` in `policy.json` (`enabled`, `channel`, `check_interval_hours`, `auto_reload_extension`) — deferring restarts until active PTY sessions finish and auto-reloading the Chrome extension.
+- **Automatic Updates**: Check for or apply SHA-256 verified GitHub releases anytime via `mini-mcpd --update` (`--check`, `--version <tag>`, `--no-restart`), from the **Updates** panel in `/ui` (Security tab), or automatically once daily (`check_interval_hours: 24` default) when enabled under `auto_update` in `policy.json` (`enabled`, `channel`, `check_interval_hours`, `auto_reload_extension`) — deferring restarts until active PTY sessions finish and auto-reloading the Chrome extension.
 
 ## Quick Start
 
@@ -166,7 +166,7 @@ curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scr
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.10.0` and `MINI_MCP_INSTALL_DIR=...`, then run:
+Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.10.1` and `MINI_MCP_INSTALL_DIR=...`, then run:
 
 ```bash
 # 30-second interactive setup (provisions a least-privilege profile + prints 1-step URL & config)

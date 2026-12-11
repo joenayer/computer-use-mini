@@ -363,6 +363,8 @@ def main() -> int:
             assert len(body_ok) > 100, f"unexpectedly small /ui body: {len(body_ok)}B"
             expected_pill = f'id="ver">v{live_ver}'.encode()
             assert expected_pill in body_ok, f"/ui SSR version pill missing {expected_pill!r}"
+            for hook in (b"opcx", b"opxd", b"cpex"):
+                assert hook in body_ok, f"/ui missing Chrome onboarding hook {hook!r}"
             st_evil, _, body_evil, _ = runner.http_request(
                 f"{base_url}/ui", headers={"Host": "evil.com"}
             )
@@ -396,14 +398,15 @@ def main() -> int:
             return f"get=200 ({len(data_get)}B svg), head=200, spoofed_host=403"
 
         def test_admin_reload_extension_csrf():
-            st, _, body, _ = runner.http_request(
-                f"{base_url}/api/admin/reload-extension",
-                method="POST",
-                body=b"{}",
-                headers={"Origin": "https://evil.com", "Content-Type": "application/json"},
-            )
-            assert st == 403, f"expected 403 for cross-origin /api/admin/reload-extension, got {st}: {body[:160]!r}"
-            return "evil Origin -> 403"
+            for ep in ("reload-extension", "open-chrome-extensions", "open-extension-dir"):
+                st, _, body, _ = runner.http_request(
+                    f"{base_url}/api/admin/{ep}",
+                    method="POST",
+                    body=b"{}",
+                    headers={"Origin": "https://evil.com", "Content-Type": "application/json"},
+                )
+                assert st == 403, f"expected 403 for cross-origin /api/admin/{ep}, got {st}: {body[:160]!r}"
+            return "evil Origin -> 403 (3/3 extension endpoints)"
 
         def test_admin_proxy_header_reject():
             checks = [

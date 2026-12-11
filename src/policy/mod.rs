@@ -243,7 +243,7 @@ fn default_update_channel() -> String {
 }
 
 fn default_check_interval_hours() -> u32 {
-    6
+    24
 }
 
 impl Default for AutoUpdateConfig {

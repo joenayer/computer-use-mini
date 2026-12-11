@@ -41,7 +41,7 @@ if ([string]::IsNullOrWhiteSpace($Tag) -or $Tag -eq 'latest') {
         }
     }
     if ([string]::IsNullOrWhiteSpace($Tag)) {
-        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.10.0' to pin a version)."
+        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.10.1' to pin a version)."
     }
 } elseif (-not $Tag.StartsWith('v')) {
     $Tag = "v$Tag"
@@ -192,8 +192,10 @@ sh.Run """$EscapedDest""", 0, False
     Write-Host "Installed $Tag to $DestPath"
     Write-Host ''
     Write-Host 'Next steps:'
-    Write-Host '  mini-mcpd --doctor'
-    Write-Host '  mini-mcpd --mcp-config --client claude|cursor|vscode|gemini'
+    Write-Host '  mini-mcpd --doctor                                            # verify install & host health'
+    Write-Host '  mini-mcpd --gui                                               # open Control Center & 1-click Chrome extension setup'
+    Write-Host '  mini-mcpd --mcp-config --client claude|cursor|vscode|gemini   # print client config snippet'
+    Write-Host '  mini-mcpd --update --check                                    # check for SHA-256 verified updates'
 } finally {
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

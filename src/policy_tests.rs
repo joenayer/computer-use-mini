@@ -568,7 +568,7 @@ fn auto_update_config_defaults_backcompat_and_normalization() {
     let def = AutoUpdateConfig::default();
     assert!(!def.enabled);
     assert_eq!(def.channel, "stable");
-    assert_eq!(def.check_interval_hours, 6);
+    assert_eq!(def.check_interval_hours, 24);
     assert!(def.auto_reload_extension);
     assert_eq!(def.extension_dir, None);
 
