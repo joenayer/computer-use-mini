@@ -8,7 +8,6 @@ use crate::ext_bridge::ExtensionBridge;
 use crate::policy::PolicyStore;
 use crate::shell::PtyManager;
 use anyhow::{anyhow, Result};
-use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
@@ -121,7 +120,7 @@ impl UpdateManager {
         .await
         {
             Ok(github::ReleaseCheckResult::NotModified) => {
-                let now = Utc::now().to_rfc3339();
+                let now = crate::time_util::now_rfc3339();
                 self.update_state(|st| {
                     st.last_checked_at = Some(now);
                     st.last_error = None;
@@ -138,7 +137,7 @@ impl UpdateManager {
                 Ok(self.status_json())
             }
             Ok(github::ReleaseCheckResult::Release { info, etag, .. }) => {
-                let now = Utc::now().to_rfc3339();
+                let now = crate::time_util::now_rfc3339();
                 let current = env!("CARGO_PKG_VERSION");
                 let newer = github::is_newer(&info.tag_name, current);
                 self.update_state(|st| {
@@ -157,7 +156,7 @@ impl UpdateManager {
             }
             Err(e) => {
                 let msg = e.to_string();
-                let now = Utc::now().to_rfc3339();
+                let now = crate::time_util::now_rfc3339();
                 self.update_state(|st| {
                     st.state = "error".to_string();
                     st.last_checked_at = Some(now);
@@ -195,7 +194,7 @@ impl UpdateManager {
 
         match result {
             Ok((tag, release_url, ext_updated, restarting)) => {
-                let now = Utc::now().to_rfc3339();
+                let now = crate::time_util::now_rfc3339();
                 self.update_state(|st| {
                     st.latest_version = Some(tag);
                     st.release_url = Some(release_url);
@@ -212,7 +211,7 @@ impl UpdateManager {
             }
             Err(e) => {
                 let msg = e.to_string();
-                let now = Utc::now().to_rfc3339();
+                let now = crate::time_util::now_rfc3339();
                 self.update_state(|st| {
                     st.state = "error".to_string();
                     st.last_checked_at = Some(now);

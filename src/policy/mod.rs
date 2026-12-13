@@ -3,7 +3,6 @@ mod isolation;
 
 use crate::guard;
 use anyhow::{anyhow, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -595,7 +594,7 @@ impl PolicyStore {
             name: clean_name.to_string(),
             enabled: true,
             secret_path: generate_secret_path(),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: crate::time_util::now_rfc3339(),
             preset: preset.clone(),
             color: chosen_color,
             permissions: PermissionSet::from_preset(&preset),

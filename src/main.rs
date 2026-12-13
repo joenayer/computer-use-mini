@@ -16,6 +16,7 @@ mod metrics;
 mod policy;
 mod shell;
 mod sysinfo_mod;
+mod time_util;
 mod tui;
 mod updater;
 

@@ -1,5 +1,4 @@
 use axum::extract::ws::{Message, WebSocket};
-use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -191,7 +190,7 @@ impl ExtensionBridge {
                 meta.browser = None;
                 meta.version = None;
                 meta.agent_windows = 0;
-                meta.connected_since = Some(Utc::now().to_rfc3339());
+                meta.connected_since = Some(crate::time_util::now_rfc3339());
             }
             self.current_conn_id.store(conn_id, Ordering::SeqCst);
             self.connected.store(true, Ordering::SeqCst);

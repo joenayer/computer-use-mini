@@ -223,7 +223,7 @@ impl HandoffHub {
                     tab_id: tab_id.clone(),
                     url,
                     message: clean_msg.clone(),
-                    created_at: chrono::Utc::now().to_rfc3339(),
+                    created_at: crate::time_util::now_rfc3339(),
                     started,
                     timeout_ms: clamped_timeout,
                     tx,

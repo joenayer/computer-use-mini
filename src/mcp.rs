@@ -53,12 +53,11 @@ fn levenshtein(a: &str, b: &str) -> usize {
     prev[b_chars.len()]
 }
 
-fn suggest_closest_tool(name: &str) -> Option<String> {
+fn suggest_closest_tool_in(name: &str, defs: &Value) -> Option<String> {
     let needle = name.trim().to_ascii_lowercase();
     if needle.is_empty() {
         return None;
     }
-    let defs = tool_definitions();
     let arr = defs.as_array()?;
     let mut best: Option<(usize, usize, &str)> = None;
     for t in arr {
@@ -81,9 +80,16 @@ fn suggest_closest_tool(name: &str) -> Option<String> {
     best.map(|(_, _, cand)| cand.to_string())
 }
 
+#[cfg(test)]
+fn suggest_closest_tool(name: &str) -> Option<String> {
+    let defs = tool_definitions();
+    suggest_closest_tool_in(name, &defs)
+}
+
 fn unknown_tool_error(name: &str) -> String {
-    let total = tool_definitions().as_array().map(|a| a.len()).unwrap_or(21);
-    if let Some(best) = suggest_closest_tool(name) {
+    let defs = tool_definitions();
+    let total = defs.as_array().map(|a| a.len()).unwrap_or(21);
+    if let Some(best) = suggest_closest_tool_in(name, &defs) {
         format!(
             "unknown tool '{name}' (did you mean '{best}'? Call tools/list to see all {total} tools)"
         )
@@ -338,12 +344,8 @@ async fn dispatch_single(
         _ => Err(anyhow::anyhow!("{}", unknown_tool_error(name))),
     };
     let elapsed_us = t0.elapsed().as_micros() as u64;
-    let blocked = res
-        .as_ref()
-        .ok()
-        .and_then(|v| v.get("blocked").and_then(|b| b.as_bool()))
-        .unwrap_or(false);
-    let ok = res.is_ok() && !blocked;
+    let blocked = res.as_ref().ok().is_some_and(result_is_blocked);
+    let ok = res.as_ref().ok().is_some_and(|v| !result_is_error(v));
     let reason_or_err = match &res {
         Ok(v) if blocked => v
             .get("reason")
@@ -352,9 +354,7 @@ async fn dispatch_single(
         Err(e) => Some(e.to_string()),
         _ => None,
     };
-    state
-        .metrics
-        .record_call(name, res.is_ok(), blocked, elapsed_us);
+    state.metrics.record_call(name, ok, blocked, elapsed_us);
     state.metrics.record_activity(
         agent_id,
         name,
@@ -556,9 +556,13 @@ async fn handle_batch(
                         .and_then(|txt| serde_json::from_str::<Value>(txt).ok())
                         .filter(|parsed| parsed.is_object())
                         .unwrap_or_else(|| v.clone());
-                    ctx.entry(i.to_string()).or_insert_with(|| ctx_val.clone());
+                    let idx_key = i.to_string();
+                    ctx.insert(idx_key.clone(), ctx_val.clone());
                     if let Some(ref sid) = step_id {
-                        ctx.insert(sid.clone(), ctx_val);
+                        let is_other_numeric_idx = sid.parse::<usize>().is_ok() && sid != &idx_key;
+                        if !sid.is_empty() && !is_other_numeric_idx {
+                            ctx.insert(sid.clone(), ctx_val);
+                        }
                     }
                     let mut entry =
                         json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v});

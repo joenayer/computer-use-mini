@@ -57,7 +57,7 @@ impl RollbackStore {
         let snap = RollbackSnapshot {
             items,
             bytes: item_bytes,
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::time_util::now_rfc3339(),
         };
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.snapshots.insert(id.clone(), snap);

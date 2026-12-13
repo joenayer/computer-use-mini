@@ -1,4 +1,3 @@
-use chrono::Utc;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -138,7 +137,7 @@ fn audit_sender() -> &'static SyncSender<AuditMsg> {
 /// Non-blocking audit logger — pushes JSONL line to a dedicated background writer thread.
 pub fn log_audit(action: &str, details: Value) {
     let entry = json!({
-        "ts": Utc::now().to_rfc3339(),
+        "ts": crate::time_util::now_rfc3339(),
         "action": action,
         "details": details,
     });

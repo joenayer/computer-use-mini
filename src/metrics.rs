@@ -1,4 +1,3 @@
-use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -114,7 +113,7 @@ impl Metrics {
             .take(MAX_SUMMARY_CHARS)
             .collect();
         let entry = ActivityEntry {
-            ts: Utc::now().to_rfc3339(),
+            ts: crate::time_util::now_rfc3339(),
             agent_id: agent_id.unwrap_or("primary").to_string(),
             tool: tool.to_string(),
             ok,

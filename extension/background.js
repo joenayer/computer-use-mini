@@ -737,11 +737,25 @@ let lastPongAt = null;
 // State Persistence (survives MV3 service worker restarts within a session)
 // ---------------------------------------------------------------------------
 
+function isLoopbackWsUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "ws:" && u.protocol !== "wss:") return false;
+    const host = (u.hostname || "").toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  } catch (_) {
+    return false;
+  }
+}
+
 async function loadConfig() {
   try {
     const stored = await chrome.storage.local.get(["wsUrl"]);
     if (typeof stored.wsUrl === "string" && stored.wsUrl.trim()) {
-      wsUrl = stored.wsUrl.trim();
+      const candidate = stored.wsUrl.trim();
+      if (isLoopbackWsUrl(candidate)) {
+        wsUrl = candidate;
+      }
     }
   } catch (_) {}
 }
@@ -796,8 +810,12 @@ chrome.windows.onRemoved.addListener((winId) => {
 
 function sendJson(payload) {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
-    return true;
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
   return false;
 }
@@ -822,7 +840,7 @@ function startKeepaliveTimer() {
 
 function ensureKeepaliveAlarm() {
   chrome.alarms.create(KEEPALIVE_ALARM, {
-    periodInMinutes: KEEPALIVE_INTERVAL_MS / 60_000,
+    periodInMinutes: 0.5,
   });
 }
 
@@ -901,7 +919,9 @@ async function connect(force = false) {
     };
 
     socket.onmessage = (event) => {
-      handleSocketMessage(event.data);
+      handleSocketMessage(event.data).catch((err) => {
+        console.warn("[mini-mcp] handleSocketMessage error:", err);
+      });
     };
 
     socket.onerror = () => {
@@ -962,33 +982,37 @@ async function handleSocketMessage(raw) {
     return;
   }
   if (msg.type === "notify") {
-    const nMethod = msg.method;
-    const nParams = msg.params || {};
-    if (nMethod === "handoff_show") {
-      let targetTabId = nParams.tab_id ? Number(nParams.tab_id) : NaN;
-      if (!Number.isFinite(targetTabId)) {
-        try {
-          const active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-          if (active && active[0]) targetTabId = active[0].id;
-        } catch (_) {}
-      }
-      if (Number.isFinite(targetTabId)) {
-        disconnectedTabs.delete(targetTabId);
-        activeHandoffs.set(targetTabId, {
-          id: String(nParams.id || ""),
-          agent_id: String(nParams.agent_id || "Agent"),
-          message: String(nParams.message || "Agent needs your help"),
-        });
-        await refreshTabOverlay(targetTabId);
-      }
-    } else if (nMethod === "handoff_clear") {
-      const hid = String(nParams.id || "");
-      for (const [tid, entry] of Array.from(activeHandoffs.entries())) {
-        if (!hid || entry.id === hid) {
-          activeHandoffs.delete(tid);
-          await refreshTabOverlay(tid);
+    try {
+      const nMethod = msg.method;
+      const nParams = msg.params || {};
+      if (nMethod === "handoff_show") {
+        let targetTabId = nParams.tab_id ? Number(nParams.tab_id) : NaN;
+        if (!Number.isFinite(targetTabId)) {
+          try {
+            const active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+            if (active && active[0]) targetTabId = active[0].id;
+          } catch (_) {}
+        }
+        if (Number.isFinite(targetTabId)) {
+          disconnectedTabs.delete(targetTabId);
+          activeHandoffs.set(targetTabId, {
+            id: String(nParams.id || ""),
+            agent_id: String(nParams.agent_id || "Agent"),
+            message: String(nParams.message || "Agent needs your help"),
+          });
+          await refreshTabOverlay(targetTabId);
+        }
+      } else if (nMethod === "handoff_clear") {
+        const hid = String(nParams.id || "");
+        for (const [tid, entry] of Array.from(activeHandoffs.entries())) {
+          if (!hid || entry.id === hid) {
+            activeHandoffs.delete(tid);
+            await refreshTabOverlay(tid);
+          }
         }
       }
+    } catch (err) {
+      console.warn("[mini-mcp] notify error:", err);
     }
     return;
   }
@@ -3439,7 +3463,7 @@ async function getControlledTabsSnapshot() {
         tabId,
         title: tab.title || tab.url || `Tab ${tabId}`,
         url: tab.url || "",
-        agentName: ctrl.agentName || (meta.visual && meta.visual.agent_name) || "Agent",
+        agentName: ctrl.agentName || (meta.visual && (meta.visual.name || meta.visual.agent_name)) || "Agent",
         mode: ctrl.mode,
         message: ctrl.message || "",
         handoffId: ctrl.handoffId || null,
@@ -3453,12 +3477,13 @@ async function getControlledTabsSnapshot() {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
-    if (!msg || typeof msg !== "object") {
-      sendResponse({ ok: false, error: "Invalid message" });
-      return;
-    }
+    try {
+      if (!msg || typeof msg !== "object") {
+        sendResponse({ ok: false, error: "Invalid message" });
+        return;
+      }
 
-    switch (msg.type) {
+      switch (msg.type) {
       case "mini_control": {
         const tabId =
           typeof msg.tabId === "number"
@@ -3511,8 +3536,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       case "set_ws_url": {
         const next = typeof msg.wsUrl === "string" ? msg.wsUrl.trim() : "";
-        if (!/^wss?:\/\/.+/i.test(next)) {
-          sendResponse({ ok: false, error: "URL must start with ws:// or wss://" });
+        if (!isLoopbackWsUrl(next)) {
+          sendResponse({
+            ok: false,
+            error: "URL must be a local loopback ws:// or wss:// address (127.0.0.1, localhost, or [::1])",
+          });
           return;
         }
         wsUrl = next;
@@ -3553,6 +3581,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       default:
         sendResponse({ ok: false, error: `Unknown message type: ${msg.type}` });
+      }
+    } catch (err) {
+      sendResponse({ ok: false, error: String(err?.message || err) });
     }
   })();
   return true;
@@ -3562,21 +3593,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Boot
 // ---------------------------------------------------------------------------
 
+let bootPromise = null;
+function ensureBooted() {
+  if (!bootPromise) {
+    bootPromise = (async () => {
+      updateBadge(false);
+      await restoreAgentWindows();
+      ensureKeepaliveAlarm();
+      await connect();
+    })();
+  }
+  return bootPromise;
+}
+
 chrome.runtime.onInstalled.addListener(() => {
-  updateBadge(false);
-  ensureKeepaliveAlarm();
-  connect();
+  ensureBooted().catch((err) => console.warn("[mini-mcp] onInstalled boot error:", err));
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  updateBadge(false);
-  ensureKeepaliveAlarm();
-  connect();
+  ensureBooted().catch((err) => console.warn("[mini-mcp] onStartup boot error:", err));
 });
 
-(async () => {
-  updateBadge(false);
-  await restoreAgentWindows();
-  ensureKeepaliveAlarm();
-  await connect();
-})();
+ensureBooted().catch((err) => console.warn("[mini-mcp] boot error:", err));

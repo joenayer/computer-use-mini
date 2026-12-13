@@ -1,6 +1,6 @@
 [package]
 name = "mini-mcpd"
-version = "0.10.2"
+version = "0.10.3"
 edition = "2021"
 rust-version = "1.85"
 description = "Single-binary safe Rust remote Computer-Use and Signed-In Chrome MCP server (1-URL zero-step connect)"
@@ -11,7 +11,7 @@ documentation = "https://github.com/joenayer/computer-use-mini#readme"
 readme = "README.md"
 keywords = ["mcp", "model-context-protocol", "computer-use", "browser-automation", "cdp"]
 categories = ["command-line-utilities", "web-programming::http-server"]
-exclude = [".github/", ".woodpecker/", "benchmarks/", "dist/", "docs/", "logs/", "scripts/", "systemd/", "tests/"]
+exclude = [".github/", ".woodpecker/", "benchmarks/", "dist/", "docs/", "extension/", "logs/", "scripts/", "systemd/", "tests/"]
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
@@ -27,7 +27,6 @@ regex = "1"
 similar = "2"
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 base64 = "0.22"
-chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -9,6 +9,7 @@ verify:
 	cargo test --locked
 	python3 -m json.tool server.json > /dev/null
 	python3 -m json.tool extension/manifest.json > /dev/null
+	@if command -v node >/dev/null 2>&1; then for f in extension/*.js; do node --check "$$f"; done; fi
 	bash -n scripts/*.sh
 	$(MAKE) bench-check
 

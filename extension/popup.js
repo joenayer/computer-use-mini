@@ -16,6 +16,21 @@ const reloadBridgeBtn = document.getElementById("reload-bridge-btn");
 let inputDirty = false;
 let lastStatus = null;
 let lastControlledSig = null;
+let refreshInFlight = false;
+
+async function sendControlMessage(payload) {
+  try {
+    const res = await chrome.runtime.sendMessage(payload);
+    if (res && res.ok === false && res.error) {
+      statusDetail.className = "meta error";
+      statusDetail.textContent = res.error;
+    }
+  } catch (err) {
+    statusDetail.className = "meta error";
+    statusDetail.textContent = err?.message || String(err);
+  }
+  refresh();
+}
 
 function deriveControlCenterUrl(wsUrl) {
   try {
@@ -88,29 +103,26 @@ function renderControlledTabs(tabs) {
     if (t.mode === "user_control") {
       toggleBtn.className = "ok";
       toggleBtn.textContent = "Done";
-      toggleBtn.addEventListener("click", async () => {
-        await chrome.runtime.sendMessage({ type: "mini_control", tabId: t.tabId, action: "done" });
-        refresh();
+      toggleBtn.addEventListener("click", () => {
+        sendControlMessage({ type: "mini_control", tabId: t.tabId, action: "done" });
       });
     } else if (t.mode === "needs_help" && t.handoffId) {
       toggleBtn.className = "ok";
       toggleBtn.textContent = "Approve & Resume";
-      toggleBtn.addEventListener("click", async () => {
-        await chrome.runtime.sendMessage({
+      toggleBtn.addEventListener("click", () => {
+        sendControlMessage({
           type: "mini_control",
           tabId: t.tabId,
           action: "handoff_resolve",
           id: t.handoffId,
           approved: true,
         });
-        refresh();
       });
     } else {
       toggleBtn.className = "primary";
       toggleBtn.textContent = "Take control";
-      toggleBtn.addEventListener("click", async () => {
-        await chrome.runtime.sendMessage({ type: "mini_control", tabId: t.tabId, action: "take_control" });
-        refresh();
+      toggleBtn.addEventListener("click", () => {
+        sendControlMessage({ type: "mini_control", tabId: t.tabId, action: "take_control" });
       });
     }
 
@@ -128,9 +140,8 @@ function renderControlledTabs(tabs) {
     const detachBtn = document.createElement("button");
     detachBtn.className = "danger";
     detachBtn.textContent = "Detach";
-    detachBtn.addEventListener("click", async () => {
-      await chrome.runtime.sendMessage({ type: "mini_control", tabId: t.tabId, action: "disconnect" });
-      refresh();
+    detachBtn.addEventListener("click", () => {
+      sendControlMessage({ type: "mini_control", tabId: t.tabId, action: "disconnect" });
     });
 
     actions.appendChild(toggleBtn);
@@ -188,6 +199,8 @@ function renderStatus(s) {
 }
 
 async function refresh() {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
   try {
     const res = await chrome.runtime.sendMessage({ type: "get_status" });
     if (res && res.ok) renderStatus(res.status);
@@ -195,18 +208,25 @@ async function refresh() {
     statusText.textContent = "Worker asleep";
     statusDetail.className = "meta error";
     statusDetail.textContent = err?.message || String(err);
+  } finally {
+    refreshInFlight = false;
   }
 }
 
 saveUrlBtn.addEventListener("click", async () => {
   const url = wsUrlInput.value.trim();
-  const res = await chrome.runtime.sendMessage({ type: "set_ws_url", wsUrl: url });
-  if (res && res.ok) {
-    inputDirty = false;
-    renderStatus(res.status);
-  } else {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "set_ws_url", wsUrl: url });
+    if (res && res.ok) {
+      inputDirty = false;
+      renderStatus(res.status);
+    } else {
+      statusDetail.className = "meta error";
+      statusDetail.textContent = res?.error || "Failed to save URL";
+    }
+  } catch (err) {
     statusDetail.className = "meta error";
-    statusDetail.textContent = res?.error || "Failed to save URL";
+    statusDetail.textContent = err?.message || "Failed to save URL";
   }
 });
 

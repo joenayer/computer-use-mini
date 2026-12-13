@@ -3,6 +3,15 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.3] - 2026-12-12
+
+### Zero-`chrono` Supply-Chain Hardening, Modular Desktop Split, MV3 & Guardrails #14–#16
+- **Eliminated `chrono` (`RUSTSEC-2026-0543`)**: Replaced all 7 `chrono::Utc::now().to_rfc3339()` usages with a zero-dependency, zero-`unsafe` UTC RFC 3339 formatter (`src/time_util.rs` using Howard Hinnant's civil-from-days integer algorithm), dropping `chrono` from `Cargo.toml`/`Cargo.lock` for **0 CVEs and 0 unmaintained advisories** in `cargo audit`.
+- **Modular Desktop Decomposition & `steps` Fixes (`src/desktop/{mod,observe,actions,tests}.rs`)**: Split `src/desktop/mod.rs` (945L → 295L) into `mod.rs`, `observe.rs`, and `actions.rs`; fixed `desktop_act` chunked `steps` + `wait_ms` so intermediate MCP `isError: true` short-circuits immediately, trailing `wait_ms` preserves `observe` / prior chunk results, and cumulative waits are capped at 30s.
+- **Admin UI, MCP & Browser Hardening (`src/admin_ui/mod.rs`, `src/mcp.rs`, `src/browser/autowait.rs`)**: Moved synchronous `detect_tunnel_providers()`/`detect_extension_dir()` into `spawn_blocking` in `handle_state`; capped `handle_test_link` response reads at 64 KiB with redirects disabled; restricted `/ui` to `GET`/`HEAD`; unified `record_call`/`record_activity` error accounting and prevented sequential `batch` numeric-index collisions in `ctx`; removed the last hidden production `.unwrap()` in `src/browser/autowait.rs`.
+- **Chrome MV3 Extension & Store Readiness (`extension/{background.js,popup.js,manifest.json}`, `docs/PRIVACY.md`, `docs/CHROME_WEB_STORE.md`, `CLAUDE.md`)**: Enforced loopback-only `wsUrl` (`127.0.0.1`/`localhost`/`[::1]`), guarded `onMessage`/`socket.onmessage`/`sendJson`/`popup.js` click handlers against unhandled rejections and overlapping polls, raised MV3 alarm period to Chrome's 30s (`0.5` min) floor, gated boot `connect()` on `restoreAgentWindows()`, removed redundant `activeTab`, added `docs/PRIVACY.md` + `CLAUDE.md`, and synced docs.
+- **Guardrails #14–#16 (`scripts/check_guardrails.sh`, `Makefile`)**: Fixed Guardrail #14's `#[cfg(test)]` brace-scope tracker, added **Guardrail #15** (zero prod `panic!`/`todo!`/`unimplemented!`/`dbg!`), and added **Guardrail #16** (`node --check extension/*.js` + `manifest.json` asset check) (**16/16** guardrails, **175/175** Rust tests PASS).
+
 ## [0.10.2] - 2026-12-12
 
 ### Panic-Free Production Rust Ratchet (Guardrail #14) & Admin Test Modularization

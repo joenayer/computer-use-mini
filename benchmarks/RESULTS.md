@@ -1,4 +1,4 @@
-# MCP Benchmark Results (`mini-mcpd` v0.10.2)
+# MCP Benchmark Results (`mini-mcpd` v0.10.3)
 
 ## Live `v0.9.5` / `v0.9.6` Verified Summary (Linux + Windows 11)
 
@@ -10,7 +10,7 @@ Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms | **541x faster** |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms | **7.7x faster** |
 | **Windows 11 Headless Footprint** | **1 proc · `MainWindowHandle=0` · 12.7–13.3 MB PrivateMemory** (`19.8–20.8 MB` WorkingSet) | 13.45–14.46 MB PrivateMemory | **0 console windows** |
-| **Live E2E, Rust & CI Guardrail Gate** | **40/40 E2E PASS · 151/151 Rust tests · 13/13 guardrails · 0 warnings** | — | **100% PASS** |
+| **Live E2E, Rust & CI Guardrail Gate** | **43/43 E2E PASS · 175/175 Rust tests · 16/16 guardrails · 0 CVEs · 0 warnings** | — | **100% PASS** |
 
 ---
 

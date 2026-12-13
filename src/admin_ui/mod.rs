@@ -479,7 +479,14 @@ impl AdminControl {
                 };
                 AdminResponse::svg_ok(body, "public, max-age=86400")
             }
-            (_, "/ui" | "/ui/") => AdminResponse::html_ok(render_admin_html()),
+            (&Method::GET | &Method::HEAD, "/ui" | "/ui/") => {
+                let html = if method == Method::HEAD {
+                    String::new()
+                } else {
+                    render_admin_html()
+                };
+                AdminResponse::html_ok(html)
+            }
             (&Method::GET, "/api/admin/state") => self.handle_state().await,
             (&Method::GET, "/api/admin/audit") => {
                 handlers::handle_audit(query_str.as_deref()).await
@@ -627,9 +634,25 @@ impl AdminControl {
             .metrics
             .snapshot(active_ptys, active_cdp_sessions);
         let sysmon = self.state.sysmon.clone();
-        let (rss_mb, cpu_pct) = tokio::task::spawn_blocking(move || sysmon.self_process_stats())
+        let ((rss_mb, cpu_pct), tunnel_providers, extension_dir) =
+            tokio::task::spawn_blocking(move || {
+                (
+                    sysmon.self_process_stats(),
+                    detect_tunnel_providers(),
+                    detect_extension_dir(),
+                )
+            })
             .await
-            .unwrap_or((0.0, 0.0));
+            .unwrap_or((
+                (0.0, 0.0),
+                tunnel::TunnelProviderStatus {
+                    cloudflared: false,
+                    tailscale: false,
+                    ngrok: false,
+                    cloudflared_install_cmd: "",
+                },
+                None,
+            ));
         let (prot_paths, prot_services) = guard::protected_lists();
         AdminResponse::json_ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
@@ -638,14 +661,14 @@ impl AdminControl {
             "is_public_https": self.base_url.starts_with("https://"),
             "tunnel_active": tunnel_url.is_some(),
             "tunnel_url": tunnel_url,
-            "tunnel_providers": detect_tunnel_providers(),
+            "tunnel_providers": tunnel_providers,
             "policy_path": self.state.policy.path().to_string_lossy(),
             "tools": ALL_TOOLS,
             "palette": AGENT_COLOR_PALETTE,
             "policy": self.state.policy.snapshot(),
             "update": self.state.updater.status_json(),
             "extension": self.state.ext_bridge.status(),
-            "extension_dir": detect_extension_dir(),
+            "extension_dir": extension_dir,
             "pending_handoffs": self.state.handoffs.list_pending(),
             "tool_defs": build_tool_defs(),
             "metrics": metrics_snap,
@@ -751,25 +774,49 @@ impl AdminControl {
                 }
             }
         });
-        match self
-            .state
-            .http_client
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(6))
+            .build()
+            .unwrap_or_else(|_| self.state.http_client.clone());
+        match client
             .post(&target)
             .timeout(Duration::from_secs(6))
             .json(&rpc)
             .send()
             .await
         {
-            Ok(resp) => {
+            Ok(mut resp) => {
                 let status = resp.status().as_u16();
                 let latency_ms = t0.elapsed().as_millis() as u64;
-                let ok = status == 200
-                    && resp
-                        .json::<Value>()
-                        .await
-                        .ok()
-                        .and_then(|j| j.get("result").cloned())
-                        .is_some();
+                let ok = if status == 200 {
+                    const MAX_TEST_LINK_BODY: usize = 64 * 1024;
+                    let mut buf = Vec::new();
+                    let mut read_ok = true;
+                    loop {
+                        match resp.chunk().await {
+                            Ok(Some(chunk)) => {
+                                if buf.len().saturating_add(chunk.len()) > MAX_TEST_LINK_BODY {
+                                    read_ok = false;
+                                    break;
+                                }
+                                buf.extend_from_slice(&chunk);
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                read_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    read_ok
+                        && serde_json::from_slice::<Value>(&buf)
+                            .ok()
+                            .and_then(|j| j.get("result").cloned())
+                            .is_some()
+                } else {
+                    false
+                };
                 AdminResponse::json_ok(json!({
                     "ok": ok,
                     "status": status,

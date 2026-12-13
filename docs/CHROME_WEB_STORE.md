@@ -49,14 +49,14 @@ This creates `dist/computer-use-mini-chrome-extension.zip` containing:
 - **`tabGroups`**: Required to organize agent-controlled tabs into visually distinct, color-coded Tab Groups (`<Agent>`) so the user can tell agent tabs apart from personal tabs.
 - **`windows`**: Required to keep agent automation inside dedicated unfocused windows so the user's active window focus is never stolen.
 - **`scripting`**: Required to extract semantic ARIA/DOM snapshots, render the optional on-page agent cursor/border indicator, and perform DOM interactions requested by the user's local agent.
-- **`activeTab`**: Required to inspect or interact with the user's currently selected tab when explicitly requested.
-- **`alarms`**: Required in Manifest V3 to keep the localhost WebSocket bridge heartbeat alive cleanly without polling loops.
-- **`storage`**: Required to store the user's local daemon port, auth token, and visual indicator preferences (`chrome.storage.local`).
+- **`alarms`**: Required in Manifest V3 to keep the localhost WebSocket bridge heartbeat alive cleanly without polling loops (`periodInMinutes: 0.5`).
+- **`storage`**: Required to store only the user's local loopback WebSocket URL (`wsUrl` in `chrome.storage.local`) and ephemeral active agent window IDs (`agentWindows` in `chrome.storage.session`).
 - **`cookies`**: Required only when the user explicitly requests `browser_inspect(mode="cookies")` or authenticated `fetch_url` inside their local session.
 - **`debugger`**: Required for trusted CDP input events (clicks, keystrokes, file uploads, PDF print, console/network capture) when DOM scripting alone is insufficient.
 - **`<all_urls>` host permission**: Required because users instruct their local AI agent to automate arbitrary websites they visit (GitHub, Jira, Gmail, Stripe, internal dev localhost apps, etc.).
 - **Remote Code**: **No** — the extension contains zero remote code and zero external CDNs.
-- **Data Usage Certification**: Check all boxes confirming zero data is collected, sold, or transmitted to third parties (all traffic stays on `127.0.0.1` loopback between Chrome and the user's local `mini-mcpd` process).
+- **Privacy Policy URL**: `https://github.com/joenayer/computer-use-mini/blob/main/docs/PRIVACY.md` (maintained in [`docs/PRIVACY.md`](PRIVACY.md)).
+- **Data Usage Certification**: Check all boxes confirming zero data is collected, sold, or transmitted to third parties (all traffic is enforced on loopback `127.0.0.1` / `localhost` / `[::1]` between Chrome and the user's local `mini-mcpd` process).
 
 ## 5. Rollout & One-Click Control Center Integration
 

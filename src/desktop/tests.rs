@@ -724,3 +724,171 @@ fn detects_phantom_tiny_popup_only_responses() {
     });
     assert!(!is_phantom_popup_only_response(&with_image));
 }
+
+#[test]
+fn clamp_step_wait_ms_enforces_single_and_cumulative_cap() {
+    assert_eq!(clamp_step_wait_ms(&json!({"action": "wait_ms"}), 0), 250);
+    assert_eq!(
+        clamp_step_wait_ms(&json!({"action": "wait_ms", "ms": 99_999}), 0),
+        MAX_SINGLE_WAIT_MS
+    );
+    assert_eq!(
+        clamp_step_wait_ms(&json!({"action": "wait_ms", "ms": 10_000}), 25_000),
+        MAX_TOTAL_STEPS_WAIT_MS - 25_000
+    );
+    assert_eq!(
+        clamp_step_wait_ms(
+            &json!({"action": "wait_ms", "ms": 500}),
+            MAX_TOTAL_STEPS_WAIT_MS
+        ),
+        0
+    );
+    assert_eq!(
+        clamp_step_wait_ms(
+            &json!({"action": "wait_ms", "ms": 500}),
+            MAX_TOTAL_STEPS_WAIT_MS + 5_000
+        ),
+        0
+    );
+    assert!(is_mcp_tool_error(&json!({"isError": true})));
+    assert!(!is_mcp_tool_error(&json!({"isError": false})));
+    assert!(!is_mcp_tool_error(&json!({"ok": true})));
+}
+
+#[tokio::test]
+async fn desktop_act_steps_short_circuits_on_error_and_preserves_trailing_wait() {
+    use axum::{
+        extract::State,
+        http::{HeaderMap, HeaderValue, StatusCode},
+        response::IntoResponse,
+        routing::post,
+        Json, Router,
+    };
+
+    type CallLog = Arc<Mutex<Vec<(String, Value)>>>;
+
+    let captured: CallLog = Arc::new(Mutex::new(Vec::new()));
+    let st = captured.clone();
+
+    let app = Router::new()
+        .route(
+            "/mcp",
+            post(
+                |State(log): State<CallLog>, Json(body): Json<Value>| async move {
+                    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                    if method == "initialize" {
+                        let mut h = HeaderMap::new();
+                        h.insert("mcp-session-id", HeaderValue::from_static("sid-act"));
+                        return (
+                            StatusCode::OK,
+                            h,
+                            Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {}})),
+                        )
+                            .into_response();
+                    }
+                    if method == "notifications/initialized" {
+                        return StatusCode::ACCEPTED.into_response();
+                    }
+                    let tool = body["params"]["name"].as_str().unwrap_or("").to_string();
+                    let args = body["params"]["arguments"].clone();
+                    log.lock().await.push((tool.clone(), args.clone()));
+                    if tool == "run_steps" {
+                        let first_action = args["steps"][0]["action"].as_str().unwrap_or("");
+                        if first_action == "fail_here" {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": body["id"],
+                                    "result": {
+                                        "isError": true,
+                                        "content": [{"type": "text", "text": "boom"}]
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": body["id"],
+                                "result": {"ok": true, "steps_executed": 1}
+                            })),
+                        )
+                            .into_response();
+                    }
+                    if tool == "get_desktop_state" {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": body["id"],
+                                "result": {"observed": "desktop"}
+                            })),
+                        )
+                            .into_response();
+                    }
+                    StatusCode::NOT_FOUND.into_response()
+                },
+            ),
+        )
+        .with_state(st);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = CuaClient::with_url(format!("http://{addr}/mcp"));
+
+    // 1) Short-circuit on intermediate chunk isError without running later chunks
+    let err_res = client
+        .act(&json!({
+            "steps": [
+                {"action": "fail_here"},
+                {"action": "wait_ms", "ms": 50},
+                {"action": "click", "x": 10, "y": 10}
+            ]
+        }))
+        .await
+        .unwrap();
+    assert_eq!(err_res["isError"], json!(true));
+    assert_eq!(captured.lock().await.len(), 1);
+
+    // 2) Trailing wait_ms without observe preserves prior chunk result + waited_ms
+    captured.lock().await.clear();
+    let trailing_res = client
+        .act(&json!({
+            "steps": [
+                {"action": "click", "x": 10, "y": 10},
+                {"action": "wait_ms", "ms": 5}
+            ]
+        }))
+        .await
+        .unwrap();
+    assert_eq!(trailing_res["steps_executed"], json!(1));
+    assert_eq!(trailing_res["waited_ms"], json!(5));
+
+    // 3) Trailing wait_ms with observe runs observe after waiting
+    captured.lock().await.clear();
+    let obs_res = client
+        .act(&json!({
+            "steps": [
+                {"action": "click", "x": 10, "y": 10},
+                {"action": "wait_ms", "ms": 5}
+            ],
+            "observe": {"mode": "desktop"}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(obs_res["observed"], json!("desktop"));
+    assert_eq!(obs_res["waited_ms"], json!(5));
+    let calls = captured.lock().await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "run_steps");
+    assert_eq!(calls[1].0, "get_desktop_state");
+
+    server.abort();
+}

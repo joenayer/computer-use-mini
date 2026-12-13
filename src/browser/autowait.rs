@@ -308,7 +308,7 @@ impl BrowserEngine {
         };
 
         match observe_mode {
-            Some("hybrid") | Some("semantic") => {
+            Some(mode @ ("hybrid" | "semantic")) => {
                 let act_req = ActExtensionRequest::from_args_with_observe(args, false);
                 let act_res = self
                     .call_extension_act_with_autowait(act_req, autowait_ms)
@@ -316,13 +316,7 @@ impl BrowserEngine {
                 let dialog_blocked = act_res.get("pending_dialog").is_some();
                 let last_action = args.get("action").and_then(|v| v.as_str());
                 Ok(self
-                    .observe_extension_act(
-                        act_res,
-                        args,
-                        observe_mode.unwrap(),
-                        dialog_blocked,
-                        last_action,
-                    )
+                    .observe_extension_act(act_res, args, mode, dialog_blocked, last_action)
                     .await)
             }
             Some("diff") if args.get("observe").and_then(|v| v.as_str()).is_some() => {
