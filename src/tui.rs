@@ -8,8 +8,8 @@ use crossterm::{
     style::{Color, ResetColor, SetForegroundColor},
     terminal::{self, ClearType},
 };
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{self, IsTerminal, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 fn is_reload_http_ok(resp: &str) -> bool {
@@ -57,12 +57,16 @@ fn admin_http_request(
     port: u16,
     timeout_secs: u64,
 ) -> Result<(bool, String)> {
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let (origin, host_port, _) = crate::cli::local_bind_url_for_port(Some(port));
+    let addr = host_port
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow!("failed to resolve local bind address {host_port}"))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
     stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nOrigin: {origin}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes())?;
     let mut raw = Vec::new();
@@ -111,13 +115,35 @@ fn scope_row_count() -> usize {
     }
 }
 
+/// Reload the persisted policy snapshot, update only `public_base_url`, persist it, and sync
+/// `cfg.public_base_url` without silently saving unrelated unsaved tool/scope/agent edits.
+fn save_public_base_url_only(
+    store: &PolicyStore,
+    cfg: &mut PolicyConfig,
+    norm: Option<String>,
+) -> Result<Option<String>> {
+    let mut persisted = store.snapshot();
+    persisted.public_base_url = norm;
+    let saved = store.save_config(persisted)?;
+    cfg.public_base_url = saved.public_base_url.clone();
+    Ok(saved.public_base_url)
+}
+
 pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(anyhow!(
+            "mini-mcpd --tui requires an interactive terminal (TTY). Use --gui, --status, or --init --non-interactive instead."
+        ));
+    }
+
+    let (_, host_port, _) = crate::cli::local_bind_url_for_port(Some(port));
     let store = PolicyStore::load_default();
     let mut cfg: PolicyConfig = store.snapshot();
     let mut tab: usize = 0; // 0=Tools, 1=Scope, 2=Agents, 3=URL & Tunnel
     let mut cursor_idx: usize = 0;
     let mut live_tunnel = query_live_tunnel_url(port);
     let mut editing_url: Option<String> = None;
+    let mut dirty: bool = false;
     let providers = detect_tunnel_providers();
     let mut status = format!(
         "Loaded {}  |  Tab: switch  Space: toggle  u: set URL  t: tunnel  s: save  q: quit",
@@ -142,6 +168,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
             live_tunnel.as_deref(),
             editing_url.as_deref(),
             &providers,
+            dirty,
             &status,
         )?;
         if let Event::Key(k) = event::read()? {
@@ -164,11 +191,9 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                         let raw = buf.clone();
                         match normalize_public_base_url(&raw) {
                             Ok(norm) => {
-                                cfg.public_base_url = norm.clone();
                                 editing_url = None;
-                                match store.save_config(cfg.clone()) {
-                                    Ok(saved) => {
-                                        cfg = saved;
+                                match save_public_base_url_only(&store, &mut cfg, norm.clone()) {
+                                    Ok(_) => {
                                         let label = norm.as_deref().unwrap_or("localhost-only");
                                         status = match notify_daemon_reload(port) {
                                             Ok(()) => format!(
@@ -251,9 +276,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                             Ok((false, body)) => {
                                 status = format!("Stop tunnel failed: {}", body.trim())
                             }
-                            Err(e) => {
-                                status = format!("Daemon unreachable on 127.0.0.1:{port}: {e}")
-                            }
+                            Err(e) => status = format!("Daemon unreachable at {host_port}: {e}"),
                         }
                     } else if !providers.cloudflared {
                         status = format!(
@@ -272,6 +295,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                             live_tunnel.as_deref(),
                             None,
                             &providers,
+                            dirty,
                             &status,
                         );
                         match admin_http_request("POST", "/api/admin/tunnel/start", port, 15) {
@@ -299,8 +323,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                                 status = format!("Tunnel failed: {err}");
                             }
                             Err(e) => {
-                                status =
-                                    format!("Start mini-mcpd daemon first (127.0.0.1:{port}): {e}")
+                                status = format!("Start mini-mcpd daemon first ({host_port}): {e}")
                             }
                         }
                     }
@@ -310,6 +333,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                         if let Some(&tool) = ALL_TOOLS.get(cursor_idx) {
                             let next = cfg.global.level_for(tool).next();
                             cfg.global.tools.insert(tool.to_string(), next);
+                            dirty = true;
                             status = format!("{tool} -> {}", next.label());
                         }
                     }
@@ -324,19 +348,23 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                         match mapped {
                             0 => {
                                 cfg.global.max_fs_depth = (cfg.global.max_fs_depth % 12) + 1;
+                                dirty = true;
                                 status = format!("max_fs_depth = {}", cfg.global.max_fs_depth);
                             }
                             1 => {
                                 cfg.global.allow_sudo = !cfg.global.allow_sudo;
+                                dirty = true;
                                 status = format!("allow_sudo = {}", cfg.global.allow_sudo);
                             }
                             2 => {
                                 cfg.global.allow_destructive = !cfg.global.allow_destructive;
+                                dirty = true;
                                 status =
                                     format!("allow_destructive = {}", cfg.global.allow_destructive);
                             }
                             3 => {
                                 cfg.global.allow_network_fetch = !cfg.global.allow_network_fetch;
+                                dirty = true;
                                 status = format!(
                                     "allow_network_fetch = {}",
                                     cfg.global.allow_network_fetch
@@ -349,6 +377,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                                         "agent" => "user".into(),
                                         _ => "auto".into(),
                                     };
+                                dirty = true;
                                 status = format!(
                                     "default_browser_profile = {}",
                                     cfg.global.default_browser_profile
@@ -360,6 +389,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                     2 => {
                         if let Some(a) = cfg.agents.get_mut(cursor_idx) {
                             a.enabled = !a.enabled;
+                            dirty = true;
                             status = format!(
                                 "Agent '{}' -> {}",
                                 a.name,
@@ -375,10 +405,12 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                 },
                 KeyCode::Char('a') if tab == 0 => {
                     cfg.global = PermissionSet::from_preset("full");
+                    dirty = true;
                     status = "Applied FULL preset to all 21 tools".into();
                 }
                 KeyCode::Char('r') if tab == 0 => {
                     cfg.global = PermissionSet::from_preset("readonly");
+                    dirty = true;
                     status = "Applied READ_ONLY preset".into();
                 }
                 KeyCode::Char('n') => {
@@ -441,6 +473,7 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                 KeyCode::Char('s') => match store.save_config(cfg.clone()) {
                     Ok(saved) => {
                         cfg = saved;
+                        dirty = false;
                         status = match notify_daemon_reload(port) {
                             Ok(()) => "Saved policy.json & hot-reloaded live daemon!".into(),
                             Err(e) => {
@@ -468,6 +501,7 @@ fn draw(
     live_tunnel: Option<&str>,
     editing_url: Option<&str>,
     providers: &TunnelProviderStatus,
+    dirty: bool,
     status: &str,
 ) -> Result<()> {
     execute!(
@@ -648,7 +682,11 @@ fn draw(
         "────────────────────────────────────────────────────────────────────────\r\n"
     )?;
     execute!(out, SetForegroundColor(Color::Yellow))?;
-    write!(out, " {status}\r\n")?;
+    if dirty {
+        write!(out, " {status}  [unsaved — press 's' to save]\r\n")?;
+    } else {
+        write!(out, " {status}\r\n")?;
+    }
     execute!(out, ResetColor)?;
     out.flush()?;
     Ok(())
@@ -672,5 +710,49 @@ mod tests {
         ));
         assert!(!is_reload_http_ok(""));
         assert!(!is_reload_http_ok("garbage 200 OK"));
+    }
+
+    #[test]
+    fn save_public_base_url_only_preserves_unsaved_scope_edits() {
+        let dir = std::env::temp_dir().join(format!(
+            "mini-mcpd-tui-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = PolicyStore::load_from(dir.join("policy.json"));
+        let orig_depth = store.snapshot().global.max_fs_depth;
+
+        let mut in_memory = store.snapshot();
+        // Simulate an unsaved in-memory scope edit that has NOT been saved with 's'.
+        in_memory.global.max_fs_depth = orig_depth + 3;
+        in_memory.global.allow_destructive = !in_memory.global.allow_destructive;
+        let unsaved_destructive = in_memory.global.allow_destructive;
+
+        let saved_url = save_public_base_url_only(
+            &store,
+            &mut in_memory,
+            Some("https://mcp.example.com".to_string()),
+        )
+        .unwrap();
+
+        assert_eq!(saved_url.as_deref(), Some("https://mcp.example.com"));
+        assert_eq!(
+            in_memory.public_base_url.as_deref(),
+            Some("https://mcp.example.com")
+        );
+        // Unsaved in-memory edits remain intact in the TUI view...
+        assert_eq!(in_memory.global.max_fs_depth, orig_depth + 3);
+        assert_eq!(in_memory.global.allow_destructive, unsaved_destructive);
+
+        // ...but were NOT silently flushed to disk!
+        let persisted = store.snapshot();
+        assert_eq!(
+            persisted.public_base_url.as_deref(),
+            Some("https://mcp.example.com")
+        );
+        assert_eq!(persisted.global.max_fs_depth, orig_depth);
+        assert_ne!(persisted.global.allow_destructive, unsaved_destructive);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

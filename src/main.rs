@@ -341,35 +341,73 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
     }
 
     match builder.send().await {
-        Ok(resp) => {
+        Ok(mut resp) => {
             let status = resp.status();
             let mut out_headers = HeaderMap::new();
+            let mut has_cache_control = false;
             for (k, v) in resp.headers() {
                 let name = k.as_str();
                 if !name.eq_ignore_ascii_case("transfer-encoding")
                     && !name.eq_ignore_ascii_case("connection")
                 {
+                    if name.eq_ignore_ascii_case("cache-control") {
+                        has_cache_control = true;
+                    }
                     out_headers.append(k.clone(), v.clone());
                 }
             }
-            match resp.bytes().await {
-                Ok(bytes) => (status, out_headers, bytes).into_response(),
-                Err(e) => with_security_headers(
-                    (
-                        StatusCode::BAD_GATEWAY,
-                        format!("OAuth upstream read error: {e}"),
-                    )
-                        .into_response(),
-                ),
+            out_headers.insert(
+                "x-content-type-options",
+                HeaderValue::from_static("nosniff"),
+            );
+            out_headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+            if !has_cache_control {
+                out_headers.insert("cache-control", HeaderValue::from_static("no-store"));
+            }
+            if resp
+                .content_length()
+                .is_some_and(|len| len > MAX_BODY_BYTES as u64)
+            {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    "OAuth upstream response exceeded MAX_BODY_BYTES"
+                );
+                return with_security_headers(
+                    (StatusCode::BAD_GATEWAY, "OAuth upstream response too large").into_response(),
+                );
+            }
+            let mut buf = Vec::new();
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if buf.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
+                            tracing::warn!(
+                                status = status.as_u16(),
+                                "OAuth upstream streamed response exceeded MAX_BODY_BYTES"
+                            );
+                            return with_security_headers(
+                                (StatusCode::BAD_GATEWAY, "OAuth upstream response too large")
+                                    .into_response(),
+                            );
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => return (status, out_headers, buf).into_response(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "OAuth upstream read error");
+                        return with_security_headers(
+                            (StatusCode::BAD_GATEWAY, "OAuth upstream unavailable").into_response(),
+                        );
+                    }
+                }
             }
         }
-        Err(e) => with_security_headers(
-            (
-                StatusCode::BAD_GATEWAY,
-                format!("OAuth upstream unavailable: {e}"),
+        Err(e) => {
+            tracing::warn!(error = %e, "OAuth upstream unavailable");
+            with_security_headers(
+                (StatusCode::BAD_GATEWAY, "OAuth upstream unavailable").into_response(),
             )
-                .into_response(),
-        ),
+        }
     }
 }
 
@@ -455,21 +493,6 @@ fn is_allowed_ws_ext_request(
     }
     if !admin_ui::is_local_admin_request(headers) {
         return false;
-    }
-    const PROXY_HEADERS: &[&str] = &[
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "x-real-ip",
-        "forwarded",
-        "cf-connecting-ip",
-        "true-client-ip",
-        "via",
-    ];
-    for h in PROXY_HEADERS {
-        if headers.contains_key(*h) {
-            return false;
-        }
     }
     let mut origin_iter = headers.get_all("origin").iter();
     let origin = match origin_iter.next() {
@@ -577,7 +600,9 @@ async fn router_handler(
 
     if path == "/ui" || path == "/ui/" || path == "/favicon.ico" || path.starts_with("/api/admin/")
     {
-        let fallback_base = resolve_base_url();
+        let fallback_base = tokio::task::spawn_blocking(resolve_base_url)
+            .await
+            .unwrap_or_else(|_| resolve_local_bind_url().0);
         let effective_base = admin_ui::active_tunnel_url()
             .unwrap_or_else(|| state.policy.effective_base_url(&fallback_base));
         let primary_url = format!("{effective_base}{}", state.secret_path);
@@ -609,6 +634,13 @@ fn format_client_host(host: &str) -> String {
     }
 }
 
+pub(crate) fn configured_port() -> u16 {
+    std::env::var("MINI_MCP_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_MCP_PORT)
+}
+
 pub(crate) fn resolve_base_url() -> String {
     if let Ok(pub_url) = std::env::var("MINI_MCP_PUBLIC_URL") {
         let trimmed = pub_url.trim().trim_end_matches('/');
@@ -624,7 +656,7 @@ pub(crate) fn resolve_base_url() -> String {
     }
     let host =
         format_client_host(&std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into()));
-    let port = std::env::var("MINI_MCP_PORT").unwrap_or_else(|_| DEFAULT_MCP_PORT.to_string());
+    let port = configured_port();
     format!("http://{host}:{port}")
 }
 
@@ -635,10 +667,7 @@ pub(crate) fn resolve_capability_url() -> String {
 pub(crate) fn resolve_local_bind_url() -> (String, u16) {
     let host =
         format_client_host(&std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into()));
-    let port: u16 = std::env::var("MINI_MCP_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_MCP_PORT);
+    let port = configured_port();
     (format!("http://{host}:{port}"), port)
 }
 
@@ -668,10 +697,7 @@ async fn async_main() -> anyhow::Result<()> {
         )
         .init();
 
-    let port: u16 = std::env::var("MINI_MCP_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_MCP_PORT);
+    let port = configured_port();
     let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let secret_path = read_secret_path();
     let oauth_upstream = std::env::var("OAUTH_UPSTREAM")

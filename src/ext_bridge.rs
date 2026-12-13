@@ -9,6 +9,8 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 use tracing::{info, warn};
 
 pub(crate) const MAX_INBOUND_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_OUTBOUND_QUEUE: usize = 256;
+const MAX_PENDING_RPCS: usize = 256;
 
 #[derive(Debug, Default, Clone)]
 struct ExtMeta {
@@ -20,7 +22,7 @@ struct ExtMeta {
 
 struct ActiveConn {
     conn_id: u64,
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<String>,
     shutdown: Option<oneshot::Sender<()>>,
 }
 
@@ -80,7 +82,7 @@ impl ExtensionBridge {
         .to_string();
         let guard = self.active.read().await;
         if let Some(conn) = guard.as_ref() {
-            conn.tx.send(payload).is_ok()
+            conn.tx.try_send(payload).is_ok()
         } else {
             false
         }
@@ -166,11 +168,22 @@ impl ExtensionBridge {
                     .pending
                     .lock()
                     .map_err(|_| anyhow::anyhow!("pending RPC map lock poisoned"))?;
+                if map.len() >= MAX_PENDING_RPCS {
+                    anyhow::bail!(
+                        "extension pending RPC limit reached ({MAX_PENDING_RPCS} in flight)"
+                    );
+                }
                 map.insert(id, (conn.conn_id, resp_tx));
                 pending_guard.armed = true;
             }
-            if conn.tx.send(payload).is_err() {
-                anyhow::bail!("extension disconnected");
+            match conn.tx.try_send(payload) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    anyhow::bail!("extension outbound queue full (backpressure)");
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    anyhow::bail!("extension disconnected");
+                }
             }
         }
 
@@ -198,11 +211,11 @@ impl ExtensionBridge {
         &self,
     ) -> (
         u64,
-        mpsc::UnboundedSender<String>,
-        mpsc::UnboundedReceiver<String>,
+        mpsc::Sender<String>,
+        mpsc::Receiver<String>,
         oneshot::Receiver<()>,
     ) {
-        let (tx, rx) = mpsc::unbounded_channel::<String>();
+        let (tx, rx) = mpsc::channel::<String>(MAX_OUTBOUND_QUEUE);
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
 
@@ -307,7 +320,7 @@ impl ExtensionBridge {
             .await;
     }
 
-    fn handle_inbound(&self, conn_id: u64, text: &str, tx: &mpsc::UnboundedSender<String>) {
+    fn handle_inbound(&self, conn_id: u64, text: &str, tx: &mpsc::Sender<String>) {
         if self.current_conn_id.load(Ordering::SeqCst) != conn_id {
             return;
         }
@@ -360,7 +373,7 @@ impl ExtensionBridge {
                     return;
                 }
                 "ping" => {
-                    let _ = tx.send(json!({"type": "pong"}).to_string());
+                    let _ = tx.try_send(json!({"type": "pong"}).to_string());
                     return;
                 }
                 "handoff_resolve" => {
@@ -794,5 +807,52 @@ mod tests {
             0,
             "aborted call() future must remove its pending entry via PendingGuard"
         );
+    }
+
+    #[tokio::test]
+    async fn saturated_outbound_queue_fails_fast_cleans_pending_and_disconnects_without_deadlock() {
+        let bridge = ExtensionBridge::new();
+        let (conn_id, tx, _rx, _shutdown_rx) = bridge.register_connection().await;
+
+        for i in 0..MAX_OUTBOUND_QUEUE {
+            tx.try_send(format!("{{\"fill\":{i}}}"))
+                .expect("queue should accept up to MAX_OUTBOUND_QUEUE");
+        }
+
+        // notify() returns false immediately when outbound queue is full.
+        assert!(!bridge.notify("handoff_show", json!({"id": "bp"})).await);
+
+        // Redundant pong frame is dropped without blocking when queue is full.
+        bridge.handle_inbound(conn_id, &json!({"type": "ping"}).to_string(), &tx);
+
+        // call() fails fast with backpressure and PendingGuard leaves pending empty.
+        let start = std::time::Instant::now();
+        let err = bridge
+            .call("tabs.list", json!({}), 5_000)
+            .await
+            .expect_err("expected backpressure error when outbound queue is full");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "call() did not fail fast under backpressure: {:?}",
+            start.elapsed()
+        );
+        assert!(
+            err.to_string()
+                .contains("extension outbound queue full (backpressure)"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            bridge.pending.lock().unwrap().is_empty(),
+            "PendingGuard must leave pending map empty after backpressure error"
+        );
+
+        // disconnect_connection() completes immediately without deadlock.
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            bridge.disconnect_connection(conn_id, "extension disconnected"),
+        )
+        .await
+        .expect("disconnect_connection deadlocked under backpressure");
+        assert!(!bridge.is_connected());
     }
 }

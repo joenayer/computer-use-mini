@@ -5,12 +5,13 @@ pub mod github;
 mod tests;
 
 use crate::ext_bridge::ExtensionBridge;
-use crate::policy::PolicyStore;
+use crate::policy::{AutoUpdateConfig, PolicyStore};
 use crate::shell::PtyManager;
 use anyhow::{anyhow, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -48,6 +49,103 @@ impl UpdateStatus {
     }
 }
 
+struct ApplyOutcome {
+    tag_name: String,
+    release_url: String,
+    ext_updated: bool,
+    ext_warning: Option<String>,
+    restarting: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_update_pipeline(
+    client: &reqwest::Client,
+    info: &github::ReleaseInfo,
+    used_token: Option<&str>,
+    auto_cfg: &AutoUpdateConfig,
+    policy_path: &Path,
+    port: u16,
+    no_restart: bool,
+    from_cli: bool,
+    shutdown_notify: Option<&Arc<tokio::sync::Notify>>,
+    on_applying: impl FnOnce(),
+) -> Result<ApplyOutcome> {
+    let asset_name = apply::platform_binary_asset_name()?;
+    let sums_asset = apply::find_asset(info, apply::CHECKSUMS_ASSET_NAME)?;
+    let bin_asset = apply::find_asset(info, asset_name)?;
+
+    let sums_bytes = github::download_asset(client, sums_asset, used_token).await?;
+    let sums_text =
+        String::from_utf8(sums_bytes).map_err(|_| anyhow!("SHA256SUMS.txt is not valid UTF-8"))?;
+    let checksums = github::parse_sha256sums(&sums_text);
+    let expected_bin_hash = checksums
+        .get(asset_name)
+        .ok_or_else(|| anyhow!("SHA256SUMS.txt missing entry for '{asset_name}'"))?;
+
+    let bin_archive_bytes = github::download_asset(client, bin_asset, used_token).await?;
+    if !github::verify_sha256(&bin_archive_bytes, expected_bin_hash) {
+        return Err(anyhow!("SHA-256 verification failed for '{asset_name}'"));
+    }
+
+    on_applying();
+
+    let current_exe = std::env::current_exe()?;
+    let staging_dir = apply::create_staging_dir(&current_exe)?;
+    let res = async {
+        let archive_path = staging_dir.join(asset_name);
+        fs::write(&archive_path, &bin_archive_bytes)?;
+        let bin_extract_dir = staging_dir.join("bin_extract");
+        apply::extract_archive(&archive_path, &bin_extract_dir).await?;
+        let staged_bin = apply::find_extracted_binary(&bin_extract_dir)
+            .ok_or_else(|| anyhow!("extracted archive missing mini-mcpd binary"))?;
+
+        apply::verify_staged_binary(&staged_bin, &info.tag_name).await?;
+
+        let (ext_updated, ext_warning) = if auto_cfg.auto_reload_extension {
+            match apply::update_extension_if_enabled(
+                client,
+                info,
+                &checksums,
+                used_token,
+                &staging_dir,
+                auto_cfg.extension_dir.as_deref(),
+                Some(policy_path),
+            )
+            .await
+            {
+                Ok(updated) => (updated, None),
+                Err(e) => (false, Some(e.to_string())),
+            }
+        } else {
+            (false, None)
+        };
+
+        let restarting = apply::apply_staged_binary_and_restart(
+            &staged_bin,
+            &staging_dir,
+            port,
+            no_restart,
+            from_cli,
+            shutdown_notify,
+        )
+        .await?;
+
+        Ok(ApplyOutcome {
+            tag_name: info.tag_name.clone(),
+            release_url: info.html_url.clone(),
+            ext_updated,
+            ext_warning,
+            restarting,
+        })
+    }
+    .await;
+
+    if res.is_err() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    res
+}
+
 pub struct UpdateManager {
     policy: PolicyStore,
     ext_bridge: ExtensionBridge,
@@ -79,6 +177,11 @@ impl UpdateManager {
             op_lock: tokio::sync::Mutex::new(()),
             client,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_busy(&self) -> bool {
+        self.op_lock.try_lock().is_err()
     }
 
     pub fn status_json(&self) -> Value {
@@ -203,17 +306,20 @@ impl UpdateManager {
             .await;
 
         match result {
-            Ok((tag, release_url, ext_updated, restarting)) => {
+            Ok(outcome) => {
+                if let Some(w) = outcome.ext_warning {
+                    tracing::warn!(error = %w, "Extension update skipped due to error");
+                }
                 let now = crate::time_util::now_rfc3339();
                 self.update_state(|st| {
-                    st.latest_version = Some(tag);
-                    st.release_url = Some(release_url);
+                    st.latest_version = Some(outcome.tag_name);
+                    st.release_url = Some(outcome.release_url);
                     st.etag = None;
                     st.etag_channel = None;
                     st.last_checked_at = Some(now);
                     st.last_error = None;
-                    st.extension_updated = ext_updated;
-                    st.state = if restarting {
+                    st.extension_updated = outcome.ext_updated;
+                    st.state = if outcome.restarting {
                         "restarting".to_string()
                     } else {
                         "up_to_date".to_string()
@@ -236,11 +342,11 @@ impl UpdateManager {
 
     async fn apply_inner(
         &self,
-        auto_cfg: &crate::policy::AutoUpdateConfig,
-        policy_path: &std::path::Path,
+        auto_cfg: &AutoUpdateConfig,
+        policy_path: &Path,
         target_version: Option<&str>,
         no_restart: bool,
-    ) -> Result<(String, String, bool, bool)> {
+    ) -> Result<ApplyOutcome> {
         let (info, used_token) = match github::fetch_latest_release(
             &self.client,
             &auto_cfg.channel,
@@ -259,88 +365,32 @@ impl UpdateManager {
 
         let current = env!("CARGO_PKG_VERSION");
         if target_version.is_none() && !github::is_newer(&info.tag_name, current) {
-            return Ok((info.tag_name, info.html_url, false, false));
+            return Ok(ApplyOutcome {
+                tag_name: info.tag_name,
+                release_url: info.html_url,
+                ext_updated: false,
+                ext_warning: None,
+                restarting: false,
+            });
         }
 
-        let asset_name = apply::platform_binary_asset_name()?;
-        let sums_asset = apply::find_asset(&info, apply::CHECKSUMS_ASSET_NAME)?;
-        let bin_asset = apply::find_asset(&info, asset_name)?;
-
-        let sums_bytes =
-            github::download_asset(&self.client, sums_asset, used_token.as_deref()).await?;
-        let sums_text = String::from_utf8(sums_bytes)
-            .map_err(|_| anyhow!("SHA256SUMS.txt is not valid UTF-8"))?;
-        let checksums = github::parse_sha256sums(&sums_text);
-        let expected_bin_hash = checksums
-            .get(asset_name)
-            .ok_or_else(|| anyhow!("SHA256SUMS.txt missing entry for '{asset_name}'"))?;
-
-        let bin_archive_bytes =
-            github::download_asset(&self.client, bin_asset, used_token.as_deref()).await?;
-        if !github::verify_sha256(&bin_archive_bytes, expected_bin_hash) {
-            return Err(anyhow!("SHA-256 verification failed for '{asset_name}'"));
-        }
-
-        self.update_state(|st| {
-            st.state = "applying".to_string();
-        });
-
-        let current_exe = std::env::current_exe()?;
-        let staging_dir = apply::create_staging_dir(&current_exe)?;
-        let res = async {
-            let archive_path = staging_dir.join(asset_name);
-            fs::write(&archive_path, &bin_archive_bytes)?;
-            let bin_extract_dir = staging_dir.join("bin_extract");
-            apply::extract_archive(&archive_path, &bin_extract_dir).await?;
-            let staged_bin = apply::find_extracted_binary(&bin_extract_dir)
-                .ok_or_else(|| anyhow!("extracted archive missing mini-mcpd binary"))?;
-
-            apply::verify_staged_binary(&staged_bin, &info.tag_name).await?;
-
-            let ext_updated = if auto_cfg.auto_reload_extension {
-                match apply::update_extension_if_enabled(
-                    &self.client,
-                    &info,
-                    &checksums,
-                    used_token.as_deref(),
-                    &staging_dir,
-                    auto_cfg.extension_dir.as_deref(),
-                    Some(policy_path),
-                )
-                .await
-                {
-                    Ok(updated) => updated,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "Extension update skipped due to error");
-                        false
-                    }
-                }
-            } else {
-                false
-            };
-
-            let restarting = apply::apply_staged_binary_and_restart(
-                &staged_bin,
-                &staging_dir,
-                self.port,
-                no_restart,
-                false,
-                Some(&self.shutdown_notify),
-            )?;
-
-            Ok((
-                info.tag_name.clone(),
-                info.html_url.clone(),
-                ext_updated,
-                restarting,
-            ))
-        }
-        .await;
-
-        if res.is_err() {
-            let _ = fs::remove_dir_all(&staging_dir);
-        }
-        res
+        execute_update_pipeline(
+            &self.client,
+            &info,
+            used_token.as_deref(),
+            auto_cfg,
+            policy_path,
+            self.port,
+            no_restart,
+            false,
+            Some(&self.shutdown_notify),
+            || {
+                self.update_state(|st| {
+                    st.state = "applying".to_string();
+                });
+            },
+        )
+        .await
     }
 
     pub fn spawn_background_loop(self: Arc<Self>) {
@@ -429,6 +479,7 @@ pub async fn run_cli_update(
     check_only: bool,
     version: Option<String>,
     no_restart: bool,
+    json_output: bool,
 ) -> Result<i32> {
     let policy_store = PolicyStore::load_default();
     let auto_cfg = policy_store.snapshot().auto_update;
@@ -463,76 +514,61 @@ pub async fn run_cli_update(
     }
 
     if version.is_none() && !newer {
-        println!(
-            "mini-mcpd v{current} is already up to date (latest: {}).",
-            info.tag_name
-        );
+        if json_output {
+            println!(
+                "{}",
+                json!({
+                    "updated": false,
+                    "current_version": current,
+                    "latest_version": info.tag_name,
+                    "message": "already up to date",
+                })
+            );
+        } else {
+            println!(
+                "mini-mcpd v{current} is already up to date (latest: {}).",
+                info.tag_name
+            );
+        }
         return Ok(0);
     }
 
-    let asset_name = apply::platform_binary_asset_name()?;
-    let sums_asset = apply::find_asset(&info, apply::CHECKSUMS_ASSET_NAME)?;
-    let bin_asset = apply::find_asset(&info, asset_name)?;
+    let (_, port) = crate::resolve_local_bind_url();
+    let outcome = execute_update_pipeline(
+        &client,
+        &info,
+        used_token.as_deref(),
+        &auto_cfg,
+        policy_store.path(),
+        port,
+        no_restart,
+        true,
+        None,
+        || {},
+    )
+    .await?;
 
-    let sums_bytes = github::download_asset(&client, sums_asset, used_token.as_deref()).await?;
-    let sums_text =
-        String::from_utf8(sums_bytes).map_err(|_| anyhow!("SHA256SUMS.txt is not valid UTF-8"))?;
-    let checksums = github::parse_sha256sums(&sums_text);
-    let expected_hash = checksums
-        .get(asset_name)
-        .ok_or_else(|| anyhow!("SHA256SUMS.txt missing entry for '{asset_name}'"))?;
-
-    let bin_bytes = github::download_asset(&client, bin_asset, used_token.as_deref()).await?;
-    if !github::verify_sha256(&bin_bytes, expected_hash) {
-        return Err(anyhow!("SHA-256 verification failed for '{asset_name}'"));
+    if let Some(ref w) = outcome.ext_warning {
+        eprintln!("Warning: extension update skipped: {w}");
     }
 
-    let current_exe = std::env::current_exe()?;
-    let staging_dir = apply::create_staging_dir(&current_exe)?;
-    let apply_res = async {
-        let archive_path = staging_dir.join(asset_name);
-        fs::write(&archive_path, &bin_bytes)?;
-        let extract_dir = staging_dir.join("bin_extract");
-        apply::extract_archive(&archive_path, &extract_dir).await?;
-        let staged_bin = apply::find_extracted_binary(&extract_dir)
-            .ok_or_else(|| anyhow!("extracted archive missing mini-mcpd binary"))?;
-
-        apply::verify_staged_binary(&staged_bin, &info.tag_name).await?;
-
-        if auto_cfg.auto_reload_extension {
-            let _ = apply::update_extension_if_enabled(
-                &client,
-                &info,
-                &checksums,
-                used_token.as_deref(),
-                &staging_dir,
-                auto_cfg.extension_dir.as_deref(),
-                Some(policy_store.path()),
-            )
-            .await;
+    if json_output {
+        println!(
+            "{}",
+            json!({
+                "updated": true,
+                "from_version": current,
+                "to_version": outcome.tag_name,
+                "extension_updated": outcome.ext_updated,
+                "extension_warning": outcome.ext_warning,
+                "restarting": outcome.restarting,
+            })
+        );
+    } else {
+        println!("Updated mini-mcpd from v{current} to {}.", outcome.tag_name);
+        if outcome.ext_updated {
+            println!("Chrome extension files updated.");
         }
-
-        let port: u16 = std::env::var("MINI_MCP_PORT")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(8790);
-        apply::apply_staged_binary_and_restart(
-            &staged_bin,
-            &staging_dir,
-            port,
-            no_restart,
-            true,
-            None,
-        )?;
-        Ok::<(), anyhow::Error>(())
     }
-    .await;
-
-    if let Err(e) = apply_res {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(e);
-    }
-
-    println!("Updated mini-mcpd from v{current} to {}.", info.tag_name);
     Ok(0)
 }

@@ -395,6 +395,61 @@ pub fn is_valid_release_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
+/// Sanitize raw GitHub REST API error responses (404, 403/429 rate limits, or JSON error bodies)
+/// into concise, user-facing error messages.
+pub fn format_github_api_error(
+    status: reqwest::StatusCode,
+    body: &str,
+    repo: &str,
+    target_tag: Option<&str>,
+) -> String {
+    let json_message = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if status == reqwest::StatusCode::NOT_FOUND {
+        if let Some(tag) = target_tag {
+            return format!("release '{tag}' not found in {repo} (HTTP 404)");
+        }
+        return format!("no published release found for {repo} (HTTP 404)");
+    }
+
+    let is_rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && json_message
+                .as_deref()
+                .is_some_and(|m| m.to_ascii_lowercase().contains("rate limit")));
+    if is_rate_limited {
+        return format!(
+            "GitHub API rate limit exceeded (HTTP {}); set GITHUB_TOKEN or run 'gh auth login'",
+            status.as_u16()
+        );
+    }
+
+    if let Some(msg) = json_message {
+        return format!("GitHub API error (HTTP {}): {msg}", status.as_u16());
+    }
+
+    let single_line: String = body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect();
+    if single_line.is_empty() {
+        format!("GitHub API error (HTTP {})", status.as_u16())
+    } else {
+        format!("GitHub API error (HTTP {}): {single_line}", status.as_u16())
+    }
+}
+
 pub async fn fetch_latest_release(
     client: &reqwest::Client,
     channel: &str,
@@ -422,7 +477,12 @@ pub async fn fetch_latest_release(
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(ReleaseCheckResult::NotModified);
     }
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
+    if matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND
+            | reqwest::StatusCode::FORBIDDEN
+            | reqwest::StatusCode::TOO_MANY_REQUESTS
+    ) {
         if let Some(tok) = resolve_github_token().await {
             resp = send_release_request(client, &url, etag, Some(&tok)).await?;
             if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
@@ -435,8 +495,10 @@ pub async fn fetch_latest_release(
     if !resp.status().is_success() {
         let code = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        let snippet: String = body.chars().take(240).collect();
-        return Err(anyhow!("GitHub API returned {code}: {snippet}"));
+        return Err(anyhow!(
+            "{}",
+            format_github_api_error(code, &body, &repo, target_tag)
+        ));
     }
 
     let resp_etag = resp

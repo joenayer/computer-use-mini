@@ -502,3 +502,97 @@ async fn admin_dynamic_routes_percent_decode_and_reject_blank_ids() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_state_honors_configured_extension_dir() {
+    let (state, dir) = make_test_state();
+    let custom_ext = dir.join("custom-ext");
+    std::fs::create_dir_all(&custom_ext).unwrap();
+    std::fs::write(
+        custom_ext.join("manifest.json"),
+        r#"{"manifest_version":3}"#,
+    )
+    .unwrap();
+
+    let mut cfg = state.policy.snapshot();
+    cfg.auto_update.extension_dir = Some(custom_ext.to_string_lossy().into_owned());
+    let (put_st, _) = call_admin(
+        state.clone(),
+        Method::PUT,
+        "/api/admin/policy",
+        Some(serde_json::to_value(&cfg).unwrap()),
+    )
+    .await;
+    assert_eq!(put_st, StatusCode::OK);
+
+    let (st, val) = call_admin(state, Method::GET, "/api/admin/state", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        val["extension_dir"].as_str(),
+        Some(custom_ext.to_string_lossy().as_ref())
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_handoff_resolve_returns_400_on_malformed_json_and_404_on_unknown_id() {
+    let (state, dir) = make_test_state();
+    let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+
+    // Malformed JSON -> 400 {"error":"Invalid JSON","ok":false}
+    let bad_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/handoff/resolve")
+        .header("host", "127.0.0.1:8790")
+        .header("origin", "http://127.0.0.1:8790")
+        .header("sec-fetch-site", "same-origin")
+        .body(Body::from("{not-json"))
+        .unwrap();
+    let bad_resp = handle_admin_request(
+        state.clone(),
+        peer,
+        bad_req,
+        "https://mini.example.com".to_string(),
+        "https://mini.example.com/mcp-primary-test".to_string(),
+    )
+    .await;
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    let bad_bytes = axum::body::to_bytes(bad_resp.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let bad_val: Value = serde_json::from_slice(&bad_bytes).unwrap();
+    assert_eq!(bad_val, json!({"error": "Invalid JSON", "ok": false}));
+
+    // Unknown ID -> 404 {"error":"not found","ok":false}
+    let (st, val) = call_admin(
+        state,
+        Method::POST,
+        "/api/admin/handoff/resolve",
+        Some(json!({"id": "nonexistent-handoff-id", "approved": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(val, json!({"error": "not found", "ok": false}));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn spawn_detached_and_reap_reaps_exited_child_cleanly() {
+    #[cfg(unix)]
+    let cmd = {
+        let mut c = tokio::process::Command::new("true");
+        let _ = &mut c; // unix-only: no CREATE_NO_WINDOW needed
+        c
+    };
+    #[cfg(windows)]
+    let cmd = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", "exit", "0"]);
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        c
+    };
+    super::handlers::spawn_detached_and_reap(cmd).expect("detached spawn must succeed");
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+}

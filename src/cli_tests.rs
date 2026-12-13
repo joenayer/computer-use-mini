@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn ensure_no_extra_args_rejects_trailing_arguments() {
+    assert!(ensure_no_extra_args(&[], "--version").is_ok());
+    let err = ensure_no_extra_args(&["--bogus".into()], "--version").unwrap_err();
+    assert!(err.to_string().contains("--bogus"));
+    assert!(err.to_string().contains("--version"));
+}
+
+#[test]
 fn mcp_config_client_agent_parsing_and_formatting() {
     let url = "https://mini.example.com/mcp-secret";
 
@@ -8,6 +16,8 @@ fn mcp_config_client_agent_parsing_and_formatting() {
         parse_mcp_config_args(&[]).unwrap(),
         McpConfigArgs::default()
     );
+    assert!(parse_mcp_config_args(&["--help".into()]).unwrap().help);
+    assert!(parse_mcp_config_args(&["-h".into()]).unwrap().help);
     assert_eq!(
         build_mcp_config_json(url, None),
         json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
@@ -79,22 +89,43 @@ fn mcp_config_client_agent_parsing_and_formatting() {
 }
 
 #[test]
-fn status_and_reload_parsing_and_formatting() {
+fn status_reload_and_update_parsing_help_duplicates_and_formatting() {
     assert_eq!(parse_status_args(&[]).unwrap(), StatusArgs::default());
+    assert!(parse_status_args(&["--help".into()]).unwrap().help);
+    assert!(parse_status_args(&["-h".into()]).unwrap().help);
     assert_eq!(
         parse_status_args(&["--json".into(), "--port=9001".into()]).unwrap(),
         StatusArgs {
             json: true,
-            port: Some(9001)
+            port: Some(9001),
+            help: false,
         }
     );
-    assert_eq!(
-        parse_reload_extension_args(&["--port".into(), "8795".into()]).unwrap(),
-        Some(8795)
-    );
+    assert!(parse_status_args(&["--port=9001".into(), "--port=9002".into()]).is_err());
     assert!(parse_status_args(&["--port=0".into()]).is_err());
     assert!(parse_status_args(&["--nope".into()]).is_err());
+
+    assert_eq!(
+        parse_reload_extension_args(&["--port".into(), "8795".into()]).unwrap(),
+        ReloadExtensionArgs {
+            port: Some(8795),
+            help: false,
+        }
+    );
+    assert!(
+        parse_reload_extension_args(&["--help".into()])
+            .unwrap()
+            .help
+    );
+    assert!(parse_reload_extension_args(&["--port=8790".into(), "--port=8791".into()]).is_err());
     assert!(parse_reload_extension_args(&["--json".into()]).is_err());
+
+    let upd_check = parse_update_args(&["--check".into()]).unwrap();
+    assert!(upd_check.check_only && !upd_check.json && !upd_check.help);
+    let upd_check_json = parse_update_args(&["--check".into(), "--json".into()]).unwrap();
+    assert!(upd_check_json.check_only && upd_check_json.json && !upd_check_json.help);
+    assert!(parse_update_args(&["-h".into()]).unwrap().help);
+    assert!(parse_update_args(&["--unknown".into()]).is_err());
 
     let online = json!({
         "version": "0.9.5",
@@ -115,23 +146,26 @@ fn status_and_reload_parsing_and_formatting() {
         "mini-mcpd v0.9.5 · online · 21 tools · extension (disconnected)"
     );
     assert_eq!(
-        format_status_offline_line(8790),
+        format_status_offline_line("127.0.0.1:8790"),
         "mini-mcpd · offline (127.0.0.1:8790)"
     );
     assert_eq!(
-        format_status_offline_json(8790, "connection refused"),
-        json!({"status": "offline", "port": 8790, "error": "connection refused"})
+        format_status_offline_json(8790, "connection refused at 127.0.0.1:8790"),
+        json!({"status": "offline", "port": 8790, "error": "connection refused at 127.0.0.1:8790"})
     );
 }
 
 #[test]
-fn doctor_formatting_json_strict_and_schtasks() {
+fn doctor_formatting_json_strict_help_and_schtasks() {
     assert_eq!(parse_doctor_args(&[]).unwrap(), DoctorArgs::default());
+    assert!(parse_doctor_args(&["--help".into()]).unwrap().help);
+    assert!(parse_doctor_args(&["-h".into()]).unwrap().help);
     assert_eq!(
         parse_doctor_args(&["--strict".into(), "--json".into()]).unwrap(),
         DoctorArgs {
             strict: true,
-            json: true
+            json: true,
+            help: false,
         }
     );
     assert!(parse_doctor_args(&["--unknown".into()]).is_err());
@@ -198,27 +232,24 @@ fn doctor_policy_file_permission_check() {
         "mini-mcpd-doctor-test-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("policy.json");
 
-    // Missing file -> Warn
     let missing = check_policy_file(&file);
     assert_eq!(missing.status, DoctorStatus::Warn);
 
-    // Mode 0644 -> Warn
-    fs::write(&file, "{}").unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     let loose = check_policy_file(&file);
     assert_eq!(loose.status, DoctorStatus::Warn);
     assert!(loose.detail.contains("0644"));
 
-    // Mode 0600 -> Pass
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let strict = check_policy_file(&file);
     assert_eq!(strict.status, DoctorStatus::Pass);
     assert!(strict.detail.contains("0600"));
 
-    let _ = fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(target_os = "linux")]

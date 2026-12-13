@@ -73,39 +73,17 @@ struct TestLinkReq {
     url: String,
 }
 
-fn local_port() -> u16 {
-    std::env::var("MINI_MCP_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8790)
+#[derive(Deserialize)]
+struct HandoffResolveReq {
+    id: String,
+    #[serde(default = "default_true")]
+    approved: bool,
+    #[serde(default)]
+    reply: Option<String>,
 }
 
-fn detect_extension_dir() -> Option<String> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if let Some(parent) = dir.parent() {
-                candidates.push(parent.join("extension"));
-            }
-            candidates.push(dir.join("extension"));
-        }
-    }
-    candidates.push(
-        guard::user_home_dir()
-            .join(".local")
-            .join("share")
-            .join("computer-use-mini")
-            .join("extension"),
-    );
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("extension"));
-    }
-    for dir in candidates {
-        if dir.join("manifest.json").is_file() {
-            return Some(dir.to_string_lossy().into_owned());
-        }
-    }
-    None
+fn default_true() -> bool {
+    true
 }
 
 fn ext_token_configured() -> bool {
@@ -199,10 +177,10 @@ impl AdminControl {
                 handlers::handle_reload_extension(&self.state).await
             }
             (&Method::POST, "/api/admin/open-chrome-extensions") => {
-                handlers::handle_open_chrome_extensions()
+                handlers::handle_open_chrome_extensions().await
             }
             (&Method::POST, "/api/admin/open-extension-dir") => {
-                handlers::handle_open_extension_dir(&self.state)
+                handlers::handle_open_extension_dir(&self.state).await
             }
             (&Method::POST, "/api/admin/update/check") => {
                 handlers::handle_update_check(&self.state).await
@@ -217,7 +195,7 @@ impl AdminControl {
                 &self.primary_url,
             ),
             (&Method::GET, "/api/admin/doctor") => {
-                handlers::handle_doctor(&self.state, &self.base_url)
+                handlers::handle_doctor(&self.state, &self.base_url).await
             }
             (&Method::POST, "/api/admin/tunnel/start") => self.handle_tunnel_start().await,
             (&Method::POST, "/api/admin/tunnel/stop") => self.handle_tunnel_stop().await,
@@ -227,10 +205,18 @@ impl AdminControl {
             (&Method::GET, "/api/admin/policy") => {
                 AdminResponse::json_ok(self.state.policy.snapshot())
             }
-            (&Method::POST, "/api/admin/reload") => match self.state.policy.reload() {
-                Ok(cfg) => AdminResponse::json_ok(cfg),
-                Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-            },
+            (&Method::POST, "/api/admin/reload") => {
+                let policy = self.state.policy.clone();
+                match tokio::task::spawn_blocking(move || policy.reload()).await {
+                    Ok(Ok(cfg)) => AdminResponse::json_ok(cfg),
+                    Ok(Err(e)) => {
+                        AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                    }
+                    Err(e) => {
+                        AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                    }
+                }
+            }
             (&Method::POST, "/api/admin/preset") => {
                 self.handle_preset(&headers, req.into_body()).await
             }
@@ -299,7 +285,8 @@ impl AdminControl {
                         Ok(v) => v,
                         Err(resp) => return resp,
                     };
-                    return handlers::handle_agent_rotate(&self.state, &agent_id, &self.base_url);
+                    return handlers::handle_agent_rotate(&self.state, &agent_id, &self.base_url)
+                        .await;
                 }
             }
 
@@ -314,11 +301,20 @@ impl AdminControl {
                             .await;
                     }
                     Method::DELETE => {
-                        return match self.state.policy.delete_agent(&agent_id) {
-                            Ok(true) => AdminResponse::json_ok(json!({ "deleted": true })),
-                            Ok(false) => {
+                        let policy = self.state.policy.clone();
+                        return match tokio::task::spawn_blocking(move || {
+                            policy.delete_agent(&agent_id)
+                        })
+                        .await
+                        {
+                            Ok(Ok(true)) => AdminResponse::json_ok(json!({ "deleted": true })),
+                            Ok(Ok(false)) => {
                                 AdminResponse::json_err(StatusCode::NOT_FOUND, "not found")
                             }
+                            Ok(Err(e)) => AdminResponse::json_err(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                e.to_string(),
+                            ),
                             Err(e) => AdminResponse::json_err(
                                 StatusCode::INTERNAL_SERVER_ERROR,
                                 e.to_string(),
@@ -345,13 +341,16 @@ impl AdminControl {
             .state
             .metrics
             .snapshot(active_ptys, active_cdp_sessions);
+        let policy_snap = self.state.policy.snapshot();
+        let configured_ext_dir = policy_snap.auto_update.extension_dir.clone();
         let sysmon = self.state.sysmon.clone();
         let ((rss_mb, cpu_pct), tunnel_providers, extension_dir) =
             tokio::task::spawn_blocking(move || {
                 (
                     sysmon.self_process_stats(),
                     detect_tunnel_providers(),
-                    detect_extension_dir(),
+                    crate::updater::apply::resolve_extension_dir(configured_ext_dir.as_deref())
+                        .map(|p| p.to_string_lossy().into_owned()),
                 )
             })
             .await
@@ -377,7 +376,7 @@ impl AdminControl {
             "policy_path": self.state.policy.path().to_string_lossy(),
             "tools": ALL_TOOLS,
             "palette": AGENT_COLOR_PALETTE,
-            "policy": self.state.policy.snapshot(),
+            "policy": policy_snap,
             "update": self.state.updater.status_json(),
             "extension": self.state.ext_bridge.status(),
             "extension_dir": extension_dir,
@@ -390,7 +389,7 @@ impl AdminControl {
                 "pid": std::process::id(),
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
-                "port": local_port(),
+                "port": crate::configured_port(),
                 "oauth_configured": self.state.oauth_upstream.is_some(),
                 "ext_token_configured": ext_token_configured(),
             },
@@ -403,42 +402,29 @@ impl AdminControl {
     }
 
     async fn handle_handoff_resolve(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
-        let bytes = match read_body_with_limit(headers, body, 16 * 1024).await {
-            Ok(b) => b,
-            Err(resp) => return resp,
-        };
-        let val: Value = match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                return AdminResponse::json_err(
-                    StatusCode::BAD_REQUEST,
-                    format!("invalid json: {e}"),
-                );
-            }
-        };
-        let Some(id) = val
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        else {
+        let req: HandoffResolveReq =
+            match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+        let id = req.id.trim();
+        if id.is_empty() {
             return AdminResponse::json_err(StatusCode::BAD_REQUEST, "missing 'id'");
-        };
-        let approved = val
-            .get("approved")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let reply = val.get("reply").and_then(|v| v.as_str()).map(String::from);
-        let resolved = self.state.handoffs.resolve(id, approved, reply);
+        }
+        let resolved = self.state.handoffs.resolve(id, req.approved, req.reply);
+        if !resolved {
+            return AdminResponse::json_err(StatusCode::NOT_FOUND, "not found");
+        }
         AdminResponse::json_ok(json!({
             "ok": true,
-            "resolved": resolved,
+            "resolved": true,
             "id": id,
-            "approved": approved
+            "approved": req.approved
         }))
     }
 
     async fn handle_tunnel_start(&self) -> AdminResponse {
-        let port = local_port();
+        let port = crate::configured_port();
         match tokio::task::spawn_blocking(move || start_quick_tunnel(port)).await {
             Ok(Ok(url)) => AdminResponse::json_ok(json!({ "active": true, "url": url })),
             Ok(Err(err)) => AdminResponse::json_status(
@@ -466,7 +452,7 @@ impl AdminControl {
             Err(resp) => return resp,
         };
         let target = body.url.trim().to_string();
-        let port = local_port();
+        let port = crate::configured_port();
         let cfg = self.state.policy.snapshot();
         if !is_allowed_test_link(&target, &self.primary_url, &self.base_url, port, &cfg) {
             return AdminResponse::json_err(
@@ -567,8 +553,10 @@ impl AdminControl {
                 Err(msg) => return AdminResponse::json_err(StatusCode::BAD_REQUEST, msg),
             }
         }
-        match self.state.policy.save_config(cfg) {
-            Ok(saved) => AdminResponse::json_ok(saved),
+        let policy = self.state.policy.clone();
+        match tokio::task::spawn_blocking(move || policy.save_config(cfg)).await {
+            Ok(Ok(saved)) => AdminResponse::json_ok(saved),
+            Ok(Err(e)) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
     }
@@ -579,23 +567,29 @@ impl AdminControl {
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-        match self.state.policy.create_agent(
-            body.name,
-            body.preset,
-            body.enable_seat,
-            body.enable_monitor,
-            body.mon_width,
-            body.mon_height,
-            body.color,
-        ) {
-            Ok(agent) => {
+        let policy = self.state.policy.clone();
+        match tokio::task::spawn_blocking(move || {
+            policy.create_agent(
+                body.name,
+                body.preset,
+                body.enable_seat,
+                body.enable_monitor,
+                body.mon_width,
+                body.mon_height,
+                body.color,
+            )
+        })
+        .await
+        {
+            Ok(Ok(agent)) => {
                 let url = format!("{}{}", self.base_url, agent.secret_path);
                 AdminResponse::json_status(
                     StatusCode::CREATED,
                     json!({ "agent": agent, "url": url }),
                 )
             }
-            Err(e) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+            Ok(Err(e)) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+            Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
     }
 }

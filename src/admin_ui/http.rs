@@ -145,6 +145,7 @@ pub fn is_local_admin_request(headers: &HeaderMap) -> bool {
         "x-real-ip",
         "true-client-ip",
         "forwarded",
+        "via",
     ] {
         if headers.contains_key(forbidden) {
             return false;

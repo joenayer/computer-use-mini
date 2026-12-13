@@ -11,6 +11,8 @@ use std::time::Duration;
 pub const EXTENSION_ASSET_NAME: &str = "computer-use-mini-chrome-extension.zip";
 pub const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -54,86 +56,251 @@ pub fn create_staging_dir(exe_path: &Path) -> Result<PathBuf> {
     Ok(fallback)
 }
 
+/// Reject archive entry paths that could escape the extraction root (TarSlip / ZipSlip):
+/// absolute Unix/Windows paths, drive-letter prefixes, null bytes, or `..` components.
+pub fn validate_archive_entry_path(raw: &str) -> Result<()> {
+    let entry = raw.trim_end_matches(['\r', '\n']);
+    if entry.is_empty() {
+        return Ok(());
+    }
+    let bytes = entry.as_bytes();
+    if entry.contains('\0') {
+        return Err(anyhow!("archive entry contains NUL byte"));
+    }
+    if entry.starts_with('/') || entry.starts_with('\\') {
+        return Err(anyhow!(
+            "refusing archive entry with absolute path: '{entry}'"
+        ));
+    }
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(anyhow!(
+            "refusing archive entry with drive-letter path: '{entry}'"
+        ));
+    }
+    if entry.split(['/', '\\']).any(|comp| comp == "..") {
+        return Err(anyhow!(
+            "refusing archive entry with parent traversal: '{entry}'"
+        ));
+    }
+    Ok(())
+}
+
+/// Validate `tar -tvzf` (mode/type check) and `tar -tzf` (exact path check) before extraction.
+#[cfg(any(unix, test))]
+pub fn validate_tar_listing(tvzf_out: &str, tzf_out: &str) -> Result<()> {
+    for line in tvzf_out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match line.as_bytes()[0] as char {
+            '-' | 'd' => {}
+            'l' | 'h' => {
+                return Err(anyhow!(
+                    "refusing tar archive containing link entry: '{line}'"
+                ))
+            }
+            other => {
+                return Err(anyhow!(
+                    "refusing tar archive containing unsupported entry type '{other}': '{line}'"
+                ));
+            }
+        }
+    }
+    for line in tzf_out.lines() {
+        validate_archive_entry_path(line)?;
+    }
+    Ok(())
+}
+
+/// Validate zip entry paths and optional `unzip -Z` (zipinfo) output for symlinks before extraction.
+pub fn validate_zip_listing(entries_out: &str, zipinfo_out: Option<&str>) -> Result<()> {
+    if let Some(info) = zipinfo_out {
+        for line in info.lines().map(str::trim) {
+            if let Some(mode) = line.split_whitespace().next() {
+                if mode.len() >= 10 && mode.starts_with('l') {
+                    return Err(anyhow!(
+                        "refusing zip archive containing symlink entry: '{line}'"
+                    ));
+                }
+            }
+        }
+    }
+    for line in entries_out.lines() {
+        validate_archive_entry_path(line)?;
+    }
+    Ok(())
+}
+
 pub async fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     fs::create_dir_all(dest_dir)
         .with_context(|| format!("failed to create extract dir {}", dest_dir.display()))?;
+    tokio::time::timeout(
+        EXTRACT_TIMEOUT,
+        extract_archive_inner(archive_path, dest_dir),
+    )
+    .await
+    .map_err(|_| {
+        anyhow!(
+            "archive extraction timed out after {}s",
+            EXTRACT_TIMEOUT.as_secs()
+        )
+    })?
+}
 
+#[cfg(unix)]
+async fn run_unix_cmd_ok(bin: &str, args: &[&std::ffi::OsStr], label: &str) -> Result<String> {
+    let out = tokio::process::Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .with_context(|| format!("failed to run {label}"))?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "{label} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(windows)]
+async fn run_ps_cmd_ok(script: &str, label: &str) -> Result<String> {
+    let mut cmd = tokio::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .await
+        .with_context(|| format!("failed to run {label}"))?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "{label} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+async fn extract_archive_inner(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
+        use std::ffi::OsStr;
         let name = archive_path
             .file_name()
             .map(|n| n.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-            let status = tokio::process::Command::new("tar")
-                .arg("-xzf")
-                .arg(archive_path)
-                .arg("-C")
-                .arg(dest_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .output()
-                .await
-                .context("failed to run tar")?;
-            if !status.status.success() {
-                let err = String::from_utf8_lossy(&status.stderr);
-                return Err(anyhow!("tar extraction failed: {}", err.trim()));
-            }
+            let tv = run_unix_cmd_ok(
+                "tar",
+                &[OsStr::new("-tvzf"), archive_path.as_os_str()],
+                "tar pre-listing",
+            )
+            .await?;
+            let tz = run_unix_cmd_ok(
+                "tar",
+                &[OsStr::new("-tzf"), archive_path.as_os_str()],
+                "tar path listing",
+            )
+            .await?;
+            validate_tar_listing(&tv, &tz)?;
+            run_unix_cmd_ok(
+                "tar",
+                &[
+                    OsStr::new("-xzf"),
+                    archive_path.as_os_str(),
+                    OsStr::new("-C"),
+                    dest_dir.as_os_str(),
+                    OsStr::new("--no-same-owner"),
+                    OsStr::new("--no-same-permissions"),
+                ],
+                "tar extraction",
+            )
+            .await?;
             return Ok(());
         }
-        // Zip extraction on Unix: try `unzip`, fallback to `python3 -m zipfile`
-        let unzip = tokio::process::Command::new("unzip")
-            .arg("-oq")
-            .arg(archive_path)
-            .arg("-d")
-            .arg(dest_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .await;
-        match unzip {
-            Ok(out) if out.status.success() => Ok(()),
-            _ => {
-                let py = tokio::process::Command::new("python3")
-                    .args(["-m", "zipfile", "-e"])
-                    .arg(archive_path)
-                    .arg(dest_dir)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::piped())
-                    .output()
-                    .await
-                    .context("failed to extract zip with unzip or python3")?;
-                if !py.status.success() {
-                    let err = String::from_utf8_lossy(&py.stderr);
-                    return Err(anyhow!("zip extraction failed: {}", err.trim()));
-                }
-                Ok(())
-            }
+
+        // Zip extraction on Unix: pre-list with `unzip -Z1`/`unzip -Z`, fallback to `python3` zipfile.
+        if let Ok(entries) = run_unix_cmd_ok(
+            "unzip",
+            &[OsStr::new("-Z1"), archive_path.as_os_str()],
+            "unzip -Z1",
+        )
+        .await
+        {
+            let info = run_unix_cmd_ok(
+                "unzip",
+                &[OsStr::new("-Z"), archive_path.as_os_str()],
+                "unzip -Z",
+            )
+            .await
+            .ok();
+            validate_zip_listing(&entries, info.as_deref())?;
+            run_unix_cmd_ok(
+                "unzip",
+                &[
+                    OsStr::new("-oq"),
+                    archive_path.as_os_str(),
+                    OsStr::new("-d"),
+                    dest_dir.as_os_str(),
+                ],
+                "zip extraction",
+            )
+            .await?;
+            return Ok(());
         }
+
+        let py_script = "import sys, zipfile, stat\nwith zipfile.ZipFile(sys.argv[1]) as z:\n for i in z.infolist():\n  if stat.S_ISLNK(i.external_attr >> 16):\n   sys.stderr.write('symlink: ' + i.filename + '\\n')\n   sys.exit(2)\n  print(i.filename)\n";
+        let entries = run_unix_cmd_ok(
+            "python3",
+            &[
+                OsStr::new("-c"),
+                OsStr::new(py_script),
+                archive_path.as_os_str(),
+            ],
+            "zip pre-listing",
+        )
+        .await?;
+        validate_zip_listing(&entries, None)?;
+        run_unix_cmd_ok(
+            "python3",
+            &[
+                OsStr::new("-m"),
+                OsStr::new("zipfile"),
+                OsStr::new("-e"),
+                archive_path.as_os_str(),
+                dest_dir.as_os_str(),
+            ],
+            "zip extraction",
+        )
+        .await?;
+        Ok(())
     }
 
     #[cfg(windows)]
     {
         let ps_escape = |p: &Path| p.to_string_lossy().replace('\'', "''");
+        let list_str = format!(
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+             $z = [System.IO.Compression.ZipFile]::OpenRead('{}'); \
+             try {{ foreach ($e in $z.Entries) {{ \
+               if ((($e.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) {{ \
+                 Write-Error ('symlink: ' + $e.FullName); exit 2 \
+               }} \
+               Write-Output $e.FullName \
+             }} }} finally {{ $z.Dispose() }}",
+            ps_escape(archive_path)
+        );
+        let entries = run_ps_cmd_ok(&list_str, "zip pre-listing").await?;
+        validate_zip_listing(&entries, None)?;
         let cmd_str = format!(
             "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
             ps_escape(archive_path),
             ps_escape(dest_dir)
         );
-        let mut cmd = tokio::process::Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &cmd_str])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW);
-        let out = cmd.output().await.context("failed to run Expand-Archive")?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(anyhow!("Expand-Archive failed: {}", err.trim()));
-        }
+        run_ps_cmd_ok(&cmd_str, "Expand-Archive").await?;
         Ok(())
     }
 }
@@ -159,14 +326,11 @@ fn ensure_within_root(root_canon: &Path, candidate: &Path) -> Result<PathBuf> {
     Ok(canon)
 }
 
-pub fn find_extracted_binary(dir: &Path) -> Option<PathBuf> {
+/// Locate a regular file named `filename` directly under `dir` or one directory level deep,
+/// verifying no symlinks or root escapes.
+pub fn find_extracted_entry(dir: &Path, filename: &str) -> Option<PathBuf> {
     let root_canon = fs::canonicalize(dir).ok()?;
-    let target_name = if cfg!(windows) {
-        "mini-mcpd.exe"
-    } else {
-        "mini-mcpd"
-    };
-    let direct = dir.join(target_name);
+    let direct = dir.join(filename);
     if direct.is_file() {
         if let Ok(canon) = ensure_within_root(&root_canon, &direct) {
             return Some(canon);
@@ -182,7 +346,7 @@ pub fn find_extracted_binary(dir: &Path) -> Option<PathBuf> {
                 continue;
             }
             if p.is_dir() {
-                let nested = p.join(target_name);
+                let nested = p.join(filename);
                 if nested.is_file() {
                     if let Ok(canon) = ensure_within_root(&root_canon, &nested) {
                         return Some(canon);
@@ -192,6 +356,28 @@ pub fn find_extracted_binary(dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn find_extracted_binary(dir: &Path) -> Option<PathBuf> {
+    let target_name = if cfg!(windows) {
+        "mini-mcpd.exe"
+    } else {
+        "mini-mcpd"
+    };
+    find_extracted_entry(dir, target_name)
+}
+
+/// Exact whitespace-delimited version token match (stripping a single leading `v`/`V`).
+pub fn version_output_matches(stdout: &str, target_tag: &str) -> bool {
+    let trimmed_tag = target_tag.trim();
+    let expected = trimmed_tag.strip_prefix(['v', 'V']).unwrap_or(trimmed_tag);
+    if expected.is_empty() {
+        return false;
+    }
+    stdout.split_whitespace().any(|tok| {
+        let norm = tok.strip_prefix(['v', 'V']).unwrap_or(tok);
+        norm == expected
+    })
 }
 
 pub async fn verify_staged_binary(staged_bin: &Path, target_tag: &str) -> Result<()> {
@@ -222,11 +408,14 @@ pub async fn verify_staged_binary(staged_bin: &Path, target_tag: &str) -> Result
             err.trim()
         ));
     }
-    let expected_ver = target_tag.trim().trim_start_matches('v');
+    let expected_ver = target_tag
+        .trim()
+        .strip_prefix(['v', 'V'])
+        .unwrap_or(target_tag.trim());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    if !expected_ver.is_empty() && !stdout.contains(expected_ver) {
+    if !expected_ver.is_empty() && !version_output_matches(&stdout, target_tag) {
         return Err(anyhow!(
-            "staged binary --version output '{}' does not contain expected version '{}'",
+            "staged binary --version output '{}' does not match expected version '{}'",
             stdout.trim(),
             expected_ver
         ));
@@ -234,20 +423,47 @@ pub async fn verify_staged_binary(staged_bin: &Path, target_tag: &str) -> Result
     Ok(())
 }
 
+/// Only accept a configured extension directory if it already holds `manifest.json` or is an
+/// empty directory — preventing misconfigured paths like `$HOME` or `/tmp` from being overwritten.
+fn is_safe_extension_dir(p: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(p) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    if p.join("manifest.json").is_file() {
+        return true;
+    }
+    fs::read_dir(p)
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(false)
+}
+
 pub fn resolve_extension_dir(configured: Option<&str>) -> Option<PathBuf> {
     if let Some(dir) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         let p = PathBuf::from(dir);
-        if p.join("manifest.json").is_file() || p.is_dir() {
+        if is_safe_extension_dir(&p) {
             return Some(p);
         }
+        tracing::warn!(
+            path = %p.display(),
+            "Ignoring configured extension_dir (must contain manifest.json or be an empty directory)"
+        );
+        return None;
     }
     if let Ok(env_dir) = std::env::var("MINI_MCP_EXT_DIR") {
         let trimmed = env_dir.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
-            if p.join("manifest.json").is_file() || p.is_dir() {
+            if is_safe_extension_dir(&p) {
                 return Some(p);
             }
+            tracing::warn!(
+                path = %p.display(),
+                "Ignoring MINI_MCP_EXT_DIR (must contain manifest.json or be an empty directory)"
+            );
+            return None;
         }
     }
     let mut candidates = Vec::new();
@@ -285,38 +501,6 @@ pub fn pending_ext_reload_marker_path(policy_path: Option<&Path>) -> PathBuf {
                 .join("computer-use-mini")
         });
     base.join(".pending-ext-reload")
-}
-
-fn find_manifest_root(dir: &Path) -> Option<PathBuf> {
-    let root_canon = fs::canonicalize(dir).ok()?;
-    let direct_manifest = dir.join("manifest.json");
-    if direct_manifest.is_file() && ensure_within_root(&root_canon, &direct_manifest).is_ok() {
-        return Some(root_canon);
-    }
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if fs::symlink_metadata(&p)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(true)
-            {
-                continue;
-            }
-            if p.is_dir() {
-                let nested_manifest = p.join("manifest.json");
-                if nested_manifest.is_file()
-                    && ensure_within_root(&root_canon, &nested_manifest).is_ok()
-                {
-                    if let Ok(p_canon) = fs::canonicalize(&p) {
-                        if p_canon.starts_with(&root_canon) {
-                            return Some(p_canon);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 fn copy_dir_recursive_checked(root_canon: &Path, src: &Path, dst: &Path) -> Result<()> {
@@ -361,6 +545,66 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     copy_dir_recursive_checked(&root_canon, &root_canon, dst)
 }
 
+/// Stage the extracted extension into a sibling directory and swap atomically with `.bak` rollback,
+/// removing any stale files left behind by older releases.
+pub fn swap_extension_dir_atomic(src_root: &Path, ext_dir: &Path) -> Result<()> {
+    let parent = ext_dir.parent().ok_or_else(|| {
+        anyhow!(
+            "extension directory {} has no parent directory",
+            ext_dir.display()
+        )
+    })?;
+    let dir_name = ext_dir
+        .file_name()
+        .ok_or_else(|| anyhow!("extension directory {} has no file name", ext_dir.display()))?;
+    let name_str = dir_name.to_string_lossy();
+    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let sibling_stage = parent.join(format!(".{name_str}.new-{suffix}"));
+    let backup_dir = parent.join(format!("{name_str}.bak"));
+
+    if let Err(e) = copy_dir_recursive(src_root, &sibling_stage) {
+        let _ = fs::remove_dir_all(&sibling_stage);
+        return Err(e);
+    }
+
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+
+    let had_existing = ext_dir.exists();
+    if had_existing {
+        if let Err(e) = fs::rename(ext_dir, &backup_dir) {
+            let _ = fs::remove_dir_all(&sibling_stage);
+            return Err(e).with_context(|| {
+                format!(
+                    "failed to move existing extension dir {} to backup {}",
+                    ext_dir.display(),
+                    backup_dir.display()
+                )
+            });
+        }
+    }
+
+    if let Err(e) = fs::rename(&sibling_stage, ext_dir) {
+        if had_existing && backup_dir.exists() {
+            let _ = fs::rename(&backup_dir, ext_dir);
+        }
+        let _ = fs::remove_dir_all(&sibling_stage);
+        return Err(e).with_context(|| {
+            format!(
+                "failed to swap staged extension dir {} into {}",
+                sibling_stage.display(),
+                ext_dir.display()
+            )
+        });
+    }
+
+    if backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    Ok(())
+}
+
 pub async fn update_extension_if_enabled(
     client: &reqwest::Client,
     release: &ReleaseInfo,
@@ -395,10 +639,11 @@ pub async fn update_extension_if_enabled(
     fs::write(&zip_path, &bytes)?;
     let ext_stage = staging_dir.join("ext_extract");
     extract_archive(&zip_path, &ext_stage).await?;
-    let src_root = find_manifest_root(&ext_stage)
+    let src_root = find_extracted_entry(&ext_stage, "manifest.json")
+        .and_then(|p| p.parent().map(Path::to_path_buf))
         .ok_or_else(|| anyhow!("extracted extension archive missing manifest.json"))?;
 
-    copy_dir_recursive(&src_root, &ext_dir)?;
+    swap_extension_dir_atomic(&src_root, &ext_dir)?;
 
     let marker = pending_ext_reload_marker_path(policy_path);
     if let Some(parent) = marker.parent() {
@@ -422,9 +667,45 @@ pub fn find_asset<'a>(release: &'a ReleaseInfo, name: &str) -> Result<&'a Releas
         })
 }
 
+#[cfg(unix)]
+fn spawn_detached_unix_restart(current_exe: &Path, extra_args: &[String]) -> Result<()> {
+    let old_pid = std::process::id().to_string();
+    let mut cmd = std::process::Command::new("sh");
+    cmd.arg("-c")
+        .arg("OLD_PID=\"$1\"; shift; i=0; while [ \"$i\" -lt 50 ] && kill -0 \"$OLD_PID\" 2>/dev/null; do sleep 0.2; i=$((i+1)); done; exec \"$@\"")
+        .arg("_")
+        .arg(&old_pid)
+        .arg(current_exe)
+        .args(extra_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .context("failed to spawn detached restart helper")?;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn probe_local_health(port: u16) -> bool {
+    let (origin, _, _) = crate::cli::local_bind_url_for_port(Some(port));
+    let url = format!("{origin}/health");
+    let Ok(http) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return false;
+    };
+    http.get(&url)
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false)
+}
+
 /// Atomically swap the running binary with `staged_bin` and schedule a detached restart
 /// unless `no_restart` is true. Returns `Ok(true)` if a restart was triggered.
-pub fn apply_staged_binary_and_restart(
+pub async fn apply_staged_binary_and_restart(
     staged_bin: &Path,
     staging_dir: &Path,
     port: u16,
@@ -444,7 +725,6 @@ pub fn apply_staged_binary_and_restart(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = port;
         fs::set_permissions(&verified_staged_bin, fs::Permissions::from_mode(0o755))
             .with_context(|| format!("chmod 0755 failed for {}", verified_staged_bin.display()))?;
 
@@ -489,36 +769,40 @@ pub fn apply_staged_binary_and_restart(
                 }
                 return Ok(true);
             }
-            let old_pid = std::process::id().to_string();
-            let mut cmd = std::process::Command::new("sh");
-            cmd.arg("-c")
-                .arg("OLD_PID=\"$1\"; shift; i=0; while [ \"$i\" -lt 50 ] && kill -0 \"$OLD_PID\" 2>/dev/null; do sleep 0.2; i=$((i+1)); done; exec \"$@\"")
-                .arg("_")
-                .arg(&old_pid)
-                .arg(&current_exe)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Err(e) = cmd.spawn() {
+
+            // Non-systemd Unix CLI update: only restart if a daemon is actually running on this port.
+            if !probe_local_health(port).await {
+                return Ok(false);
+            }
+            if let Err(e) = spawn_detached_unix_restart(&current_exe, &[]) {
                 tracing::warn!(error = %e, "Failed to spawn detached daemon after CLI update");
+                if backup_path.exists() {
+                    let _ = fs::rename(&backup_path, &current_exe);
+                }
+                return Err(e);
+            }
+            let mut healthy = false;
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if probe_local_health(port).await {
+                    healthy = true;
+                    break;
+                }
+            }
+            if !healthy {
+                if backup_path.exists() {
+                    let _ = fs::rename(&backup_path, &current_exe);
+                }
+                return Err(anyhow!(
+                    "daemon failed /health check after CLI update; rolled back to previous binary"
+                ));
             }
             return Ok(true);
         }
 
         if std::env::var_os("INVOCATION_ID").is_none() {
-            let old_pid = std::process::id().to_string();
             let args: Vec<String> = std::env::args().skip(1).collect();
-            let mut cmd = std::process::Command::new("sh");
-            cmd.arg("-c")
-                .arg("OLD_PID=\"$1\"; shift; i=0; while [ \"$i\" -lt 50 ] && kill -0 \"$OLD_PID\" 2>/dev/null; do sleep 0.2; i=$((i+1)); done; exec \"$@\"")
-                .arg("_")
-                .arg(&old_pid)
-                .arg(&current_exe)
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Err(e) = cmd.spawn() {
+            if let Err(e) = spawn_detached_unix_restart(&current_exe, &args) {
                 tracing::warn!(error = %e, "Failed to spawn detached restart helper");
             }
         }

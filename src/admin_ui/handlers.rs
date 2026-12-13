@@ -1,6 +1,5 @@
 use super::{
-    active_tunnel_url, ext_token_configured, local_port, read_body_with_limit, read_json_body,
-    AdminResponse,
+    active_tunnel_url, ext_token_configured, read_body_with_limit, read_json_body, AdminResponse,
 };
 use crate::cli::McpClient;
 use crate::guard;
@@ -483,7 +482,20 @@ pub(super) async fn handle_guard_test(
             }
         },
     };
-    match evaluate_guard_test(&body.mode, &body.value, &perms) {
+    let res = if body.mode.trim().eq_ignore_ascii_case("path") {
+        let mode = body.mode;
+        let value = body.value;
+        match tokio::task::spawn_blocking(move || evaluate_guard_test(&mode, &value, &perms)).await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            }
+        }
+    } else {
+        evaluate_guard_test(&body.mode, &body.value, &perms)
+    };
+    match res {
         Ok(val) => AdminResponse::json_ok(val),
         Err(msg) => AdminResponse::json_err(StatusCode::BAD_REQUEST, msg),
     }
@@ -567,25 +579,40 @@ pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> AdminRespo
     }
 }
 
-pub(super) fn handle_open_chrome_extensions() -> AdminResponse {
-    let Some(bin) = crate::cli::detect_browser_binary() else {
-        return AdminResponse::json_err(
-            StatusCode::NOT_FOUND,
-            "No Chromium-based browser found — open chrome://extensions manually",
-        );
-    };
-    let mut cmd = std::process::Command::new(&bin);
-    cmd.arg("chrome://extensions")
-        .stdin(std::process::Stdio::null())
+pub(super) fn spawn_detached_and_reap(mut cmd: tokio::process::Command) -> std::io::Result<()> {
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    match cmd.spawn() {
-        Ok(_) => AdminResponse::json_ok(json!({
+    let mut child = cmd.spawn()?;
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
+
+pub(super) async fn handle_open_chrome_extensions() -> AdminResponse {
+    let bin = match tokio::task::spawn_blocking(crate::cli::detect_browser_binary).await {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            return AdminResponse::json_err(
+                StatusCode::NOT_FOUND,
+                "No Chromium-based browser found — open chrome://extensions manually",
+            );
+        }
+        Err(e) => {
+            return AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    };
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.arg("chrome://extensions");
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    match spawn_detached_and_reap(cmd) {
+        Ok(()) => AdminResponse::json_ok(json!({
             "ok": true,
             "opened": "chrome://extensions",
             "browser": bin
@@ -597,47 +624,53 @@ pub(super) fn handle_open_chrome_extensions() -> AdminResponse {
     }
 }
 
-pub(super) fn handle_open_extension_dir(state: &Arc<AppState>) -> AdminResponse {
+pub(super) async fn handle_open_extension_dir(state: &Arc<AppState>) -> AdminResponse {
     let configured = state.policy.snapshot().auto_update.extension_dir;
-    let Some(dir) = crate::updater::apply::resolve_extension_dir(configured.as_deref()) else {
-        return AdminResponse::json_err(
-            StatusCode::NOT_FOUND,
-            "Extension folder not found on this host",
-        );
+    let dir = match tokio::task::spawn_blocking(move || {
+        let dir = crate::updater::apply::resolve_extension_dir(configured.as_deref())?;
+        let has_manifest = dir.is_dir() && dir.join("manifest.json").is_file();
+        Some((dir, has_manifest))
+    })
+    .await
+    {
+        Ok(Some((dir, true))) => dir,
+        Ok(Some((_, false))) => {
+            return AdminResponse::json_err(
+                StatusCode::NOT_FOUND,
+                "Extension folder is missing manifest.json",
+            );
+        }
+        Ok(None) => {
+            return AdminResponse::json_err(
+                StatusCode::NOT_FOUND,
+                "Extension folder not found on this host",
+            );
+        }
+        Err(e) => {
+            return AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
     };
-    if !dir.is_dir() || !dir.join("manifest.json").is_file() {
-        return AdminResponse::json_err(
-            StatusCode::NOT_FOUND,
-            "Extension folder is missing manifest.json",
-        );
-    }
     #[cfg(target_os = "macos")]
-    let spawn_res = std::process::Command::new("open")
-        .arg(&dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let spawn_res = std::process::Command::new("xdg-open")
-        .arg(&dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    #[cfg(windows)]
-    let spawn_res = {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("explorer.exe")
-            .arg(&dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(0x0800_0000)
-            .spawn()
+    let cmd = {
+        let mut c = tokio::process::Command::new("open");
+        c.arg(&dir);
+        c
     };
-    match spawn_res {
-        Ok(_) => AdminResponse::json_ok(json!({
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = {
+        let mut c = tokio::process::Command::new("xdg-open");
+        c.arg(&dir);
+        c
+    };
+    #[cfg(windows)]
+    let cmd = {
+        let mut c = tokio::process::Command::new("explorer.exe");
+        c.arg(&dir);
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        c
+    };
+    match spawn_detached_and_reap(cmd) {
+        Ok(()) => AdminResponse::json_ok(json!({
             "ok": true,
             "path": dir.to_string_lossy()
         })),
@@ -662,7 +695,14 @@ pub(super) fn handle_mcp_config(
         .unwrap_or("claude");
     let mcp_client = match McpClient::parse(client_raw) {
         Ok(c) => c,
-        Err(e) => return AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(_) => {
+            return AdminResponse::json_err(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "unknown client '{client_raw}'. Supported clients: claude, cursor, vscode, gemini"
+                ),
+            );
+        }
     };
     let client_name = match mcp_client {
         McpClient::Claude => "claude",
@@ -694,23 +734,30 @@ pub(super) fn handle_mcp_config(
     }))
 }
 
-pub(super) fn handle_doctor(state: &Arc<AppState>, base_url: &str) -> AdminResponse {
-    let port = local_port();
-    let checks = run_admin_doctor(state, base_url, port);
-    AdminResponse::json_ok(json!({ "checks": checks }))
+pub(super) async fn handle_doctor(state: &Arc<AppState>, base_url: &str) -> AdminResponse {
+    let port = crate::configured_port();
+    let state = state.clone();
+    let base_url = base_url.to_string();
+    match tokio::task::spawn_blocking(move || run_admin_doctor(&state, &base_url, port)).await {
+        Ok(checks) => AdminResponse::json_ok(json!({ "checks": checks })),
+        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
-pub(super) fn handle_agent_rotate(
+pub(super) async fn handle_agent_rotate(
     state: &Arc<AppState>,
     agent_id: &str,
     base_url: &str,
 ) -> AdminResponse {
-    match state.policy.rotate_agent_secret(agent_id) {
-        Ok(Some(agent)) => {
+    let policy = state.policy.clone();
+    let aid = agent_id.to_string();
+    match tokio::task::spawn_blocking(move || policy.rotate_agent_secret(&aid)).await {
+        Ok(Ok(Some(agent))) => {
             let url = format!("{base_url}{}", agent.secret_path);
             AdminResponse::json_ok(json!({ "agent": agent, "url": url }))
         }
-        Ok(None) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
+        Ok(Ok(None)) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
+        Ok(Err(e)) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -758,6 +805,9 @@ pub(super) async fn handle_update_apply(
             return AdminResponse::json_err(StatusCode::BAD_REQUEST, "invalid release version tag");
         }
     }
+    if state.updater.is_busy() {
+        return AdminResponse::json_err(StatusCode::CONFLICT, "update already in progress");
+    }
     if req.no_restart {
         return match state.updater.apply_now(version, true).await {
             Ok(status) => AdminResponse::json_ok(status),
@@ -793,12 +843,16 @@ pub(super) async fn handle_agent_patch(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    match state
-        .policy
-        .update_agent(agent_id, body.name, body.color, body.enabled)
+    let policy = state.policy.clone();
+    let aid = agent_id.to_string();
+    match tokio::task::spawn_blocking(move || {
+        policy.update_agent(&aid, body.name, body.color, body.enabled)
+    })
+    .await
     {
-        Ok(Some(agent)) => AdminResponse::json_ok(json!({ "agent": agent })),
-        Ok(None) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
-        Err(e) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        Ok(Ok(Some(agent))) => AdminResponse::json_ok(json!({ "agent": agent })),
+        Ok(Ok(None)) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),
+        Ok(Err(e)) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

@@ -1,7 +1,13 @@
-use super::github::{
-    is_allowed_github_url, is_newer, is_valid_release_tag, is_valid_repo_slug, parse_semver,
-    parse_sha256sums, sha256_hex, verify_sha256,
+use super::apply::{
+    find_extracted_entry, resolve_extension_dir, swap_extension_dir_atomic,
+    validate_archive_entry_path, validate_tar_listing, validate_zip_listing,
+    version_output_matches,
 };
+use super::github::{
+    format_github_api_error, is_allowed_github_url, is_newer, is_valid_release_tag,
+    is_valid_repo_slug, parse_semver, parse_sha256sums, sha256_hex, verify_sha256,
+};
+use std::fs;
 
 #[test]
 fn sha256_nist_test_vectors() {
@@ -59,24 +65,20 @@ fn parse_semver_and_is_newer_ordering() {
     assert_eq!(parse_semver("1.2"), None);
     assert_eq!(parse_semver("1.2.3.4"), None);
 
-    // Multi-digit minor & patch comparisons
     assert!(is_newer("v0.10.0", "0.9.10"));
     assert!(is_newer("0.9.11", "v0.9.10"));
     assert!(is_newer("v1.0.0", "0.99.99"));
     assert!(!is_newer("0.9.10", "v0.9.10"));
     assert!(!is_newer("0.9.9", "0.9.10"));
 
-    // Stable > prerelease for identical major.minor.patch
     assert!(is_newer("v0.10.0", "v0.10.0-rc.1"));
     assert!(!is_newer("v0.10.0-rc.1", "v0.10.0"));
 
-    // Prerelease numeric & lexicographic ordering
     assert!(is_newer("0.10.0-rc.2", "0.10.0-rc.1"));
     assert!(is_newer("0.10.0-rc.10", "0.10.0-rc.2"));
     assert!(!is_newer("0.10.0-rc.1", "0.10.0-rc.2"));
     assert!(is_newer("0.10.0-beta.1", "0.10.0-alpha.9"));
 
-    // Invalid versions return false
     assert!(!is_newer("invalid", "0.9.10"));
     assert!(!is_newer("0.9.11", "invalid"));
 }
@@ -164,4 +166,122 @@ fn repo_slug_and_github_url_allowlist_enforce_strict_boundaries() {
     assert!(!is_allowed_github_url("https://github.com.evil.com/a/b"));
     assert!(!is_allowed_github_url("https://user@api.github.com/a/b"));
     assert!(!is_allowed_github_url("https://127.0.0.1:8790/a/b"));
+}
+
+#[test]
+fn archive_pre_extraction_rejects_traversal_absolute_and_symlinks() {
+    assert!(validate_archive_entry_path("mini-mcpd").is_ok());
+    assert!(validate_archive_entry_path("./release/mini-mcpd").is_ok());
+    assert!(validate_archive_entry_path("extension/manifest.json").is_ok());
+
+    assert!(validate_archive_entry_path("/etc/passwd").is_err());
+    assert!(validate_archive_entry_path("\\Windows\\System32\\cmd.exe").is_err());
+    assert!(validate_archive_entry_path("C:\\evil\\mini-mcpd.exe").is_err());
+    assert!(validate_archive_entry_path("../escape").is_err());
+    assert!(validate_archive_entry_path("sub/../../escape").is_err());
+    assert!(validate_archive_entry_path("sub\\..\\escape").is_err());
+
+    let safe_tv = "drwxr-xr-x 0/0 0 2026-01-01 00:00 rel/\n-rwxr-xr-x 0/0 100 2026-01-01 00:00 rel/mini-mcpd\n";
+    let safe_tz = "rel/\nrel/mini-mcpd\n";
+    assert!(validate_tar_listing(safe_tv, safe_tz).is_ok());
+
+    let symlink_tv = "lrwxrwxrwx 0/0 0 2026-01-01 00:00 evil -> /etc/passwd\n";
+    assert!(validate_tar_listing(symlink_tv, "evil\n").is_err());
+    let hardlink_tv = "hrwxr-xr-x 0/0 0 2026-01-01 00:00 link link to /etc/passwd\n";
+    assert!(validate_tar_listing(hardlink_tv, "link\n").is_err());
+    assert!(validate_tar_listing(safe_tv, "rel/\n../evil\n").is_err());
+
+    let zip_ok_info = "-rw-r--r-- 3.0 unx 42 tx defN 26-Jan-01 00:00 manifest.json\n";
+    assert!(validate_zip_listing("manifest.json\n", Some(zip_ok_info)).is_ok());
+    let zip_symlink_info = "lrwxrwxrwx 3.0 unx 11 tx stor 26-Jan-01 00:00 badlink\n";
+    assert!(validate_zip_listing("badlink\n", Some(zip_symlink_info)).is_err());
+    assert!(validate_zip_listing("../bad.js\n", None).is_err());
+}
+
+#[test]
+fn resolve_extension_dir_rejects_non_extension_dirs_and_atomic_swap_cleans_stale_files() {
+    let base = std::env::temp_dir().join(format!(
+        "mini-mcpd-ext-dir-test-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let non_ext = base.join("not_an_ext");
+    let empty_dir = base.join("empty_ext");
+    let valid_ext = base.join("valid_ext");
+    let new_stage = base.join("new_stage");
+    fs::create_dir_all(&non_ext).unwrap();
+    fs::create_dir_all(&empty_dir).unwrap();
+    fs::create_dir_all(&valid_ext).unwrap();
+    fs::create_dir_all(&new_stage).unwrap();
+
+    fs::write(non_ext.join("random.txt"), "not an extension").unwrap();
+    fs::write(valid_ext.join("manifest.json"), r#"{"version":"0.1.0"}"#).unwrap();
+    fs::write(valid_ext.join("stale_old.js"), "old").unwrap();
+
+    fs::write(new_stage.join("manifest.json"), r#"{"version":"0.2.0"}"#).unwrap();
+    fs::write(new_stage.join("background.js"), "new").unwrap();
+
+    assert_eq!(resolve_extension_dir(non_ext.to_str()), None);
+    assert_eq!(
+        resolve_extension_dir(empty_dir.to_str()),
+        Some(empty_dir.clone())
+    );
+    assert_eq!(
+        resolve_extension_dir(valid_ext.to_str()),
+        Some(valid_ext.clone())
+    );
+
+    assert!(find_extracted_entry(&new_stage, "manifest.json").is_some());
+
+    swap_extension_dir_atomic(&new_stage, &valid_ext).unwrap();
+    assert!(valid_ext.join("background.js").is_file());
+    assert!(!valid_ext.join("stale_old.js").exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn version_output_matches_exact_token_and_strips_v_prefix() {
+    assert!(version_output_matches("mini-mcpd 0.10.6\n", "v0.10.6"));
+    assert!(version_output_matches("mini-mcpd 0.10.6\n", "V0.10.6"));
+    assert!(version_output_matches("mini-mcpd v0.10.6\n", "0.10.6"));
+    assert!(version_output_matches(
+        "mini-mcpd 0.10.6-rc.1",
+        "v0.10.6-rc.1"
+    ));
+
+    // Must not match prefix/substring of another version
+    assert!(!version_output_matches("mini-mcpd 0.10.60\n", "v0.10.6"));
+    assert!(!version_output_matches(
+        "mini-mcpd 0.10.6-rc.1\n",
+        "v0.10.6"
+    ));
+    assert!(!version_output_matches("mini-mcpd 1.0.10\n", "v0.10"));
+    assert!(!version_output_matches("mini-mcpd 0.10.6\n", ""));
+}
+
+#[test]
+fn format_github_api_error_sanitizes_404_rate_limit_and_json() {
+    let not_found = format_github_api_error(
+        reqwest::StatusCode::NOT_FOUND,
+        r#"{"message":"Not Found","documentation_url":"https://docs.github.com"}"#,
+        "owner/repo",
+        Some("v9.9.9"),
+    );
+    assert!(not_found.contains("v9.9.9") && !not_found.contains("documentation_url"));
+
+    let rate_429 = format_github_api_error(
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        r#"{"message":"API rate limit exceeded"}"#,
+        "owner/repo",
+        None,
+    );
+    assert!(rate_429.contains("rate limit") && rate_429.contains("GITHUB_TOKEN"));
+
+    let rate_403 = format_github_api_error(
+        reqwest::StatusCode::FORBIDDEN,
+        r#"{"message":"API rate limit exceeded for 1.2.3.4"}"#,
+        "owner/repo",
+        None,
+    );
+    assert!(rate_403.contains("rate limit"));
 }

@@ -1,0 +1,536 @@
+use super::local_http_client;
+use crate::{guard, policy};
+use serde_json::{json, Value};
+use std::fs;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DoctorStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+impl DoctorStatus {
+    fn badge(self) -> &'static str {
+        match self {
+            Self::Pass => "[PASS]",
+            Self::Warn => "[WARN]",
+            Self::Fail => "[FAIL]",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DoctorCheck {
+    pub(super) name: String,
+    pub(super) status: DoctorStatus,
+    pub(super) detail: String,
+}
+
+impl DoctorCheck {
+    pub(super) fn new(
+        name: impl Into<String>,
+        status: DoctorStatus,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            status,
+            detail: detail.into(),
+        }
+    }
+}
+
+pub(super) fn format_doctor_report(checks: &[DoctorCheck]) -> String {
+    let mut out = format!("mini-mcpd v{} doctor\n", env!("CARGO_PKG_VERSION"));
+    let (mut pass, mut warn, mut fail) = (0usize, 0usize, 0usize);
+    for c in checks {
+        match c.status {
+            DoctorStatus::Pass => pass += 1,
+            DoctorStatus::Warn => warn += 1,
+            DoctorStatus::Fail => fail += 1,
+        }
+        out.push_str(&format!(
+            "{} {:<16} {}\n",
+            c.status.badge(),
+            c.name,
+            c.detail
+        ));
+    }
+    out.push_str(&format!(
+        "Summary: {pass} passed, {warn} warnings, {fail} failed"
+    ));
+    out
+}
+
+pub(super) fn doctor_exit_code(checks: &[DoctorCheck]) -> i32 {
+    i32::from(checks.iter().any(|c| c.status == DoctorStatus::Fail))
+}
+
+pub(super) fn format_doctor_json(checks: &[DoctorCheck]) -> Value {
+    let items: Vec<Value> = checks
+        .iter()
+        .map(|c| json!({"name": c.name, "status": c.status.as_str(), "detail": c.detail}))
+        .collect();
+    json!({"ok": doctor_exit_code(checks) == 0, "version": env!("CARGO_PKG_VERSION"), "checks": items})
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DoctorArgs {
+    pub strict: bool,
+    pub json: bool,
+    pub help: bool,
+}
+
+pub(crate) fn parse_doctor_args(args: &[String]) -> anyhow::Result<DoctorArgs> {
+    let mut out = DoctorArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                out.help = true;
+                return Ok(out);
+            }
+            "--strict" => out.strict = true,
+            "--json" => out.json = true,
+            other => anyhow::bail!(
+                "unexpected argument '{other}' for --doctor. Expected optional --strict, --json, or --help"
+            ),
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn format_health_summary(body: &Value) -> String {
+    let version = body["version"].as_str().unwrap_or("unknown");
+    let tools = body["tools"].as_u64().unwrap_or(0);
+    let ext = &body["extension"];
+    let ext_state = if ext["connected"].as_bool().unwrap_or(false) {
+        "connected"
+    } else {
+        "disconnected"
+    };
+    let agent_windows = ext["agent_windows"].as_u64().unwrap_or(0);
+    format!("v{version}, {tools} tools, MV3 extension: {ext_state}, {agent_windows} agent windows")
+}
+
+pub(super) fn check_policy_file(path: &std::path::Path) -> DoctorCheck {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = meta.permissions().mode() & 0o777;
+                if mode == 0o600 {
+                    DoctorCheck::new(
+                        "policy",
+                        DoctorStatus::Pass,
+                        format!("{} (mode 0600)", path.display()),
+                    )
+                } else {
+                    DoctorCheck::new(
+                        "policy",
+                        DoctorStatus::Warn,
+                        format!(
+                            "{} (mode {:04o}, expected 0600; fix: chmod 600 '{}')",
+                            path.display(),
+                            mode,
+                            path.display()
+                        ),
+                    )
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = meta;
+                DoctorCheck::new(
+                    "policy",
+                    DoctorStatus::Pass,
+                    format!("{} (exists)", path.display()),
+                )
+            }
+        }
+        Err(_) => DoctorCheck::new(
+            "policy",
+            DoctorStatus::Warn,
+            format!("{} not found (using built-in defaults)", path.display()),
+        ),
+    }
+}
+
+fn find_in_path(candidates: &[&str]) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for cand in candidates {
+            let full = dir.join(cand);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+fn find_playwright_chromium(cache_root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let entries = fs::read_dir(cache_root).ok()?;
+    let mut dirs: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with("chromium-"))
+                .unwrap_or(false)
+        })
+        .collect();
+    dirs.sort();
+    for dir in dirs.into_iter().rev() {
+        #[cfg(target_os = "macos")]
+        let rels = [
+            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        ];
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let rels = ["chrome-linux/chrome", "chrome-linux64/chrome"];
+        #[cfg(windows)]
+        let rels = [r"chrome-win\chrome.exe", r"chrome-win64\chrome.exe"];
+        for rel in rels {
+            let bin = dir.join(rel);
+            if bin.is_file() {
+                return Some(bin);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn detect_browser_binary() -> Option<String> {
+    if let Ok(bin) = std::env::var("MINI_MCP_BROWSER_BIN") {
+        let trimmed = bin.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::Path::new(trimmed);
+            if p.is_file() {
+                return Some(trimmed.to_string());
+            }
+            if let Some(found) = find_in_path(&[trimmed]) {
+                return Some(found.to_string_lossy().to_string());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for app_bin in [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ] {
+            if std::path::Path::new(app_bin).is_file() {
+                return Some(app_bin.to_string());
+            }
+        }
+        let pw_cache = guard::user_home_dir()
+            .join("Library")
+            .join("Caches")
+            .join("ms-playwright");
+        if let Some(found) = find_playwright_chromium(&pw_cache) {
+            return Some(found.to_string_lossy().to_string());
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(found) = find_in_path(&[
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+            "brave-browser",
+            "msedge",
+            "microsoft-edge",
+        ]) {
+            return Some(found.to_string_lossy().to_string());
+        }
+        let pw_cache = guard::user_home_dir().join(".cache").join("ms-playwright");
+        if let Some(found) = find_playwright_chromium(&pw_cache) {
+            return Some(found.to_string_lossy().to_string());
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        let roots = [
+            std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()),
+            std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into()),
+            std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+                guard::user_home_dir()
+                    .join("AppData")
+                    .join("Local")
+                    .to_string_lossy()
+                    .to_string()
+            }),
+        ];
+        let rels = [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        ];
+        for root in &roots {
+            for rel in &rels {
+                let p = std::path::PathBuf::from(root).join(rel);
+                if p.is_file() {
+                    return Some(p.to_string_lossy().to_string());
+                }
+            }
+        }
+        let pw_cache = std::path::PathBuf::from(&roots[2]).join("ms-playwright");
+        find_playwright_chromium(&pw_cache).map(|p| p.to_string_lossy().to_string())
+    }
+}
+
+fn resolve_cua_probe_urls() -> Vec<String> {
+    if let Ok(u) = std::env::var("CUA_MCP_URL") {
+        let trimmed = u.trim();
+        if !trimmed.is_empty() {
+            return vec![trimmed.to_string()];
+        }
+    }
+    if let Ok(u) = std::env::var("CUA_URL") {
+        let trimmed = u.trim();
+        if !trimmed.is_empty() {
+            return vec![trimmed.to_string()];
+        }
+    }
+    vec![
+        "http://127.0.0.1:8791/mcp".to_string(),
+        "http://127.0.0.1:8788".to_string(),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn parse_linger_output(raw: &str) -> Option<bool> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("Linger=") {
+            return Some(val.trim().eq_ignore_ascii_case("yes"));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn check_systemd_service() -> DoctorCheck {
+    let run_cmd = |bin: &str, args: &[&str]| -> Option<String> {
+        std::process::Command::new(bin)
+            .args(args)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let enabled = run_cmd("systemctl", &["--user", "is-enabled", "mini-mcpd.service"])
+        .unwrap_or_else(|| "unknown".to_string());
+    let active = run_cmd("systemctl", &["--user", "is-active", "mini-mcpd.service"])
+        .unwrap_or_else(|| "unknown".to_string());
+    let user = std::env::var("USER").unwrap_or_default();
+    let linger = if !user.is_empty() {
+        run_cmd("loginctl", &["show-user", &user, "-p", "Linger"])
+            .and_then(|s| parse_linger_output(&s))
+            .unwrap_or_else(|| {
+                std::path::Path::new("/var/lib/systemd/linger")
+                    .join(&user)
+                    .exists()
+            })
+    } else {
+        false
+    };
+    let linger_str = if linger { "yes" } else { "no" };
+    let status = if enabled == "enabled" && active == "active" && linger {
+        DoctorStatus::Pass
+    } else {
+        DoctorStatus::Warn
+    };
+    DoctorCheck::new(
+        "systemd",
+        status,
+        format!("mini-mcpd.service {enabled}/{active}, Linger={linger_str}"),
+    )
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn parse_schtasks_status(raw: &str) -> Option<String> {
+    raw.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("status")
+            .then(|| v.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn classify_windows_task_status(
+    status: &str,
+    daemon_healthy: bool,
+) -> (DoctorStatus, String) {
+    if status.eq_ignore_ascii_case("running") {
+        (DoctorStatus::Pass, format!("ComputerUseMiniMcp ({status})"))
+    } else if status.eq_ignore_ascii_case("ready") && daemon_healthy {
+        (
+            DoctorStatus::Pass,
+            "ComputerUseMiniMcp (Ready; daemon live)".to_string(),
+        )
+    } else {
+        (DoctorStatus::Warn, format!("ComputerUseMiniMcp ({status})"))
+    }
+}
+
+#[cfg(windows)]
+fn check_windows_service(daemon_healthy: bool) -> DoctorCheck {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "ComputerUseMiniMcp", "/FO", "LIST"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let st_str = parse_schtasks_status(&stdout).unwrap_or_else(|| "unknown".into());
+            let (st, detail) = classify_windows_task_status(&st_str, daemon_healthy);
+            DoctorCheck::new("windows task", st, detail)
+        }
+        Ok(_) => DoctorCheck::new(
+            "windows task",
+            DoctorStatus::Warn,
+            "ComputerUseMiniMcp scheduled task not found",
+        ),
+        Err(e) => DoctorCheck::new(
+            "windows task",
+            DoctorStatus::Warn,
+            format!("schtasks query failed: {e}"),
+        ),
+    }
+}
+
+pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
+    let fail_st = if args.strict {
+        DoctorStatus::Fail
+    } else {
+        DoctorStatus::Warn
+    };
+    let (bind_url, _port) = crate::resolve_local_bind_url();
+    let health_url = format!("{bind_url}/health");
+    let cua_urls = resolve_cua_probe_urls();
+
+    let (health_check, cua_check) = match local_http_client(Duration::from_millis(600)) {
+        Ok(http) => {
+            let health_fut = async {
+                match http.get(&health_url).send().await {
+                    Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                        Ok(body) => DoctorCheck::new(
+                            "daemon /health",
+                            DoctorStatus::Pass,
+                            format!("reachable ({})", format_health_summary(&body)),
+                        ),
+                        Err(e) => DoctorCheck::new(
+                            "daemon /health",
+                            fail_st,
+                            format!("invalid JSON from {health_url}: {e}"),
+                        ),
+                    },
+                    Ok(resp) => DoctorCheck::new(
+                        "daemon /health",
+                        fail_st,
+                        format!(
+                            "unexpected HTTP {} from {health_url}",
+                            resp.status().as_u16()
+                        ),
+                    ),
+                    Err(_) => DoctorCheck::new(
+                        "daemon /health",
+                        fail_st,
+                        format!("unreachable at {health_url}"),
+                    ),
+                }
+            };
+            let cua_fut = async {
+                for url in &cua_urls {
+                    if let Ok(resp) = http.get(url).send().await {
+                        return DoctorCheck::new(
+                            "desktop CUA",
+                            DoctorStatus::Pass,
+                            format!("reachable at {url} (HTTP {})", resp.status().as_u16()),
+                        );
+                    }
+                }
+                DoctorCheck::new(
+                    "desktop CUA",
+                    DoctorStatus::Warn,
+                    format!("unreachable at {}", cua_urls.join(" or ")),
+                )
+            };
+            tokio::join!(health_fut, cua_fut)
+        }
+        Err(e) => (
+            DoctorCheck::new(
+                "daemon /health",
+                fail_st,
+                format!("HTTP client init failed: {e}"),
+            ),
+            DoctorCheck::new(
+                "desktop CUA",
+                DoctorStatus::Warn,
+                format!("HTTP client init failed: {e}"),
+            ),
+        ),
+    };
+
+    #[cfg(windows)]
+    let daemon_healthy = health_check.status == DoctorStatus::Pass;
+
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_mut))]
+    let mut checks = vec![
+        DoctorCheck::new(
+            "binary",
+            DoctorStatus::Pass,
+            format!("v{} (bind {bind_url})", env!("CARGO_PKG_VERSION")),
+        ),
+        health_check,
+        check_policy_file(&policy::policy_file_path()),
+        match detect_browser_binary() {
+            Some(bin) => DoctorCheck::new("browser", DoctorStatus::Pass, bin),
+            None => DoctorCheck::new(
+                "browser",
+                DoctorStatus::Warn,
+                "no Chromium-based browser found in PATH or Playwright cache",
+            ),
+        },
+        cua_check,
+    ];
+
+    #[cfg(target_os = "linux")]
+    checks.push(check_systemd_service());
+
+    #[cfg(windows)]
+    checks.push(check_windows_service(daemon_healthy));
+
+    if args.json {
+        let payload = format_doctor_json(&checks);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+        );
+    } else {
+        println!("{}", format_doctor_report(&checks));
+    }
+    doctor_exit_code(&checks)
+}

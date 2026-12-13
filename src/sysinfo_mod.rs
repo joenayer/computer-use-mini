@@ -72,6 +72,7 @@ const QUICK_CMD_TIMEOUT: Duration = Duration::from_secs(3);
 const HW_DISK_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(5);
 const MIN_PROC_CPU_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_PROBE_ENTRIES: usize = 40;
 
 struct ProcStatsState {
     sys: System,
@@ -226,7 +227,11 @@ impl SysMonitor {
     }
 }
 
-async fn run_quick_async_with_timeout(cmd: &str, args: &[&str], timeout: Duration) -> String {
+async fn run_quick_async_with_timeout(
+    cmd: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, &'static str> {
     let mut c = Command::new(cmd);
     c.args(args)
         .stdin(std::process::Stdio::null())
@@ -235,13 +240,16 @@ async fn run_quick_async_with_timeout(cmd: &str, args: &[&str], timeout: Duratio
     c.creation_flags(0x0800_0000);
     match tokio::time::timeout(timeout, c.output()).await {
         Ok(Ok(out)) if out.status.success() => {
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
         }
-        _ => String::new(),
+        Ok(Ok(_)) => Err("command exited with non-zero status"),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Err("command not found"),
+        Ok(Err(_)) => Err("failed to spawn command"),
+        Err(_) => Err("command timed out"),
     }
 }
 
-async fn run_quick_async(cmd: &str, args: &[&str]) -> String {
+async fn run_quick_async(cmd: &str, args: &[&str]) -> Result<String, &'static str> {
     run_quick_async_with_timeout(cmd, args, QUICK_CMD_TIMEOUT).await
 }
 
@@ -287,33 +295,92 @@ fn parse_windows_sc_services(output: &str) -> Vec<String> {
                 .map(|name| name.trim().to_string())
         })
         .filter(|name| !name.is_empty())
-        .take(40)
+        .take(MAX_PROBE_ENTRIES)
         .collect()
 }
 
-async fn probe_ports() -> Value {
-    #[cfg(unix)]
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_services(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
+        .take(MAX_PROBE_ENTRIES)
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_lsof_ports(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .skip(1)
+        .filter(|l| l.contains("(LISTEN)"))
+        .filter_map(|l| {
+            let before = l.strip_suffix("(LISTEN)").unwrap_or(l).trim_end();
+            before.split_whitespace().last().map(|s| s.to_string())
+        })
+        .take(MAX_PROBE_ENTRIES)
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_launchctl_services(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut cols = l.split_whitespace();
+            let pid = cols.next()?;
+            let _status = cols.next()?;
+            let label = cols.next()?;
+            if pid == "-" {
+                return None;
+            }
+            Some(label.to_string())
+        })
+        .take(MAX_PROBE_ENTRIES)
+        .collect()
+}
+
+fn parse_docker_containers(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|s| s.to_string())
+        .take(MAX_PROBE_ENTRIES)
+        .collect()
+}
+
+async fn probe_ports() -> Result<Value, &'static str> {
+    #[cfg(target_os = "linux")]
     let ports: Vec<String> = {
-        let ss = run_quick_async("ss", &["-tlnH"]).await;
+        let ss = run_quick_async("ss", &["-tlnH"]).await?;
         ss.lines()
             .filter_map(|l| l.split_whitespace().nth(3).map(|s| s.to_string()))
-            .take(40)
+            .take(MAX_PROBE_ENTRIES)
             .collect()
+    };
+    #[cfg(target_os = "macos")]
+    let ports: Vec<String> = {
+        let lsof = run_quick_async("lsof", &["-iTCP", "-sTCP:LISTEN", "-nP"]).await?;
+        parse_macos_lsof_ports(&lsof)
     };
     #[cfg(windows)]
     let ports: Vec<String> = {
-        let ns = run_quick_async("netstat", &["-ano", "-p", "TCP"]).await;
+        let ns = run_quick_async("netstat", &["-ano", "-p", "TCP"]).await?;
         ns.lines()
             .filter(|l| l.contains("LISTENING"))
             .filter_map(|l| l.split_whitespace().nth(1).map(|s| s.to_string()))
-            .take(40)
+            .take(MAX_PROBE_ENTRIES)
             .collect()
     };
-    json!(ports)
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let ports: Vec<String> = Vec::new();
+    Ok(json!(ports))
 }
 
-async fn probe_services() -> Value {
-    #[cfg(unix)]
+async fn probe_services() -> Result<Value, &'static str> {
+    #[cfg(target_os = "linux")]
     let svcs: Vec<String> = {
         let user_svcs = run_quick_async(
             "systemctl",
@@ -326,19 +393,24 @@ async fn probe_services() -> Value {
                 "--plain",
             ],
         )
-        .await;
-        user_svcs
-            .lines()
-            .filter_map(|l| l.split_whitespace().next().map(|s| s.to_string()))
-            .collect()
+        .await?;
+        parse_linux_services(&user_svcs)
+    };
+    #[cfg(target_os = "macos")]
+    let svcs: Vec<String> = {
+        let out = run_quick_async("launchctl", &["list"]).await?;
+        parse_macos_launchctl_services(&out)
     };
     #[cfg(windows)]
     let svcs: Vec<String> = {
         // sc.exe is a native Win32 binary (~15-30ms) vs powershell.exe (~200-230ms CLR startup).
         // Fall back to PowerShell only if sc.exe yields no SERVICE_NAME lines (e.g. localized OS).
-        let sc_out =
+        let sc_res =
             run_quick_async("sc.exe", &["query", "type=", "service", "state=", "active"]).await;
-        let parsed = parse_windows_sc_services(&sc_out);
+        let parsed = sc_res
+            .as_deref()
+            .map(parse_windows_sc_services)
+            .unwrap_or_default();
         if !parsed.is_empty() {
             parsed
         } else {
@@ -351,34 +423,65 @@ async fn probe_services() -> Value {
                     "(Get-Service | Where-Object Status -eq Running | Select-Object -First 40 -ExpandProperty Name)",
                 ],
             )
-            .await;
+            .await?;
             out.lines()
                 .map(|l| l.trim().to_string())
                 .filter(|l| !l.is_empty())
+                .take(MAX_PROBE_ENTRIES)
                 .collect()
         }
     };
-    json!(svcs)
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let svcs: Vec<String> = Vec::new();
+    Ok(json!(svcs))
 }
 
-async fn probe_docker() -> Value {
-    let dk = run_quick_async("docker", &["ps", "--format", "{{.Names}} ({{.Status}})"]).await;
-    let containers: Vec<String> = dk
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|s| s.to_string())
-        .collect();
-    json!(containers)
+async fn probe_docker() -> Result<Value, &'static str> {
+    let dk = run_quick_async("docker", &["ps", "--format", "{{.Names}} ({{.Status}})"]).await?;
+    Ok(json!(parse_docker_containers(&dk)))
 }
 
-async fn probe_tailscale() -> Value {
-    let ts = run_quick_async("tailscale", &["ip", "-4"]).await;
+async fn probe_tailscale() -> Result<Value, &'static str> {
+    let ts = run_quick_async("tailscale", &["ip", "-4"]).await?;
     let first_line = ts
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("");
-    json!(first_line)
+    Ok(json!(first_line))
+}
+
+async fn cached_probe<F, Fut>(
+    monitor: &SysMonitor,
+    want: bool,
+    slot: fn(&mut ProbeCache) -> &mut Option<CachedValue>,
+    probe: F,
+) -> Option<Result<Value, &'static str>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, &'static str>>,
+{
+    if !want {
+        return None;
+    }
+    let ttl = monitor.cache_ttl;
+    {
+        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = ProbeCache::get_fresh(slot(&mut cache), ttl) {
+            return Some(Ok(v));
+        }
+    }
+    match probe().await {
+        Ok(v) => {
+            let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
+            *slot(&mut cache) = Some(CachedValue {
+                value: v.clone(),
+                fetched_at: Instant::now(),
+            });
+            Some(Ok(v))
+        }
+        Err(reason) => Some(Err(reason)),
+    }
 }
 
 pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>) -> Value {
@@ -399,130 +502,35 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     let any_valid_section =
         want_hw || want_disks || want_ports || want_services || want_docker || want_tailscale;
 
-    let ttl = monitor.cache_ttl;
-    let (cached_disks, cached_ports, cached_svcs, cached_docker, cached_ts) = {
-        let cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            if want_disks {
-                ProbeCache::get_fresh(&cache.disks, ttl)
-            } else {
-                None
-            },
-            if want_ports {
-                ProbeCache::get_fresh(&cache.ports, ttl)
-            } else {
-                None
-            },
-            if want_services {
-                ProbeCache::get_fresh(&cache.services, ttl)
-            } else {
-                None
-            },
-            if want_docker {
-                ProbeCache::get_fresh(&cache.docker, ttl)
-            } else {
-                None
-            },
-            if want_tailscale {
-                ProbeCache::get_fresh(&cache.tailscale, ttl)
-            } else {
-                None
-            },
-        )
-    };
-
     let hw = if want_hw {
         Some(monitor.hardware_snapshot())
     } else {
         None
     };
 
-    let disks_fut = async {
-        if !want_disks {
-            return Ok(Ok(None));
-        }
-        if let Some(v) = cached_disks {
-            return Ok(Ok(Some(v)));
-        }
-        match tokio::time::timeout(HW_DISK_TIMEOUT, tokio::task::spawn_blocking(collect_disks))
-            .await
-        {
-            Ok(Ok(v)) => {
-                let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.disks = Some(CachedValue {
-                    value: v.clone(),
-                    fetched_at: Instant::now(),
-                });
-                Ok(Ok(Some(v)))
+    let disks_fut = cached_probe(
+        monitor,
+        want_disks,
+        |c| &mut c.disks,
+        || async {
+            match tokio::time::timeout(HW_DISK_TIMEOUT, tokio::task::spawn_blocking(collect_disks))
+                .await
+            {
+                Ok(Ok(v)) => Ok(v),
+                Ok(Err(_)) => Err("Failed to collect hardware/disk metrics"),
+                Err(_) => Err("Timed out collecting hardware/disk metrics"),
             }
-            Ok(Err(e)) => Ok(Err(e)),
-            Err(e) => Err(e),
-        }
-    };
-
-    let ports_fut = async {
-        if !want_ports {
-            return None;
-        }
-        if let Some(v) = cached_ports {
-            return Some(v);
-        }
-        let v = probe_ports().await;
-        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.ports = Some(CachedValue {
-            value: v.clone(),
-            fetched_at: Instant::now(),
-        });
-        Some(v)
-    };
-
-    let svcs_fut = async {
-        if !want_services {
-            return None;
-        }
-        if let Some(v) = cached_svcs {
-            return Some(v);
-        }
-        let v = probe_services().await;
-        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.services = Some(CachedValue {
-            value: v.clone(),
-            fetched_at: Instant::now(),
-        });
-        Some(v)
-    };
-
-    let docker_fut = async {
-        if !want_docker {
-            return None;
-        }
-        if let Some(v) = cached_docker {
-            return Some(v);
-        }
-        let v = probe_docker().await;
-        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.docker = Some(CachedValue {
-            value: v.clone(),
-            fetched_at: Instant::now(),
-        });
-        Some(v)
-    };
-
-    let ts_fut = async {
-        if !want_tailscale {
-            return None;
-        }
-        if let Some(v) = cached_ts {
-            return Some(v);
-        }
-        let v = probe_tailscale().await;
-        let mut cache = monitor.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.tailscale = Some(CachedValue {
-            value: v.clone(),
-            fetched_at: Instant::now(),
-        });
-        Some(v)
-    };
+        },
+    );
+    let ports_fut = cached_probe(monitor, want_ports, |c| &mut c.ports, probe_ports);
+    let svcs_fut = cached_probe(monitor, want_services, |c| &mut c.services, probe_services);
+    let docker_fut = cached_probe(monitor, want_docker, |c| &mut c.docker, probe_docker);
+    let ts_fut = cached_probe(
+        monitor,
+        want_tailscale,
+        |c| &mut c.tailscale,
+        probe_tailscale,
+    );
 
     let (disks_res, ports, svcs, docker, ts) =
         tokio::join!(disks_fut, ports_fut, svcs_fut, docker_fut, ts_fut);
@@ -531,36 +539,25 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     if let Some(v) = hw {
         out.insert("hardware".into(), v);
     }
-    match disks_res {
-        Ok(Ok(Some(v))) => {
-            out.insert("disks".into(), v);
-        }
-        Ok(Ok(None)) => {}
-        Ok(Err(_)) => {
-            out.insert(
-                "hardware_disks_warning".into(),
-                json!("Failed to collect hardware/disk metrics"),
-            );
-        }
-        Err(_) => {
-            out.insert(
-                "hardware_disks_warning".into(),
-                json!("Timed out collecting hardware/disk metrics"),
-            );
-        }
-    }
-    if let Some(v) = ports {
-        out.insert("listening_ports".into(), v);
-    }
-    if let Some(v) = svcs {
-        out.insert("running_user_services".into(), v);
-    }
-    if let Some(v) = docker {
-        out.insert("docker_containers".into(), v);
-    }
-    if let Some(v) = ts {
-        out.insert("tailscale_ipv4".into(), v);
-    }
+    let mut insert_probe =
+        |key: &str, warn_key: &str, res: Option<Result<Value, &'static str>>| match res {
+            Some(Ok(v)) => {
+                out.insert(key.into(), v);
+            }
+            Some(Err(reason)) => {
+                out.insert(warn_key.into(), json!(reason));
+            }
+            None => {}
+        };
+    insert_probe("disks", "hardware_disks_warning", disks_res);
+    insert_probe("listening_ports", "listening_ports_warning", ports);
+    insert_probe(
+        "running_user_services",
+        "running_user_services_warning",
+        svcs,
+    );
+    insert_probe("docker_containers", "docker_containers_warning", docker);
+    insert_probe("tailscale_ipv4", "tailscale_ipv4_warning", ts);
     if !any_valid_section {
         out.insert(
             "hint".into(),
@@ -575,7 +572,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn run_quick_async_returns_empty_on_nonzero_exit_and_timeout() {
+    async fn run_quick_async_returns_err_on_nonzero_exit_and_timeout() {
         #[cfg(unix)]
         {
             // Non-zero exit with stdout must NOT leak error text as valid data
@@ -585,12 +582,12 @@ mod tests {
                 Duration::from_secs(2),
             )
             .await;
-            assert!(err_out.is_empty());
+            assert!(err_out.is_err());
 
-            // Timeout must bound execution and return empty string
+            // Timeout must bound execution and return Err
             let timed_out =
                 run_quick_async_with_timeout("sleep", &["5"], Duration::from_millis(100)).await;
-            assert!(timed_out.is_empty());
+            assert_eq!(timed_out, Err("command timed out"));
 
             // Success returns trimmed stdout
             let ok_out = run_quick_async_with_timeout(
@@ -599,7 +596,7 @@ mod tests {
                 Duration::from_secs(2),
             )
             .await;
-            assert_eq!(ok_out, "hello");
+            assert_eq!(ok_out.as_deref(), Ok("hello"));
         }
     }
 
@@ -729,5 +726,96 @@ mod tests {
         assert_eq!(parsed[0], "Svc0");
         assert_eq!(parsed[39], "Svc39");
         assert!(parse_windows_sc_services("no matching lines").is_empty());
+    }
+
+    #[tokio::test]
+    async fn cached_probe_does_not_cache_errors_and_caches_success_within_ttl() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mon = SysMonitor::with_cache_ttl(Duration::from_secs(30));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // 1) Failed probe must NOT poison the cache; next call must retry.
+        let c1 = calls.clone();
+        let first = cached_probe(
+            &mon,
+            true,
+            |c| &mut c.docker,
+            move || async move {
+                c1.fetch_add(1, Ordering::SeqCst);
+                Err("command timed out")
+            },
+        )
+        .await;
+        assert_eq!(first, Some(Err("command timed out")));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 2) Subsequent call retries and succeeds, populating the cache.
+        let c2 = calls.clone();
+        let second = cached_probe(
+            &mon,
+            true,
+            |c| &mut c.docker,
+            move || async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok(json!(["web (Up)"]))
+            },
+        )
+        .await;
+        assert_eq!(second, Some(Ok(json!(["web (Up)"]))));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 3) Third call within TTL hits cache without invoking the probe closure.
+        let c3 = calls.clone();
+        let third = cached_probe(
+            &mon,
+            true,
+            |c| &mut c.docker,
+            move || async move {
+                c3.fetch_add(1, Ordering::SeqCst);
+                Ok(json!(["should-not-run"]))
+            },
+        )
+        .await;
+        assert_eq!(third, Some(Ok(json!(["web (Up)"]))));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn linux_macos_and_docker_parsers_cap_at_40_entries() {
+        let linux_svcs: String = (0..55)
+            .map(|i| format!("svc-{i}.service loaded active running Service {i}\n"))
+            .collect();
+        let parsed_linux = parse_linux_services(&linux_svcs);
+        assert_eq!(parsed_linux.len(), MAX_PROBE_ENTRIES);
+        assert_eq!(parsed_linux[0], "svc-0.service");
+        assert_eq!(parsed_linux[39], "svc-39.service");
+
+        let docker_out: String = (0..55)
+            .map(|i| format!("container-{i} (Up 2 hours)\n"))
+            .collect();
+        let parsed_docker = parse_docker_containers(&docker_out);
+        assert_eq!(parsed_docker.len(), MAX_PROBE_ENTRIES);
+        assert_eq!(parsed_docker[0], "container-0 (Up 2 hours)");
+        assert_eq!(parsed_docker[39], "container-39 (Up 2 hours)");
+
+        let mut lsof_out = String::from("COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n");
+        for i in 0..50 {
+            lsof_out.push_str(&format!(
+                "node {i} user 21u IPv4 0x1 0t0 TCP 127.0.0.1:{} (LISTEN)\n",
+                8000 + i
+            ));
+        }
+        let parsed_lsof = parse_macos_lsof_ports(&lsof_out);
+        assert_eq!(parsed_lsof.len(), MAX_PROBE_ENTRIES);
+        assert_eq!(parsed_lsof[0], "127.0.0.1:8000");
+
+        let mut launchctl_out = String::from("PID\tStatus\tLabel\n-\t0\tcom.idle.agent\n");
+        for i in 0..50 {
+            launchctl_out.push_str(&format!("{}\t0\tcom.example.svc{i}\n", 100 + i));
+        }
+        let parsed_launchctl = parse_macos_launchctl_services(&launchctl_out);
+        assert_eq!(parsed_launchctl.len(), MAX_PROBE_ENTRIES);
+        assert_eq!(parsed_launchctl[0], "com.example.svc0");
     }
 }

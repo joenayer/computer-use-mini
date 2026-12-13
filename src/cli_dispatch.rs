@@ -1,5 +1,6 @@
 use crate::{cli, cli_init, mcp, policy, tui, updater};
 use serde_json::json;
+use std::net::ToSocketAddrs;
 
 pub(crate) fn write_stdout_line(text: &str) -> anyhow::Result<()> {
     use std::io::Write;
@@ -13,10 +14,16 @@ pub(crate) fn write_stdout_line(text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn launch_gui(port: u16) -> anyhow::Result<()> {
-    let url = format!("http://127.0.0.1:{port}/ui");
-    let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
-    if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150)).is_err() {
+fn launch_gui(bind_url: &str, host_port: &str) -> anyhow::Result<()> {
+    let url = format!("{bind_url}/ui");
+    let addr = host_port
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut it| it.next());
+    let online = addr.is_some_and(|a| {
+        std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_millis(150)).is_ok()
+    });
+    if !online {
         let mut started = false;
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
@@ -30,23 +37,25 @@ fn launch_gui(port: u16) -> anyhow::Result<()> {
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
             if cmd.spawn().is_ok() {
-                for _ in 0..25 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    if std::net::TcpStream::connect_timeout(
-                        &addr,
-                        std::time::Duration::from_millis(100),
-                    )
-                    .is_ok()
-                    {
-                        started = true;
-                        break;
+                if let Some(a) = addr {
+                    for _ in 0..25 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        if std::net::TcpStream::connect_timeout(
+                            &a,
+                            std::time::Duration::from_millis(100),
+                        )
+                        .is_ok()
+                        {
+                            started = true;
+                            break;
+                        }
                     }
                 }
             }
         }
         if !started {
             eprintln!(
-                "Note: mini-mcpd daemon is not running on 127.0.0.1:{port} yet. Start it with 'mini-mcpd' first."
+                "Note: mini-mcpd daemon is not running on {host_port} yet. Start it with 'mini-mcpd' first."
             );
         }
     }
@@ -159,16 +168,24 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
     let Some(flag) = cli_args.first().map(|s| s.as_str()) else {
         return Ok(false);
     };
+    let rest = &cli_args[1..];
     match flag {
         "--help" | "-h" => {
+            cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&format!(
-                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n                           Print ready-to-paste JSON config for MCP clients\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                 env!("CARGO_PKG_VERSION")
             ))?;
             Ok(true)
         }
         "--status" => {
-            let opts = cli::parse_status_args(&cli_args[1..])?;
+            let opts = cli::parse_status_args(rest)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd --status [--json] [--port <port>]\n\nCheck live daemon health (exit 0 online, 1 offline).",
+                )?;
+                return Ok(true);
+            }
             let code = cli::run_status(opts).await;
             if code != 0 {
                 std::process::exit(code);
@@ -176,24 +193,43 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             Ok(true)
         }
         "--reload-extension" => {
-            let port = cli::parse_reload_extension_args(&cli_args[1..])?;
-            let code = cli::run_reload_extension(port).await;
+            let opts = cli::parse_reload_extension_args(rest)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd --reload-extension [--port <port>]\n\nTrigger live MV3 browser extension reload via the running daemon.",
+                )?;
+                return Ok(true);
+            }
+            let code = cli::run_reload_extension(opts.port).await;
             if code != 0 {
                 std::process::exit(code);
             }
             Ok(true)
         }
         "--update" | "update" => {
-            let opts = cli::parse_update_args(&cli_args[1..])?;
+            let opts = cli::parse_update_args(rest)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd --update [--check] [--json] [--version <tag>] [--no-restart]\n\nCheck for or apply a verified self-update from GitHub Releases.",
+                )?;
+                return Ok(true);
+            }
             let code =
-                updater::run_cli_update(opts.check_only, opts.version, opts.no_restart).await?;
+                updater::run_cli_update(opts.check_only, opts.version, opts.no_restart, opts.json)
+                    .await?;
             if code != 0 {
                 std::process::exit(code);
             }
             Ok(true)
         }
         "--doctor" => {
-            let opts = cli::parse_doctor_args(&cli_args[1..])?;
+            let opts = cli::parse_doctor_args(rest)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd --doctor [--strict] [--json]\n\nRun fast self-diagnostic checks (exit 1 if any check fails).",
+                )?;
+                return Ok(true);
+            }
             let code = cli::run_doctor(opts).await;
             if code != 0 {
                 std::process::exit(code);
@@ -201,36 +237,46 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             Ok(true)
         }
         "--init" | "init" => {
-            let opts = cli_init::parse_init_args(&cli_args[1..])?;
+            let opts = cli_init::parse_init_args(rest)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd --init [--name <agent>] [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode>] [--url <https://...>] [--non-interactive]\n\n30-second guided setup wizard.",
+                )?;
+                return Ok(true);
+            }
             cli_init::run_init(opts, &crate::resolve_base_url())?;
             Ok(true)
         }
         "--tui" | "tui" => {
-            let port: u16 = std::env::var("MINI_MCP_PORT")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(crate::DEFAULT_MCP_PORT);
+            cli::ensure_no_extra_args(rest, flag)?;
+            let (_, port) = crate::resolve_local_bind_url();
             tui::run_tui(&crate::resolve_base_url(), port)?;
             Ok(true)
         }
         "--gui" | "gui" => {
-            let port: u16 = std::env::var("MINI_MCP_PORT")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(crate::DEFAULT_MCP_PORT);
-            launch_gui(port)?;
+            cli::ensure_no_extra_args(rest, flag)?;
+            let (bind_url, host_port, _) = cli::local_bind_url_for_port(None);
+            launch_gui(&bind_url, &host_port)?;
             Ok(true)
         }
         "--version" | "-V" => {
+            cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&format!("mini-mcpd {}", env!("CARGO_PKG_VERSION")))?;
             Ok(true)
         }
         "--print-url" => {
+            cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&crate::resolve_capability_url())?;
             Ok(true)
         }
         "--mcp-config" => {
-            let opts = cli::parse_mcp_config_args(&cli_args[1..])?;
+            let opts = cli::parse_mcp_config_args(rest)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>]\n\nPrint ready-to-paste JSON config for MCP clients.",
+                )?;
+                return Ok(true);
+            }
             let cfg_policy = policy::PolicyStore::load_default().snapshot();
             let url = cli::resolve_mcp_config_url(
                 &crate::resolve_base_url(),
@@ -243,10 +289,12 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             Ok(true)
         }
         "--print-tools" => {
+            cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&serde_json::to_string_pretty(&mcp::tool_definitions())?)?;
             Ok(true)
         }
         "--check" => {
+            cli::ensure_no_extra_args(rest, flag)?;
             let defs = mcp::tool_definitions();
             let count = defs.as_array().map(|a| a.len()).unwrap_or(0);
             let bytes = serde_json::to_string(&defs)?.len();

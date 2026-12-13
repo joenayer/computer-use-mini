@@ -54,6 +54,7 @@ fn localhost_enforcement_blocks_remote_hosts_proxies_and_duplicate_host() {
         "x-forwarded-host",
         "x-forwarded-proto",
         "true-client-ip",
+        "via",
     ] {
         assert!(
             !is_local_admin_request(&hdrs(&[
@@ -280,6 +281,42 @@ fn admin_ui_sets_security_headers_and_escapes_html() {
     );
 }
 
+#[test]
+fn ui_html_poll_error_precedence_and_mobile_wrap_guards() {
+    assert!(
+        ADMIN_HTML.contains(r#"<div class="m pw" id="cfgH">"#),
+        "#cfgH must carry .pw for mobile wrapping"
+    );
+    assert!(
+        ADMIN_HTML.contains("if(view==='overview')rOc();},5000)"),
+        "5s poll must update #ovC via rOc() instead of full rO()"
+    );
+    assert!(
+        !ADMIN_HTML.contains("if(view==='overview')rO();},5000)"),
+        "5s poll must not call full rO()"
+    );
+    assert!(
+        ADMIN_HTML.contains("if(e.dataset.k===k)return;e.dataset.k=k;"),
+        "rExtOnb must guard DOM rewrites with dataset.k"
+    );
+    let r_up_pos = ADMIN_HTML.find("rUp=()=>").expect("rUp present");
+    let r_up_slice = &ADMIN_HTML[r_up_pos..r_up_pos + 500];
+    let err_pos = r_up_slice
+        .find("er0||st0==='error'")
+        .expect("error branch in rUp");
+    let app_pos = r_up_slice
+        .find("auB==='a'")
+        .expect("applying branch in rUp");
+    assert!(
+        err_pos < app_pos,
+        "rUp must evaluate error state before applying state"
+    );
+    assert!(
+        ADMIN_HTML.contains("u.state==='error'||u.last_error||(!dn&&u.state==='up_to_date')"),
+        "pHl must exit early on update error or up_to_date without restart"
+    );
+}
+
 fn new_agent(state: &AppState, name: &str, preset: &str) -> crate::policy::AgentProfile {
     state
         .policy
@@ -466,7 +503,7 @@ async fn admin_mcp_config_and_doctor_endpoints() {
     let expected_agent_url = format!("https://mini.example.com{}", agent.secret_path);
     assert_eq!(val["url"], json!(expected_agent_url));
 
-    let (st, _) = call_admin(
+    let (st, bad_client) = call_admin(
         state.clone(),
         Method::GET,
         "/api/admin/mcp-config?client=invalid&target=primary",
@@ -474,6 +511,11 @@ async fn admin_mcp_config_and_doctor_endpoints() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    let err_msg = bad_client["error"].as_str().unwrap_or("");
+    assert!(
+        err_msg.contains("unknown client") && !err_msg.contains("--client"),
+        "HTTP error must not leak CLI flag syntax: {err_msg}"
+    );
 
     let (st, _) = call_admin(
         state.clone(),

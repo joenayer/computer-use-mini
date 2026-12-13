@@ -3,6 +3,21 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.7] - 2026-12-13
+
+### Product Loop Cycle Hardening: Control Center UX/API, Updater Archive & Atomic Swap, CLI/TUI Hygiene, Cross-Platform Guard & WS Backpressure
+- **Control Center UX, Admin API & OAuth Proxy Hardening (`src/admin_ui/{ui.html,mod,http,handlers}.rs`, `src/main.rs`)**:
+  - Extracted `rOc()` in `ui.html` so the 5s Overview poll updates live status pills without tearing down `#ovA` focus or resetting Test Link feedback, guarded `#onbExt` onboarding DOM swaps with `e.dataset.k`, surfaced background update failures immediately in `rUp()` / `pHl()`, and wrapped `#cfgH` with `.pw` to eliminate mobile `390×844` horizontal overflow (`ui.html` = `76,424 B <= 76,800 B`).
+  - Deduplicated extension-directory detection onto canonical `updater::apply::resolve_extension_dir`; returned `409 Conflict` on overlapping `POST /api/admin/update/apply` via `UpdateManager::is_busy()`; hardened `POST /api/admin/handoff/resolve` with bounded `read_json_body` (`400 Invalid JSON`) and `404` on unknown IDs; sanitized HTTP `mcp-config` error messages; added `spawn_detached_and_reap` (with `CREATE_NO_WINDOW` on Windows) and `spawn_blocking` offload for disk/subprocess admin handlers; added `"via"` to `is_local_admin_request`.
+  - Bounded `proxy_to_oauth` request body streaming at `MAX_BODY_BYTES`, sanitized upstream `502` responses (logging raw errors via `tracing::warn!`), attached `nosniff`/`DENY`/`no-store` security headers, offloaded `resolve_base_url()` to `spawn_blocking`, and deleted the duplicate `PROXY_HEADERS` loop.
+- **Self-Updater Archive Safety, Atomic Extension Swap & CLI/TUI Hygiene (`src/updater/{mod,apply,github}.rs`, `src/cli*.rs`, `src/tui.rs`)**:
+  - Collapsed `apply_inner` and `run_cli_update` into a single `execute_update_pipeline`; added pre-extraction TarSlip/ZipSlip/symlink validation (`validate_archive_entry_path`, `validate_tar_listing`, `validate_zip_listing`) with `--no-same-owner --no-same-permissions` and a 60s extraction timeout; hardened `resolve_extension_dir` (`is_safe_extension_dir`) and `swap_extension_dir_atomic` with `.bak` rollback; upgraded non-systemd Unix CLI restart to probe `/health` first and roll back `.bak` on restart failure; enforced exact version token matching, `429` token retry, and sanitized GitHub API errors.
+  - Split `src/cli_doctor.rs` (536L) out of `src/cli.rs` (402L); added `ensure_no_extra_args` on zero-arg flags, uniform `-h`/`--help` (exit 0) across all subcommands, duplicate `--port` rejection, `--update --check --json`, dynamic `local_bind_url_for_port` (`configured_port()`), and clean offline errors; added `IsTerminal` raw-mode guard and `save_public_base_url_only` (preserving unsaved scope edits on `'u'`) in `src/tui.rs`.
+- **Cross-Platform PID Guard, Bounded WS Backpressure & Resilient `system_info` (`src/guard.rs`, `src/desktop/{mod,actions}.rs`, `src/shell/pty_manage.rs`, `src/ext_bridge.rs`, `src/browser/cdp/session.rs`, `src/sysinfo_mod.rs`)**:
+  - Unified cross-platform `guard::check_pid_guard` (backed by `sysinfo` inside `spawn_blocking`) across both `pty_manage` and `desktop_act(kill_app, pid=...)` (replacing Linux-only `/proc` inspection) and deferred `desktop_kill_app` audit logging until all `steps` pass guard checks; bounded `CuaClient::ensure_session` HTTP handshakes to `10s`.
+  - Replaced unbounded WebSocket outbound channels with bounded `mpsc::channel(256)` + non-blocking `try_send` and `MAX_PENDING_RPCS = 256` cap across `src/ext_bridge.rs` and `src/browser/cdp/session.rs`.
+  - Prevented `sysinfo_mod.rs` cache poisoning on subprocess timeout/failure via `cached_probe(...)` caching only `Ok(value)`, capped Linux/macOS/Windows/Docker outputs at 40 entries, and added macOS `lsof`/`launchctl` probes (**203/203** Rust tests, **18/18** guardrails, **0** CVEs, **0** warnings).
+
 ## [0.10.6] - 2026-12-13
 
 ### Canonical DNS-Rebinding SSRF Defense, Fail-Closed Policy Enforcement, Shell/FS/Browser Hardening & Guardrail #18

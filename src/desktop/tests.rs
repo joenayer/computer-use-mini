@@ -892,3 +892,29 @@ async fn desktop_act_steps_short_circuits_on_error_and_preserves_trailing_wait()
 
     server.abort();
 }
+
+#[tokio::test]
+async fn blocked_later_kill_app_step_aborts_without_auditing_earlier_steps() {
+    let client = CuaClient::with_url("http://127.0.0.1:9/mcp".to_string());
+    let marker = format!("phantom-audit-marker-{}", uuid::Uuid::new_v4());
+    let res = client
+        .act(&json!({
+            "steps": [
+                {"action": "kill_app", "app": marker},
+                {"action": "kill_app", "pid": std::process::id()}
+            ]
+        }))
+        .await
+        .unwrap();
+    assert_eq!(res["blocked"], json!(true));
+    assert!(res["reason"].as_str().is_some_and(|s| !s.is_empty()));
+
+    crate::guard::flush_audit();
+    let audit_path = crate::guard::audit_log_path();
+    if let Ok(contents) = std::fs::read_to_string(&audit_path) {
+        assert!(
+            !contents.contains(&marker),
+            "earlier kill_app step must not be audited when a later step is blocked"
+        );
+    }
+}

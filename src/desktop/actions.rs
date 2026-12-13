@@ -3,8 +3,6 @@ use super::CuaClient;
 use crate::guard;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-#[cfg(unix)]
-use std::fs;
 
 pub(super) const MAX_SINGLE_WAIT_MS: u64 = 15_000;
 pub(super) const MAX_TOTAL_STEPS_WAIT_MS: u64 = 30_000;
@@ -18,35 +16,7 @@ pub(super) fn clamp_step_wait_ms(step: &Value, waited_total_ms: u64) -> u64 {
         .min(remaining)
 }
 
-fn inspect_pid_cmdline(pid: u64) -> Option<String> {
-    #[cfg(unix)]
-    {
-        if let Ok(bytes) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let cmdline: String = bytes
-                .into_iter()
-                .map(|b| if b == 0 { ' ' } else { b as char })
-                .collect();
-            let trimmed = cmdline.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-        if let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) {
-            let trimmed = comm.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-        None
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        None
-    }
-}
-
-fn check_kill_app_guard(obj: &Value, confirm: bool) -> Option<String> {
+async fn check_kill_app_guard(obj: &Value, confirm: bool) -> Option<String> {
     let target = obj
         .get("app")
         .or_else(|| obj.get("name"))
@@ -58,11 +28,14 @@ fn check_kill_app_guard(obj: &Value, confirm: bool) -> Option<String> {
             return Some(reason);
         }
     }
-    if let Some(pid) = obj.get("pid").and_then(|v| v.as_u64()) {
-        if let Some(cmdline) = inspect_pid_cmdline(pid) {
-            if let Some(reason) = guard::check_command_guard(&format!("kill {cmdline}"), confirm) {
-                return Some(reason);
-            }
+    if let Some(pid_raw) = obj.get("pid").and_then(|v| v.as_u64()) {
+        let Ok(pid_u32) = u32::try_from(pid_raw) else {
+            return Some(format!("invalid pid {pid_raw}: exceeds u32::MAX"));
+        };
+        if let Ok(Some(reason)) =
+            tokio::task::spawn_blocking(move || guard::check_pid_guard(pid_u32, confirm)).await
+        {
+            return Some(reason);
         }
     }
     None
@@ -76,13 +49,14 @@ impl CuaClient {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         if let Some(steps) = args.get("steps").and_then(|v| v.as_array()) {
+            let mut pending_audits: Vec<Value> = Vec::new();
             for step in steps {
                 if step.get("action").and_then(|v| v.as_str()) == Some("kill_app") {
                     let step_confirm = step
                         .get("confirm_destructive")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(confirm);
-                    if let Some(reason) = check_kill_app_guard(step, step_confirm) {
+                    if let Some(reason) = check_kill_app_guard(step, step_confirm).await {
                         return Ok(json!({"blocked": true, "reason": reason}));
                     }
                     let target = step
@@ -91,15 +65,15 @@ impl CuaClient {
                         .or_else(|| step.get("process"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    guard::log_audit(
-                        "desktop_kill_app",
-                        json!({
-                            "app": target,
-                            "pid": step.get("pid"),
-                            "confirm_destructive": step_confirm
-                        }),
-                    );
+                    pending_audits.push(json!({
+                        "app": target,
+                        "pid": step.get("pid"),
+                        "confirm_destructive": step_confirm
+                    }));
                 }
+            }
+            for details in pending_audits {
+                guard::log_audit("desktop_kill_app", details);
             }
             let has_wait_ms = steps
                 .iter()
@@ -215,7 +189,7 @@ impl CuaClient {
         p.remove("action");
         p.remove("confirm_destructive");
         if action == "kill_app" {
-            if let Some(reason) = check_kill_app_guard(args, confirm) {
+            if let Some(reason) = check_kill_app_guard(args, confirm).await {
                 return Ok(json!({"blocked": true, "reason": reason}));
             }
             let target = p

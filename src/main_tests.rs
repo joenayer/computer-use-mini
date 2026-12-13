@@ -254,3 +254,135 @@ fn version_parity_across_manifests() {
         "extension/manifest.json version must match Cargo.toml ({pkg})"
     );
 }
+
+fn make_oauth_test_state(upstream: Option<String>) -> (mcp::AppState, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "mini-mcpd-oauth-test-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let ext_bridge = ext_bridge::ExtensionBridge::new();
+    let pty = shell::PtyManager::new();
+    let policy = policy::PolicyStore::load_from(dir.join("policy.json"));
+    let updater = Arc::new(updater::UpdateManager::new(
+        policy.clone(),
+        ext_bridge.clone(),
+        pty.clone(),
+        DEFAULT_MCP_PORT,
+        Arc::new(tokio::sync::Notify::new()),
+    ));
+    let state = mcp::AppState {
+        pty,
+        rollbacks: fs_ops::RollbackStore::new(),
+        browser: browser::BrowserEngine::with_extension(ext_bridge.clone()),
+        ext_bridge,
+        handoffs: handoff::HandoffHub::new(),
+        desktop: desktop::CuaClient::new(),
+        sysmon: sysinfo_mod::SysMonitor::new(),
+        metrics: metrics::Metrics::new(),
+        policy,
+        updater,
+        secret_path: "/mcp-oauth-test".to_string(),
+        oauth_upstream: upstream,
+        http_client: reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap(),
+    };
+    (state, dir)
+}
+
+#[tokio::test]
+async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // 1. Unreachable upstream must return 502 with sanitized body (no internal URL/port) and nosniff
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    let dead_url = format!("http://127.0.0.1:{dead_port}");
+    let (state, dir) = make_oauth_test_state(Some(dead_url.clone()));
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/.well-known/oauth-authorization-server")
+        .body(Body::empty())
+        .unwrap();
+    let resp = proxy_to_oauth(&state, req).await;
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    let body = axum::body::to_bytes(resp.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        !text.contains("127.0.0.1") && !text.contains(&dead_port.to_string()),
+        "502 body must not leak internal upstream URL/port: {text}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // 2. Successful upstream gets nosniff + DENY and defaults cache-control to no-store unless set
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        for (cc_hdr, payload) in [
+            ("", r#"{"issuer":"ok"}"#),
+            (
+                "Cache-Control: public, max-age=60\r\n",
+                r#"{"cached":true}"#,
+            ),
+        ] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let raw = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cc_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            let _ = sock.write_all(raw.as_bytes()).await;
+        }
+    });
+
+    let (state2, dir2) = make_oauth_test_state(Some(format!("http://127.0.0.1:{port}")));
+    let r1 = proxy_to_oauth(
+        &state2,
+        Request::builder().uri("/a").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(
+        r1.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    assert_eq!(r1.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(r1.headers().get("cache-control").unwrap(), "no-store");
+
+    let r2 = proxy_to_oauth(
+        &state2,
+        Request::builder().uri("/b").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(r2.status(), StatusCode::OK);
+    assert_eq!(
+        r2.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    assert_eq!(r2.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(
+        r2.headers().get("cache-control").unwrap(),
+        "public, max-age=60"
+    );
+
+    let _ = srv.await;
+    let _ = fs::remove_dir_all(&dir2);
+}

@@ -32,8 +32,10 @@ impl Drop for PendingGuard<'_> {
     }
 }
 
+const MAX_CDP_OUTBOUND_QUEUE: usize = 256;
+
 pub(in crate::browser) struct TabSession {
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<String>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     next_id: AtomicU64,
     alive: Arc<AtomicBool>,
@@ -55,7 +57,7 @@ impl TabSession {
         .map_err(|_| anyhow!("CDP WebSocket connect timed out for {ws_url}"))??;
 
         let (mut write, mut read) = ws_stream.split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = mpsc::channel::<String>(MAX_CDP_OUTBOUND_QUEUE);
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
@@ -225,9 +227,15 @@ impl TabSession {
         };
 
         let payload = json!({"id": id, "method": method, "params": params}).to_string();
-        if self.tx.send(payload).is_err() {
-            self.alive.store(false, Ordering::SeqCst);
-            return Err(anyhow!("CDP session channel closed"));
+        match self.tx.try_send(payload) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                return Err(anyhow!("CDP outbound queue full (backpressure)"));
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.alive.store(false, Ordering::SeqCst);
+                return Err(anyhow!("CDP session channel closed"));
+            }
         }
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
@@ -304,9 +312,15 @@ impl TabSession {
         };
 
         let payload = json!({"id": id, "method": method, "params": params}).to_string();
-        if self.tx.send(payload).is_err() {
-            self.alive.store(false, Ordering::SeqCst);
-            return Err(anyhow!("CDP session channel closed"));
+        match self.tx.try_send(payload) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                return Err(anyhow!("CDP outbound queue full (backpressure)"));
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.alive.store(false, Ordering::SeqCst);
+                return Err(anyhow!("CDP session channel closed"));
+            }
         }
 
         let resp_val = match tokio::time::timeout(Duration::from_secs(25), resp_rx).await {

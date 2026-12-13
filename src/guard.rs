@@ -436,32 +436,23 @@ fn matches_windows_destructive_rm(text: &str) -> bool {
 
         for tok in split_shell_tokens(args_str) {
             let lower = tok.to_ascii_lowercase();
-            if lower == "/f"
-                || lower == "-f"
-                || lower == "-fo"
-                || lower == "-for"
-                || lower == "-forc"
-                || lower == "-force"
-            {
+            if matches!(
+                lower.as_str(),
+                "/f" | "-f" | "-fo" | "-for" | "-forc" | "-force"
+            ) {
                 has_force = true;
                 continue;
             }
-            if lower == "/s"
-                || lower == "-r"
-                || lower == "-fr"
-                || lower == "-re"
-                || lower == "-rec"
-                || lower == "-recu"
-                || lower == "-recur"
-                || lower == "-recurs"
-                || lower == "-recurse"
-                || (lower.starts_with('-')
-                    && !lower.starts_with("--")
-                    && lower.len() > 1
-                    && !lower.starts_with("-p")
-                    && !lower.starts_with("-l")
-                    && !lower.starts_with("-f")
-                    && lower[1..].contains('r'))
+            if matches!(
+                lower.as_str(),
+                "/s" | "-r" | "-fr" | "-re" | "-rec" | "-recu" | "-recur" | "-recurs" | "-recurse"
+            ) || (lower.starts_with('-')
+                && !lower.starts_with("--")
+                && lower.len() > 1
+                && !lower.starts_with("-p")
+                && !lower.starts_with("-l")
+                && !lower.starts_with("-f")
+                && lower[1..].contains('r'))
             {
                 has_recursive = true;
                 continue;
@@ -843,6 +834,61 @@ pub fn check_path_guard(path: &str, confirm_destructive: bool) -> Option<String>
                 "Protected Path Guard: refusing destructive operation on '{path}' (resolved: '{normalized}', protected prefix: '{prot}'). Pass confirm_destructive=true if intentional."
             ));
         }
+    }
+    None
+}
+
+/// Cross-platform PID guard: always blocks system PIDs (<= 1) and self-PID, and unless
+/// `confirm_destructive`, inspects name, exe basename, and cmdline against `PROTECTED_SERVICES`
+/// (including Linux 15-char comm truncation) and `check_command_guard`.
+pub fn check_pid_guard(pid: u32, confirm_destructive: bool) -> Option<String> {
+    if pid <= 1 {
+        return Some(format!("Refusing to kill system PID {pid}."));
+    }
+    if pid == std::process::id() {
+        return Some(format!(
+            "Refusing to kill active MCP daemon process (PID {pid})."
+        ));
+    }
+    if confirm_destructive {
+        return None;
+    }
+    let mut sys = sysinfo::System::new();
+    let spid = sysinfo::Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[spid]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing()
+            .with_exe(sysinfo::UpdateKind::OnlyIfNotSet)
+            .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+    let proc = sys.process(spid)?;
+    let name = proc.name().to_string_lossy().to_lowercase();
+    let exe_base = proc
+        .exe()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let cmdline = proc
+        .cmd()
+        .iter()
+        .map(|a| a.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cmd_lower = cmdline.to_lowercase();
+    let is_protected = PROTECTED_SERVICES.iter().any(|s| {
+        name.contains(s)
+            || exe_base.contains(s)
+            || cmd_lower.contains(s)
+            || (s.len() > 15 && name.contains(&s[..15]))
+    });
+    if is_protected {
+        return Some(format!(
+            "Process {pid} ('{name}') matches protected infrastructure. Pass confirm_destructive=true to kill."
+        ));
+    }
+    if !cmdline.is_empty() {
+        return check_command_guard(&format!("kill {cmdline}"), false);
     }
     None
 }

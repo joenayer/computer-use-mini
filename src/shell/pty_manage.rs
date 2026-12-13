@@ -40,27 +40,17 @@ impl PtyManager {
                 if let Some(pid_raw) = args.get("pid").and_then(|v| v.as_u64()) {
                     let pid_u32 = u32::try_from(pid_raw)
                         .map_err(|_| anyhow!("invalid pid {pid_raw}: exceeds u32::MAX"))?;
-                    if pid_u32 <= 1 {
-                        guard::log_audit(
-                            "pid_kill_blocked",
-                            json!({"pid": pid_u32, "reason": "refusing to kill PID <= 1"}),
-                        );
-                        return Ok(json!({
-                            "blocked": true,
-                            "reason": format!("Refusing to kill system PID {pid_u32}.")
-                        }));
-                    }
-                    if !confirm && pid_u32 == std::process::id() {
-                        guard::log_audit(
-                            "pid_kill_blocked",
-                            json!({"pid": pid_u32, "reason": "self-protection"}),
-                        );
-                        return Ok(json!({
-                            "blocked": true,
-                            "reason": format!("Process {pid_u32} is the active MCP daemon. Pass confirm_destructive=true to kill.")
-                        }));
-                    }
                     return tokio::task::spawn_blocking(move || -> Result<Value> {
+                        if let Some(reason) = guard::check_pid_guard(pid_u32, confirm) {
+                            guard::log_audit(
+                                "pid_kill_blocked",
+                                json!({"pid": pid_u32, "reason": reason}),
+                            );
+                            return Ok(json!({
+                                "blocked": true,
+                                "reason": reason
+                            }));
+                        }
                         let mut sys = System::new();
                         let pid = Pid::from_u32(pid_u32);
                         sys.refresh_processes_specifics(
@@ -70,27 +60,6 @@ impl PtyManager {
                         );
                         if let Some(proc) = sys.process(pid) {
                             let name = proc.name().to_string_lossy().to_lowercase();
-                            let exe_base = proc
-                                .exe()
-                                .and_then(|p| p.file_name())
-                                .map(|n| n.to_string_lossy().to_lowercase())
-                                .unwrap_or_default();
-                            let is_protected = guard::PROTECTED_SERVICES.iter().any(|s| {
-                                name.contains(s)
-                                    || exe_base.contains(s)
-                                    || (s.len() > 15 && name.contains(&s[..15]))
-                            });
-                            if !confirm && is_protected {
-                                let reason = format!("Process {pid_u32} ('{name}') matches protected infrastructure. Pass confirm_destructive=true to kill.");
-                                guard::log_audit(
-                                    "pid_kill_blocked",
-                                    json!({"pid": pid_u32, "name": name, "reason": reason}),
-                                );
-                                return Ok(json!({
-                                    "blocked": true,
-                                    "reason": reason
-                                }));
-                            }
                             let ok = proc.kill();
                             guard::log_audit("pid_kill", json!({"pid": pid_u32, "name": name}));
                             return Ok(json!({"killed": ok, "pid": pid_u32, "name": name}));

@@ -5,7 +5,7 @@
 //! ready-to-paste single-URL capability link + client config snippet.
 
 use crate::admin_ui::{detect_tunnel_providers, normalize_public_base_url};
-use crate::cli::{build_mcp_config_json, McpClient};
+use crate::cli::{build_mcp_config_json, take_flag_value, McpClient};
 use crate::policy::PolicyStore;
 use anyhow::{bail, Result};
 use std::io::{self, Write};
@@ -17,6 +17,7 @@ pub struct InitOpts {
     pub client: McpClient,
     pub public_url: Option<String>,
     pub non_interactive: bool,
+    pub help: bool,
 }
 
 impl Default for InitOpts {
@@ -27,6 +28,7 @@ impl Default for InitOpts {
             client: McpClient::Gemini,
             public_url: None,
             non_interactive: false,
+            help: false,
         }
     }
 }
@@ -47,63 +49,38 @@ pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
     let mut opts = InitOpts::default();
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--non-interactive" | "-y" | "--yes" => {
-                opts.non_interactive = true;
-                i += 1;
+        if matches!(args[i].as_str(), "-h" | "--help") {
+            opts.help = true;
+            return Ok(opts);
+        } else if matches!(args[i].as_str(), "--non-interactive" | "-y" | "--yes") {
+            opts.non_interactive = true;
+            i += 1;
+        } else if let Some(val) = take_flag_value(args, &mut i, "--name", "<agent>")? {
+            if val.trim().is_empty() {
+                bail!("--name cannot be empty");
             }
-            "--name" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| anyhow::anyhow!("--name requires a value"))?;
-                if val.trim().is_empty() {
-                    bail!("--name cannot be empty");
-                }
-                opts.name = val.trim().to_string();
-                i += 2;
-            }
-            "--preset" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| anyhow::anyhow!("--preset requires a value"))?;
-                opts.preset = normalize_init_preset(val)?;
-                i += 2;
-            }
-            "--client" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| anyhow::anyhow!("--client requires a value"))?;
-                opts.client = McpClient::parse(val)?;
-                i += 2;
-            }
-            "--url" => {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| anyhow::anyhow!("--url requires a value"))?;
-                opts.public_url = normalize_public_base_url(val).map_err(|e| anyhow::anyhow!(e))?;
-                i += 2;
-            }
-            other => {
-                if let Some(val) = other.strip_prefix("--name=") {
-                    if val.trim().is_empty() {
-                        bail!("--name cannot be empty");
-                    }
-                    opts.name = val.trim().to_string();
-                    i += 1;
-                } else if let Some(val) = other.strip_prefix("--preset=") {
-                    opts.preset = normalize_init_preset(val)?;
-                    i += 1;
-                } else if let Some(val) = other.strip_prefix("--client=") {
-                    opts.client = McpClient::parse(val)?;
-                    i += 1;
-                } else if let Some(val) = other.strip_prefix("--url=") {
-                    opts.public_url =
-                        normalize_public_base_url(val).map_err(|e| anyhow::anyhow!(e))?;
-                    i += 1;
-                } else {
-                    bail!("unknown flag '{other}' for --init (supported: --name, --preset, --client, --url, --non-interactive)");
-                }
-            }
+            opts.name = val.trim().to_string();
+        } else if let Some(val) = take_flag_value(
+            args,
+            &mut i,
+            "--preset",
+            "gemini-safe, claude-dev, readonly, or full",
+        )? {
+            opts.preset = normalize_init_preset(val)?;
+        } else if let Some(val) = take_flag_value(
+            args,
+            &mut i,
+            "--client",
+            "gemini, claude, cursor, or vscode",
+        )? {
+            opts.client = McpClient::parse(val)?;
+        } else if let Some(val) = take_flag_value(args, &mut i, "--url", "<https://...>")? {
+            opts.public_url = normalize_public_base_url(val).map_err(|e| anyhow::anyhow!(e))?;
+        } else {
+            bail!(
+                "unknown flag '{}' for --init (supported: --name, --preset, --client, --url, --non-interactive, --help)",
+                args[i]
+            );
         }
     }
     Ok(opts)
@@ -184,12 +161,9 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
         created
     };
 
-    let port: u16 = std::env::var("MINI_MCP_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8790);
+    let (bind_url, port) = crate::resolve_local_bind_url();
     if crate::tui::notify_daemon_reload(port).is_ok() {
-        println!("Reloaded running mini-mcpd daemon on 127.0.0.1:{port}.");
+        println!("Reloaded running mini-mcpd daemon at {bind_url}.");
     }
 
     let base_url = store.effective_base_url(fallback_base_url);
@@ -209,7 +183,7 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
             );
         } else if prov.tailscale {
             println!("   Cloud AI (Gemini Web, Claude.ai, ChatGPT): Tailscale detected — run");
-            println!("   `tailscale funnel 8790` and save that HTTPS URL in `mini-mcpd --gui` or `--tui`,");
+            println!("   `tailscale funnel {port}` and save that HTTPS URL in `mini-mcpd --gui` or `--tui`,");
             println!(
                 "   or install cloudflared: {}",
                 prov.cloudflared_install_cmd
@@ -271,6 +245,13 @@ mod tests {
             Some("https://mcp.example.com")
         );
         assert!(parsed.non_interactive);
+        assert!(!parsed.help);
+    }
+
+    #[test]
+    fn parse_init_args_supports_help() {
+        assert!(parse_init_args(&["--help".into()]).unwrap().help);
+        assert!(parse_init_args(&["-h".into()]).unwrap().help);
     }
 
     #[test]

@@ -298,3 +298,20 @@ fn blocks_v0106_guard_hardening_regressions() {
         check_command_guard("python3 -c \"import shutil\nshutil.rmtree('/etc')\"", false).is_some()
     );
 }
+
+#[test]
+fn check_pid_guard_always_blocks_self_and_system_pids() {
+    let self_pid = std::process::id();
+    assert!(
+        check_pid_guard(self_pid, false).is_some(),
+        "self-PID must be blocked without confirm_destructive"
+    );
+    assert!(
+        check_pid_guard(self_pid, true).is_some(),
+        "self-PID must remain blocked even with confirm_destructive=true"
+    );
+    assert!(check_pid_guard(0, false).is_some());
+    assert!(check_pid_guard(0, true).is_some());
+    assert!(check_pid_guard(1, false).is_some());
+    assert!(check_pid_guard(1, true).is_some());
+}

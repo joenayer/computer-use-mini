@@ -112,7 +112,10 @@ impl CuaClient {
             })
             .unwrap_or_default();
         let url = std::env::var("CUA_MCP_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8791/mcp".to_string());
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "http://127.0.0.1:8791/mcp".to_string());
         Self {
             http: Client::builder()
                 .no_proxy()
@@ -175,7 +178,12 @@ impl CuaClient {
                 "clientInfo": {"name": "mini-mcpd", "version": env!("CARGO_PKG_VERSION")}
             }
         });
-        let resp = self.post_json(&req_body).send().await?;
+        let handshake_timeout = std::time::Duration::from_secs(10);
+        let resp = self
+            .post_json(&req_body)
+            .timeout(handshake_timeout)
+            .send()
+            .await?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -196,7 +204,7 @@ impl CuaClient {
             "jsonrpc": "2.0",
             "method": "notifications/initialized"
         });
-        let mut nreq = self.post_json(&notif);
+        let mut nreq = self.post_json(&notif).timeout(handshake_timeout);
         if !sid.is_empty() {
             nreq = nreq.header("mcp-session-id", &sid);
         }
