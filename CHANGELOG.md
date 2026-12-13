@@ -3,6 +3,11 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.11] - 2026-12-13
+
+### Stdin-Piped Windows `select_tab` Execution (Fixes `os error 206`)
+- **Zero-Length-Limit Stdin Piping (`src/desktop/win_tab.rs`)**: Stream `WIN_SELECT_TAB_PS` over piped stdin to `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command -` (with `CREATE_NO_WINDOW`) instead of `-EncodedCommand`, avoiding Windows' `32,767`-char command-line limit (`os error 206`) while keeping zero temp files and zero focus steal.
+
 ## [0.10.10] - 2026-12-13
 
 ### Win32 `TCM_GETITEMW` Tab Label Reading & `tools/list` Token Budget Trim

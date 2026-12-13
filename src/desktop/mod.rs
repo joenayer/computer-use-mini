@@ -19,7 +19,7 @@ use observe::{
     MAX_OBSERVE_TIMEOUT_MS, MIN_OBSERVE_TIMEOUT_MS,
 };
 #[cfg(test)]
-use win_tab::{encode_ps_utf16le, parse_select_tab_request, WIN_SELECT_TAB_PS};
+use win_tab::{parse_select_tab_request, WIN_SELECT_TAB_PS};
 #[cfg(test)]
 use window_select::{
     is_mcp_tool_error, is_phantom_popup_only_response, select_auto_hybrid_window,

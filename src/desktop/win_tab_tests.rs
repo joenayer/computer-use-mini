@@ -63,14 +63,14 @@ fn parse_select_tab_request_validates_target_and_tab_selector() {
 fn win_select_tab_ps_uses_tcm_setcurfocus_without_foreground_steal() {
     assert!(WIN_SELECT_TAB_PS.contains("TCM_SETCURFOCUS"));
     assert!(WIN_SELECT_TAB_PS.contains("0x1330"));
+    assert!(WIN_SELECT_TAB_PS.contains("TCM_GETITEMW"));
+    assert!(WIN_SELECT_TAB_PS.contains("0x133C"));
     assert!(WIN_SELECT_TAB_PS.contains("GetForegroundWindow"));
     assert!(WIN_SELECT_TAB_PS.contains("focus_stolen"));
     assert!(
         !WIN_SELECT_TAB_PS.contains("SetForegroundWindow"),
         "select_tab must never call SetForegroundWindow"
     );
-    let encoded = encode_ps_utf16le("Write-Output 'ok'");
-    assert!(!encoded.is_empty());
 }
 
 #[test]

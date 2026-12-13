@@ -59,17 +59,6 @@ pub(super) fn parse_select_tab_request(args: &Value) -> Result<SelectTabRequest>
     })
 }
 
-/// Encode a PowerShell script as UTF-16LE base64 for `-EncodedCommand`.
-#[cfg(any(windows, test))]
-pub(super) fn encode_ps_utf16le(script: &str) -> String {
-    use base64::Engine;
-    let utf16: Vec<u8> = script
-        .encode_utf16()
-        .flat_map(|u| u.to_le_bytes())
-        .collect();
-    base64::engine::general_purpose::STANDARD.encode(utf16)
-}
-
 #[cfg(any(windows, test))]
 pub(super) const WIN_SELECT_TAB_PS: &str = r#"
 $ErrorActionPreference = 'Stop'
@@ -377,8 +366,10 @@ Emit-Json @{
 
 #[cfg(windows)]
 pub(super) async fn select_tab_windows(req: &SelectTabRequest) -> Result<Value> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let encoded = encode_ps_utf16le(WIN_SELECT_TAB_PS);
     let mut cmd = tokio::process::Command::new("powershell.exe");
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.args([
@@ -386,9 +377,12 @@ pub(super) async fn select_tab_windows(req: &SelectTabRequest) -> Result<Value> 
         "-NonInteractive",
         "-WindowStyle",
         "Hidden",
-        "-EncodedCommand",
-        &encoded,
+        "-Command",
+        "-",
     ]);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(pid) = req.pid {
         cmd.env("MINI_TAB_PID", pid.to_string());
     }
@@ -405,7 +399,14 @@ pub(super) async fn select_tab_windows(req: &SelectTabRequest) -> Result<Value> 
         cmd.env("MINI_TAB_INDEX", idx.to_string());
     }
 
-    let output = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(WIN_SELECT_TAB_PS.as_bytes()).await;
+        let _ = stdin.write_all(b"\n").await;
+        let _ = stdin.shutdown().await;
+    }
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output())
         .await
         .map_err(|_| anyhow!("select_tab timed out after 15s"))??;
 
