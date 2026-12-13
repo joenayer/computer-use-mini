@@ -1,4 +1,4 @@
-.PHONY: verify verify-win test release bench-check bench-transport ext-zip reload-ext e2e-live
+.PHONY: verify verify-win test release bench-check bench-transport ext-zip release-assets release-macos cws-bundle reload-ext e2e-live
 
 BIN := target/release/mini-mcpd
 
@@ -38,6 +38,12 @@ ext-zip:
 
 release-assets:
 	bash scripts/package_release.sh --out-dir dist
+
+release-macos:
+	bash scripts/package_release.sh --macos
+
+cws-bundle:
+	bash scripts/prepare_cws_bundle.sh
 
 reload-ext:
 	@curl -fsS -X POST "http://127.0.0.1:$${MINI_MCP_PORT:-8790}/api/admin/reload-extension" -H "Origin: http://127.0.0.1:$${MINI_MCP_PORT:-8790}" && echo ""

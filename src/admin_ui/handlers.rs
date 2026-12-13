@@ -715,12 +715,27 @@ pub(super) fn handle_mcp_config(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("primary");
+    let use_local = params
+        .get("local")
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+        .unwrap_or(false);
+    let bind_url = if use_local {
+        Some(crate::resolve_local_bind_url().0)
+    } else {
+        None
+    };
     let target_url = if target_raw == "primary" || target_raw == "global" {
-        primary_url.to_string()
+        match bind_url.as_deref() {
+            Some(local) => format!("{local}{}", state.secret_path),
+            None => primary_url.to_string(),
+        }
     } else {
         let cfg = state.policy.snapshot();
         match cfg.agents.into_iter().find(|a| a.id == target_raw) {
-            Some(a) => format!("{base_url}{}", a.secret_path),
+            Some(a) => {
+                let eff_base = bind_url.as_deref().unwrap_or(base_url);
+                format!("{eff_base}{}", a.secret_path)
+            }
             None => {
                 return AdminResponse::json_err(StatusCode::NOT_FOUND, "unknown target agent");
             }

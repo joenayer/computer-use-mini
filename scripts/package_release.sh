@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Package the 4 canonical computer-use-mini release assets and verify SHA-256 checksums.
+# Package the canonical computer-use-mini release assets and verify SHA-256 checksums.
 # Usage:
-#   bash scripts/package_release.sh [--out-dir dist] [--skip-build]
+#   bash scripts/package_release.sh [--out-dir dist] [--skip-build] [--macos]
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/dist"
 SKIP_BUILD=0
+MACOS_MODE=0
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  MACOS_MODE=1
+fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,8 +24,12 @@ while [[ $# -gt 0 ]]; do
       SKIP_BUILD=1
       shift
       ;;
+    --macos)
+      MACOS_MODE=1
+      shift
+      ;;
     -h|--help)
-      echo "Usage: bash scripts/package_release.sh [--out-dir DIR] [--skip-build]"
+      echo "Usage: bash scripts/package_release.sh [--out-dir DIR] [--skip-build] [--macos]"
       exit 0
       ;;
     *)
@@ -31,6 +40,77 @@ while [[ $# -gt 0 ]]; do
 done
 
 cd "$ROOT_DIR"
+
+if [[ "$MACOS_MODE" -eq 1 ]]; then
+  HOST_OS="$(uname -s)"
+  if [[ "$HOST_OS" != "Darwin" ]]; then
+    echo "error: --macos packaging must be run on macOS (Darwin); detected ${HOST_OS}" >&2
+    exit 1
+  fi
+
+  ARCH="$(uname -m)"
+  case "$ARCH" in
+    arm64|aarch64) MACOS_ASSET="computer-use-mini-macos-aarch64.tar.gz" ;;
+    x86_64)        MACOS_ASSET="computer-use-mini-macos-x86_64.tar.gz" ;;
+    *)
+      echo "error: unsupported macOS architecture: ${ARCH}" >&2
+      exit 1
+      ;;
+  esac
+
+  if [[ "$SKIP_BUILD" -eq 0 ]]; then
+    echo "=== [1/2] Building macOS (${ARCH}) release binary ==="
+    cargo build --release --locked
+  fi
+
+  MACOS_BIN="${ROOT_DIR}/target/release/mini-mcpd"
+  [[ -f "$MACOS_BIN" ]] || { echo "error: missing macOS release binary: $MACOS_BIN" >&2; exit 1; }
+
+  mkdir -p "$OUT_DIR"
+  OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+
+  MACOS_ARCHIVE="${OUT_DIR}/${MACOS_ASSET}"
+  SUMS_FILE="${OUT_DIR}/SHA256SUMS.txt"
+
+  echo "=== [2/2] Packaging ${MACOS_ASSET} into ${OUT_DIR} ==="
+  tar -C "${ROOT_DIR}/target/release" -czf "$MACOS_ARCHIVE" mini-mcpd
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    SHA_CMD="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then
+    SHA_CMD="shasum"
+  else
+    echo "error: neither sha256sum nor shasum found" >&2
+    exit 1
+  fi
+
+  (
+    cd "$OUT_DIR"
+    if [[ "$SHA_CMD" == "sha256sum" ]]; then
+      ENTRY="$(sha256sum "$MACOS_ASSET")"
+    else
+      ENTRY="$(shasum -a 256 "$MACOS_ASSET")"
+    fi
+
+    if [[ -f SHA256SUMS.txt ]]; then
+      TMP_SUMS="$(mktemp)"
+      awk -v file="$MACOS_ASSET" '{ sub(/\r$/, "") } !($2 == file || $2 == "*" file) { print }' SHA256SUMS.txt > "$TMP_SUMS"
+      printf '%s\n' "$ENTRY" >> "$TMP_SUMS"
+      mv "$TMP_SUMS" SHA256SUMS.txt
+    else
+      printf '%s\n' "$ENTRY" > SHA256SUMS.txt
+    fi
+
+    if [[ "$SHA_CMD" == "sha256sum" ]]; then
+      printf '%s\n' "$ENTRY" | sha256sum -c -
+    else
+      printf '%s\n' "$ENTRY" | shasum -a 256 -c -
+    fi
+  )
+
+  ls -lh "$MACOS_ARCHIVE" "$SUMS_FILE"
+  exit 0
+fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "=== [1/3] Building Linux x86_64 release binary ==="

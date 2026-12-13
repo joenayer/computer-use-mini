@@ -16,26 +16,18 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+pub(crate) fn binary_asset_name_for(os: &str, arch: &str) -> Result<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Ok("computer-use-mini-linux-x86_64.tar.gz"),
+        ("windows", "x86_64") => Ok("computer-use-mini-windows-x86_64.zip"),
+        ("macos", "aarch64") => Ok("computer-use-mini-macos-aarch64.tar.gz"),
+        ("macos", "x86_64") => Ok("computer-use-mini-macos-x86_64.tar.gz"),
+        _ => Err(anyhow!("unsupported platform for self-update: {os}-{arch}")),
+    }
+}
+
 pub fn platform_binary_asset_name() -> Result<&'static str> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        Ok("computer-use-mini-linux-x86_64.tar.gz")
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Ok("computer-use-mini-windows-x86_64.zip")
-    }
-    #[cfg(not(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )))]
-    {
-        Err(anyhow!(
-            "unsupported platform for self-update: {}-{}",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ))
-    }
+    binary_asset_name_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub fn create_staging_dir(exe_path: &Path) -> Result<PathBuf> {

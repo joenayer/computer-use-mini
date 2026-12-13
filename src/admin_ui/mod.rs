@@ -92,6 +92,15 @@ fn ext_token_configured() -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
+pub(crate) fn resolve_cws_url_from_id(raw: Option<&str>) -> Option<String> {
+    let id = raw?.trim();
+    if id.len() == 32 && id.bytes().all(|b| matches!(b, b'a'..=b'p')) {
+        Some(format!("https://chromewebstore.google.com/detail/{id}"))
+    } else {
+        None
+    }
+}
+
 fn build_tool_defs() -> Vec<Value> {
     crate::mcp::tool_definitions()
         .as_array()
@@ -365,10 +374,15 @@ impl AdminControl {
                 None,
             ));
         let (prot_paths, prot_services) = guard::protected_lists();
+        let (bind_url, _) = crate::resolve_local_bind_url();
+        let cws_id = std::env::var("MINI_MCP_CWS_EXTENSION_ID").ok();
+        let cws_url = resolve_cws_url_from_id(cws_id.as_deref());
         AdminResponse::json_ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "base_url": self.base_url,
             "primary_url": self.primary_url,
+            "local_url": bind_url,
+            "cws_url": cws_url,
             "is_public_https": self.base_url.starts_with("https://"),
             "tunnel_active": tunnel_url.is_some(),
             "tunnel_url": tunnel_url,

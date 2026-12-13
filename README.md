@@ -7,7 +7,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-E84A27?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-15803D?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-141413?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.7-E84A27?style=flat-square&logoColor=white" alt="v0.10.7" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.8-E84A27?style=flat-square&logoColor=white" alt="v0.10.8" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-2C2C2A?style=flat-square&logoColor=white" alt="Linux | Windows | macOS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-625F59?style=flat-square&logoColor=white" alt="MIT OR Apache-2.0 License" /></a>
 </p>
@@ -97,7 +97,7 @@ Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms in `v0.9.3` (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms in `v0.9.3` (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms in `v0.9.3` (**7.7x faster**) |
-| **Live E2E, Rust & CI Guardrail Gate** | **43/43 E2E PASS · 203/203 Rust tests · 18/18 guardrails · 0 CVEs · 0 warnings** | — |
+| **Live E2E, Rust & CI Guardrail Gate** | **43/43 E2E PASS · 207/207 Rust tests · 18/18 guardrails · 0 CVEs · 0 warnings** | — |
 
 ### Same-Host Competing MCP Server Comparison
 
@@ -166,7 +166,7 @@ curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scr
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.10.7` and `MINI_MCP_INSTALL_DIR=...`, then run:
+Pin a specific release or custom install directory with `MINI_MCP_VERSION=v0.10.8` and `MINI_MCP_INSTALL_DIR=...`, then run:
 
 ```bash
 # 30-second interactive setup (provisions a least-privilege profile + prints 1-step URL & config)

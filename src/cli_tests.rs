@@ -54,7 +54,7 @@ fn mcp_config_client_agent_parsing_and_formatting() {
         true,
     ));
     assert_eq!(
-        resolve_mcp_config_url("https://mini.example.com", "/mcp-main", &pol, None).unwrap(),
+        resolve_mcp_config_url("https://mini.example.com", "/mcp-main", &pol, None, false).unwrap(),
         "https://mini.example.com/mcp-main"
     );
     assert_eq!(
@@ -62,7 +62,8 @@ fn mcp_config_client_agent_parsing_and_formatting() {
             "https://mini.example.com",
             "/mcp-main",
             &pol,
-            Some("agent-1")
+            Some("agent-1"),
+            false
         )
         .unwrap(),
         "https://mini.example.com/mcp-agent1"
@@ -71,7 +72,8 @@ fn mcp_config_client_agent_parsing_and_formatting() {
         "https://mini.example.com",
         "/mcp-main",
         &pol,
-        Some("missing")
+        Some("missing"),
+        false
     )
     .is_err());
 
@@ -82,10 +84,74 @@ fn mcp_config_client_agent_parsing_and_formatting() {
         vec!["--agent".into()],
         vec!["--agent=".into()],
         vec!["--agent".into(), "has space".into()],
+        vec!["--port".into()],
+        vec!["--port=0".into()],
+        vec!["--port=8790".into(), "--port=8791".into()],
         vec!["--bogus".into()],
     ] {
         assert!(parse_mcp_config_args(&bad).is_err());
     }
+}
+
+#[test]
+fn mcp_config_local_flag_ignores_public_base_url_and_supports_client_agent_port() {
+    let parsed = parse_mcp_config_args(&[
+        "--local".into(),
+        "--client".into(),
+        "cursor".into(),
+        "--agent".into(),
+        "agent-1".into(),
+        "--port".into(),
+        "9876".into(),
+    ])
+    .unwrap();
+    assert_eq!(
+        parsed,
+        McpConfigArgs {
+            client: Some(McpClient::Cursor),
+            agent: Some("agent-1".into()),
+            local: true,
+            port: Some(9876),
+            help: false,
+        }
+    );
+
+    let mut pol = policy::PolicyConfig::default();
+    pol.public_base_url = Some("https://public.example.com".into());
+    pol.agents.push(policy::AgentProfile::test_fixture(
+        "agent-1",
+        "Agent 1",
+        "/mcp-agent1",
+        true,
+    ));
+
+    let (loopback_base, _, port) = local_bind_url_for_port(parsed.port);
+    assert_eq!(port, 9876);
+    assert_eq!(loopback_base, "http://127.0.0.1:9876");
+
+    // Without --local, public_base_url wins
+    assert_eq!(
+        resolve_mcp_config_url(&loopback_base, "/mcp-main", &pol, None, false).unwrap(),
+        "https://public.example.com/mcp-main"
+    );
+    // With --local, public_base_url is ignored for both primary and agent
+    assert_eq!(
+        resolve_mcp_config_url(&loopback_base, "/mcp-main", &pol, None, true).unwrap(),
+        "http://127.0.0.1:9876/mcp-main"
+    );
+    let agent_local_url = resolve_mcp_config_url(
+        &loopback_base,
+        "/mcp-main",
+        &pol,
+        parsed.agent.as_deref(),
+        parsed.local,
+    )
+    .unwrap();
+    assert_eq!(agent_local_url, "http://127.0.0.1:9876/mcp-agent1");
+    assert_eq!(
+        build_mcp_config_json(&agent_local_url, parsed.client),
+        json!({"mcpServers": {"computer-use-mini": {"url": "http://127.0.0.1:9876/mcp-agent1"}}})
+    );
 }
 
 #[test]

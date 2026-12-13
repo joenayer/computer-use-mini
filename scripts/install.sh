@@ -29,7 +29,11 @@ case "${OS}" in
     esac
     ;;
   Darwin)
-    err "prebuilt macOS binaries are not yet published for releases (Linux x86_64 and Windows x86_64 are prebuilt). Install from source on macOS with: cargo install --locked --git https://github.com/${REPO}"
+    case "${ARCH}" in
+      arm64|aarch64) ASSET="computer-use-mini-macos-aarch64.tar.gz" ;;
+      x86_64) ASSET="computer-use-mini-macos-x86_64.tar.gz" ;;
+      *) err "unsupported macOS architecture '${ARCH}'. Build from source: cargo install --locked --git https://github.com/${REPO}" ;;
+    esac
     ;;
   MINGW*|MSYS*|CYGWIN*)
     err "Windows detected (${OS}). Use scripts/install.ps1 or build from source with: cargo install --locked --path ."
@@ -65,7 +69,7 @@ if [ -z "${TAG}" ] || [ "${TAG}" = "latest" ]; then
   if [ -z "${TAG}" ] && command -v gh >/dev/null 2>&1; then
     TAG="$(gh release view -R "${REPO}" --json tagName -q '.tagName' 2>/dev/null || true)"
   fi
-  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.10.7 to pin a version)"
+  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.10.8 to pin a version)"
 else
   case "${TAG}" in
     v*) ;;
@@ -84,16 +88,28 @@ if ! (curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}" \
   && curl -fsSL -o "${TMPDIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"); then
   if command -v gh >/dev/null 2>&1; then
     printf 'Direct download failed; falling back to authenticated GitHub CLI (gh)...\n'
-    gh release download "${TAG}" -R "${REPO}" -D "${TMPDIR}" --clobber \
-      -p "${ARCHIVE}" -p "SHA256SUMS.txt"
+    if ! gh release download "${TAG}" -R "${REPO}" -D "${TMPDIR}" --clobber \
+      -p "${ARCHIVE}" -p "SHA256SUMS.txt"; then
+      if [ "${OS}" = "Darwin" ]; then
+        err "release ${TAG} does not include prebuilt macOS asset '${ARCHIVE}'. Install from source with: cargo install --locked --git https://github.com/${REPO} (or package on macOS with: bash scripts/package_release.sh --macos)"
+      fi
+      err "failed to download ${ARCHIVE} from ${BASE_URL}"
+    fi
   else
+    if [ "${OS}" = "Darwin" ]; then
+      err "failed to download macOS asset '${ARCHIVE}' from ${BASE_URL} (release ${TAG} may not include prebuilt macOS binaries yet). Install from source with: cargo install --locked --git https://github.com/${REPO} (or package on macOS with: bash scripts/package_release.sh --macos)"
+    fi
     err "failed to download ${ARCHIVE} from ${BASE_URL}"
   fi
 fi
 
-awk -v file="${ARCHIVE}" '{ sub(/\r$/, "") } $2 == file || $2 == "*" file { print; found=1 } END { exit !found }' \
-  "${TMPDIR}/SHA256SUMS.txt" > "${TMPDIR}/expected.sha256" \
-  || err "checksum entry for ${ARCHIVE} not found in SHA256SUMS.txt"
+if ! awk -v file="${ARCHIVE}" '{ sub(/\r$/, "") } $2 == file || $2 == "*" file { print; found=1 } END { exit !found }' \
+  "${TMPDIR}/SHA256SUMS.txt" > "${TMPDIR}/expected.sha256"; then
+  if [ "${OS}" = "Darwin" ]; then
+    err "checksum entry for macOS asset '${ARCHIVE}' not found in SHA256SUMS.txt (release ${TAG} may not include prebuilt macOS binaries yet). Install from source with: cargo install --locked --git https://github.com/${REPO} (or package on macOS with: bash scripts/package_release.sh --macos)"
+  fi
+  err "checksum entry for ${ARCHIVE} not found in SHA256SUMS.txt"
+fi
 
 printf 'Verifying SHA256 checksum...\n'
 if [ "${SHA_CMD}" = "sha256sum" ]; then

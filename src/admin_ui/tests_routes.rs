@@ -596,3 +596,81 @@ async fn spawn_detached_and_reap_reaps_exited_child_cleanly() {
     super::handlers::spawn_detached_and_reap(cmd).expect("detached spawn must succeed");
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
 }
+
+#[tokio::test]
+async fn admin_mcp_config_local_param_and_state_local_and_cws_urls() {
+    let (state, dir) = make_test_state();
+    let agent = state
+        .policy
+        .create_agent(
+            "LocalCoder".into(),
+            "coder".into(),
+            false,
+            false,
+            1920,
+            1080,
+            None,
+        )
+        .unwrap();
+    let mut cfg = state.policy.snapshot();
+    cfg.public_base_url = Some("https://mini.example.com".into());
+    state.policy.save_config(cfg).unwrap();
+
+    let (expected_local_base, _) = crate::resolve_local_bind_url();
+
+    // /api/admin/state exposes local_url and cws_url
+    let (st, state_val) = call_admin(state.clone(), Method::GET, "/api/admin/state", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(state_val["local_url"], json!(expected_local_base));
+    assert!(state_val.get("cws_url").is_some());
+    let expected_cws =
+        resolve_cws_url_from_id(std::env::var("MINI_MCP_CWS_EXTENSION_ID").ok().as_deref());
+    assert_eq!(state_val["cws_url"], json!(expected_cws));
+
+    // /api/admin/mcp-config?client=claude&local=1 returns loopback URL even when public_base_url is set
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::GET,
+        "/api/admin/mcp-config?client=claude&local=1",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let expected_primary_local = format!("{expected_local_base}/mcp-primary-test");
+    assert_eq!(val["url"], json!(expected_primary_local));
+    assert_eq!(
+        val["config_json"]["mcpServers"]["computer-use-mini"]["url"],
+        json!(expected_primary_local)
+    );
+
+    // local=true also works for named agents
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::GET,
+        &format!(
+            "/api/admin/mcp-config?client=cursor&target={}&local=true",
+            agent.id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let expected_agent_local = format!("{expected_local_base}{}", agent.secret_path);
+    assert_eq!(val["url"], json!(expected_agent_local));
+
+    // local=0 keeps public URL
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::GET,
+        "/api/admin/mcp-config?client=claude&local=0",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        val["url"],
+        json!("https://mini.example.com/mcp-primary-test")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

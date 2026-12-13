@@ -45,6 +45,8 @@ impl McpClient {
 pub(crate) struct McpConfigArgs {
     pub client: Option<McpClient>,
     pub agent: Option<String>,
+    pub local: bool,
+    pub port: Option<u16>,
     pub help: bool,
 }
 
@@ -112,6 +114,9 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
         if matches!(args[i].as_str(), "-h" | "--help") {
             out.help = true;
             return Ok(out);
+        } else if args[i] == "--local" {
+            out.local = true;
+            i += 1;
         } else if let Some(v) = take_flag_value(
             args,
             &mut i,
@@ -127,9 +132,14 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
                 anyhow::bail!("duplicate --agent flag");
             }
             out.agent = Some(validate_agent_id(v)?);
+        } else if let Some(v) = take_flag_value(args, &mut i, "--port", "1..=65535")? {
+            if out.port.is_some() {
+                anyhow::bail!("duplicate --port flag");
+            }
+            out.port = Some(parse_port_value(v)?);
         } else {
             anyhow::bail!(
-                "unexpected argument '{}' for --mcp-config. Expected optional --client <claude|cursor|vscode|gemini> and/or --agent <id>",
+                "unexpected argument '{}' for --mcp-config. Expected optional --client <claude|cursor|vscode|gemini>, --agent <id>, --local, and/or --port <port>",
                 args[i]
             );
         }
@@ -142,12 +152,14 @@ pub(crate) fn resolve_mcp_config_url(
     primary_secret_path: &str,
     cfg: &policy::PolicyConfig,
     agent: Option<&str>,
+    force_local: bool,
 ) -> anyhow::Result<String> {
-    let effective_base = cfg
-        .public_base_url
-        .as_deref()
-        .unwrap_or(base_url)
-        .trim_end_matches('/');
+    let effective_base = if force_local {
+        base_url
+    } else {
+        cfg.public_base_url.as_deref().unwrap_or(base_url)
+    }
+    .trim_end_matches('/');
     match agent {
         None | Some("primary") | Some("global") => {
             Ok(format!("{effective_base}{primary_secret_path}"))

@@ -612,3 +612,32 @@ async fn admin_agent_patch_and_rotate_persist_changes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resolve_cws_url_from_id_validates_chrome_web_store_ids() {
+    assert_eq!(
+        resolve_cws_url_from_id(Some("abcdefghijklmnopabcdefghijklmnop")),
+        Some("https://chromewebstore.google.com/detail/abcdefghijklmnopabcdefghijklmnop".into())
+    );
+    assert_eq!(
+        resolve_cws_url_from_id(Some("  ponmlkjihgfedcbaponmlkjihgfedcba  ")),
+        Some("https://chromewebstore.google.com/detail/ponmlkjihgfedcbaponmlkjihgfedcba".into())
+    );
+    for invalid in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("abcdefghijklmnopabcdefghijklmno"),   // 31 chars
+        Some("abcdefghijklmnopabcdefghijklmnopa"), // 33 chars
+        Some("Abcdefghijklmnopabcdefghijklmnop"),  // uppercase
+        Some("qbcdefghijklmnopabcdefghijklmnop"),  // out of a..=p range
+        Some("0bcdefghijklmnopabcdefghijklmnop"),  // digit
+        Some("abcdefghijklmno/abcdefghijklmnop"),  // slash
+    ] {
+        assert_eq!(
+            resolve_cws_url_from_id(invalid),
+            None,
+            "expected None for {invalid:?}"
+        );
+    }
+}

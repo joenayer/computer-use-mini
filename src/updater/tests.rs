@@ -1,5 +1,5 @@
 use super::apply::{
-    find_extracted_entry, resolve_extension_dir, swap_extension_dir_atomic,
+    binary_asset_name_for, find_extracted_entry, resolve_extension_dir, swap_extension_dir_atomic,
     validate_archive_entry_path, validate_tar_listing, validate_zip_listing,
     version_output_matches,
 };
@@ -284,4 +284,36 @@ fn format_github_api_error_sanitizes_404_rate_limit_and_json() {
         None,
     );
     assert!(rate_403.contains("rate limit"));
+}
+
+#[test]
+fn binary_asset_name_for_maps_supported_targets_and_rejects_unsupported() {
+    assert_eq!(
+        binary_asset_name_for("linux", "x86_64").unwrap(),
+        "computer-use-mini-linux-x86_64.tar.gz"
+    );
+    assert_eq!(
+        binary_asset_name_for("windows", "x86_64").unwrap(),
+        "computer-use-mini-windows-x86_64.zip"
+    );
+    assert_eq!(
+        binary_asset_name_for("macos", "aarch64").unwrap(),
+        "computer-use-mini-macos-aarch64.tar.gz"
+    );
+    assert_eq!(
+        binary_asset_name_for("macos", "x86_64").unwrap(),
+        "computer-use-mini-macos-x86_64.tar.gz"
+    );
+
+    let err_linux_arm = binary_asset_name_for("linux", "aarch64").unwrap_err();
+    assert!(err_linux_arm.to_string().contains("linux-aarch64"));
+
+    let err_win_arm = binary_asset_name_for("windows", "aarch64").unwrap_err();
+    assert!(err_win_arm.to_string().contains("windows-aarch64"));
+
+    let err_macos_arm32 = binary_asset_name_for("macos", "arm").unwrap_err();
+    assert!(err_macos_arm32.to_string().contains("macos-arm"));
+
+    let err_freebsd = binary_asset_name_for("freebsd", "x86_64").unwrap_err();
+    assert!(err_freebsd.to_string().contains("freebsd-x86_64"));
 }

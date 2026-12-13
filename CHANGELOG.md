@@ -3,6 +3,19 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.8] - 2026-12-13
+
+### 1-Click Local MCP Links, Chrome Web Store Turnkey Packaging & macOS Release Support
+- **1-Click Local MCP Links (`src/cli.rs`, `src/cli_dispatch.rs`, `src/admin_ui/{mod,handlers,ui.html}.rs`)**:
+  - Added `--local` and `--port <port>` to `mini-mcpd --mcp-config [--client <claude|cursor|vscode|gemini>] [--agent <id>] [--local] [--port <port>]` so local agents can generate direct loopback `http://127.0.0.1:<port>/...` configs even when `public_base_url` is set.
+  - Added `?local=1` / `?local=true` support on `GET /api/admin/mcp-config`, exposed `local_url` and validated `cws_url` (`MINI_MCP_CWS_EXTENSION_ID`) on `GET /api/admin/state`, and added a **Local / Public** URL mode toggle (`#umL` / `#umP`) in Control Center `/ui` wired into Overview/Agents copy buttons, header pill, test-link, and Client Config (`#cfgD`, `ui.html` = `76,781 B <= 76,800 B`).
+- **Chrome Web Store Turnkey Submission Kit (`scripts/prepare_cws_bundle.sh`, `docs/CHROME_WEB_STORE.md`, `Makefile`, `src/admin_ui/ui.html`)**:
+  - Added executable `scripts/prepare_cws_bundle.sh` (`make cws-bundle`) validating MV3 manifest/icons/JS syntax/zero DOM HTML sinks, packaging a clean CWS upload zip (`dist/cws/computer-use-mini-chrome-extension-cws.zip`), rendering exact `440×280` small and `1400×560` marquee promo PNGs, and emitting paste-ready `SUBMISSION_CHECKLIST.txt`.
+  - Wired `MINI_MCP_CWS_EXTENSION_ID` (strict 32-char lowercase `[a-p]` validation) into `/ui` `rExtOnb()` to show a primary 1-click **Install from Chrome Web Store** button alongside the unpacked folder fallback.
+- **macOS (`aarch64-apple-darwin` & `x86_64-apple-darwin`) Support (`src/updater/apply.rs`, `scripts/install.sh`, `scripts/package_release.sh`, `Makefile`)**:
+  - Added `binary_asset_name_for(os, arch)` supporting `macos/aarch64` (`computer-use-mini-macos-aarch64.tar.gz`) and `macos/x86_64` (`computer-use-mini-macos-x86_64.tar.gz`) in the self-updater.
+  - Added macOS asset resolution with clear source-build fallback in `scripts/install.sh` and native `--macos` / Darwin packaging (`make release-macos`) in `scripts/package_release.sh` (**207/207** Rust tests, **18/18** guardrails, **0** CVEs, **0** warnings).
+
 ## [0.10.7] - 2026-12-13
 
 ### Product Loop Cycle Hardening: Control Center UX/API, Updater Archive & Atomic Swap, CLI/TUI Hygiene, Cross-Platform Guard & WS Backpressure
