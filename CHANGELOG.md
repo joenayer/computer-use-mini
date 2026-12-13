@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.4] - 2026-12-12
+
+### Zero-`innerHTML` Extension DOM Safety, MV3 SW-Suspension State Persistence & Guardrail #17
+- **Chrome MV3 Extension DOM & Session Persistence (`extension/background.js`)**: Replaced the last `innerHTML` sink in `extension/` (injected agent cursor SVG + tag) with pure `document.createElementNS` / `document.createElement` DOM construction, and persisted `agentTabGroups`, `tabVisualMeta`, and `activeHandoffs` to `chrome.storage.session` (with stale tab/group pruning on Service Worker boot) so human-in-the-loop handoffs and per-agent tab groups survive MV3 SW suspension.
+- **Admin UI Dynamic Route Hygiene & MCP Metrics Parity (`src/admin_ui/mod.rs`, `src/admin_ui/tests_routes.rs`, `src/mcp.rs`)**: Added a unified `decode_path_segment()` helper across all four dynamic Admin UI routes (`ptys/{id}`, `rollbacks/{id}/restore`, `agents/{id}/rotate`, `agents/{id}`) rejecting blank decoded IDs with `400 Bad Request`; propagated `spawn_blocking` join errors in `handle_tunnel_stop`; aligned `batch` `record_call` success accounting with `record_activity` (`!is_err && !had_blocked`); added `admin_dynamic_routes_percent_decode_and_reject_blank_ids` (**176/176** Rust tests PASS).
+- **Guardrail #17 & OSS Hygiene (`scripts/check_guardrails.sh`, `AGENTS.md`, `README.md`, `benchmarks/RESULTS.md`)**: Added **Guardrail #17** enforcing zero DOM HTML injection sinks (`innerHTML`, `outerHTML`, `document.write`) across `extension/*.js` and added `CLAUDE.md` + `docs/PRIVACY.md` to Guardrail #13's required OSS community files (**17/17** guardrails PASS).
+
 ## [0.10.3] - 2026-12-12
 
 ### Zero-`chrono` Supply-Chain Hardening, Modular Desktop Split, MV3 & Guardrails #14–#16

@@ -554,6 +554,19 @@ impl AdminControl {
         }
     }
 
+    fn decode_path_segment(raw: &str, label: &str) -> Result<String, AdminResponse> {
+        let decoded = percent_encoding::percent_decode_str(raw)
+            .decode_utf8_lossy()
+            .into_owned();
+        if decoded.trim().is_empty() {
+            return Err(AdminResponse::json_err(
+                StatusCode::BAD_REQUEST,
+                format!("empty {label}"),
+            ));
+        }
+        Ok(decoded)
+    }
+
     async fn dispatch_dynamic(
         &self,
         method: &Method,
@@ -563,14 +576,22 @@ impl AdminControl {
     ) -> AdminResponse {
         if let Some(raw_pty_id) = path.strip_prefix("/api/admin/ptys/") {
             if *method == Method::DELETE && !raw_pty_id.is_empty() && !raw_pty_id.contains('/') {
-                return handlers::handle_pty_kill(&self.state, raw_pty_id).await;
+                let pty_id = match Self::decode_path_segment(raw_pty_id, "pty id") {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return handlers::handle_pty_kill(&self.state, &pty_id).await;
             }
         }
 
         if let Some(rest) = path.strip_prefix("/api/admin/rollbacks/") {
             if let Some(raw_rb_id) = rest.strip_suffix("/restore") {
                 if *method == Method::POST && !raw_rb_id.is_empty() && !raw_rb_id.contains('/') {
-                    return handlers::handle_rollback_restore(&self.state, raw_rb_id).await;
+                    let rb_id = match Self::decode_path_segment(raw_rb_id, "rollback id") {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                    return handlers::handle_rollback_restore(&self.state, &rb_id).await;
                 }
             }
         }
@@ -581,21 +602,19 @@ impl AdminControl {
                     && !raw_agent_id.is_empty()
                     && !raw_agent_id.contains('/')
                 {
-                    return handlers::handle_agent_rotate(
-                        &self.state,
-                        raw_agent_id,
-                        &self.base_url,
-                    );
+                    let agent_id = match Self::decode_path_segment(raw_agent_id, "agent id") {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                    return handlers::handle_agent_rotate(&self.state, &agent_id, &self.base_url);
                 }
             }
 
             if !rest.is_empty() && !rest.contains('/') {
-                let agent_id = percent_encoding::percent_decode_str(rest)
-                    .decode_utf8_lossy()
-                    .into_owned();
-                if agent_id.trim().is_empty() {
-                    return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty agent id");
-                }
+                let agent_id = match Self::decode_path_segment(rest, "agent id") {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
                 match *method {
                     Method::PATCH => {
                         return handlers::handle_agent_patch(&self.state, headers, body, &agent_id)
@@ -741,8 +760,10 @@ impl AdminControl {
     }
 
     async fn handle_tunnel_stop(&self) -> AdminResponse {
-        let _ = tokio::task::spawn_blocking(stop_quick_tunnel).await;
-        AdminResponse::json_ok(json!({ "active": false }))
+        match tokio::task::spawn_blocking(stop_quick_tunnel).await {
+            Ok(()) => AdminResponse::json_ok(json!({ "active": false })),
+            Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
     }
 
     async fn handle_test_link(&self, headers: &HeaderMap, body: Body) -> AdminResponse {

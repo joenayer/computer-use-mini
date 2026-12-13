@@ -458,3 +458,47 @@ async fn admin_open_extension_dir_rejects_missing_manifest() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_dynamic_routes_percent_decode_and_reject_blank_ids() {
+    let (state, dir) = make_test_state();
+
+    // Create an agent with a space in its name and verify percent-encoded rotate works.
+    let (st, created) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/agents",
+        Some(json!({ "name": "Ops Runner" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "created={created}");
+    let agent_id = created["agent"]["id"].as_str().unwrap().to_string();
+    let old_url = created["url"].as_str().unwrap().to_string();
+    let encoded_id: String =
+        percent_encoding::utf8_percent_encode(&agent_id, percent_encoding::NON_ALPHANUMERIC)
+            .to_string();
+    assert_ne!(encoded_id, agent_id);
+    let rotate_uri = format!("/api/admin/agents/{encoded_id}/rotate");
+    let (rot_st, rot_val) = call_admin(state.clone(), Method::POST, &rotate_uri, None).await;
+    assert_eq!(rot_st, StatusCode::OK, "rot_val={rot_val}");
+    assert!(
+        rot_val["url"]
+            .as_str()
+            .is_some_and(|u| !u.is_empty() && u != old_url),
+        "rot_val={rot_val}"
+    );
+
+    // Blank percent-encoded IDs across all dynamic routes must return 400 Bad Request.
+    for (method, uri) in [
+        (Method::DELETE, "/api/admin/ptys/%20%20"),
+        (Method::POST, "/api/admin/rollbacks/%20%20/restore"),
+        (Method::POST, "/api/admin/agents/%20%20/rotate"),
+        (Method::DELETE, "/api/admin/agents/%20%20"),
+    ] {
+        let (bad_st, bad_val) = call_admin(state.clone(), method, uri, None).await;
+        assert_eq!(bad_st, StatusCode::BAD_REQUEST, "uri={uri} val={bad_val}");
+        assert_eq!(bad_val["ok"], json!(false));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

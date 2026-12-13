@@ -78,9 +78,14 @@ const agentTabGroups = new Map();
 
 if (typeof chrome !== "undefined" && chrome.tabGroups && chrome.tabGroups.onRemoved) {
   chrome.tabGroups.onRemoved.addListener((group) => {
+    let changed = false;
     for (const [k, gid] of agentTabGroups.entries()) {
-      if (gid === group.id) agentTabGroups.delete(k);
+      if (gid === group.id) {
+        agentTabGroups.delete(k);
+        changed = true;
+      }
     }
+    if (changed) persistSessionControlState();
   });
 }
 
@@ -177,6 +182,7 @@ function releaseAllOverlaysOnDisconnect() {
   }
   activeHandoffs.clear();
   tabVisualMeta.clear();
+  persistSessionControlState();
   for (const dTabId of Array.from(debuggerAttachedTabs)) {
     debuggerAttachedTabs.delete(dTabId);
     try {
@@ -207,9 +213,14 @@ async function pruneEmptyTabGroup(groupId) {
     remaining = [];
   }
   if (!remaining || remaining.length === 0) {
+    let changed = false;
     for (const [k, gid] of agentTabGroups.entries()) {
-      if (gid === groupId) agentTabGroups.delete(k);
+      if (gid === groupId) {
+        agentTabGroups.delete(k);
+        changed = true;
+      }
     }
+    if (changed) persistSessionControlState();
   }
 }
 
@@ -218,7 +229,7 @@ async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconn
   const prevGroupId = tabVisualMeta.get(tabId)?.groupId ?? null;
   // Delete tabVisualMeta BEFORE ungrouping so chrome.tabs.onUpdated (groupId === -1)
   // does not misclassify an agent release as a user-initiated disconnect.
-  tabVisualMeta.delete(tabId);
+  const hadVisualMeta = tabVisualMeta.delete(tabId);
   lastSnapshots.delete(String(tabId));
   pendingSomCleanup.delete(tabId);
   if (markDisconnected) {
@@ -244,6 +255,9 @@ async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconn
       approved: false,
       reply: markDisconnected ? "User disconnected tab" : "Agent released tab",
     });
+  }
+  if (hadVisualMeta || handoff) {
+    persistSessionControlState();
   }
   if (debuggerAttachedTabs.has(tabId)) {
     debuggerAttachedTabs.delete(tabId);
@@ -594,7 +608,25 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       cur = document.createElement("div");
       cur.setAttribute("data-mini-cursor", "1");
       cur.style.cssText = "position:fixed;top:0;left:0;will-change:transform;transition:transform 140ms cubic-bezier(.22,1,.36,1);pointer-events:none;";
-      cur.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" style="filter:drop-shadow(0 2px 6px rgba(0,0,0,.45))"><path d="M4 3L19 11.2L12.2 13.1L9.6 19.8L4 3Z" fill="${accentColor}" stroke="#141413" stroke-width="1.6" stroke-linejoin="round"/></svg><span data-mini-tag style="position:absolute;left:16px;top:16px;background:#141413;color:#F5F3EE;border:1px solid ${accentColor};padding:2px 6px;border-radius:6px;font:600 10px/1.1 system-ui,sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.35)"></span>`;
+      const svgNs = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNs, "svg");
+      svg.setAttribute("width", "24");
+      svg.setAttribute("height", "24");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.style.filter = "drop-shadow(0 2px 6px rgba(0,0,0,.45))";
+      const path = document.createElementNS(svgNs, "path");
+      path.setAttribute("d", "M4 3L19 11.2L12.2 13.1L9.6 19.8L4 3Z");
+      path.setAttribute("fill", accentColor);
+      path.setAttribute("stroke", "#141413");
+      path.setAttribute("stroke-width", "1.6");
+      path.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(path);
+      const tag = document.createElement("span");
+      tag.setAttribute("data-mini-tag", "");
+      tag.style.cssText = "position:absolute;left:16px;top:16px;background:#141413;color:#F5F3EE;padding:2px 6px;border-radius:6px;font:600 10px/1.1 system-ui,sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.35);";
+      tag.style.border = `1px solid ${accentColor}`;
+      cur.append(svg, tag);
       cursorLayer.appendChild(cur);
     }
     const pathEl = cur.querySelector("path");
@@ -658,6 +690,7 @@ async function applyVisualIndicator(tab, visual, point = null) {
     return;
   }
   tabVisualMeta.set(tab.id, { visual, groupId: assignedGroupId });
+  persistSessionControlState();
   try {
     const u = String(tab.url || "");
     if (u.startsWith("http://") || u.startsWith("https://")) {
@@ -688,7 +721,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   releasingTabs.delete(tabId);
   tabVisualEpoch.delete(tabId);
   pendingSomCleanup.delete(tabId);
-  tabVisualMeta.delete(tabId);
+  const hadVisualMeta = tabVisualMeta.delete(tabId);
   disconnectedTabs.delete(tabId);
   debuggerAttachedTabs.delete(tabId);
   const paused = pausedTabs.get(tabId);
@@ -700,6 +733,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (handoff) {
     activeHandoffs.delete(tabId);
     sendJson({ type: "handoff_resolve", id: handoff.id, approved: false, reply: "Tab closed" });
+  }
+  if (hadVisualMeta || handoff) {
+    persistSessionControlState();
   }
 });
 
@@ -760,10 +796,28 @@ async function loadConfig() {
   } catch (_) {}
 }
 
+function persistSessionControlState() {
+  try {
+    if (!chrome.storage || !chrome.storage.session) return;
+    chrome.storage.session
+      .set({
+        agentTabGroups: Array.from(agentTabGroups.entries()),
+        tabVisualMeta: Array.from(tabVisualMeta.entries()),
+        activeHandoffs: Array.from(activeHandoffs.entries()),
+      })
+      .catch(() => {});
+  } catch (_) {}
+}
+
 async function restoreAgentWindows() {
   try {
     if (!chrome.storage.session) return;
-    const data = await chrome.storage.session.get(["agentWindows"]);
+    const data = await chrome.storage.session.get([
+      "agentWindows",
+      "agentTabGroups",
+      "tabVisualMeta",
+      "activeHandoffs",
+    ]);
     const entries = data.agentWindows;
     if (Array.isArray(entries)) {
       agentWindows.clear();
@@ -777,6 +831,51 @@ async function restoreAgentWindows() {
           }
         }
       }
+    }
+    let sessionPruned = false;
+    if (Array.isArray(data.agentTabGroups)) {
+      agentTabGroups.clear();
+      for (const [key, groupId] of data.agentTabGroups) {
+        if (typeof key === "string" && typeof groupId === "number") {
+          try {
+            if (chrome.tabGroups && chrome.tabGroups.get) {
+              await chrome.tabGroups.get(groupId);
+            }
+            agentTabGroups.set(key, groupId);
+          } catch (_) {
+            sessionPruned = true;
+          }
+        }
+      }
+    }
+    if (Array.isArray(data.tabVisualMeta)) {
+      tabVisualMeta.clear();
+      for (const [tabId, meta] of data.tabVisualMeta) {
+        if (typeof tabId === "number" && meta && typeof meta === "object") {
+          try {
+            await chrome.tabs.get(tabId);
+            tabVisualMeta.set(tabId, meta);
+          } catch (_) {
+            sessionPruned = true;
+          }
+        }
+      }
+    }
+    if (Array.isArray(data.activeHandoffs)) {
+      activeHandoffs.clear();
+      for (const [tabId, handoff] of data.activeHandoffs) {
+        if (typeof tabId === "number" && handoff && typeof handoff === "object") {
+          try {
+            await chrome.tabs.get(tabId);
+            activeHandoffs.set(tabId, handoff);
+          } catch (_) {
+            sessionPruned = true;
+          }
+        }
+      }
+    }
+    if (sessionPruned) {
+      persistSessionControlState();
     }
   } catch (_) {}
 }
@@ -1000,16 +1099,20 @@ async function handleSocketMessage(raw) {
             agent_id: String(nParams.agent_id || "Agent"),
             message: String(nParams.message || "Agent needs your help"),
           });
+          persistSessionControlState();
           await refreshTabOverlay(targetTabId);
         }
       } else if (nMethod === "handoff_clear") {
         const hid = String(nParams.id || "");
+        let cleared = false;
         for (const [tid, entry] of Array.from(activeHandoffs.entries())) {
           if (!hid || entry.id === hid) {
             activeHandoffs.delete(tid);
+            cleared = true;
             await refreshTabOverlay(tid);
           }
         }
+        if (cleared) persistSessionControlState();
       }
     } catch (err) {
       console.warn("[mini-mcp] notify error:", err);
@@ -1435,6 +1538,7 @@ async function rpcTabs(params = {}) {
       if (params.all === true) {
         const visualId = params._visual?.id ? String(params._visual.id) : null;
         const targets = new Map();
+        let prunedStale = false;
         for (const [tid, meta] of tabVisualMeta.entries()) {
           if (closingTabIds.has(tid)) continue;
           const metaId = meta?.visual?.id ? String(meta.visual.id) : "primary";
@@ -1444,9 +1548,11 @@ async function rpcTabs(params = {}) {
               targets.set(tid, t.windowId);
             } catch (_) {
               tabVisualMeta.delete(tid);
+              prunedStale = true;
             }
           }
         }
+        if (prunedStale) persistSessionControlState();
         if (agentId) {
           const scopedWinId = await getValidAgentWindowId(agentId);
           if (scopedWinId !== null) {
@@ -3451,11 +3557,13 @@ function getStatusSnapshot() {
 
 async function getControlledTabsSnapshot() {
   const out = [];
+  let pruned = false;
   for (const [tabId, meta] of Array.from(tabVisualMeta.entries())) {
     try {
       const tab = await chrome.tabs.get(tabId);
       if (!tab) {
         tabVisualMeta.delete(tabId);
+        pruned = true;
         continue;
       }
       const ctrl = buildControlState(tabId);
@@ -3470,8 +3578,10 @@ async function getControlledTabsSnapshot() {
       });
     } catch (_) {
       tabVisualMeta.delete(tabId);
+      pruned = true;
     }
   }
+  if (pruned) persistSessionControlState();
   return out;
 }
 
@@ -3509,6 +3619,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } else if (msg.action === "handoff_resolve") {
           const hid = String(msg.id || "");
           activeHandoffs.delete(tabId);
+          persistSessionControlState();
           resumeTabForAgent(tabId);
           sendJson({
             type: "handoff_resolve",

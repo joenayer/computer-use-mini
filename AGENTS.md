@@ -1,4 +1,4 @@
-# AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.3)
+# AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.4)
 
 ## Architecture
 - Single native Rust binary (`src/main.rs` + `src/cli.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
@@ -34,6 +34,6 @@ make verify-win
    - Headless Linux Chrome launches MUST pass `--password-store=basic` and `--use-mock-keychain` to prevent 25 s KWallet/Keyring D-Bus hangs on `Network.getCookies`.
 10. **Live Deployment Safety**: Test live changes against an isolated staging port or run `make e2e-live` immediately after atomic binary swap (`install -m 0755 ... .new && mv -f .new ...`), and reload the unpacked MV3 extension via `mini-mcpd --reload-extension` after bumping `extension/manifest.json`.
 11. **Canonical Release Asset Parity & Extension Hygiene**: Release archive names across `scripts/install.sh`, `scripts/install.ps1`, `Makefile`, and `.woodpecker/ci.yml` MUST stay synchronized (Guardrail #11), and `extension/` MUST never hardcode stale version literals (Guardrail #12).
-12. **Public OSS Community Standards**: Required community docs (`README.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, issue/PR templates) and `extension/manifest.json` `homepage_url` must remain present with zero private legacy ops scripts tracked (Guardrail #13).
+12. **Public OSS Community Standards**: Required community docs (`README.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, `docs/PRIVACY.md`, issue/PR templates) and `extension/manifest.json` `homepage_url` must remain present with zero private legacy ops scripts tracked (Guardrail #13).
 13. **Panic-Free Production Rust**: Zero non-regex production `.unwrap()`/`.expect()` calls (Guardrail #14) and zero production `panic!`/`todo!`/`unimplemented!`/`dbg!` macros (Guardrail #15) across all non-test `src/**/*.rs`.
-14. **Chrome Extension JS & Manifest Integrity**: All `extension/*.js` files must pass `node --check` and every asset referenced in `extension/manifest.json` must exist on disk (Guardrail #16).
+14. **Chrome Extension JS, Manifest & DOM Safety**: All `extension/*.js` files must pass `node --check`, every asset referenced in `extension/manifest.json` must exist on disk (Guardrail #16), and `extension/*.js` must contain zero DOM HTML injection sinks (`innerHTML`, `outerHTML`, `document.write`, Guardrail #17).

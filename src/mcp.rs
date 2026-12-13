@@ -781,9 +781,12 @@ pub async fn handle_rpc_for_agent(
                 let (val, hoisted_images, is_err, had_blocked) =
                     handle_batch(state, perms, agent_id, &batch_args).await;
                 let elapsed_us = t0.elapsed().as_micros() as u64;
-                state
-                    .metrics
-                    .record_call("batch", !is_err, had_blocked, elapsed_us);
+                state.metrics.record_call(
+                    "batch",
+                    !is_err && !had_blocked,
+                    had_blocked,
+                    elapsed_us,
+                );
                 state.metrics.record_activity(
                     agent_id,
                     "batch",
