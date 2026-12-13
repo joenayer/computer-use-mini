@@ -173,7 +173,9 @@ fn interpolate_value_depth(v: &Value, ctx: &HashMap<String, Value>, depth: usize
             let mut out = String::with_capacity(s.len().min(MAX_INTERPOLATED_BYTES));
             let mut last_end = 0;
             for caps in re.captures_iter(s) {
-                let m = caps.get(0).unwrap();
+                let Some(m) = caps.get(0) else {
+                    continue;
+                };
                 push_capped_utf8(&mut out, &s[last_end..m.start()], MAX_INTERPOLATED_BYTES);
                 if out.len() >= MAX_INTERPOLATED_BYTES {
                     last_end = s.len();

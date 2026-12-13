@@ -3,6 +3,8 @@ mod tunnel;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_routes;
 
 pub use tunnel::{
     active_tunnel_url, detect_tunnel_providers, normalize_public_base_url, stop_quick_tunnel,

@@ -108,13 +108,13 @@ impl BrowserEngine {
                 .pool_max_idle_per_host(8)
                 .timeout(Duration::from_secs(10))
                 .build()
-                .unwrap(),
+                .unwrap_or_else(|_| Client::new()),
             fetch_http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .tcp_nodelay(true)
                 .timeout(Duration::from_secs(15))
                 .build()
-                .unwrap(),
+                .unwrap_or_else(|_| Client::new()),
             transport: transport::BrowserTransport::new(ext_bridge),
             sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             last_snapshots: Arc::new(Mutex::new(HashMap::new())),

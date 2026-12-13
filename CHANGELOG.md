@@ -3,6 +3,12 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.2] - 2026-12-12
+
+### Panic-Free Production Rust Ratchet (Guardrail #14) & Admin Test Modularization
+- **Zero Non-Regex Prod `.unwrap()` / `.expect()` (`src/browser/fetch.rs`, `src/browser/mod.rs`, `src/fs_ops/edit.rs`, `src/mcp.rs`, `scripts/check_guardrails.sh`)**: Replaced the last 5 runtime `.unwrap()` calls in production Rust with panic-free error/fallback handling and codified **Guardrail #14** (`14/14`) so no runtime `.unwrap()` or `.expect()` can enter production code again.
+- **Admin UI Test Modularization & Coverage (`src/admin_ui/tests.rs`, `src/admin_ui/tests_routes.rs`)**: Split `src/admin_ui/tests.rs` (998 lines) into `tests.rs` (572 lines) and `tests_routes.rs` (452 lines) for >400 lines of headroom under the 1,000-line ceiling, and added `admin_open_extension_dir_rejects_missing_manifest` covering the `404` `manifest.json` validation path (**171/171** Rust tests PASS).
+
 ## [0.10.1] - 2026-12-10
 
 ### SaaS Chrome Extension Onboarding, 24h Auto-Update Default & Installer Polish

@@ -123,7 +123,9 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
                 originals.insert(p.clone(), content.clone());
                 staged.insert(p.clone(), content);
             }
-            let current = staged.get_mut(&p).unwrap();
+            let current = staged
+                .get_mut(&p)
+                .ok_or_else(|| anyhow!("missing staged content for {}", p.display()))?;
             let count = current.matches(&old_s).count();
             if replace_all {
                 if count == 0 {
