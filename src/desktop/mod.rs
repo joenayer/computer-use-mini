@@ -8,15 +8,18 @@ use tokio::sync::Mutex;
 
 mod actions;
 mod observe;
+mod win_tab;
 mod window_select;
 
 #[cfg(test)]
-use actions::{clamp_step_wait_ms, MAX_SINGLE_WAIT_MS, MAX_TOTAL_STEPS_WAIT_MS};
+use actions::{clamp_step_wait_ms, normalize_step, MAX_SINGLE_WAIT_MS, MAX_TOTAL_STEPS_WAIT_MS};
 #[cfg(test)]
 use observe::{
-    clamp_timeout_ms, effective_max_image_dimension, filter_apps_result, MAX_OBSERVE_TIMEOUT_MS,
-    MIN_OBSERVE_TIMEOUT_MS,
+    annotate_windows_result, clamp_timeout_ms, effective_max_image_dimension, filter_apps_result,
+    MAX_OBSERVE_TIMEOUT_MS, MIN_OBSERVE_TIMEOUT_MS,
 };
+#[cfg(test)]
+use win_tab::{encode_ps_utf16le, parse_select_tab_request, WIN_SELECT_TAB_PS};
 #[cfg(test)]
 use window_select::{
     is_mcp_tool_error, is_phantom_popup_only_response, select_auto_hybrid_window,
@@ -301,3 +304,5 @@ impl CuaClient {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod win_tab_tests;

@@ -3,6 +3,18 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.9] - 2026-12-13
+
+### Native Zero-Focus-Steal WinForms/Win32 `select_tab`, `desktop_act` Step Normalization & `desktop_observe` Readability
+- **Native Zero-Focus-Steal Background Tab Switching (`src/desktop/win_tab.rs`, `src/desktop/actions.rs`, `src/mcp/tool_defs.rs`)**:
+  - Added `action: "select_tab"` to `desktop_act` (usable both standalone and inside `steps: [...]` batches) targeting windows by `pid`, `window_id`, or `window_title` and tabs by exact/substring `tab` label or 0-based `index`.
+  - On Windows, sends Win32 `TCM_SETCURFOCUS` (`0x1330`) to native `SysTabControl32` (WinForms `TabControl`) controls via a headless `CREATE_NO_WINDOW` (`0x0800_0000`) helper — firing `WM_NOTIFY` (`TCN_SELCHANGE`) / `SelectedIndexChanged` so WinForms `TabPage` content switches cleanly **without** calling `SetForegroundWindow` (`focus_stolen: false`), with automatic UIA `SelectionItemPattern` fallback for WPF/WinUI/XAML tabs and clean `click` delegation on Linux/macOS.
+- **`desktop_act` `steps` Ergonomics & Actionable Error Hints (`src/desktop/actions.rs`, `src/mcp/tool_defs.rs`)**:
+  - Added `normalize_step()` to automatically promote `op`/`type` → `action`, flatten nested `args`/`params` objects into the step, and canonicalize common aliases (`type` → `type_text`, `launch` → `launch_app`, `wait` → `wait_ms`) so LLM batch calls succeed on the first try.
+  - Updated `desktop_act` and `desktop_advanced` error messages to list all supported actions/ops, added `select_tab` and `wait_ms` + explicit `steps` item schema in `tool_defs.rs`, and updated `desktop_observe`/`desktop_act`/`desktop_clipboard` descriptions to be cross-platform (Windows UIA / Linux AT-SPI2 / macOS AX).
+- **`desktop_observe(mode="windows")` Readability (`src/desktop/observe.rs`)**:
+  - Added `annotate_windows_result()` to tag the active window with `"frontmost": true` + a top-level `"frontmost_window"` summary and attach `"multi_instance_hint"` + `"multi_instance_apps"` PID disambiguation metadata whenever multiple instances of the same app are running (**213/213** Rust tests, **18/18** guardrails, **0** CVEs, **0** warnings).
+
 ## [0.10.8] - 2026-12-13
 
 ### 1-Click Local MCP Links, Chrome Web Store Turnkey Packaging & macOS Release Support

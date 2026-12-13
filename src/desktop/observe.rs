@@ -46,7 +46,8 @@ impl CuaClient {
                         p.insert(k.into(), v.clone());
                     }
                 }
-                self.call_tool("list_windows", Value::Object(p)).await
+                let res = self.call_tool("list_windows", Value::Object(p)).await?;
+                Ok(annotate_windows_result(res))
             }
             "window" => {
                 let mut p = serde_json::Map::new();
@@ -280,6 +281,129 @@ fn effective_max_image_dimension_with_default(args: &Value, default_dim: u64) ->
 
 pub(super) fn effective_max_image_dimension(args: &Value) -> Option<u64> {
     effective_max_image_dimension_with_default(args, 1440)
+}
+
+pub(super) fn annotate_windows_result(mut res: Value) -> Value {
+    let content_arr = match res.get_mut("content").and_then(|c| c.as_array_mut()) {
+        Some(arr) => arr,
+        None => return res,
+    };
+    for block in content_arr.iter_mut() {
+        if block.get("type").and_then(|t| t.as_str()) != Some("text") {
+            continue;
+        }
+        let Some(text) = block.get("text").and_then(|t| t.as_str()) else {
+            continue;
+        };
+        let Ok(mut parsed) = serde_json::from_str::<Value>(text) else {
+            return res;
+        };
+        let is_top_array = parsed.is_array();
+        let windows_slice: Option<&mut Vec<Value>> = if is_top_array {
+            parsed.as_array_mut()
+        } else {
+            parsed.get_mut("windows").and_then(|w| w.as_array_mut())
+        };
+        let Some(windows) = windows_slice else {
+            return res;
+        };
+
+        // Track distinct PIDs per app name (case-insensitive) for multi-instance disambiguation.
+        let mut app_pids: std::collections::BTreeMap<String, Vec<u64>> =
+            std::collections::BTreeMap::new();
+        for win in windows.iter() {
+            let app = win
+                .get("app")
+                .or_else(|| win.get("app_name"))
+                .or_else(|| win.get("process"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let pid = win.get("pid").and_then(|v| v.as_u64());
+            if let (Some(app_name), Some(p)) = (app, pid) {
+                let entry = app_pids.entry(app_name.to_lowercase()).or_default();
+                if !entry.contains(&p) {
+                    entry.push(p);
+                }
+            }
+        }
+
+        let mut frontmost_summary: Option<Value> = None;
+        for win in windows.iter_mut() {
+            let Some(obj) = win.as_object_mut() else {
+                continue;
+            };
+            let is_active = ["active", "is_active", "focused", "is_focused", "frontmost"]
+                .iter()
+                .any(|k| obj.get(*k).and_then(|v| v.as_bool()) == Some(true));
+            if is_active {
+                obj.insert("frontmost".into(), json!(true));
+                if frontmost_summary.is_none() {
+                    frontmost_summary = Some(json!({
+                        "pid": obj.get("pid").cloned().unwrap_or(Value::Null),
+                        "window_id": obj.get("window_id").cloned().unwrap_or(Value::Null),
+                        "app": obj.get("app").or_else(|| obj.get("app_name")).cloned().unwrap_or(Value::Null),
+                        "title": obj.get("title").cloned().unwrap_or(Value::Null),
+                    }));
+                }
+            }
+            let app_opt = obj
+                .get("app")
+                .or_else(|| obj.get("app_name"))
+                .or_else(|| obj.get("process"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let pid_opt = obj.get("pid").and_then(|v| v.as_u64());
+            if let (Some(app_name), Some(pid)) = (app_opt, pid_opt) {
+                if app_pids
+                    .get(&app_name.to_lowercase())
+                    .is_some_and(|pids| pids.len() > 1)
+                {
+                    obj.insert(
+                        "multi_instance_hint".into(),
+                        json!(format!(
+                            "multiple instances of '{app_name}' running; target by pid={pid}"
+                        )),
+                    );
+                }
+            }
+        }
+
+        let multi_apps: serde_json::Map<String, Value> = app_pids
+            .into_iter()
+            .filter(|(_, pids)| pids.len() > 1)
+            .map(|(app, pids)| (app, json!(pids)))
+            .collect();
+
+        if is_top_array {
+            let mut wrapper = serde_json::Map::new();
+            wrapper.insert("windows".into(), parsed);
+            if let Some(fm) = frontmost_summary {
+                wrapper.insert("frontmost_window".into(), fm);
+            }
+            if !multi_apps.is_empty() {
+                wrapper.insert("multi_instance_apps".into(), Value::Object(multi_apps));
+            }
+            block["text"] = Value::String(Value::Object(wrapper).to_string());
+        } else {
+            if let Some(obj) = parsed.as_object_mut() {
+                if let Some(fm) = frontmost_summary {
+                    obj.insert("frontmost_window".into(), fm);
+                }
+                if !multi_apps.is_empty() {
+                    obj.insert("multi_instance_apps".into(), Value::Object(multi_apps));
+                }
+            }
+            block["text"] = Value::String(parsed.to_string());
+        }
+        if let Some(obj) = res.as_object_mut() {
+            obj.remove("structuredContent");
+        }
+        return res;
+    }
+    res
 }
 
 pub(super) fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Value {

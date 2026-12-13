@@ -1,3 +1,4 @@
+use super::win_tab::{parse_select_tab_request, select_tab_windows};
 use super::window_select::is_mcp_tool_error;
 use super::CuaClient;
 use crate::guard;
@@ -6,6 +7,46 @@ use serde_json::{json, Value};
 
 pub(super) const MAX_SINGLE_WAIT_MS: u64 = 15_000;
 pub(super) const MAX_TOTAL_STEPS_WAIT_MS: u64 = 30_000;
+
+const SUPPORTED_DESKTOP_ACTIONS: &str = "click, double_click, right_click, type_text, press_key, hotkey, scroll, drag, parallel_drag, mouse_down, mouse_drag, mouse_up, move_cursor, set_value, select_tab, invoke_menu, launch_app, kill_app, set_window_frame, bring_to_front, verify_state, wait_ms";
+
+/// Normalize common LLM step shapes into the canonical `desktop_act` / `cua-driver` format:
+/// - promotes `op` or `type` to `action` when `action` is omitted
+/// - flattens nested `args` or `params` object fields into the step (without overwriting explicit keys)
+/// - canonicalizes common action aliases (`type` -> `type_text`, `launch` -> `launch_app`, `wait` -> `wait_ms`)
+pub(super) fn normalize_step(step: &Value) -> Value {
+    let Some(orig) = step.as_object() else {
+        return step.clone();
+    };
+    let mut out = orig.clone();
+    if !out.contains_key("action") {
+        if let Some(op) = out.remove("op") {
+            out.insert("action".into(), op);
+        } else if let Some(ty) = out.remove("type") {
+            out.insert("action".into(), ty);
+        }
+    }
+    for nested_key in ["args", "params"] {
+        if let Some(Value::Object(nested)) = out.get(nested_key).cloned() {
+            out.remove(nested_key);
+            for (k, v) in nested {
+                out.entry(k).or_insert(v);
+            }
+        }
+    }
+    if let Some(act) = out.get("action").and_then(|v| v.as_str()) {
+        let canonical = match act {
+            "type" => Some("type_text"),
+            "launch" => Some("launch_app"),
+            "wait" => Some("wait_ms"),
+            _ => None,
+        };
+        if let Some(c) = canonical {
+            out.insert("action".into(), Value::String(c.to_string()));
+        }
+    }
+    Value::Object(out)
+}
 
 pub(super) fn clamp_step_wait_ms(step: &Value, waited_total_ms: u64) -> u64 {
     let remaining = MAX_TOTAL_STEPS_WAIT_MS.saturating_sub(waited_total_ms);
@@ -42,15 +83,35 @@ async fn check_kill_app_guard(obj: &Value, confirm: bool) -> Option<String> {
 }
 
 impl CuaClient {
+    async fn execute_select_tab(&self, args: &Value) -> Result<Value> {
+        #[cfg(not(windows))]
+        {
+            let has_click_target = args
+                .get("element_token")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty())
+                || (args.get("x").is_some() && args.get("y").is_some());
+            if has_click_target {
+                let mut click_args = args.as_object().cloned().unwrap_or_default();
+                click_args.remove("action");
+                click_args.remove("confirm_destructive");
+                return self.call_tool("click", Value::Object(click_args)).await;
+            }
+        }
+        let req = parse_select_tab_request(args)?;
+        select_tab_windows(&req).await
+    }
+
     /// Tool: desktop_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
         let confirm = args
             .get("confirm_destructive")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if let Some(steps) = args.get("steps").and_then(|v| v.as_array()) {
+        if let Some(raw_steps) = args.get("steps").and_then(|v| v.as_array()) {
+            let steps: Vec<Value> = raw_steps.iter().map(normalize_step).collect();
             let mut pending_audits: Vec<Value> = Vec::new();
-            for step in steps {
+            for step in &steps {
                 if step.get("action").and_then(|v| v.as_str()) == Some("kill_app") {
                     let step_confirm = step
                         .get("confirm_destructive")
@@ -75,24 +136,30 @@ impl CuaClient {
             for details in pending_audits {
                 guard::log_audit("desktop_kill_app", details);
             }
-            let has_wait_ms = steps
-                .iter()
-                .any(|s| s.get("action").and_then(|v| v.as_str()) == Some("wait_ms"));
-            if !has_wait_ms {
+            let has_native_step = steps.iter().any(|s| {
+                matches!(
+                    s.get("action").and_then(|v| v.as_str()),
+                    Some("wait_ms" | "select_tab")
+                )
+            });
+            if !has_native_step {
                 let mut forward_args = args.clone();
                 if let Some(obj) = forward_args.as_object_mut() {
                     obj.remove("confirm_destructive");
-                    if let Some(fwd_steps) = obj.get_mut("steps").and_then(|v| v.as_array_mut()) {
-                        for s in fwd_steps.iter_mut() {
+                    let cleaned_steps: Vec<Value> = steps
+                        .into_iter()
+                        .map(|mut s| {
                             if let Some(sobj) = s.as_object_mut() {
                                 sobj.remove("confirm_destructive");
                             }
-                        }
-                    }
+                            s
+                        })
+                        .collect();
+                    obj.insert("steps".into(), Value::Array(cleaned_steps));
                 }
                 return self.call_tool("run_steps", forward_args).await;
             }
-            // Split around native wait_ms steps so multi-step GUI workflows can pause cleanly in 1 call.
+            // Split around native wait_ms / select_tab steps so multi-step GUI workflows stay 1 call.
             let mut base_args = args.as_object().cloned().unwrap_or_default();
             base_args.remove("confirm_destructive");
             base_args.remove("steps");
@@ -101,8 +168,9 @@ impl CuaClient {
             let mut last_res = json!({"ok": true, "steps_executed": 0});
             let mut ran_chunk = false;
             let mut waited_total_ms = 0u64;
-            for step in steps {
-                if step.get("action").and_then(|v| v.as_str()) == Some("wait_ms") {
+            for step in &steps {
+                let step_act = step.get("action").and_then(|v| v.as_str());
+                if matches!(step_act, Some("wait_ms" | "select_tab")) {
                     if !chunk.is_empty() {
                         let mut chunk_args = base_args.clone();
                         chunk_args.insert("steps".into(), Value::Array(std::mem::take(&mut chunk)));
@@ -114,10 +182,28 @@ impl CuaClient {
                             return Ok(last_res);
                         }
                     }
-                    let ms = clamp_step_wait_ms(step, waited_total_ms);
-                    if ms > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                        waited_total_ms = waited_total_ms.saturating_add(ms);
+                    if step_act == Some("wait_ms") {
+                        let ms = clamp_step_wait_ms(step, waited_total_ms);
+                        if ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                            waited_total_ms = waited_total_ms.saturating_add(ms);
+                        }
+                    } else {
+                        let mut merged = step.as_object().cloned().unwrap_or_default();
+                        for k in ["pid", "window_id", "window_title", "app", "delivery_mode"] {
+                            if !merged.contains_key(k) {
+                                if let Some(v) = base_args.get(k).filter(|v| !v.is_null()) {
+                                    merged.insert(k.into(), v.clone());
+                                }
+                            }
+                        }
+                        last_res = self.execute_select_tab(&Value::Object(merged)).await?;
+                        ran_chunk = true;
+                        if last_res.get("ok").and_then(|v| v.as_bool()) == Some(false)
+                            || is_mcp_tool_error(&last_res)
+                        {
+                            return Ok(last_res);
+                        }
                     }
                 } else {
                     let mut cleaned = step.clone();
@@ -172,11 +258,12 @@ impl CuaClient {
             }
             return Ok(last_res);
         }
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("provide 'action' or 'steps' array"))?;
-        if action == "wait_ms" {
+        let action = args.get("action").and_then(|v| v.as_str()).ok_or_else(|| {
+            anyhow!(
+                "provide 'action' or 'steps' array; supported actions: {SUPPORTED_DESKTOP_ACTIONS}"
+            )
+        })?;
+        if action == "wait_ms" || action == "wait" {
             let ms = args
                 .get("ms")
                 .and_then(|v| v.as_u64())
@@ -184,6 +271,9 @@ impl CuaClient {
                 .min(MAX_SINGLE_WAIT_MS);
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
             return Ok(json!({"action": "wait_ms", "ms": ms, "ok": true}));
+        }
+        if action == "select_tab" {
+            return self.execute_select_tab(args).await;
         }
         let mut p = args.as_object().cloned().unwrap_or_default();
         p.remove("action");
@@ -228,7 +318,11 @@ impl CuaClient {
             "set_window_frame" => "set_window_frame",
             "bring_to_front" => "bring_to_front",
             "verify_state" => "verify_state",
-            other => return Err(anyhow!("unknown desktop action '{other}'")),
+            other => {
+                return Err(anyhow!(
+                    "unknown desktop action '{other}'; supported: {SUPPORTED_DESKTOP_ACTIONS}"
+                ));
+            }
         };
         self.call_tool(tool_name, Value::Object(p)).await
     }
@@ -313,7 +407,10 @@ impl CuaClient {
             "page",
         ];
         if !allowed.contains(&op) {
-            return Err(anyhow!("unsupported op '{op}'"));
+            return Err(anyhow!(
+                "unsupported op '{op}'; supported: {}",
+                allowed.join(", ")
+            ));
         }
         if op == "run_script" {
             let script = params
