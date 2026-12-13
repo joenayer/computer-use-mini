@@ -3,6 +3,12 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.10] - 2026-12-13
+
+### Win32 `TCM_GETITEMW` Tab Label Reading & `tools/list` Token Budget Trim
+- **Native Win32 `SysTabControl32` Label Reading (`src/desktop/win_tab.rs`)**: Replaced `.NET` `UIAutomationClient` tab-header enumeration on `SysTabControl32` (which returns 0 `TabItem`s on WinForms `TabControl` in MTA PowerShell) with direct cross-process Win32 `TCM_GETITEMW` (`0x133C`) reading (supporting both 64-bit and 32-bit Wow64 targets) before sending `TCM_SETCURFOCUS` (`0x1330`), while keeping UIA `SelectionItemPattern` fallback for WPF/WinUI/XAML.
+- **`tools/list` Schema Budget (`src/mcp/tool_defs.rs`)**: Tightened `desktop_observe`/`desktop_act` schema descriptions so total `tools/list` token estimate stays cleanly under the `<5,000` token budget (**43/43** live E2E PASS).
+
 ## [0.10.9] - 2026-12-13
 
 ### Native Zero-Focus-Steal WinForms/Win32 `select_tab`, `desktop_act` Step Normalization & `desktop_observe` Readability

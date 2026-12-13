@@ -93,10 +93,28 @@ public static class MiniWinTab {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool IsWow64Process(IntPtr hProcess, out bool wow64);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr VirtualAllocEx(IntPtr hProcess, IntPtr addr, UIntPtr size, uint allocType, uint protect);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool VirtualFreeEx(IntPtr hProcess, IntPtr addr, UIntPtr size, uint freeType);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool WriteProcessMemory(IntPtr hProcess, IntPtr baseAddr, byte[] buf, UIntPtr size, out UIntPtr written);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool ReadProcessMemory(IntPtr hProcess, IntPtr baseAddr, byte[] buf, UIntPtr size, out UIntPtr read);
+
     public const uint TCM_GETITEMCOUNT = 0x1304;
     public const uint TCM_GETCURSEL    = 0x130B;
     public const uint TCM_SETCURSEL    = 0x130C;
     public const uint TCM_SETCURFOCUS  = 0x1330;
+    public const uint TCM_GETITEMW     = 0x133C;
+    public const uint TCIF_TEXT        = 0x0001;
+
+    private const uint PROCESS_VM_OPERATION = 0x0008;
+    private const uint PROCESS_VM_READ      = 0x0010;
+    private const uint PROCESS_VM_WRITE     = 0x0020;
+    private const uint PROCESS_QUERY_LIMITED = 0x1000;
+    private const uint MEM_COMMIT_RESERVE   = 0x3000;
+    private const uint MEM_RELEASE          = 0x8000;
+    private const uint PAGE_READWRITE       = 0x04;
 
     public static string ClassName(IntPtr h) {
         var sb = new StringBuilder(256);
@@ -108,6 +126,64 @@ public static class MiniWinTab {
         var sb = new StringBuilder(512);
         GetWindowText(h, sb, sb.Capacity);
         return sb.ToString();
+    }
+
+    public static List<string> ReadSysTabLabels(IntPtr tabHwnd, int count) {
+        var labels = new List<string>();
+        uint pid;
+        GetWindowThreadProcessId(tabHwnd, out pid);
+        if (pid == 0 || count <= 0) return labels;
+
+        IntPtr hProc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_LIMITED, false, pid);
+        if (hProc == IntPtr.Zero) return labels;
+        try {
+            bool isWow64 = false;
+            if (IntPtr.Size == 8) { IsWow64Process(hProc, out isWow64); }
+            bool target32 = (IntPtr.Size == 4) || isWow64;
+            int structSize = target32 ? 28 : 40;
+            const int maxChars = 256;
+            int textBytes = maxChars * 2;
+            int totalBytes = 64 + textBytes;
+
+            IntPtr remoteMem = VirtualAllocEx(hProc, IntPtr.Zero, (UIntPtr)totalBytes, MEM_COMMIT_RESERVE, PAGE_READWRITE);
+            if (remoteMem == IntPtr.Zero) return labels;
+            try {
+                IntPtr remoteText = new IntPtr(remoteMem.ToInt64() + 64);
+                byte[] tcItem = new byte[structSize];
+                byte[] textBuf = new byte[textBytes];
+                for (int i = 0; i < count; i++) {
+                    Array.Clear(tcItem, 0, tcItem.Length);
+                    Array.Clear(textBuf, 0, textBuf.Length);
+                    BitConverter.GetBytes(TCIF_TEXT).CopyTo(tcItem, 0);
+                    if (target32) {
+                        BitConverter.GetBytes((uint)remoteText.ToInt64()).CopyTo(tcItem, 12);
+                        BitConverter.GetBytes(maxChars).CopyTo(tcItem, 16);
+                    } else {
+                        BitConverter.GetBytes(remoteText.ToInt64()).CopyTo(tcItem, 16);
+                        BitConverter.GetBytes(maxChars).CopyTo(tcItem, 24);
+                    }
+                    UIntPtr written, read;
+                    if (!WriteProcessMemory(hProc, remoteMem, tcItem, (UIntPtr)tcItem.Length, out written)) {
+                        labels.Add("");
+                        continue;
+                    }
+                    IntPtr ok = SendMessage(tabHwnd, TCM_GETITEMW, new IntPtr(i), remoteMem);
+                    if (ok != IntPtr.Zero && ReadProcessMemory(hProc, remoteText, textBuf, (UIntPtr)textBuf.Length, out read)) {
+                        string s = Encoding.Unicode.GetString(textBuf);
+                        int nul = s.IndexOf('\0');
+                        if (nul >= 0) s = s.Substring(0, nul);
+                        labels.Add(s);
+                    } else {
+                        labels.Add("");
+                    }
+                }
+            } finally {
+                VirtualFreeEx(hProc, remoteMem, UIntPtr.Zero, MEM_RELEASE);
+            }
+        } finally {
+            CloseHandle(hProc);
+        }
+        return labels;
     }
 
     public static List<IntPtr> FindTopWindows(uint targetPid, string titleSub) {
@@ -181,23 +257,15 @@ $tabItemCond = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.ControlType]::TabItem
 )
 
-# Pass 1: Win32 SysTabControl32 (WinForms / native Win32) via TCM_SETCURFOCUS (0x1330)
+# Pass 1: Win32 SysTabControl32 (WinForms / native Win32) via TCM_GETITEMW + TCM_SETCURFOCUS (0x1330)
 foreach ($win in $topWindows) {
     $tabCtrls = [MiniWinTab]::FindTabControls($win)
     foreach ($tabHwnd in $tabCtrls) {
         $count = [MiniWinTab]::SendMessage($tabHwnd, [MiniWinTab]::TCM_GETITEMCOUNT, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
         if ($count -le 0) { continue }
 
-        $labels = New-Object System.Collections.Generic.List[string]
-        try {
-            $ae = [System.Windows.Automation.AutomationElement]::FromHandle($tabHwnd)
-            $items = $ae.FindAll([System.Windows.Automation.TreeScope]::Children, $tabItemCond)
-            for ($i = 0; $i -lt $items.Count; $i++) {
-                $n = $items[$i].Current.Name
-                $labels.Add($n)
-                $allTabsSeen.Add($n)
-            }
-        } catch {}
+        $labels = [MiniWinTab]::ReadSysTabLabels($tabHwnd, $count)
+        foreach ($lbl in $labels) { $allTabsSeen.Add($lbl) }
 
         $matchedIdx = -1
         if ($hasTabIndex) {

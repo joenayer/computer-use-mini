@@ -364,7 +364,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_observe",
-            "description": "Inspect desktop windows and UI trees via dedicated background accessibility driver (Windows UIA / Linux AT-SPI2 / macOS AX): windows (with frontmost and multi-instance PID hints), apps, window tree, hybrid (semantic tree + lightweight 1024px screenshot in 1 call), full desktop, zoom crop, screen size, cursor, or health.",
+            "description": "Inspect desktop apps/windows via background accessibility driver (Windows UIA / Linux AT-SPI2 / macOS AX): windows, apps, window tree, hybrid (tree + 1024px screenshot), desktop, zoom, screen, cursor, or health.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
@@ -387,7 +387,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_act",
-            "description": "Act on desktop apps using dedicated background virtual keyboard, mouse, and native Win32/UIA controls (never steals focus when delivery_mode='background'): single action or multi-step 'steps' batch with observe. Use action='select_tab' (with pid/window_id/window_title and tab or 0-based index) to switch WinForms/Win32/WPF tabs in the background without stealing focus.",
+            "description": "Act on desktop apps in background (never steals focus): single action or 'steps' batch with observe. Use action='select_tab' (pid/window_id/window_title + tab/index) for background WinForms/WPF tabs.",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -395,10 +395,10 @@ fn build_tool_definitions() -> Value {
                     "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "parallel_drag", "mouse_down", "mouse_drag", "mouse_up", "move_cursor", "set_value", "select_tab", "invoke_menu", "launch_app", "kill_app", "set_window_frame", "bring_to_front", "verify_state", "wait_ms"]},
                     "pid": {"type": "integer"},
                     "window_id": {"type": "integer"},
-                    "window_title": {"type": "string", "description": "Case-insensitive window title substring for action='select_tab'"},
-                    "tab": {"type": "string", "description": "Tab label (exact or substring) for action='select_tab'"},
-                    "index": {"type": "integer", "description": "0-based tab index for action='select_tab'"},
-                    "ms": {"type": "integer", "description": "Pause duration in milliseconds for action='wait_ms' (max 15000)"},
+                    "window_title": {"type": "string"},
+                    "tab": {"type": "string"},
+                    "index": {"type": "integer"},
+                    "ms": {"type": "integer"},
                     "element_token": {"type": "string"},
                     "x": {"type": "number"},
                     "y": {"type": "number"},
@@ -416,27 +416,7 @@ fn build_tool_definitions() -> Value {
                     "direction": {"type": "string"},
                     "name": {"type": "string"},
                     "path": {"type": "array", "items": {"type": "string"}},
-                    "steps": {
-                        "type": "array",
-                        "description": "Ordered step objects, each with flat 'action' and action parameters (e.g. {\"action\":\"click\",\"element_token\":\"...\",\"delivery_mode\":\"background\"}, {\"action\":\"select_tab\",\"tab\":\"Reconciliation\"}, {\"action\":\"wait_ms\",\"ms\":250})",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "action": {"type": "string"},
-                                "element_token": {"type": "string"},
-                                "text": {"type": "string"},
-                                "value": {"type": "string"},
-                                "key": {"type": "string"},
-                                "keys": {"type": "array", "items": {"type": "string"}},
-                                "tab": {"type": "string"},
-                                "index": {"type": "integer"},
-                                "ms": {"type": "integer"},
-                                "delivery_mode": {"type": "string", "enum": ["background", "foreground"]}
-                            },
-                            "required": ["action"],
-                            "additionalProperties": true
-                        }
-                    },
+                    "steps": {"type": "array", "items": {"type": "object", "required": ["action"], "additionalProperties": true}},
                     "observe": {"type": "object", "additionalProperties": true},
                     "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
                     "confirm_destructive": {"type": "boolean", "default": false}
