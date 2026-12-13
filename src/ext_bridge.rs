@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tracing::{info, warn};
 
-const MAX_INBOUND_FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_INBOUND_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone)]
 struct ExtMeta {
@@ -130,6 +130,29 @@ impl ExtensionBridge {
         })
         .to_string();
 
+        // RAII guard ensures `self.pending` never leaks an entry if this future is dropped/cancelled
+        // mid-flight (e.g., MCP client disconnects or an outer `select!` cancels the RPC).
+        struct PendingGuard<'a> {
+            pending: &'a Mutex<PendingRpcMap>,
+            id: u64,
+            armed: bool,
+        }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    if let Ok(mut map) = self.pending.lock() {
+                        map.remove(&self.id);
+                    }
+                }
+            }
+        }
+
+        let mut pending_guard = PendingGuard {
+            pending: &self.pending,
+            id,
+            armed: false,
+        };
+
         // Hold active.read() across pending registration and channel send so a concurrent
         // disconnect or reconnection replacement (which acquires active.write()) cannot
         // miss this request in `fail_pending_for_conn`.
@@ -144,25 +167,29 @@ impl ExtensionBridge {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("pending RPC map lock poisoned"))?;
                 map.insert(id, (conn.conn_id, resp_tx));
+                pending_guard.armed = true;
             }
             if conn.tx.send(payload).is_err() {
-                if let Ok(mut map) = self.pending.lock() {
-                    map.remove(&id);
-                }
                 anyhow::bail!("extension disconnected");
             }
         }
 
         let dur = Duration::from_millis(timeout_ms.max(1));
         match tokio::time::timeout(dur, resp_rx).await {
-            Ok(Ok(Ok(val))) => Ok(val),
-            Ok(Ok(Err(err_msg))) => anyhow::bail!("Extension RPC error ({method}): {err_msg}"),
-            Ok(Err(_)) => anyhow::bail!("Extension RPC channel closed ({method})"),
+            Ok(Ok(Ok(val))) => {
+                pending_guard.armed = false;
+                Ok(val)
+            }
+            Ok(Ok(Err(err_msg))) => {
+                pending_guard.armed = false;
+                anyhow::bail!("Extension RPC error ({method}): {err_msg}")
+            }
+            Ok(Err(_)) => {
+                pending_guard.armed = false;
+                anyhow::bail!("Extension RPC channel closed ({method})")
+            }
             Err(_) => {
-                if let Ok(mut map) = self.pending.lock() {
-                    map.remove(&id);
-                }
-                anyhow::bail!("Extension RPC timed out after {timeout_ms}ms ({method})");
+                anyhow::bail!("Extension RPC timed out after {timeout_ms}ms ({method})")
             }
         }
     }
@@ -302,6 +329,9 @@ impl ExtensionBridge {
             match msg_type {
                 "hello" => {
                     if let Ok(mut meta) = self.meta.lock() {
+                        if self.current_conn_id.load(Ordering::SeqCst) != conn_id {
+                            return;
+                        }
                         if let Some(browser) = val.get("browser").and_then(|v| v.as_str()) {
                             meta.browser = Some(browser.to_string());
                         }
@@ -321,6 +351,9 @@ impl ExtensionBridge {
                 "status" => {
                     if let Some(windows) = val.get("agent_windows").and_then(|v| v.as_u64()) {
                         if let Ok(mut meta) = self.meta.lock() {
+                            if self.current_conn_id.load(Ordering::SeqCst) != conn_id {
+                                return;
+                            }
                             meta.agent_windows = usize::try_from(windows).unwrap_or(usize::MAX);
                         }
                     }
@@ -736,5 +769,30 @@ mod tests {
         assert_eq!(outcome.status, "resolved");
         assert!(outcome.approved);
         assert_eq!(outcome.user_reply.as_deref(), Some("signed in"));
+    }
+
+    #[tokio::test]
+    async fn dropped_call_future_cleans_up_pending_map() {
+        let bridge = ExtensionBridge::new();
+        let (_conn_id, _tx, mut rx, _shutdown_rx) = bridge.register_connection().await;
+
+        let b = bridge.clone();
+        let handle = tokio::spawn(async move {
+            let _ = b
+                .call("browser_tabs", json!({"action": "list"}), 30_000)
+                .await;
+        });
+
+        // Wait until the outbound RPC frame has been sent (guaranteeing pending entry exists).
+        let _frame = rx.recv().await.expect("expected outbound RPC frame");
+        assert_eq!(bridge.pending.lock().unwrap().len(), 1);
+
+        handle.abort();
+        let _ = handle.await;
+        assert_eq!(
+            bridge.pending.lock().unwrap().len(),
+            0,
+            "aborted call() future must remove its pending entry via PendingGuard"
+        );
     }
 }

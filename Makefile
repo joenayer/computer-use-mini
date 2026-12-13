@@ -36,6 +36,9 @@ ext-zip:
 	@mkdir -p dist
 	@python3 -c 'import pathlib, zipfile; root = pathlib.Path("extension"); out = pathlib.Path("dist/computer-use-mini-chrome-extension.zip"); skip = {"__pycache__"}; zf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and not any(part.startswith(".") or part in skip for part in p.relative_to(root).parts) and not p.name.endswith(("~", ".tmp", ".swp", ".bak"))]; zf.close(); print(f"Built {out} ({out.stat().st_size} bytes)")'
 
+release-assets:
+	bash scripts/package_release.sh --out-dir dist
+
 reload-ext:
 	@curl -fsS -X POST "http://127.0.0.1:$${MINI_MCP_PORT:-8790}/api/admin/reload-extension" -H "Origin: http://127.0.0.1:$${MINI_MCP_PORT:-8790}" && echo ""
 

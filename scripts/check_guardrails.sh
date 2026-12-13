@@ -466,6 +466,21 @@ checks = [
         ["computer-use-mini-extension.zip"],
     ),
     (
+        "scripts/package_release.sh",
+        [
+            "computer-use-mini-linux-x86_64.tar.gz",
+            "computer-use-mini-windows-x86_64.zip",
+            "computer-use-mini-chrome-extension.zip",
+            "SHA256SUMS.txt",
+        ],
+        [
+            "mini-mcpd-linux-x86_64.tar.gz",
+            "mini-mcpd-windows-x86_64.zip",
+            "mini-mcp-chrome-extension.zip",
+            "computer-use-mini-extension.zip",
+        ],
+    ),
+    (
         ".woodpecker/ci.yml",
         [
             "computer-use-mini-linux-x86_64.tar.gz",
@@ -494,7 +509,7 @@ if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
 
-print("install.sh, install.ps1, Makefile, and .woodpecker/ci.yml match canonical release assets")
+print("install.sh, install.ps1, package_release.sh, Makefile, and .woodpecker/ci.yml match canonical release assets")
 PY
 )"; then
   pass "11/17: Canonical release-asset filename parity ($ASSET_OUT)"

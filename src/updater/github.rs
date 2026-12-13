@@ -277,6 +277,7 @@ pub fn parse_sha256sums(text: &str) -> HashMap<String, String> {
 
 pub fn build_github_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
+        .https_only(true)
         .redirect(reqwest::redirect::Policy::limited(10))
         .user_agent(format!("mini-mcpd/{}", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
@@ -318,11 +319,46 @@ pub async fn resolve_github_token() -> Option<String> {
     }
 }
 
+/// Validate a `owner/repo` slug before interpolating into GitHub API URLs.
+pub fn is_valid_repo_slug(slug: &str) -> bool {
+    let Some((owner, repo)) = slug.split_once('/') else {
+        return false;
+    };
+    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+        return false;
+    }
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 100
+            && !p.starts_with('.')
+            && !p.contains("..")
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    valid_part(owner) && valid_part(repo)
+}
+
+/// Verify an asset download URL uses HTTPS and points to an allowed GitHub host before
+/// sending any request (especially before attaching `Authorization: Bearer`).
+pub fn is_allowed_github_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    h == "api.github.com" || h == "github.com" || h.ends_with(".githubusercontent.com")
+}
+
 fn github_repo() -> String {
     std::env::var("MINI_MCP_UPDATE_REPO")
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s.contains('/'))
+        .filter(|s| is_valid_repo_slug(s))
         .unwrap_or_else(|| DEFAULT_GITHUB_REPO.to_string())
 }
 
@@ -348,11 +384,12 @@ async fn send_release_request(
 }
 
 /// Validate a GitHub release version tag before interpolating it into an API URL.
-/// Allows non-empty tags up to 64 chars consisting solely of `[A-Za-z0-9._+-]` without `..`.
+/// Allows non-empty tags up to 64 chars consisting solely of `[A-Za-z0-9._+-]` without leading `.` or `..`.
 pub fn is_valid_release_tag(tag: &str) -> bool {
     let t = tag.trim();
     !t.is_empty()
         && t.len() <= 64
+        && !t.starts_with('.')
         && !t.contains("..")
         && t.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
@@ -371,11 +408,7 @@ pub async fn fetch_latest_release(
         if !is_valid_release_tag(trimmed) {
             return Err(anyhow!("invalid release version tag: '{trimmed}'"));
         }
-        let norm_tag = if trimmed.starts_with('v') {
-            trimmed.to_string()
-        } else {
-            format!("v{trimmed}")
-        };
+        let norm_tag = format!("v{}", trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed));
         format!("https://api.github.com/repos/{repo}/releases/tags/{norm_tag}")
     } else if is_list_endpoint {
         format!("https://api.github.com/repos/{repo}/releases?per_page=10")
@@ -451,6 +484,19 @@ pub async fn download_asset(
         ));
     }
 
+    let download_url = if token.is_some() {
+        &asset.api_url
+    } else {
+        &asset.browser_download_url
+    };
+    if !is_allowed_github_url(download_url) {
+        return Err(anyhow!(
+            "refusing to download release asset '{}' from disallowed URL '{}'",
+            asset.name,
+            download_url
+        ));
+    }
+
     let mut req = if let Some(tok) = token {
         client
             .get(&asset.api_url)
@@ -483,7 +529,7 @@ pub async fn download_asset(
         }
     }
 
-    let mut buf = Vec::with_capacity(asset.size.min(MAX_ASSET_BYTES as u64) as usize);
+    let mut buf = Vec::with_capacity((asset.size as usize).min(1024 * 1024));
     while let Some(chunk) = resp
         .chunk()
         .await

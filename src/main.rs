@@ -519,6 +519,9 @@ async fn ws_ext_handler(
                 .into_response(),
         );
     }
+    let ws = ws
+        .max_message_size(ext_bridge::MAX_INBOUND_FRAME_BYTES)
+        .max_frame_size(ext_bridge::MAX_INBOUND_FRAME_BYTES);
     let ws = if let Some(tok) = expected_token {
         ws.protocols([tok])
     } else {

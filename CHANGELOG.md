@@ -3,6 +3,15 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.5] - 2026-12-13
+
+### Admin UI Modularization, Updater & WebSocket Hardening, Batch Validation & Canonical Release Packager
+- **Admin UI Modularization & Route Fixes (`src/admin_ui/{http,mod,handlers}.rs`)**: Extracted `src/admin_ui/http.rs` (322L) from `src/admin_ui/mod.rs` (923L → ~615L) cleanly isolating `AdminResponse`, localhost/CSRF/test-link guards, security headers, and bounded body readers; eliminated double percent-decoding on `ptys/{id}`, `rollbacks/{id}/restore`, and `agents/{id}/rotate`; capped audit log tail reads with `file.take(max_tail_bytes)`; decoded `+` spaces in query parameters.
+- **WebSocket Extension Bridge Hardening (`src/ext_bridge.rs`, `src/main.rs`)**: Added an RAII `PendingGuard` in `ExtensionBridge::call()` so dropped/cancelled futures never leak entries in `pending`; enforced transport-level `.max_message_size` / `.max_frame_size` (`16 MiB`) on Axum's `WebSocketUpgrade`; closed the reconnect metadata race by re-verifying `current_conn_id` inside `meta.lock()`.
+- **Updater Security & ETag Scoping (`src/updater/{github,mod,tests}.rs`)**: Enabled `.https_only(true)` on `build_github_client()`, added strict `is_valid_repo_slug` and `is_allowed_github_url` allowlist validation before asset download / Bearer token attachment, capped initial asset buffer pre-allocation to 1 MiB, scoped cached ETag to `etag_channel` (invalidating on channel switches and `apply_now`), and hardened release tag validation/normalization.
+- **MCP Protocol & `batch` Modularization (`src/mcp.rs`, `src/mcp/batch.rs`)**: Extracted `src/mcp/batch.rs` (437L) from `src/mcp.rs` (938L → ~520L) cleanly isolating `batch` execution, retries, image hoisting, and step interpolation; fixed non-`content` tool errors to preserve `isError: result_is_error(&val)`; validated `batch` `return_mode` and each `calls[i]` object/`tool`/`args` upfront; searched for the first `type == "text"` block when extracting sequential `batch` step context.
+- **Canonical Release Packaging (`scripts/package_release.sh`, `Makefile`, `scripts/check_guardrails.sh`)**: Added executable `scripts/package_release.sh` (`make release-assets`) building and SHA-256 verifying all 4 canonical release assets, enforced by Guardrail #11 (**178/178** Rust tests, **17/17** guardrails PASS).
+
 ## [0.10.4] - 2026-12-12
 
 ### Zero-`innerHTML` Extension DOM Safety, MV3 SW-Suspension State Persistence & Guardrail #17

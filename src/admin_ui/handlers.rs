@@ -50,10 +50,12 @@ fn parse_query_params(query: Option<&str>) -> HashMap<String, String> {
             Some((k, v)) => (k, v),
             None => (pair, ""),
         };
-        let key = percent_encoding::percent_decode_str(k)
+        let k_norm = k.replace('+', " ");
+        let v_norm = v.replace('+', " ");
+        let key = percent_encoding::percent_decode_str(&k_norm)
             .decode_utf8_lossy()
             .into_owned();
-        let val = percent_encoding::percent_decode_str(v)
+        let val = percent_encoding::percent_decode_str(&v_norm)
             .decode_utf8_lossy()
             .into_owned();
         map.insert(key, val);
@@ -84,7 +86,7 @@ pub(super) fn read_audit_entries_with_cap(
         return Vec::new();
     }
     let mut buf = Vec::with_capacity((len - start).min(max_tail_bytes) as usize);
-    if file.read_to_end(&mut buf).is_err() {
+    if file.take(max_tail_bytes).read_to_end(&mut buf).is_err() {
         return Vec::new();
     }
     let slice = if truncated {
@@ -492,14 +494,8 @@ pub(super) fn handle_ptys_list(state: &Arc<AppState>) -> AdminResponse {
     AdminResponse::json_ok(json!({ "sessions": sessions }))
 }
 
-pub(super) async fn handle_pty_kill(state: &Arc<AppState>, raw_pty_id: &str) -> AdminResponse {
-    let pty_id = percent_encoding::percent_decode_str(raw_pty_id)
-        .decode_utf8_lossy()
-        .into_owned();
-    if pty_id.trim().is_empty() {
-        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty pty id");
-    }
-    if state.pty.kill_session(&pty_id).await {
+pub(super) async fn handle_pty_kill(state: &Arc<AppState>, pty_id: &str) -> AdminResponse {
+    if state.pty.kill_session(pty_id).await {
         AdminResponse::json_ok(json!({ "killed": true }))
     } else {
         AdminResponse::json_err(StatusCode::NOT_FOUND, "not found")
@@ -511,18 +507,9 @@ pub(super) fn handle_rollbacks_list(state: &Arc<AppState>) -> AdminResponse {
     AdminResponse::json_ok(json!({ "rollbacks": rollbacks }))
 }
 
-pub(super) async fn handle_rollback_restore(
-    state: &Arc<AppState>,
-    raw_rb_id: &str,
-) -> AdminResponse {
-    let rb_id = percent_encoding::percent_decode_str(raw_rb_id)
-        .decode_utf8_lossy()
-        .into_owned();
-    if rb_id.trim().is_empty() {
-        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty rollback id");
-    }
+pub(super) async fn handle_rollback_restore(state: &Arc<AppState>, rb_id: &str) -> AdminResponse {
     let store = state.rollbacks.clone();
-    let rb_id_clone = rb_id.clone();
+    let rb_id_clone = rb_id.to_string();
     match tokio::task::spawn_blocking(move || store.restore_if_exists(&rb_id_clone, false)).await {
         Ok(Ok(Some(restored))) => {
             guard::log_audit(
@@ -715,16 +702,10 @@ pub(super) fn handle_doctor(state: &Arc<AppState>, base_url: &str) -> AdminRespo
 
 pub(super) fn handle_agent_rotate(
     state: &Arc<AppState>,
-    raw_agent_id: &str,
+    agent_id: &str,
     base_url: &str,
 ) -> AdminResponse {
-    let agent_id = percent_encoding::percent_decode_str(raw_agent_id)
-        .decode_utf8_lossy()
-        .into_owned();
-    if agent_id.trim().is_empty() {
-        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "empty agent id");
-    }
-    match state.policy.rotate_agent_secret(&agent_id) {
+    match state.policy.rotate_agent_secret(agent_id) {
         Ok(Some(agent)) => {
             let url = format!("{base_url}{}", agent.secret_path);
             AdminResponse::json_ok(json!({ "agent": agent, "url": url }))

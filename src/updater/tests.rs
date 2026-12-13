@@ -1,5 +1,6 @@
 use super::github::{
-    is_newer, is_valid_release_tag, parse_semver, parse_sha256sums, sha256_hex, verify_sha256,
+    is_allowed_github_url, is_newer, is_valid_release_tag, is_valid_repo_slug, parse_semver,
+    parse_sha256sums, sha256_hex, verify_sha256,
 };
 
 #[test]
@@ -126,6 +127,8 @@ fn is_valid_release_tag_accepts_semver_and_rejects_traversal_or_injection() {
 
     assert!(!is_valid_release_tag(""));
     assert!(!is_valid_release_tag("   "));
+    assert!(!is_valid_release_tag("."));
+    assert!(!is_valid_release_tag(".hidden"));
     assert!(!is_valid_release_tag("../latest"));
     assert!(!is_valid_release_tag("v0.10.0/../other"));
     assert!(!is_valid_release_tag("v0.10.0/extra"));
@@ -133,4 +136,32 @@ fn is_valid_release_tag_accepts_semver_and_rejects_traversal_or_injection() {
     assert!(!is_valid_release_tag("v0.10.0#frag"));
     assert!(!is_valid_release_tag("v0.10.0 bad"));
     assert!(!is_valid_release_tag(&"a".repeat(65)));
+}
+
+#[test]
+fn repo_slug_and_github_url_allowlist_enforce_strict_boundaries() {
+    assert!(is_valid_repo_slug("joenayer/computer-use-mini"));
+    assert!(is_valid_repo_slug("org_1/repo.name-2"));
+    assert!(!is_valid_repo_slug(""));
+    assert!(!is_valid_repo_slug("noslash"));
+    assert!(!is_valid_repo_slug("a/b/c"));
+    assert!(!is_valid_repo_slug("owner/repo?foo=bar"));
+    assert!(!is_valid_repo_slug("owner/repo#frag"));
+    assert!(!is_valid_repo_slug("../evil/repo"));
+    assert!(!is_valid_repo_slug("owner/.hidden"));
+
+    assert!(is_allowed_github_url(
+        "https://api.github.com/repos/joenayer/computer-use-mini/releases/assets/123"
+    ));
+    assert!(is_allowed_github_url(
+        "https://github.com/joenayer/computer-use-mini/releases/download/v0.10.4/SHA256SUMS.txt"
+    ));
+    assert!(is_allowed_github_url(
+        "https://objects.githubusercontent.com/github-production-release-asset-123/file"
+    ));
+    assert!(!is_allowed_github_url("http://github.com/a/b"));
+    assert!(!is_allowed_github_url("https://evil.com/github.com/a/b"));
+    assert!(!is_allowed_github_url("https://github.com.evil.com/a/b"));
+    assert!(!is_allowed_github_url("https://user@api.github.com/a/b"));
+    assert!(!is_allowed_github_url("https://127.0.0.1:8790/a/b"));
 }

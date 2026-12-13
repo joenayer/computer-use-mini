@@ -24,6 +24,8 @@ pub struct UpdateStatus {
     pub last_checked_at: Option<String>,
     pub last_error: Option<String>,
     pub etag: Option<String>,
+    #[serde(skip_serializing)]
+    pub etag_channel: Option<String>,
     pub auto_update_enabled: bool,
     pub extension_updated: bool,
 }
@@ -39,6 +41,7 @@ impl UpdateStatus {
             last_checked_at: None,
             last_error: None,
             etag: None,
+            etag_channel: None,
             auto_update_enabled,
             extension_updated: false,
         }
@@ -98,12 +101,18 @@ impl UpdateManager {
     pub async fn check_now(&self) -> Result<Value> {
         let _op = self.op_lock.lock().await;
         let auto_cfg = self.policy.snapshot().auto_update;
-        let prev_etag = self
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .etag
-            .clone();
+        let prev_etag = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            if st
+                .etag_channel
+                .as_deref()
+                .is_some_and(|ch| ch.eq_ignore_ascii_case(&auto_cfg.channel))
+            {
+                st.etag.clone()
+            } else {
+                None
+            }
+        };
 
         self.update_state(|st| {
             st.state = "checking".to_string();
@@ -144,6 +153,7 @@ impl UpdateManager {
                     st.latest_version = Some(info.tag_name.clone());
                     st.release_url = Some(info.html_url.clone());
                     st.etag = etag;
+                    st.etag_channel = Some(auto_cfg.channel.clone());
                     st.last_checked_at = Some(now);
                     st.last_error = None;
                     st.state = if newer {
@@ -198,6 +208,8 @@ impl UpdateManager {
                 self.update_state(|st| {
                     st.latest_version = Some(tag);
                     st.release_url = Some(release_url);
+                    st.etag = None;
+                    st.etag_channel = None;
                     st.last_checked_at = Some(now);
                     st.last_error = None;
                     st.extension_updated = ext_updated;
