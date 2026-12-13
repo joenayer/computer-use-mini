@@ -1,8 +1,12 @@
+#[cfg(test)]
+use crate::net_guard::is_blocked_ip;
+use crate::net_guard::{is_redirect_status, validate_public_url};
 use anyhow::{anyhow, Result};
 use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::net::{IpAddr, Ipv4Addr};
+#[cfg(test)]
+use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -10,114 +14,8 @@ const MAX_FAST_FETCH_BYTES: usize = 3 * 1024 * 1024;
 const MAX_FAST_FETCH_REDIRECTS: usize = 5;
 pub(super) const MAX_FAST_FETCH_URLS: usize = 8;
 
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            let is_cgnat = octets[0] == 100 && (octets[1] & 0xC0) == 64;
-            let is_this_network = octets[0] == 0;
-            let is_benchmark = octets[0] == 198 && (octets[1] & 0xFE) == 18;
-            let is_ietf_proto = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
-            let is_reserved = octets[0] >= 240;
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || is_cgnat
-                || is_this_network
-                || is_benchmark
-                || is_ietf_proto
-                || is_reserved
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                if is_blocked_ip(IpAddr::V4(v4)) {
-                    return true;
-                }
-            }
-            // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
-            let segs = v6.segments();
-            if segs[0..6] == [0, 0, 0, 0, 0, 0] && !(segs[6] == 0 && segs[7] <= 1) {
-                let embedded = Ipv4Addr::from(((segs[6] as u32) << 16) | (segs[7] as u32));
-                if is_blocked_ip(IpAddr::V4(embedded)) {
-                    return true;
-                }
-            }
-            // NAT64 well-known prefix (64:ff9b::/96)
-            if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
-                let embedded = Ipv4Addr::from(((segs[6] as u32) << 16) | (segs[7] as u32));
-                if is_blocked_ip(IpAddr::V4(embedded)) {
-                    return true;
-                }
-            }
-            // 6to4 prefix (2002::/16) embedding IPv4 in segs[1..3]
-            if segs[0] == 0x2002 {
-                let embedded = Ipv4Addr::from(((segs[1] as u32) << 16) | (segs[2] as u32));
-                if is_blocked_ip(IpAddr::V4(embedded)) {
-                    return true;
-                }
-            }
-            let seg0 = segs[0];
-            let is_ula = (seg0 & 0xfe00) == 0xfc00;
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
-        }
-    }
-}
-
-fn is_redirect_status(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
-}
-
 pub(super) async fn validate_fetch_url(url_str: &str) -> Result<reqwest::Url> {
-    let parsed =
-        reqwest::Url::parse(url_str).map_err(|e| anyhow!("invalid URL '{url_str}': {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(anyhow!(
-            "fast_fetch only allows http/https URLs (got scheme '{}')",
-            parsed.scheme()
-        ));
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| anyhow!("URL '{url_str}' is missing a host"))?;
-    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
-    let host_lc = host_clean.trim_end_matches('.').to_ascii_lowercase();
-    if host_lc == "localhost" || host_lc.ends_with(".localhost") {
-        return Err(anyhow!(
-            "SSRF protection blocked localhost host '{host_clean}' for URL '{url_str}'"
-        ));
-    }
-    if let Ok(ip) = host_clean.parse::<IpAddr>() {
-        if is_blocked_ip(ip) {
-            return Err(anyhow!(
-                "SSRF protection blocked direct IP '{ip}' for URL '{url_str}'"
-            ));
-        }
-        return Ok(parsed);
-    }
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let addrs = tokio::net::lookup_host((host_clean, port))
-        .await
-        .map_err(|e| anyhow!("DNS resolution failed for '{host_clean}': {e}"))?;
-    let mut resolved_any = false;
-    for addr in addrs {
-        resolved_any = true;
-        if is_blocked_ip(addr.ip()) {
-            return Err(anyhow!(
-                "SSRF protection blocked host '{host_clean}' resolving to restricted IP {}",
-                addr.ip()
-            ));
-        }
-    }
-    if !resolved_any {
-        return Err(anyhow!(
-            "DNS resolution returned no addresses for '{host_clean}'"
-        ));
-    }
-    Ok(parsed)
+    validate_public_url(url_str).await
 }
 
 fn decode_html_entities(s: &str) -> String {

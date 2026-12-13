@@ -359,3 +359,33 @@ async fn pty_start_expands_tilde_cwd_and_io_hints_on_unknown_session() {
         .manage(&json!({"action": "kill", "session_id": sid}))
         .await;
 }
+
+#[test]
+fn pty_split_line_guard_blocks_backspace_and_del_decoys() {
+    let pending = String::new();
+    let blocked = check_split_line_guard(&pending, "rmx\x7f -rf /etc\n", false);
+    assert!(
+        blocked.is_some(),
+        "DEL decoy should be normalized and blocked"
+    );
+
+    let blocked_bs = check_split_line_guard(&pending, "rmz\x08 -rf /etc\n", false);
+    assert!(
+        blocked_bs.is_some(),
+        "BS decoy should be normalized and blocked"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_exec_drains_large_stdout_without_sigpipe() {
+    // Emit >2 MiB (MAX_STREAM_CAPTURE) and verify exit_code == 0 + truncated == true
+    let res = shell_exec(&json!({
+        "command": "python3 -c \"import sys; sys.stdout.write('A' * (3 * 1024 * 1024))\"",
+        "timeout_ms": 15000
+    }))
+    .await
+    .unwrap();
+    assert_eq!(res["exit_code"], 0);
+    assert_eq!(res["truncated"], true);
+}

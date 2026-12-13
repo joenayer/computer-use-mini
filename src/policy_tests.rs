@@ -603,3 +603,51 @@ fn auto_update_config_defaults_backcompat_and_normalization() {
     assert_eq!(cfg_hi.check_interval_hours, 168);
     assert_eq!(cfg_hi.extension_dir.as_deref(), Some("/opt/ext"));
 }
+
+#[test]
+fn fail_closed_tool_lookup_preset_backfill_control_plane_and_inline_sudo() {
+    // Unknown tools fail closed to Off even on Full preset
+    let full = PermissionSet::from_preset("full");
+    assert_eq!(full.level_for("unregistered_future_tool"), ToolLevel::Off);
+
+    // Upgrading an older policy.json missing newly added tools must backfill from preset, not Full
+    let mut cfg: PolicyConfig = serde_json::from_value(json!({
+        "version": 1,
+        "agents": [{
+            "id": "ro-agent",
+            "name": "RO",
+            "secret_path": "/mcp/tok-ro",
+            "enabled": true,
+            "created_at": "2026-01-01T00:00:00Z",
+            "preset": "readonly",
+            "permissions": {
+                "tools": { "fs_read": "read_only" },
+                "allow_sudo": false,
+                "allow_destructive": false
+            }
+        }]
+    }))
+    .expect("parse legacy agent");
+    cfg.normalize();
+    let ro_perms = &cfg.agents[0].permissions;
+    assert_eq!(ro_perms.level_for("shell_exec"), ToolLevel::Off);
+    assert_eq!(ro_perms.level_for("fs_write"), ToolLevel::Off);
+
+    // Control-plane files are blocked for non-destructive agents even under scoped roots
+    let mut scoped = PermissionSet::from_preset("workspace");
+    scoped.allow_destructive = false;
+    let config_dir = crate::config_dir();
+    scoped.allowed_paths = vec![config_dir.to_string_lossy().to_string()];
+    let mut policy_read = json!({"path": config_dir.join("policy.json").to_string_lossy()});
+    assert!(enforce_tool_policy(&scoped, "fs_read", &mut policy_read).is_err());
+    let mut secret_read = json!({"path": config_dir.join("secret-path").to_string_lossy()});
+    assert!(enforce_tool_policy(&scoped, "fs_read", &mut secret_read).is_err());
+
+    // Inline sudo word blocked in shell_exec and pty_io when !allow_sudo
+    let mut no_sudo = PermissionSet::from_preset("developer");
+    no_sudo.allow_sudo = false;
+    let mut sh_args = json!({"command": "sudo -n id"});
+    assert!(enforce_tool_policy(&no_sudo, "shell_exec", &mut sh_args).is_err());
+    let mut pty_args = json!({"session_id": "pty-1", "input": "sudo id\n"});
+    assert!(enforce_tool_policy(&no_sudo, "pty_io", &mut pty_args).is_err());
+}

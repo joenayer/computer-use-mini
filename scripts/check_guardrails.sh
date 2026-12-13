@@ -14,20 +14,20 @@ fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 # 1. Woodpecker CI only (no .github/workflows/)
 # -----------------------------------------------------------------------------
 if [ -d .github/workflows ]; then
-  fail "1/17: .github/workflows/ directory must not exist (Woodpecker CI only)"
+  fail "1/18: .github/workflows/ directory must not exist (Woodpecker CI only)"
 elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && [ -n "$(git ls-files .github/workflows)" ]; then
-  fail "1/17: tracked files found under .github/workflows/"
+  fail "1/18: tracked files found under .github/workflows/"
 elif [ ! -f .woodpecker/ci.yml ]; then
-  fail "1/17: .woodpecker/ci.yml is missing"
+  fail "1/18: .woodpecker/ci.yml is missing"
 else
-  pass "1/17: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
+  pass "1/18: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
 fi
 
 # -----------------------------------------------------------------------------
 # 2. Zero unsafe Rust
 # -----------------------------------------------------------------------------
 if ! grep -Eq '^[[:space:]]*unsafe_code[[:space:]]*=[[:space:]]*"forbid"' Cargo.toml; then
-  fail "2/17: Cargo.toml must declare unsafe_code = \"forbid\""
+  fail "2/18: Cargo.toml must declare unsafe_code = \"forbid\""
 else
   UNSAFE_HITS="$(python3 - <<'PY'
 import pathlib, re
@@ -61,9 +61,9 @@ print("\n".join(hits))
 PY
 )"
   if [ -n "$UNSAFE_HITS" ]; then
-    fail "2/17: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
+    fail "2/18: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
   else
-    pass "2/17: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
+    pass "2/18: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
   fi
 fi
 
@@ -71,9 +71,9 @@ fi
 # 3. Full version parity (via scripts/bump_version.sh --check) + compile-time UI version
 # -----------------------------------------------------------------------------
 if [ ! -x scripts/bump_version.sh ]; then
-  fail "3/17: scripts/bump_version.sh is missing or not executable"
+  fail "3/18: scripts/bump_version.sh is missing or not executable"
 elif ! bash scripts/bump_version.sh --check >/dev/null; then
-  fail "3/17: version parity check failed (run 'bash scripts/bump_version.sh --check' for diff table)"
+  fail "3/18: version parity check failed (run 'bash scripts/bump_version.sh --check' for diff table)"
 elif PARITY_OUT="$(python3 - <<'PY'
 import pathlib, re, sys
 
@@ -101,9 +101,9 @@ if not any('env!("CARGO_PKG_VERSION")' in p.read_text(encoding="utf-8") for p in
 print(f"v{cargo_ver}")
 PY
 )"; then
-  pass "3/17: 11-file version parity ($PARITY_OUT via scripts/bump_version.sh --check) and compile-time admin_ui version"
+  pass "3/18: 11-file version parity ($PARITY_OUT via scripts/bump_version.sh --check) and compile-time admin_ui version"
 else
-  fail "3/17: manifest version parity / admin_ui version check failed"
+  fail "3/18: manifest version parity / admin_ui version check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -176,9 +176,9 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "4/17: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
+  pass "4/18: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
 else
-  fail "4/17: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
+  fail "4/18: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -187,12 +187,12 @@ fi
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   CLUTTER="$(git ls-files | grep -E '^(dist|logs|target|secrets)/|\.(pyc|zip|tar\.gz|exe)$|(^|/)policy\.json$' || true)"
   if [ -n "$CLUTTER" ]; then
-    fail "5/17: tracked build/log/secret clutter detected:\n$CLUTTER"
+    fail "5/18: tracked build/log/secret clutter detected:\n$CLUTTER"
   else
-    pass "5/17: Zero tracked build/log/secret clutter"
+    pass "5/18: Zero tracked build/log/secret clutter"
   fi
 else
-  pass "5/17: Skipped git tracked clutter check (not a git work tree)"
+  pass "5/18: Skipped git tracked clutter check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -239,12 +239,12 @@ if hits:
 PY
 )"
   if [ -n "$PERSONAL_HITS" ]; then
-    fail "6/17: personal paths or private context references found in tracked files:\n$PERSONAL_HITS"
+    fail "6/18: personal paths or private context references found in tracked files:\n$PERSONAL_HITS"
   else
-    pass "6/17: Zero personal paths or private context leakage in tracked files"
+    pass "6/18: Zero personal paths or private context leakage in tracked files"
   fi
 else
-  pass "6/17: Skipped git tracked privacy check (not a git work tree)"
+  pass "6/18: Skipped git tracked privacy check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -253,20 +253,20 @@ fi
 SYNTAX_OK=1
 for shf in scripts/*.sh; do
   if ! bash -n "$shf"; then
-    fail "7/17: bash -n failed on $shf"
+    fail "7/18: bash -n failed on $shf"
     SYNTAX_OK=0
   fi
 done
 if [ ! -x scripts/install.sh ]; then
-  fail "7/17: scripts/install.sh is not executable"
+  fail "7/18: scripts/install.sh is not executable"
   SYNTAX_OK=0
 fi
 if ! python3 -m py_compile benchmarks/*.py tests/*.py; then
-  fail "7/17: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
+  fail "7/18: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
   SYNTAX_OK=0
 fi
 if [ "$SYNTAX_OK" -eq 1 ]; then
-  pass "7/17: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
+  pass "7/18: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
 fi
 
 # -----------------------------------------------------------------------------
@@ -294,9 +294,9 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "8/17: All src/**/*.rs files within file-size ratchet ceilings"
+  pass "8/18: All src/**/*.rs files within file-size ratchet ceilings"
 else
-  fail "8/17: src/ file-size ratchet exceeded"
+  fail "8/18: src/ file-size ratchet exceeded"
 fi
 
 # -----------------------------------------------------------------------------
@@ -369,9 +369,9 @@ if errors:
 print(f"{size} bytes, zero external CDNs, {js_note}")
 PY
 )"; then
-  pass "9/17: src/admin_ui/ui.html valid ($UI_OUT)"
+  pass "9/18: src/admin_ui/ui.html valid ($UI_OUT)"
 else
-  fail "9/17: src/admin_ui/ui.html guardrail failed"
+  fail "9/18: src/admin_ui/ui.html guardrail failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -434,9 +434,9 @@ pin_summary = f"{len(pins)} README pin(s) match v{cargo_ver}" if pins else f"0 R
 print(f"{pin_summary}, ui.html favicon link & src/main.rs /favicon.ico route present")
 PY
 )"; then
-  pass "10/17: README version pin parity and ui.html favicon link ($DOCS_UI_OUT)"
+  pass "10/18: README version pin parity and ui.html favicon link ($DOCS_UI_OUT)"
 else
-  fail "10/17: README version pin parity / ui.html favicon check failed"
+  fail "10/18: README version pin parity / ui.html favicon check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -512,9 +512,9 @@ if errors:
 print("install.sh, install.ps1, package_release.sh, Makefile, and .woodpecker/ci.yml match canonical release assets")
 PY
 )"; then
-  pass "11/17: Canonical release-asset filename parity ($ASSET_OUT)"
+  pass "11/18: Canonical release-asset filename parity ($ASSET_OUT)"
 else
-  fail "11/17: Canonical release-asset filename parity check failed"
+  fail "11/18: Canonical release-asset filename parity check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -551,9 +551,9 @@ if errors:
 print('extension/popup.html has no hardcoded vX.Y.Z literal and extension/background.js has no "0.6.0" fallback')
 PY
 )"; then
-  pass "12/17: Extension version hygiene ($EXT_VER_OUT)"
+  pass "12/18: Extension version hygiene ($EXT_VER_OUT)"
 else
-  fail "12/17: Extension version hygiene check failed"
+  fail "12/18: Extension version hygiene check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -614,9 +614,9 @@ if errors:
 print("all 15 OSS/AI-SEO docs present, dual MIT/Apache-2.0 license verified, zero private legacy scripts, extension homepage_url set")
 PY
 )"; then
-  pass "13/17: Public OSS community & hygiene checks ($OSS_OUT)"
+  pass "13/18: Public OSS community & hygiene checks ($OSS_OUT)"
 else
-  fail "13/17: Public OSS community & hygiene check failed"
+  fail "13/18: Public OSS community & hygiene check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -690,9 +690,9 @@ if violations:
 print("0 non-regex prod .unwrap()/.expect() across all src/**/*.rs")
 PY
 )"; then
-  pass "14/17: Panic-free production Rust ($UNWRAP_OUT)"
+  pass "14/18: Panic-free production Rust ($UNWRAP_OUT)"
 else
-  fail "14/17: Non-regex prod .unwrap()/.expect() detected in src/"
+  fail "14/18: Non-regex prod .unwrap()/.expect() detected in src/"
 fi
 
 # -----------------------------------------------------------------------------
@@ -764,9 +764,9 @@ if violations:
 print("0 prod panic!/todo!/unimplemented!/dbg! across all src/**/*.rs")
 PY
 )"; then
-  pass "15/17: Zero panic!/todo!/unimplemented!/dbg! in production Rust ($PANIC_MACRO_OUT)"
+  pass "15/18: Zero panic!/todo!/unimplemented!/dbg! in production Rust ($PANIC_MACRO_OUT)"
 else
-  fail "15/17: Forbidden panic!/todo!/unimplemented!/dbg! macro detected in production src/"
+  fail "15/18: Forbidden panic!/todo!/unimplemented!/dbg! macro detected in production src/"
 fi
 
 # -----------------------------------------------------------------------------
@@ -839,9 +839,9 @@ if errors:
 print(f"{len(referenced)} manifest asset(s) verified, {js_note}")
 PY
 )"; then
-  pass "16/17: Chrome extension JS syntax & manifest assets valid ($EXT_ASSET_OUT)"
+  pass "16/18: Chrome extension JS syntax & manifest assets valid ($EXT_ASSET_OUT)"
 else
-  fail "16/17: Chrome extension JS syntax or manifest asset check failed"
+  fail "16/18: Chrome extension JS syntax or manifest asset check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -884,13 +884,57 @@ if violations:
 print("0 innerHTML/outerHTML/document.write sinks across extension/*.js")
 PY
 )"; then
-  pass "17/17: Zero DOM HTML injection sinks in Chrome extension JS ($DOM_SINK_OUT)"
+  pass "17/18: Zero DOM HTML injection sinks in Chrome extension JS ($DOM_SINK_OUT)"
 else
-  fail "17/17: DOM HTML injection sink detected in extension/*.js"
+  fail "17/18: DOM HTML injection sink detected in extension/*.js"
+fi
+
+# -----------------------------------------------------------------------------
+# 18. Single-source SSRF IP guard (src/net_guard.rs) & lowercase PROTECTED_SERVICES
+# -----------------------------------------------------------------------------
+if SSRF_GUARD_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+# (a) `fn is_blocked_ip(` must live ONLY in src/net_guard.rs
+ip_fn_hits = []
+for path in sorted(pathlib.Path("src").rglob("*.rs")):
+    text = path.read_text(encoding="utf-8")
+    for idx, line in enumerate(text.splitlines(), 1):
+        if re.search(r"\bfn\s+is_blocked_ip\s*\(", line):
+            ip_fn_hits.append(f"{path}:{idx}")
+
+if ip_fn_hits != ["src/net_guard.rs:" + ip_fn_hits[0].split(":")[1]] if ip_fn_hits else True:
+    errors.append(
+        f"fn is_blocked_ip() must be defined only in src/net_guard.rs, found: {ip_fn_hits}"
+    )
+
+# (b) Every entry in PROTECTED_SERVICES in src/guard.rs must be lowercase
+guard_text = pathlib.Path("src/guard.rs").read_text(encoding="utf-8")
+m = re.search(r"const\s+PROTECTED_SERVICES\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];", guard_text, re.S)
+if not m:
+    errors.append("PROTECTED_SERVICES constant not found in src/guard.rs")
+else:
+    entries = re.findall(r'"([^"]+)"', m.group(1))
+    bad = [e for e in entries if e != e.lower()]
+    if bad:
+        errors.append(f"PROTECTED_SERVICES contains non-lowercase entries: {bad}")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"is_blocked_ip single-sourced in src/net_guard.rs, {len(entries)} PROTECTED_SERVICES all lowercase")
+PY
+)"; then
+  pass "18/18: Single-source SSRF guard & lowercase PROTECTED_SERVICES ($SSRF_GUARD_OUT)"
+else
+  fail "18/18: SSRF single-source or PROTECTED_SERVICES casing check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 17 guardrails PASSED."
+echo "All 18 guardrails PASSED."

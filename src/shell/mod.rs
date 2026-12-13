@@ -12,5 +12,6 @@ const SENSITIVE_ENV_VARS: &[&str] = &[
     "MINI_MCP_EXT_TOKEN",
 ];
 
+pub(crate) use exec::contains_sudo_word;
 pub use exec::shell_exec;
 pub use pty::PtyManager;

@@ -97,10 +97,11 @@ pub async fn fs_search(args: &Value) -> Result<Value> {
         .get("include_hidden")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let max_results = args
+    let max_results = (args
         .get("max_results")
         .and_then(|v| v.as_u64())
-        .unwrap_or(100) as usize;
+        .unwrap_or(100) as usize)
+        .min(2_000);
     let file_glob = args
         .get("glob")
         .and_then(|v| v.as_str())
@@ -223,8 +224,14 @@ fn list_dir_recursive(
         }
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        let meta = entry.metadata().ok();
-        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        let ft = entry.file_type().ok();
+        let is_symlink = ft.as_ref().map(|t| t.is_symlink()).unwrap_or(false);
+        let is_dir = !is_symlink && ft.as_ref().map(|t| t.is_dir()).unwrap_or(false);
+        let meta = if is_symlink {
+            fs::symlink_metadata(entry.path()).ok()
+        } else {
+            entry.metadata().ok()
+        };
 
         if !include_hidden {
             if name_str.starts_with('.') {
@@ -251,7 +258,7 @@ fn list_dir_recursive(
 
         out.push(json!({
             "path": rel,
-            "kind": if is_dir { "dir" } else { "file" },
+            "kind": if is_symlink { "symlink" } else if is_dir { "dir" } else { "file" },
             "size": size,
             "mode": mode
         }));
@@ -378,6 +385,28 @@ mod tests {
         assert!(hidden_paths.contains(&".git".to_string()));
         assert!(hidden_paths.contains(&".env".to_string()));
         assert!(hidden_paths.contains(&"target".to_string()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_list_reports_cyclic_dir_symlink_without_recursing() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_sym_list_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let loop_link = dir.join("self_loop");
+        std::os::unix::fs::symlink(&dir, &loop_link).unwrap();
+
+        let res = fs_list(&json!({
+            "path": dir.to_string_lossy(),
+            "depth": 4
+        }))
+        .await
+        .unwrap();
+        let entries = res["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], "self_loop");
+        assert_eq!(entries[0]["kind"], "symlink");
 
         let _ = fs::remove_dir_all(&dir);
     }

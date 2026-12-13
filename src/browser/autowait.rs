@@ -258,6 +258,8 @@ impl BrowserEngine {
 
                     let mut step_triggered_dialog = res.get("pending_dialog").is_some()
                         || res.get("blocked_by_dialog").and_then(|v| v.as_bool()) == Some(true);
+                    let step_failed = res.get("ok").and_then(|v| v.as_bool()) == Some(false)
+                        && !step_triggered_dialog;
                     if let Some(sub_steps) = res.get("steps").and_then(|v| v.as_array()) {
                         for s in sub_steps {
                             if s.get("pending_dialog").is_some()
@@ -275,6 +277,19 @@ impl BrowserEngine {
                             obj.remove("tab_id");
                         }
                         step_results.push(item);
+                    }
+                    if step_failed {
+                        let err_msg = step_results
+                            .last()
+                            .and_then(|s| s.get("error").and_then(|e| e.as_str()))
+                            .unwrap_or("step returned ok=false");
+                        return Err(format_step_error(
+                            idx,
+                            steps.len(),
+                            action,
+                            step,
+                            anyhow!("{err_msg}"),
+                        ));
                     }
                     if action == "dialog" {
                         dialog_blocked = false;

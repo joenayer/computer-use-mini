@@ -277,3 +277,24 @@ fn blocks_resolved_windows_protected_and_verbatim_paths() {
     assert!(check_path_guard(r"\\.\C:\Windows\System32\hosts", false).is_some());
     assert!(check_path_guard(r"\\?\C:\ProgramData\secret", false).is_some());
 }
+
+#[test]
+fn blocks_v0106_guard_hardening_regressions() {
+    // PROTECTED_SERVICES must match NetworkManager case-insensitively
+    assert!(check_command_guard("pkill NetworkManager", false).is_some());
+    assert!(check_command_guard("pkill -9 networkmanager", false).is_some());
+
+    // Single-flag destructive rm (-r or -f alone) against protected paths
+    assert!(check_command_guard("rm -r /etc", false).is_some());
+    assert!(check_command_guard("rm -f /etc/fstab", false).is_some());
+
+    // Windows single-flag destructive del/rmdir against protected paths
+    assert!(
+        check_command_guard(r"del /f /q C:\Windows\System32\drivers\etc\hosts", false).is_some()
+    );
+
+    // Multiline interpreter invocation targeting protected path
+    assert!(
+        check_command_guard("python3 -c \"import shutil\nshutil.rmtree('/etc')\"", false).is_some()
+    );
+}

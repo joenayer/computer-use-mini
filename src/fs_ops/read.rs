@@ -1,101 +1,50 @@
 use super::expand_path;
+#[cfg(test)]
+use crate::net_guard::is_blocked_ip;
+use crate::net_guard::{build_ssrf_safe_client, is_redirect_status, validate_public_url};
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::process::Command;
 
 const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_TAIL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_STREAM_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_LINE_BYTES: u64 = 1024 * 1024;
+const MAX_READ_LIMIT: usize = 5_000;
+const MAX_BATCH_PATHS: usize = 32;
 const MAX_URL_BYTES: usize = 5 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
-            let is_this_net = octets[0] == 0;
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-                || is_cgnat
-                || is_this_net
-        }
-        IpAddr::V6(v6) => {
-            let segs = v6.segments();
-            // Handle IPv4-mapped IPv6 addresses (::ffff:a.b.c.d)
-            if segs[0..5] == [0, 0, 0, 0, 0] && segs[5] == 0xffff {
-                let mapped_v4 = Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    segs[6] as u8,
-                    (segs[7] >> 8) as u8,
-                    segs[7] as u8,
-                );
-                return is_blocked_ip(IpAddr::V4(mapped_v4));
+/// Read a single `\n`-delimited line capped at `MAX_LINE_BYTES` to prevent single-line OOM
+/// on multi-GB minified files, draining any overflow bytes up to the next newline.
+fn read_line_bounded<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+    buf.clear();
+    let n = reader
+        .by_ref()
+        .take(MAX_LINE_BYTES)
+        .read_until(b'\n', buf)?;
+    if n == MAX_LINE_BYTES as usize && buf.last() != Some(&b'\n') {
+        let mut discard = [0u8; 8192];
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                break;
             }
-            let is_unique_local = (segs[0] & 0xfe00) == 0xfc00; // fc00::/7
-            let is_link_local = (segs[0] & 0xffc0) == 0xfe80; // fe80::/10
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_unique_local
-                || is_link_local
-        }
-    }
-}
-
-async fn validate_url_ssrf(url_str: &str) -> Result<reqwest::Url> {
-    let parsed =
-        reqwest::Url::parse(url_str).map_err(|e| anyhow!("invalid URL '{url_str}': {e}"))?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(anyhow!(
-                "unsupported URL scheme '{other}' (only http and https allowed)"
-            ));
-        }
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| anyhow!("URL missing host: {url_str}"))?;
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
-
-    if let Ok(ip) = host_clean.parse::<IpAddr>() {
-        if is_blocked_ip(ip) {
-            return Err(anyhow!(
-                "SSRF protection blocked URL '{url_str}': disallowed IP {ip}"
-            ));
-        }
-    } else {
-        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host_clean, port))
-            .await
-            .map_err(|e| anyhow!("DNS resolution failed for '{host_clean}': {e}"))?
-            .collect();
-        if addrs.is_empty() {
-            return Err(anyhow!(
-                "DNS resolution returned no addresses for '{host_clean}'"
-            ));
-        }
-        for addr in &addrs {
-            if is_blocked_ip(addr.ip()) {
-                return Err(anyhow!(
-                    "SSRF protection blocked URL '{url_str}': resolved to disallowed IP {}",
-                    addr.ip()
-                ));
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                reader.consume(pos + 1);
+                break;
             }
+            let len = chunk.len().min(discard.len());
+            discard[..len].copy_from_slice(&chunk[..len]);
+            reader.consume(len);
         }
     }
-    Ok(parsed)
+    Ok(n)
 }
 
 fn strip_line_ending(buf: &mut Vec<u8>) {
@@ -337,8 +286,7 @@ fn read_single_file(
         let mut matches: Vec<String> = Vec::new();
         let mut has_more = false;
         loop {
-            buf.clear();
-            let bytes_read = reader.read_until(b'\n', &mut buf)?;
+            let bytes_read = read_line_bounded(&mut reader, &mut buf)?;
             if bytes_read == 0 {
                 break;
             }
@@ -354,6 +302,9 @@ fn read_single_file(
                     matches.push(format!("{}: {}", line_idx + 1, line));
                 } else {
                     has_more = true;
+                    if file_size > MAX_STREAM_SCAN_BYTES {
+                        break;
+                    }
                 }
             }
         }
@@ -380,13 +331,12 @@ fn read_single_file(
         let mut reader = BufReader::new(file);
         let mut buf = Vec::new();
         if capped {
-            let _ = reader.read_until(b'\n', &mut buf)?;
+            let _ = read_line_bounded(&mut reader, &mut buf)?;
         }
         let mut ring: VecDeque<String> = VecDeque::with_capacity(tail_count.min(4096));
         let mut total: usize = 0;
         loop {
-            buf.clear();
-            let bytes_read = reader.read_until(b'\n', &mut buf)?;
+            let bytes_read = read_line_bounded(&mut reader, &mut buf)?;
             if bytes_read == 0 {
                 break;
             }
@@ -414,10 +364,11 @@ fn read_single_file(
             "truncated": truncated,
             "content": content
         });
-        if end < total {
+        if end < total && !capped {
             res["next_offset"] = json!(end);
         }
         if capped {
+            res["line_numbers_relative"] = json!(true);
             res["tail_capped_bytes"] = json!(MAX_TAIL_BYTES);
             res["size_bytes"] = json!(file_size);
         }
@@ -434,8 +385,7 @@ fn read_single_file(
     let mut partial_scan = false;
 
     loop {
-        buf.clear();
-        let bytes_read = reader.read_until(b'\n', &mut buf)?;
+        let bytes_read = read_line_bounded(&mut reader, &mut buf)?;
         if bytes_read == 0 {
             break;
         }
@@ -458,7 +408,14 @@ fn read_single_file(
     let joined = collected.join("\n");
     let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
     let actual_end = if char_trunc {
-        let emitted = content.lines().count().max(1);
+        let mut emitted = content.lines().count().max(1);
+        let cut_mid_line = joined
+            .as_bytes()
+            .get(content.len())
+            .is_some_and(|&b| b != b'\n');
+        if cut_mid_line && emitted > 1 {
+            emitted -= 1;
+        }
         (effective_start + emitted).min(end)
     } else {
         end
@@ -482,9 +439,10 @@ fn read_single_file(
     Ok(res)
 }
 
-pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Value> {
+pub async fn fs_read(args: &Value, _http_client: &reqwest::Client) -> Result<Value> {
     let offset = args.get("offset").and_then(|v| v.as_i64()).unwrap_or(0);
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(500) as usize;
+    let limit =
+        (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(500) as usize).min(MAX_READ_LIMIT);
     let max_chars = args
         .get("max_chars")
         .and_then(|v| v.as_u64())
@@ -501,13 +459,9 @@ pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Valu
     }
 
     if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
-        let no_redirect_client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| http_client.clone());
+        let no_redirect_client = build_ssrf_safe_client(std::time::Duration::from_secs(20))?;
 
-        let mut current_url = validate_url_ssrf(url).await?;
+        let mut current_url = validate_public_url(url).await?;
         let mut final_resp = None;
         for hop in 0..=MAX_REDIRECTS {
             let r = no_redirect_client
@@ -515,7 +469,7 @@ pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Valu
                 .timeout(std::time::Duration::from_secs(20))
                 .send()
                 .await?;
-            if r.status().is_redirection() {
+            if is_redirect_status(r.status()) {
                 if hop == MAX_REDIRECTS {
                     return Err(anyhow!(
                         "too many redirects (max {MAX_REDIRECTS}) fetching {url}"
@@ -529,7 +483,7 @@ pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Valu
                 let next_url = current_url
                     .join(loc)
                     .map_err(|e| anyhow!("invalid redirect Location '{loc}': {e}"))?;
-                current_url = validate_url_ssrf(next_url.as_str()).await?;
+                current_url = validate_public_url(next_url.as_str()).await?;
                 continue;
             }
             final_resp = Some(r);
@@ -555,22 +509,10 @@ pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Valu
         }
 
         let body = String::from_utf8_lossy(&buf);
-        let max_chars = args
-            .get("max_chars")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(32_000) as usize;
-        let truncated = body.len() > max_chars || hit_byte_cap;
-        let slice = if body.len() > max_chars {
-            let mut idx = max_chars;
-            while idx > 0 && !body.is_char_boundary(idx) {
-                idx -= 1;
-            }
-            &body[..idx]
-        } else {
-            &body
-        };
+        let (slice, char_trunc) = truncate_utf8_chars(&body, max_chars);
+        let truncated = char_trunc || hit_byte_cap;
         return Ok(json!({
-            "url": url,
+            "url": current_url.as_str(),
             "status": status,
             "truncated": truncated,
             "content": slice
@@ -578,6 +520,12 @@ pub async fn fs_read(args: &Value, http_client: &reqwest::Client) -> Result<Valu
     }
 
     if let Some(paths) = args.get("paths").and_then(|v| v.as_array()) {
+        if paths.len() > MAX_BATCH_PATHS {
+            return Err(anyhow!(
+                "fs_read 'paths' exceeds maximum of {MAX_BATCH_PATHS} files (got {})",
+                paths.len()
+            ));
+        }
         let path_list: Vec<String> = paths
             .iter()
             .filter_map(|v| v.as_str().map(|s| s.to_string()))

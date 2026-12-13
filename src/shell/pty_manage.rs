@@ -70,11 +70,17 @@ impl PtyManager {
                         );
                         if let Some(proc) = sys.process(pid) {
                             let name = proc.name().to_string_lossy().to_lowercase();
-                            if !confirm
-                                && guard::PROTECTED_SERVICES
-                                    .iter()
-                                    .any(|s| name.contains(s))
-                            {
+                            let exe_base = proc
+                                .exe()
+                                .and_then(|p| p.file_name())
+                                .map(|n| n.to_string_lossy().to_lowercase())
+                                .unwrap_or_default();
+                            let is_protected = guard::PROTECTED_SERVICES.iter().any(|s| {
+                                name.contains(s)
+                                    || exe_base.contains(s)
+                                    || (s.len() > 15 && name.contains(&s[..15]))
+                            });
+                            if !confirm && is_protected {
                                 let reason = format!("Process {pid_u32} ('{name}') matches protected infrastructure. Pass confirm_destructive=true to kill.");
                                 guard::log_audit(
                                     "pid_kill_blocked",

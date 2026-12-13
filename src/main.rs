@@ -13,6 +13,7 @@ mod handoff;
 mod mcp;
 mod mcp_activity;
 mod metrics;
+mod net_guard;
 mod policy;
 mod shell;
 mod sysinfo_mod;

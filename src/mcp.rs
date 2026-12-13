@@ -129,6 +129,19 @@ async fn dispatch_single(
     args: &Value,
 ) -> anyhow::Result<Value> {
     let t0 = Instant::now();
+    if !policy::ALL_TOOLS.contains(&name) {
+        let msg = unknown_tool_error(name);
+        let elapsed_us = t0.elapsed().as_micros() as u64;
+        state.metrics.record_call(name, false, false, elapsed_us);
+        state.metrics.record_activity(
+            agent_id,
+            name,
+            false,
+            elapsed_us / 1000,
+            &summarize_tool_call(name, args, false, Some(&msg)),
+        );
+        return Err(anyhow::anyhow!("{msg}"));
+    }
     let mut effective_args = args.clone();
     if let Err(reason) = policy::enforce_tool_policy(perms, name, &mut effective_args) {
         let elapsed_us = t0.elapsed().as_micros() as u64;
@@ -394,8 +407,22 @@ pub async fn handle_rpc_for_agent(
                         }
                     }));
                 }
+                let capped_batch_perms;
+                let effective_batch_perms =
+                    if perms.level_for("batch") == policy::ToolLevel::ReadOnly {
+                        let mut p = perms.clone();
+                        for level in p.tools.values_mut() {
+                            if *level != policy::ToolLevel::Off {
+                                *level = policy::ToolLevel::ReadOnly;
+                            }
+                        }
+                        capped_batch_perms = p;
+                        &capped_batch_perms
+                    } else {
+                        perms
+                    };
                 let (val, hoisted_images, is_err, had_blocked) =
-                    handle_batch(state, perms, agent_id, &batch_args).await;
+                    handle_batch(state, effective_batch_perms, agent_id, &batch_args).await;
                 let elapsed_us = t0.elapsed().as_micros() as u64;
                 state.metrics.record_call(
                     "batch",

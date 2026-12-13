@@ -164,12 +164,22 @@ impl PermissionSet {
     }
 
     pub fn level_for(&self, tool: &str) -> ToolLevel {
-        self.tools.get(tool).copied().unwrap_or(ToolLevel::Full)
+        self.tools.get(tool).copied().unwrap_or(ToolLevel::Off)
     }
 
     fn normalize(&mut self) {
+        self.normalize_for_preset("full");
+    }
+
+    fn normalize_for_preset(&mut self, preset: &str) {
+        let preset_defaults = Self::from_preset(preset);
         for &t in ALL_TOOLS {
-            self.tools.entry(t.to_string()).or_insert(ToolLevel::Full);
+            let default_level = preset_defaults
+                .tools
+                .get(t)
+                .copied()
+                .unwrap_or(ToolLevel::Off);
+            self.tools.entry(t.to_string()).or_insert(default_level);
         }
         self.max_fs_depth = self.max_fs_depth.clamp(1, 12);
         if !matches!(
@@ -329,7 +339,7 @@ impl PolicyConfig {
         for (idx, a) in self.agents.iter_mut().enumerate() {
             let fallback = AGENT_COLOR_PALETTE[(idx + 1) % AGENT_COLOR_PALETTE.len()];
             a.color = sanitize_hex_color(&a.color, fallback);
-            a.permissions.normalize();
+            a.permissions.normalize_for_preset(&a.preset);
         }
     }
 }
@@ -424,11 +434,18 @@ impl PolicyStore {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "policy.json".to_string());
         let tmp = self.path.with_file_name(format!("{fname}.tmp.{pid}-{seq}"));
-        fs::write(&tmp, body.as_bytes())?;
-        #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            f.write_all(body.as_bytes())?;
+            f.sync_all()?;
         }
         if let Err(e) = fs::rename(&tmp, &self.path) {
             let _ = fs::remove_file(&tmp);

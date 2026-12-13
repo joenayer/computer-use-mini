@@ -119,17 +119,17 @@ impl RollbackStore {
                 return Err(anyhow!(reason));
             }
         }
+        let mut restored = Vec::new();
+        for (path, content) in items {
+            atomic_write(&path, content.as_bytes())?;
+            restored.push(path.to_string_lossy().to_string());
+        }
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(old) = inner.snapshots.remove(id) {
                 inner.total_bytes = inner.total_bytes.saturating_sub(old.bytes);
             }
             inner.order.retain(|k| k != id);
-        }
-        let mut restored = Vec::new();
-        for (path, content) in items {
-            atomic_write(&path, content.as_bytes())?;
-            restored.push(path.to_string_lossy().to_string());
         }
         Ok(Some(restored))
     }
@@ -173,23 +173,27 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         &uuid::Uuid::new_v4().to_string()[..8]
     );
     let tmp_path = path.with_file_name(tmp_name);
-    match fs::write(&tmp_path, bytes) {
-        Ok(()) => {
-            if let Ok(meta) = fs::metadata(path) {
-                let _ = fs::set_permissions(&tmp_path, meta.permissions());
-            }
-            if fs::rename(&tmp_path, path).is_ok() {
-                return Ok(());
-            }
-            let _ = fs::remove_file(&tmp_path);
-            fs::write(path, bytes)?;
-            Ok(())
-        }
-        Err(_) => {
-            fs::write(path, bytes)?;
-            Ok(())
-        }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
     }
+    if let Ok(meta) = fs::metadata(path) {
+        let _ = fs::set_permissions(&tmp_path, meta.permissions());
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
@@ -307,7 +311,7 @@ pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
                     "bytes": content.len()
                 }))
             }
-            _ => {
+            "write" => {
                 if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
                     return Ok(json!({"blocked": true, "reason": reason}));
                 }
@@ -320,6 +324,9 @@ pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
                     "lines": content.lines().count()
                 }))
             }
+            other => Err(anyhow!(
+                "unknown fs_write action '{other}' (expected write, append, mkdir, move, delete, or write_pdf)"
+            )),
         }
     })
     .await?
@@ -380,5 +387,25 @@ mod tests {
             err2,
             "unknown rollback_id 'rb-missing' (2 recent rollbacks available; rollbacks clear on daemon restart)"
         );
+    }
+
+    #[tokio::test]
+    async fn fs_write_rejects_unknown_action() {
+        let tmp =
+            std::env::temp_dir().join(format!("mini_mcpd_bad_act_{}.txt", uuid::Uuid::new_v4()));
+        let browser = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+        let err = fs_write(
+            &json!({
+                "action": "typo",
+                "path": tmp.to_string_lossy(),
+                "content": "should not write"
+            }),
+            &browser,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unknown fs_write action 'typo'"));
+        assert!(!tmp.exists());
     }
 }

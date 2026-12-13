@@ -109,12 +109,15 @@ impl BrowserEngine {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap_or_else(|_| Client::new()),
-            fetch_http: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .tcp_nodelay(true)
-                .timeout(Duration::from_secs(15))
-                .build()
-                .unwrap_or_else(|_| Client::new()),
+            fetch_http: crate::net_guard::build_ssrf_safe_client(Duration::from_secs(15))
+                .unwrap_or_else(|_| {
+                    Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .timeout(Duration::from_secs(15))
+                        .build()
+                        .unwrap_or_else(|_| Client::new())
+                }),
             transport: transport::BrowserTransport::new(ext_bridge),
             sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             last_snapshots: Arc::new(Mutex::new(HashMap::new())),

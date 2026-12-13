@@ -74,7 +74,7 @@ pub(super) fn fold_output(s: &str, max_chars: usize) -> (String, bool) {
     )
 }
 
-pub(super) fn contains_sudo_word(s: &str) -> bool {
+pub(crate) fn contains_sudo_word(s: &str) -> bool {
     static SUDO_RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = SUDO_RE.get_or_init(|| regex::Regex::new(r"(?i)\bsudo\b").unwrap());
     re.is_match(s)
@@ -235,33 +235,51 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
 
     let read_stdout = async move {
         let mut buf = Vec::new();
-        if let Some(out) = stdout_pipe {
-            let mut limited = out.take(MAX_STREAM_CAPTURE);
+        let mut capped = false;
+        if let Some(mut out) = stdout_pipe {
+            let mut limited = (&mut out).take(MAX_STREAM_CAPTURE);
             let _ = limited.read_to_end(&mut buf).await;
+            if buf.len() as u64 >= MAX_STREAM_CAPTURE {
+                let mut sink = [0u8; 8192];
+                while let Ok(n) = out.read(&mut sink).await {
+                    if n == 0 {
+                        break;
+                    }
+                    capped = true;
+                }
+            }
         }
-        buf
+        (buf, capped)
     };
     let read_stderr = async move {
         let mut buf = Vec::new();
-        if let Some(err) = stderr_pipe {
-            let mut limited = err.take(MAX_STREAM_CAPTURE);
+        let mut capped = false;
+        if let Some(mut err) = stderr_pipe {
+            let mut limited = (&mut err).take(MAX_STREAM_CAPTURE);
             let _ = limited.read_to_end(&mut buf).await;
+            if buf.len() as u64 >= MAX_STREAM_CAPTURE {
+                let mut sink = [0u8; 8192];
+                while let Ok(n) = err.read(&mut sink).await {
+                    if n == 0 {
+                        break;
+                    }
+                    capped = true;
+                }
+            }
         }
-        buf
+        (buf, capped)
     };
 
     let output = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        let (stdout_bytes, stderr_bytes, status) =
+        let ((stdout_bytes, out_capped), (stderr_bytes, err_capped), status) =
             tokio::join!(read_stdout, read_stderr, child.wait());
-        status.map(|st| (stdout_bytes, stderr_bytes, st))
+        status.map(|st| (stdout_bytes, out_capped, stderr_bytes, err_capped, st))
     })
     .await;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     match output {
-        Ok(Ok((stdout_bytes, stderr_bytes, status))) => {
-            let out_capped = stdout_bytes.len() as u64 >= MAX_STREAM_CAPTURE;
-            let err_capped = stderr_bytes.len() as u64 >= MAX_STREAM_CAPTURE;
+        Ok(Ok((stdout_bytes, out_capped, stderr_bytes, err_capped, status))) => {
             let stdout_clean = strip_ansi_str(&String::from_utf8_lossy(&stdout_bytes));
             let stderr_clean = strip_ansi_str(&String::from_utf8_lossy(&stderr_bytes));
             let (stdout, out_trunc) = fold_output(&stdout_clean, max_chars);
@@ -277,7 +295,19 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         Ok(Err(e)) => Err(anyhow!("failed to execute command: {e}")),
         Err(_) => {
             if let Some(pid) = child_pid {
-                let _ = tokio::task::spawn_blocking(move || kill_process_group(pid)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    kill_process_group(pid);
+                    #[cfg(unix)]
+                    if use_sudo && pid > 1 && pid != std::process::id() {
+                        let args = kill_process_group_args(pid);
+                        let _ = std::process::Command::new("sudo")
+                            .arg("-n")
+                            .arg("/bin/kill")
+                            .args(&args)
+                            .output();
+                    }
+                })
+                .await;
             }
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;

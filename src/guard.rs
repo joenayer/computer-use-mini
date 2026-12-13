@@ -21,7 +21,7 @@ pub const PROTECTED_SERVICES: &[&str] = &[
     "docker",
     "containerd",
     "systemd-journald",
-    "NetworkManager",
+    "networkmanager",
 ];
 
 pub const PROTECTED_PATHS: &[&str] = &[
@@ -74,11 +74,14 @@ pub fn audit_log_path() -> PathBuf {
 }
 
 fn open_audit_writer(path: &Path) -> Option<(BufWriter<File>, u64)> {
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path).ok()?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     Some((BufWriter::new(file), size))
 }
@@ -374,7 +377,7 @@ fn matches_destructive_rm(text: &str) -> bool {
             }
         }
 
-        if has_recursive && has_force && hits_protected {
+        if (has_recursive || has_force) && hits_protected {
             return true;
         }
     }
@@ -428,10 +431,21 @@ fn matches_windows_destructive_rm(text: &str) -> bool {
             None => continue,
         };
         let mut has_recursive = false;
+        let mut has_force = false;
         let mut hits_protected = false;
 
         for tok in split_shell_tokens(args_str) {
             let lower = tok.to_ascii_lowercase();
+            if lower == "/f"
+                || lower == "-f"
+                || lower == "-fo"
+                || lower == "-for"
+                || lower == "-forc"
+                || lower == "-force"
+            {
+                has_force = true;
+                continue;
+            }
             if lower == "/s"
                 || lower == "-r"
                 || lower == "-fr"
@@ -467,7 +481,7 @@ fn matches_windows_destructive_rm(text: &str) -> bool {
             }
         }
 
-        if has_recursive && hits_protected {
+        if (has_recursive || has_force) && hits_protected {
             return true;
         }
     }
@@ -611,7 +625,7 @@ pub fn check_command_guard(cmd: &str, confirm_destructive: bool) -> Option<Strin
 
     static INTERPRETER_DESTRUCTIVE_RE: OnceLock<Regex> = OnceLock::new();
     let interp_re = INTERPRETER_DESTRUCTIVE_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:python3?|perl|ruby|node|php)\b[^\n]*\b(?:rmtree|rmSync|rmdirSync|unlink|remove|system|popen|exec|spawn|kill|subprocess)\b").unwrap()
+        Regex::new(r"(?is)\b(?:python3?|perl|ruby|node|php)\b[\s\S]*?\b(?:rmtree|rmSync|rmdirSync|unlink|remove|system|popen|exec|spawn|kill|subprocess)\b").unwrap()
     });
     if interp_re.is_match(&normalized) && mentions_protected_service_or_path(&lower) {
         return Some(

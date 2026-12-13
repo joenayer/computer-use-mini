@@ -65,6 +65,23 @@ pub(crate) fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<
     }
     let target = norm_path_str(raw_path)
         .map_err(|reason| format!("Policy denied path '{raw_path}' ({reason})"))?;
+    if !perms.allow_destructive {
+        let policy_path = super::policy_file_path();
+        let secret_path = crate::guard::user_home_dir()
+            .join(".config")
+            .join("computer-use-mini")
+            .join("secret-path");
+        let audit_path = crate::guard::audit_log_path();
+        for protected in [&policy_path, &secret_path, &audit_path] {
+            if let Ok(p) = norm_path_str(&protected.to_string_lossy()) {
+                if path_within(&target, &p) {
+                    return Err(format!(
+                        "Policy denied path '{raw_path}' (protected control-plane file)"
+                    ));
+                }
+            }
+        }
+    }
     for denied in &perms.denied_paths {
         let d = norm_path_str(denied).map_err(|reason| {
             format!(
@@ -141,7 +158,7 @@ fn enforce_tool_policy_inner(
             }
             "browser_inspect" => {
                 let m = args.get("mode").and_then(|v| v.as_str()).unwrap_or("text");
-                !matches!(m, "set_cookies" | "sync_cookies" | "pdf")
+                matches!(m, "text" | "console" | "network" | "cookies" | "fast_fetch")
             }
             "pty_manage" => {
                 let a = args
@@ -205,10 +222,15 @@ fn enforce_tool_policy_inner(
         }
     }
 
-    // Sudo & destructive gates
-    if matches!(tool, "shell_exec") {
-        let want_sudo = args.get("sudo").and_then(|v| v.as_bool()).unwrap_or(false);
-        if want_sudo && (!perms.allow_sudo || level == ToolLevel::Scoped) {
+    // Sudo & destructive gates (covers both explicit `sudo: true` and inline `sudo` words)
+    if matches!(tool, "shell_exec" | "pty_start" | "pty_io") {
+        let want_sudo_flag = args.get("sudo").and_then(|v| v.as_bool()).unwrap_or(false);
+        let inline_sudo = args
+            .get("command")
+            .or_else(|| args.get("input"))
+            .and_then(|v| v.as_str())
+            .is_some_and(crate::shell::contains_sudo_word);
+        if (want_sudo_flag || inline_sudo) && (!perms.allow_sudo || level == ToolLevel::Scoped) {
             return Err("Policy blocked: sudo execution is disabled for this agent".to_string());
         }
     }

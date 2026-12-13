@@ -107,21 +107,54 @@ impl PtyRing {
     }
 }
 
+/// Apply basic canonical terminal line-discipline edits (`\x08` BS, `\x7f` DEL, `\x15` Ctrl-U)
+/// so erase-character decoy sequences (e.g., `"rmx\x7f -rf /etc\n"`) cannot evade command guards.
+pub(super) fn apply_line_discipline(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\x08' | '\x7f' => {
+                if !matches!(out.chars().last(), None | Some('\n') | Some('\r')) {
+                    out.pop();
+                }
+            }
+            '\x15' => {
+                if let Some(pos) = out.rfind(['\n', '\r']) {
+                    out.truncate(pos + 1);
+                } else {
+                    out.clear();
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 pub(super) fn check_split_line_guard(pending: &str, input: &str, confirm: bool) -> Option<String> {
     if let Some(reason) = guard::check_command_guard(input, confirm) {
         return Some(reason);
     }
+    let cooked_input = apply_line_discipline(input);
+    if cooked_input != input {
+        if let Some(reason) = guard::check_command_guard(&cooked_input, confirm) {
+            return Some(reason);
+        }
+    }
     if pending.is_empty() {
         return None;
     }
-    let combined = format!("{pending}{input}");
-    if let Some(reason) = guard::check_command_guard(&combined, confirm) {
-        return Some(reason);
-    }
-    for line in combined.split(['\n', '\r']) {
-        if !line.is_empty() {
-            if let Some(reason) = guard::check_command_guard(line, confirm) {
-                return Some(reason);
+    let combined_raw = format!("{pending}{input}");
+    let combined = apply_line_discipline(&combined_raw);
+    for candidate in [&combined_raw, &combined] {
+        if let Some(reason) = guard::check_command_guard(candidate, confirm) {
+            return Some(reason);
+        }
+        for line in candidate.split(['\n', '\r']) {
+            if !line.is_empty() {
+                if let Some(reason) = guard::check_command_guard(line, confirm) {
+                    return Some(reason);
+                }
             }
         }
     }
