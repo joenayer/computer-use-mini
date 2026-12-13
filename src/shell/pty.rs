@@ -26,7 +26,7 @@ pub(super) struct PtySession {
     pub(super) command: String,
     pub(super) pid: Option<u32>,
     pub(super) started_at: Instant,
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     pub(super) child: Mutex<Box<dyn Child + Send + Sync>>,
     pub(super) ring: Arc<Mutex<PtyRing>>,
@@ -281,16 +281,42 @@ impl PtyManager {
             let child = pair.slave.spawn_command(cb)?;
             let pid = child.process_id();
             let mut reader = pair.master.try_clone_reader()?;
-            let writer = pair.master.take_writer()?;
+            let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
+            // The terminal reader must not keep the input pipe alive after session teardown.
+            #[cfg(windows)]
+            let initial_writer = Arc::downgrade(&writer);
 
             let ring = Arc::new(Mutex::new(PtyRing::new(MAX_PTY_BUFFER)));
             let ring_bg = ring.clone();
             std::thread::spawn(move || {
                 let mut tmp = [0u8; 4096];
+                #[cfg(windows)]
+                let mut initial_bytes = 0;
                 loop {
                     match reader.read(&mut tmp) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            // ConPTY with inherited cursor waits for the terminal to report a
+                            // position. Only answer the initial query, even if split over reads.
+                            #[cfg(windows)]
+                            {
+                                const QUERY: &[u8] = b"\x1b[6n";
+                                if initial_bytes < QUERY.len() {
+                                    let take = n.min(QUERY.len() - initial_bytes);
+                                    if tmp[..take] == QUERY[initial_bytes..initial_bytes + take] {
+                                        initial_bytes += take;
+                                        if initial_bytes == QUERY.len() {
+                                            if let Some(input) = initial_writer.upgrade() {
+                                                let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
+                                                let _ = input.write_all(b"\x1b[1;1R");
+                                                let _ = input.flush();
+                                            }
+                                        }
+                                    } else {
+                                        initial_bytes = QUERY.len();
+                                    }
+                                }
+                            }
                             let mut r = ring_bg.lock().unwrap_or_else(|e| e.into_inner());
                             r.push(&tmp[..n]);
                         }
@@ -304,7 +330,7 @@ impl PtyManager {
                 command: cmd_clone,
                 pid,
                 started_at: Instant::now(),
-                writer: Mutex::new(writer),
+                writer,
                 master: Mutex::new(pair.master),
                 child: Mutex::new(child),
                 ring,

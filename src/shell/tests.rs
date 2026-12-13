@@ -326,38 +326,54 @@ async fn pty_start_expands_tilde_cwd_and_io_hints_on_unknown_session() {
     let home = guard::user_home_dir();
     let expected = std::fs::canonicalize(&home).unwrap_or(home);
     #[cfg(unix)]
-    let cmd = "pwd -P; sleep 5";
+    let cmd = "printf 'PTY_TEST_CWD=%s:PTY_TEST_CWD_END\\n' \"$(pwd -P)\"; sleep 5";
     #[cfg(windows)]
-    let cmd = "(Get-Location).Path; Start-Sleep -Seconds 5";
+    let cmd = "Write-Output ('PTY_TEST_CWD=' + (Get-Location).Path + ':PTY_TEST_CWD_END'); Start-Sleep -Seconds 5";
 
     let started = mgr
         .start(&json!({
             "command": cmd,
             "cwd": "~",
-            "wait_ms": 250
+            "cols": 500,
+            "wait_ms": 0
         }))
         .await
         .unwrap();
     let sid = started["session_id"].as_str().unwrap().to_string();
-    let out = started["output"].as_str().unwrap_or("");
-    assert!(
-        out.contains(&expected.to_string_lossy().to_string()),
-        "expected PTY output to contain home dir '{}', got: {out:?}",
-        expected.display()
-    );
+
+    let output = mgr
+        .io(&json!({
+            "session_id": sid,
+            "wait_for": ":PTY_TEST_CWD_END",
+            "read_mode": "all",
+            "wait_ms": 5_000
+        }))
+        .await;
 
     // With an active session -> hint lists active session IDs
-    let err_active = mgr
-        .io(&json!({"session_id": "pty-nope"}))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err_active.contains("unknown PTY session 'pty-nope'"));
-    assert!(err_active.contains(&format!("active sessions: [{sid}]")));
+    let err_active = mgr.io(&json!({"session_id": "pty-nope"})).await;
 
     let _ = mgr
         .manage(&json!({"action": "kill", "session_id": sid}))
         .await;
+
+    let output = output.unwrap();
+    let out = output["output"].as_str().unwrap();
+    let actual = out
+        .split_once("PTY_TEST_CWD=")
+        .and_then(|(_, rest)| rest.split_once(":PTY_TEST_CWD_END"))
+        .map(|(path, _)| std::path::PathBuf::from(path));
+    let actual_canon = actual.map(|path| std::fs::canonicalize(&path).unwrap_or(path));
+    assert_eq!(
+        actual_canon.as_deref(),
+        Some(expected.as_path()),
+        "expected PTY output to contain home dir '{}', got: {output}",
+        expected.display(),
+    );
+
+    let err_active = err_active.unwrap_err().to_string();
+    assert!(err_active.contains("unknown PTY session 'pty-nope'"));
+    assert!(err_active.contains(&format!("active sessions: [{sid}]")));
 }
 
 #[test]

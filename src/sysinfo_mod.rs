@@ -621,11 +621,34 @@ mod tests {
         assert!(cold.get("hardware").is_some());
         assert!(cold.get("disks").is_some());
 
+        // Optional tools may be absent or stopped. Unsuccessful probes are retried,
+        // so only include them in the warm timing if the cold snapshot cached data.
+        let mut warm_sections = ["hardware", "disks", "ports", "services"]
+            .map(str::to_string)
+            .to_vec();
+        for (section, field, valid) in [
+            (
+                "docker",
+                "docker_containers",
+                Value::is_array as fn(&Value) -> bool,
+            ),
+            ("tailscale", "tailscale_ipv4", Value::is_string),
+        ] {
+            let warning = format!("{field}_warning");
+            if let Some(value) = cold.get(field) {
+                assert!(valid(value), "invalid {field}: {value}");
+                assert!(cold.get(&warning).is_none());
+                warm_sections.push(section.to_string());
+            } else {
+                assert!(cold[&warning].as_str().is_some_and(|msg| !msg.is_empty()));
+            }
+        }
+
         // Repeat warm calls must return valid host/CPU/RAM/disk fields well under 25 ms.
         let mut warm_timings = Vec::with_capacity(5);
         for _ in 0..5 {
             let start = Instant::now();
-            let snap = get_system_info(&mon, None).await;
+            let snap = get_system_info(&mon, Some(warm_sections.clone())).await;
             let elapsed = start.elapsed();
             warm_timings.push(elapsed);
 
@@ -672,14 +695,8 @@ mod tests {
                 .get("running_user_services")
                 .and_then(|v| v.as_array())
                 .is_some());
-            assert!(snap
-                .get("docker_containers")
-                .and_then(|v| v.as_array())
-                .is_some());
-            assert!(snap
-                .get("tailscale_ipv4")
-                .and_then(|v| v.as_str())
-                .is_some());
+            assert_eq!(snap.get("docker_containers"), cold.get("docker_containers"));
+            assert_eq!(snap.get("tailscale_ipv4"), cold.get("tailscale_ipv4"));
 
             assert!(
                 elapsed < Duration::from_millis(25),

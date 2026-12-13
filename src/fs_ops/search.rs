@@ -248,11 +248,9 @@ fn list_dir_recursive(
         }
 
         let p = entry.path();
-        let rel = p
-            .strip_prefix(root)
-            .unwrap_or(&p)
-            .to_string_lossy()
-            .to_string();
+        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy();
+        #[cfg(windows)]
+        let rel = rel.replace('\\', "/");
         let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let mode = meta.as_ref().map(format_permissions).unwrap_or_default();
 

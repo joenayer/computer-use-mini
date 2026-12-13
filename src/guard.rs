@@ -289,27 +289,27 @@ pub(crate) fn is_protected_windows_path(raw: &str) -> Option<&'static str> {
     None
 }
 
+// Commands can use Unix path syntax even when the server runs on Windows.
+fn normalize_unix_target(path: &str) -> String {
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    format!("/{}", segments.join("/")).to_ascii_lowercase()
+}
+
 fn is_protected_target_arg(arg: &str) -> bool {
     let unquoted = arg.trim_matches(|c| c == '\'' || c == '"');
-    let trimmed = unquoted.trim_end_matches('/');
-    if unquoted == "/"
-        || unquoted == "/*"
-        || trimmed.eq_ignore_ascii_case("/home")
-        || unquoted.eq_ignore_ascii_case("/home/*")
-    {
-        return true;
-    }
     if !unquoted.starts_with('/') {
         return false;
     }
-    let norm = lexical_normalize(Path::new(unquoted));
-    let norm_s = norm.to_string_lossy();
-    let norm_trimmed = norm_s.trim_end_matches('/');
-    let effective = if norm_trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        norm_trimmed.to_ascii_lowercase()
-    };
+    let effective = normalize_unix_target(unquoted);
 
     if effective == "/var/tmp" || effective.starts_with("/var/tmp/") {
         return false;
@@ -317,15 +317,9 @@ fn is_protected_target_arg(arg: &str) -> bool {
     if effective == "/" || effective == "/*" || effective == "/home" || effective == "/home/*" {
         return true;
     }
-    for &prot in PROTECTED_PATHS {
-        if prot == "/" {
-            continue;
-        }
-        if effective == prot || effective.starts_with(&format!("{prot}/")) {
-            return true;
-        }
-    }
-    false
+    PROTECTED_PATHS.iter().any(|&prot| {
+        prot != "/" && (effective == prot || effective.starts_with(&format!("{prot}/")))
+    })
 }
 
 /// Checks if a command runs `rm` with recursive + force flags (combined or split in any order)
@@ -492,9 +486,7 @@ fn mentions_protected_service_or_path(lower: &str) -> bool {
     });
     for cap in re.captures_iter(lower) {
         if let Some(m) = cap.get(1) {
-            let norm = lexical_normalize(Path::new(m.as_str()));
-            let norm_s = norm.to_string_lossy().to_ascii_lowercase();
-            let eff = norm_s.trim_end_matches('/');
+            let eff = normalize_unix_target(m.as_str());
             if eff == "/var/tmp" || eff.starts_with("/var/tmp/") {
                 continue;
             }
@@ -814,6 +806,15 @@ pub fn check_path_guard(path: &str, confirm_destructive: bool) -> Option<String>
         ));
     }
 
+    // A Windows root-relative path gains a drive during canonicalization.
+    #[cfg(windows)]
+    let resolved_str = if Path::new(path).has_root() && !Path::new(path).is_absolute() {
+        normalize_windows_path(&resolved_str)
+            .map_or_else(|| resolved_str.replace('\\', "/"), |p| p[2..].to_owned())
+            .into()
+    } else {
+        resolved_str
+    };
     let trimmed = resolved_str.trim_end_matches('/');
     let normalized = if trimmed.is_empty() { "/" } else { trimmed };
     let normalized_lower = normalized.to_ascii_lowercase();
