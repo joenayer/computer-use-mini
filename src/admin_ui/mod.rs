@@ -1,4 +1,5 @@
 mod handlers;
+mod handlers_update;
 mod http;
 mod install;
 mod present;
@@ -8,6 +9,8 @@ mod tunnel;
 mod tests;
 #[cfg(test)]
 mod tests_routes;
+#[cfg(test)]
+mod tests_routes_update;
 
 pub use http::is_local_admin_request;
 pub use tunnel::{
@@ -27,7 +30,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
 
 const ADMIN_HTML: &str = include_str!("ui.html");
 const ADMIN_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none"><rect x="1.5" y="1.5" width="29" height="29" rx="7" fill="#141413" stroke="#2C2C2A" stroke-width="1"/><circle cx="25" cy="7" r="2.2" fill="#E84A27"/><rect x="6.5" y="9.5" width="19" height="14" rx="2.2" stroke="#F5F3EE" stroke-width="1.8"/><line x1="7" y1="13.5" x2="25" y2="13.5" stroke="#F5F3EE" stroke-width="1.5"/><path d="M10.5 16.3L13.6 18.7L10.5 21.1" stroke="#F5F3EE" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
@@ -65,29 +67,6 @@ fn default_w() -> u32 {
 }
 fn default_h() -> u32 {
     1080
-}
-
-#[derive(Deserialize)]
-struct PresetReq {
-    preset: String,
-}
-
-#[derive(Deserialize)]
-struct TestLinkReq {
-    url: String,
-}
-
-#[derive(Deserialize)]
-struct HandoffResolveReq {
-    id: String,
-    #[serde(default = "default_true")]
-    approved: bool,
-    #[serde(default)]
-    reply: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn ext_token_configured() -> bool {
@@ -218,25 +197,25 @@ impl AdminControl {
             (&Method::GET, "/api/admin/ptys") => handlers::handle_ptys_list(&self.state),
             (&Method::GET, "/api/admin/rollbacks") => handlers::handle_rollbacks_list(&self.state),
             (&Method::GET, "/api/admin/browser-tabs") => {
-                handlers::handle_browser_tabs(&self.state).await
+                handlers_update::handle_browser_tabs(&self.state).await
             }
             (&Method::POST, "/api/admin/handoff/resolve") => {
-                self.handle_handoff_resolve(&headers, req.into_body()).await
+                handlers::handle_handoff_resolve(&self.state, &headers, req.into_body()).await
             }
             (&Method::POST, "/api/admin/reload-extension") => {
-                handlers::handle_reload_extension(&self.state).await
+                handlers_update::handle_reload_extension(&self.state).await
             }
             (&Method::POST, "/api/admin/open-chrome-extensions") => {
-                handlers::handle_open_chrome_extensions().await
+                handlers_update::handle_open_chrome_extensions().await
             }
             (&Method::POST, "/api/admin/open-extension-dir") => {
-                handlers::handle_open_extension_dir(&self.state).await
+                handlers_update::handle_open_extension_dir(&self.state).await
             }
             (&Method::POST, "/api/admin/update/check") => {
-                handlers::handle_update_check(&self.state).await
+                handlers_update::handle_update_check(&self.state).await
             }
             (&Method::POST, "/api/admin/update/apply") => {
-                handlers::handle_update_apply(&self.state, &headers, req.into_body()).await
+                handlers_update::handle_update_apply(&self.state, &headers, req.into_body()).await
             }
             (&Method::GET, "/api/admin/mcp-config") => {
                 let primary_url = self.effective_primary_url();
@@ -248,7 +227,7 @@ impl AdminControl {
                 )
             }
             (&Method::GET, "/api/admin/doctor") => {
-                handlers::handle_doctor(&self.state, &self.base_url).await
+                handlers_update::handle_doctor(&self.state, &self.base_url).await
             }
             (&Method::POST, "/api/admin/tunnel/install") => {
                 // Installing software always requires an explicit request from the portal.
@@ -278,7 +257,15 @@ impl AdminControl {
             (&Method::POST, "/api/admin/tunnel/start") => self.handle_tunnel_start().await,
             (&Method::POST, "/api/admin/tunnel/stop") => self.handle_tunnel_stop().await,
             (&Method::POST, "/api/admin/test-link") => {
-                self.handle_test_link(&headers, req.into_body()).await
+                let primary_url = self.effective_primary_url();
+                handlers::handle_test_link(
+                    &self.state,
+                    &headers,
+                    req.into_body(),
+                    &self.base_url,
+                    &primary_url,
+                )
+                .await
             }
             (&Method::POST, "/api/admin/reload") => {
                 let policy = self.state.policy.clone();
@@ -293,7 +280,7 @@ impl AdminControl {
                 }
             }
             (&Method::POST, "/api/admin/preset") => {
-                self.handle_preset(&headers, req.into_body()).await
+                handlers::handle_preset(&headers, req.into_body()).await
             }
             (&Method::PUT, "/api/admin/policy") => {
                 self.handle_policy_put(&headers, req.into_body()).await
@@ -504,28 +491,6 @@ impl AdminControl {
         }))
     }
 
-    async fn handle_handoff_resolve(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
-        let req: HandoffResolveReq =
-            match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-        let id = req.id.trim();
-        if id.is_empty() {
-            return AdminResponse::json_err(StatusCode::BAD_REQUEST, "missing 'id'");
-        }
-        let resolved = self.state.handoffs.resolve(id, req.approved, req.reply);
-        if !resolved {
-            return AdminResponse::json_err(StatusCode::NOT_FOUND, "not found");
-        }
-        AdminResponse::json_ok(json!({
-            "ok": true,
-            "resolved": true,
-            "id": id,
-            "approved": req.approved
-        }))
-    }
-
     async fn handle_tunnel_start(&self) -> AdminResponse {
         let port = crate::configured_port();
         match tokio::task::spawn_blocking(move || start_quick_tunnel(port)).await {
@@ -540,105 +505,6 @@ impl AdminControl {
             Ok(()) => AdminResponse::json_ok(json!({ "active": false })),
             Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
-    }
-
-    async fn handle_test_link(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
-        let body: TestLinkReq = match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await
-        {
-            Ok(b) => b,
-            Err(resp) => return resp,
-        };
-        let target = body.url.trim().to_string();
-        let port = crate::configured_port();
-        let cfg = self.state.policy.snapshot();
-        let primary_url = self.effective_primary_url();
-        if !is_allowed_test_link(&target, &primary_url, &self.base_url, port, &cfg) {
-            return AdminResponse::json_err(
-                StatusCode::FORBIDDEN,
-                "Link target does not match this server",
-            );
-        }
-        let t0 = Instant::now();
-        let rpc = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "control-center",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }
-        });
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(6))
-            .build()
-            .unwrap_or_else(|_| self.state.http_client.clone());
-        match client
-            .post(&target)
-            .timeout(Duration::from_secs(6))
-            .json(&rpc)
-            .send()
-            .await
-        {
-            Ok(mut resp) => {
-                let status = resp.status().as_u16();
-                let latency_ms = t0.elapsed().as_millis() as u64;
-                let ok = if status == 200 {
-                    const MAX_TEST_LINK_BODY: usize = 64 * 1024;
-                    let mut buf = Vec::new();
-                    let mut read_ok = true;
-                    loop {
-                        match resp.chunk().await {
-                            Ok(Some(chunk)) => {
-                                if buf.len().saturating_add(chunk.len()) > MAX_TEST_LINK_BODY {
-                                    read_ok = false;
-                                    break;
-                                }
-                                buf.extend_from_slice(&chunk);
-                            }
-                            Ok(None) => break,
-                            Err(_) => {
-                                read_ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    read_ok
-                        && serde_json::from_slice::<Value>(&buf)
-                            .ok()
-                            .and_then(|j| j.get("result").cloned())
-                            .is_some()
-                } else {
-                    false
-                };
-                AdminResponse::json_ok(json!({
-                    "ok": ok,
-                    "status": status,
-                    "latency_ms": latency_ms
-                }))
-            }
-            Err(_) => AdminResponse::json_ok(
-                json!({ "ok": false, "error": "Could not reach this address. Check the connection and try again." }),
-            ),
-        }
-    }
-
-    async fn handle_preset(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
-        let body: PresetReq = match read_json_body(headers, body, 64 * 1024, "Invalid JSON").await {
-            Ok(b) => b,
-            Err(resp) => return resp,
-        };
-        if !matches!(
-            body.preset.as_str(),
-            "full" | "coder" | "browser" | "readonly" | "screen"
-        ) {
-            return AdminResponse::json_err(StatusCode::BAD_REQUEST, "unknown preset");
-        }
-        AdminResponse::json_ok(crate::policy::PermissionSet::from_preset(&body.preset))
     }
 
     async fn handle_policy_put(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
