@@ -99,44 +99,199 @@ pub(super) fn target_entry_js(step: &Value) -> Result<String> {
     }
 }
 
-pub(super) fn locate_element_center_js(target_entry: &str) -> String {
+pub(super) fn locate_element_center_js(target_entry: &str, force: bool) -> String {
+    let force_js = if force { "true" } else { "false" };
     format!(
         r#"(() => {{
             const entry = {target_entry};
             if (!entry || !entry.el) return null;
             const el = entry.el;
-            el.scrollIntoView({{block:'center', inline:'center'}});
-            const r = el.getBoundingClientRect();
-            let ox = 0, oy = 0;
-            let w = el.ownerDocument.defaultView;
-            while (w && w !== window.top && w.frameElement) {{
-                try {{
-                    const fr = w.frameElement.getBoundingClientRect();
-                    ox += fr.left;
-                    oy += fr.top;
-                    w = w.parent;
-                }} catch (_) {{
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            function deepHit(x, y) {{
+                let doc = document, cx = x, cy = y, hit = null;
+                for (let d = 0; d < 12; d++) {{
+                    const ind = doc && doc.getElementById ? doc.getElementById('__mini_mcp_ind__') : null;
+                    const prev = ind ? ind.style.display : null;
+                    if (ind) ind.style.display = 'none';
+                    let cur = null;
+                    try {{ cur = doc && typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(cx, cy) : null; }}
+                    finally {{ if (ind) ind.style.display = prev || ''; }}
+                    if (!cur || cur === hit) break;
+                    hit = cur;
+                    if (hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function') {{ doc = hit.shadowRoot; continue; }}
+                    if ((hit.tagName || '').toUpperCase() === 'IFRAME') {{
+                        try {{
+                            if (hit.contentDocument) {{
+                                const fr = hit.getBoundingClientRect();
+                                cx -= fr.left; cy -= fr.top; doc = hit.contentDocument; continue;
+                            }}
+                        }} catch (_) {{}}
+                    }}
                     break;
                 }}
+                return hit;
             }}
-            return {{x: ox + r.left + r.width/2, y: oy + r.top + r.height/2}};
+            function isOcc(target, hit) {{
+                if (!hit || hit === target) return false;
+                if (target.contains(hit) || hit.contains(target)) return false;
+                if (target.shadowRoot && target.shadowRoot.contains(hit)) return false;
+                if (hit.shadowRoot && hit.shadowRoot.contains(target)) return false;
+                return true;
+            }}
+            function compute() {{
+                const r = el.getBoundingClientRect();
+                let ox = 0, oy = 0, w = win;
+                while (w && w !== window.top && w.frameElement) {{
+                    try {{
+                        const fr = w.frameElement.getBoundingClientRect();
+                        ox += fr.left; oy += fr.top; w = w.parent;
+                    }} catch (_) {{ break; }}
+                }}
+                const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                const inView = r.width > 0 && r.height > 0 && r.bottom >= 0 && r.top <= win.innerHeight && r.right >= 0 && r.left <= win.innerWidth;
+                return {{ cx, cy, ox, oy, x: ox + cx, y: oy + cy, inView }};
+            }}
+            function probeQuad(c) {{
+                const r = el.getBoundingClientRect();
+                const vL = Math.max(0, r.left), vR = Math.min(win.innerWidth, r.right);
+                const vT = Math.max(0, r.top), vB = Math.min(win.innerHeight, r.bottom);
+                const vw = vR - vL, vh = vB - vT;
+                if (vw <= 1 || vh <= 1) return null;
+                for (const [fx, fy] of [[0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]]) {{
+                    const px = vL + vw * fx, py = vT + vh * fy;
+                    const h = deepHit(c.ox + px, c.oy + py);
+                    if (!isOcc(el, h)) return {{ ...c, cx: px, cy: py, x: c.ox + px, y: c.oy + py }};
+                }}
+                return null;
+            }}
+            function findStickyBar(node) {{
+                let cur = node;
+                while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement) {{
+                    const st = win.getComputedStyle(cur);
+                    if (st && (st.position === 'fixed' || st.position === 'sticky')) {{
+                        const hr = cur.getBoundingClientRect();
+                        return hr.height > 0 && hr.height < win.innerHeight * 0.4 ? {{ el: cur, rect: hr }} : null;
+                    }}
+                    cur = cur.parentElement;
+                }}
+                return null;
+            }}
+            let c = compute();
+            let hit = c.inView ? deepHit(c.x, c.y) : null;
+            if (!c.inView || isOcc(el, hit)) {{
+                el.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
+                c = compute();
+                hit = deepHit(c.x, c.y);
+            }}
+            if (!{force_js} && isOcc(el, hit)) {{
+                const alt = probeQuad(c);
+                if (alt) {{ c = alt; hit = el; }}
+                else {{
+                    const bar = findStickyBar(hit);
+                    if (bar) {{
+                        const delta = bar.rect.top < win.innerHeight / 2 ? -(bar.rect.height + 24) : bar.rect.height + 24;
+                        win.scrollBy({{ top: delta, behavior: 'instant' }});
+                        c = compute();
+                        hit = deepHit(c.x, c.y);
+                        if (isOcc(el, hit)) {{
+                            const alt2 = probeQuad(c);
+                            if (alt2) {{ c = alt2; hit = el; }}
+                        }}
+                    }}
+                }}
+            }}
+            if (!{force_js} && isOcc(el, hit)) {{
+                const closestRef = hit.closest ? hit.closest('[data-mcp-ref]') : null;
+                const rawRef = (hit.getAttribute && hit.getAttribute('data-mcp-ref')) || (window.__mcpRefWeakMap && window.__mcpRefWeakMap.get(hit)) || (closestRef && closestRef.getAttribute('data-mcp-ref')) || null;
+                const hitRef = rawRef !== null && rawRef !== undefined && String(rawRef) !== '' ? rawRef : null;
+                const hitTag = (hit.tagName || '').toLowerCase();
+                const refPart = hitRef ? ' [' + hitRef + ']' : '';
+                return {{
+                    occluded: true,
+                    occluded_by: {{
+                        ref: hitRef,
+                        tag: hitTag,
+                        text: (hit.innerText || (hit.getAttribute && hit.getAttribute('aria-label')) || '').trim().slice(0, 80)
+                    }},
+                    hint: 'Dismiss overlapping <' + hitTag + '>' + refPart + ' or pass force:true',
+                    error: 'Target is occluded by an overlapping element; dismiss or scroll past it first'
+                }};
+            }}
+            return {{x: c.x, y: c.y}};
         }})()"#
     )
 }
 
-pub(super) fn focus_and_clear_js(target_entry: &str, clear: bool) -> String {
-    format!(
+pub(super) fn focus_and_clear_js(
+    target_entry: &str,
+    clear: bool,
+    fill_value: Option<&str>,
+) -> Result<String> {
+    let fill_json = match fill_value {
+        Some(v) => serde_json::to_string(v)?,
+        None => "null".to_string(),
+    };
+    Ok(format!(
         r#"(() => {{
             const entry = {target_entry};
-            if (!entry || !entry.el) return false;
+            if (!entry || !entry.el) return {{ok: false, handled: false}};
             const el = entry.el;
-            el.scrollIntoView({{block:'center'}});
+            const doc = el.ownerDocument || document;
+            const win = doc.defaultView || window;
+            el.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
             el.focus();
+            const fillVal = {fill_json};
+            if ({clear} && el.isContentEditable && fillVal !== null) {{
+                const strVal = String(fillVal);
+                let inserted = false;
+                try {{
+                    const sel = win.getSelection && win.getSelection();
+                    if (sel && typeof doc.createRange === 'function') {{
+                        const range = doc.createRange();
+                        range.selectNodeContents(el);
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                    }}
+                    if (typeof win.InputEvent === 'function') {{
+                        el.dispatchEvent(new win.InputEvent('beforeinput', {{bubbles:true, cancelable:true, composed:true, data:strVal, inputType:'insertText'}}));
+                    }}
+                    const matchNow = () => String(el.textContent ?? '') === strVal || String(el.innerText ?? '').trim() === strVal.trim();
+                    if (matchNow()) inserted = true;
+                    else if (typeof doc.execCommand === 'function') {{
+                        doc.execCommand('insertText', false, strVal);
+                        if (matchNow()) inserted = true;
+                    }}
+                }} catch (_) {{}}
+                if (!inserted) {{
+                    el.textContent = strVal;
+                    const ev = typeof win.InputEvent === 'function'
+                        ? new win.InputEvent('input', {{bubbles:true, cancelable:true, composed:true, data:strVal, inputType:'insertText'}})
+                        : new win.Event('input', {{bubbles:true, cancelable:true, composed:true}});
+                    el.dispatchEvent(ev);
+                }}
+                el.dispatchEvent(new win.Event('change', {{bubbles:true, composed:true}}));
+                return {{ok: true, handled: true}};
+            }}
             if ({clear}) {{
                 if (el.isContentEditable) {{
-                    el.textContent = '';
+                    try {{
+                        const sel = win.getSelection && win.getSelection();
+                        if (sel && typeof doc.createRange === 'function') {{
+                            const range = doc.createRange();
+                            range.selectNodeContents(el);
+                            sel.removeAllRanges();
+                            sel.addRange(range);
+                        }}
+                        if (typeof doc.execCommand === 'function') doc.execCommand('delete', false);
+                    }} catch (_) {{}}
+                    if (el.textContent) {{
+                        el.textContent = '';
+                        const ev = typeof win.InputEvent === 'function'
+                            ? new win.InputEvent('input', {{bubbles:true, cancelable:true, composed:true, data:'', inputType:'deleteContentBackward'}})
+                            : new win.Event('input', {{bubbles:true, cancelable:true, composed:true}});
+                        el.dispatchEvent(ev);
+                    }}
                 }} else if ('value' in el) {{
-                    const win = el.ownerDocument.defaultView || window;
                     const proto = el.tagName === 'TEXTAREA'
                         ? win.HTMLTextAreaElement.prototype
                         : win.HTMLInputElement.prototype;
@@ -146,10 +301,10 @@ pub(super) fn focus_and_clear_js(target_entry: &str, clear: bool) -> String {
                     el.dispatchEvent(new win.Event('input', {{bubbles:true}}));
                 }}
             }}
-            return true;
+            return {{ok: true, handled: false}};
         }})()"#,
         clear = if clear { "true" } else { "false" }
-    )
+    ))
 }
 
 pub(super) fn select_option_js(target_entry: &str, value: &str) -> Result<String> {
@@ -158,25 +313,101 @@ pub(super) fn select_option_js(target_entry: &str, value: &str) -> Result<String
             const entry = {target_entry};
             if (!entry || !entry.el) return {{ok: false, reason: 'element not found'}};
             const el = entry.el;
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            el.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
             const want = {val};
-            let matched = false;
-            if (el.options) {{
-                for (const opt of Array.from(el.options)) {{
-                    if (opt.value === want || opt.text.trim() === want) {{
-                        el.value = opt.value;
-                        matched = true;
-                        break;
+            const wantLower = String(want).trim().toLowerCase();
+            function matchTier(items, getFields) {{
+                for (let tier = 0; tier < 3; tier++) {{
+                    for (let idx = 0; idx < items.length; idx++) {{
+                        for (const f of getFields(items[idx])) {{
+                            if (!f) continue;
+                            const ft = String(f).trim();
+                            if (tier === 0 && (f === want || ft === want)) return idx;
+                            if (tier === 1 && ft.toLowerCase() === wantLower) return idx;
+                            if (tier === 2 && wantLower && ft.toLowerCase().includes(wantLower)) return idx;
+                        }}
                     }}
                 }}
-            }} else {{
-                el.value = want;
-                matched = true;
+                return -1;
             }}
-            if (!matched) return {{ok: false, reason: 'option not found: ' + want}};
-            const win = el.ownerDocument.defaultView || window;
-            el.dispatchEvent(new win.Event('input', {{bubbles:true}}));
-            el.dispatchEvent(new win.Event('change', {{bubbles:true}}));
-            return {{ok: true, value: el.value}};
+            function fmtAvail(labels) {{
+                const shown = labels.slice(0, 12).join(', ');
+                return labels.length > 12 ? '[' + shown + ', ... (+' + (labels.length - 12) + ' more)]' : '[' + shown + ']';
+            }}
+            function clickEl(target) {{
+                const r = target.getBoundingClientRect();
+                const opts = {{bubbles:true, cancelable:true, composed:true, view:win, clientX:r.left+r.width/2, clientY:r.top+r.height/2, button:0, buttons:1}};
+                target.dispatchEvent(new win.PointerEvent('pointerdown', opts));
+                target.dispatchEvent(new win.MouseEvent('mousedown', opts));
+                if (typeof target.focus === 'function') target.focus({{preventScroll:true}});
+                target.dispatchEvent(new win.PointerEvent('pointerup', {{...opts, buttons:0}}));
+                target.dispatchEvent(new win.MouseEvent('mouseup', {{...opts, buttons:0}}));
+                if (typeof target.click === 'function') target.click();
+                else target.dispatchEvent(new win.MouseEvent('click', {{...opts, buttons:0}}));
+            }}
+            const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+            const hasPopup = ((el.getAttribute && el.getAttribute('aria-haspopup')) || '').toLowerCase();
+            const isAria = role === 'combobox' || role === 'listbox' || hasPopup === 'listbox' || (el.hasAttribute && el.hasAttribute('aria-expanded'));
+            if (el.tagName === 'SELECT') {{
+                const opts = Array.from(el.options);
+                const idx = matchTier(opts, o => [o.value, o.text, o.label]);
+                if (idx < 0) {{
+                    const avail = opts.map(o => {{ const t = (o.text || '').trim(); return t && o.value && t !== o.value ? t + ' (' + o.value + ')' : (t || o.value); }});
+                    return {{ok: false, reason: 'Option "' + want + '" not found in <select>. Available options: ' + fmtAvail(avail)}};
+                }}
+                el.selectedIndex = idx;
+                const setter = Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype, 'value')?.set;
+                if (setter) setter.call(el, el.options[idx].value);
+                else el.value = el.options[idx].value;
+                el.dispatchEvent(new win.Event('input', {{bubbles:true, composed:true}}));
+                el.dispatchEvent(new win.Event('change', {{bubbles:true, composed:true}}));
+                return {{ok: true, value: el.value, selected: el.value}};
+            }}
+            if (isAria) {{
+                if (role !== 'listbox' && el.getAttribute('aria-expanded') !== 'true') clickEl(el);
+                const seen = new Set(), cands = [];
+                function isVis(n) {{
+                    const r = n.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) return false;
+                    const st = win.getComputedStyle(n);
+                    return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+                }}
+                function pushOpts(root, reqVis) {{
+                    if (!root || !root.querySelectorAll) return;
+                    for (const o of root.querySelectorAll('[role="option"]')) {{
+                        if (!seen.has(o) && (!reqVis || isVis(o))) {{ seen.add(o); cands.push(o); }}
+                    }}
+                }}
+                const linked = ((el.getAttribute('aria-controls') || '') + ' ' + (el.getAttribute('aria-owns') || '')).trim().split(/\s+/).filter(Boolean);
+                const rn = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
+                for (const id of linked) {{
+                    const box = (rn && rn.getElementById && rn.getElementById(id)) || document.getElementById(id);
+                    if (box) pushOpts(box, false);
+                }}
+                if (cands.length === 0 && role === 'listbox') pushOpts(el, false);
+                if (cands.length === 0) {{
+                    (function walk(root, depth) {{
+                        if (!root || depth > 12) return;
+                        pushOpts(root, true);
+                        for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{
+                            if (n.shadowRoot) walk(n.shadowRoot, depth + 1);
+                        }}
+                    }})(document, 0);
+                }}
+                const optText = o => (o.innerText || o.textContent || (o.getAttribute && o.getAttribute('aria-label')) || '').replace(/\s+/g, ' ').trim();
+                const optVal = o => ((o.getAttribute && (o.getAttribute('data-value') || o.getAttribute('value'))) || '').trim();
+                const idx = matchTier(cands, o => [optVal(o), optText(o)]);
+                if (idx < 0) {{
+                    const avail = cands.map(o => optText(o) || optVal(o)).filter(Boolean);
+                    return {{ok: false, reason: 'Option "' + want + '" not found in ARIA ' + (role || 'dropdown') + '. Available options: ' + fmtAvail(avail)}};
+                }}
+                const picked = cands[idx];
+                const label = optText(picked) || optVal(picked);
+                clickEl(picked);
+                return {{ok: true, value: label, selected: label, custom_select: true}};
+            }}
+            return {{ok: false, reason: 'select target is <' + (el.tagName || '').toLowerCase() + '>, expected <select> or ARIA combobox/listbox'}};
         }})()"#,
         val = serde_json::to_string(value)?
     ))
@@ -601,5 +832,59 @@ mod tests {
             !fp_block.contains("node.value"),
             "fingerprint must never read sensitive node.value: {fp_block}"
         );
+    }
+
+    #[test]
+    fn locate_element_center_js_includes_quadrant_probe_sticky_nudge_and_hint() {
+        let js = locate_element_center_js("window.__mcpRefMap[1]", false);
+        for tok in [
+            "probeQuad",
+            "[0.25, 0.5]",
+            "[0.75, 0.5]",
+            "[0.5, 0.25]",
+            "[0.5, 0.75]",
+            "findStickyBar",
+            "win.innerHeight * 0.4",
+            "win.scrollBy",
+            "occluded: true",
+            "Dismiss overlapping <",
+            "or pass force:true",
+        ] {
+            assert!(js.contains(tok), "missing occlusion recovery token: {tok}");
+        }
+    }
+
+    #[test]
+    fn focus_and_clear_js_handles_contenteditable_exec_command_and_fallback() {
+        let js = focus_and_clear_js("window.__mcpRefMap[2]", true, Some("Hello")).unwrap();
+        for tok in [
+            "el.isContentEditable",
+            "createRange",
+            "selectNodeContents",
+            "execCommand('insertText', false, strVal)",
+            "new win.InputEvent('input'",
+            "handled: true",
+        ] {
+            assert!(js.contains(tok), "missing contenteditable token: {tok}");
+        }
+    }
+
+    #[test]
+    fn select_option_js_supports_three_tier_matching_and_aria_dropdowns() {
+        let js = select_option_js("window.__mcpRefMap[3]", "Priority").unwrap();
+        for tok in [
+            "matchTier",
+            "Available options:",
+            "role === 'combobox'",
+            "role === 'listbox'",
+            "aria-haspopup",
+            "aria-expanded",
+            "aria-controls",
+            "aria-owns",
+            "[role=\"option\"]",
+            "custom_select: true",
+        ] {
+            assert!(js.contains(tok), "missing select resilience token: {tok}");
+        }
     }
 }
