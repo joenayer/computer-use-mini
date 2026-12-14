@@ -69,7 +69,7 @@ if [ -z "${TAG}" ] || [ "${TAG}" = "latest" ]; then
   if [ -z "${TAG}" ] && command -v gh >/dev/null 2>&1; then
     TAG="$(gh release view -R "${REPO}" --json tagName -q '.tagName' 2>/dev/null || true)"
   fi
-  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.10.12 to pin a version)"
+  [ -n "${TAG}" ] || err "failed to resolve latest release tag from ${API_URL} (set MINI_MCP_VERSION=v0.10.13 to pin a version)"
 else
   case "${TAG}" in
     v*) ;;
