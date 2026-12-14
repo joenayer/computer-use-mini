@@ -793,8 +793,8 @@ async fn desktop_act_steps_short_circuits_on_error_and_preserves_trailing_wait()
                     let args = body["params"]["arguments"].clone();
                     log.lock().await.push((tool.clone(), args.clone()));
                     if tool == "run_steps" {
-                        let first_action = args["steps"][0]["action"].as_str().unwrap_or("");
-                        if first_action == "fail_here" {
+                        let first_tok = args["steps"][0]["element_token"].as_str().unwrap_or("");
+                        if first_tok == "fail_here" {
                             return (
                                 StatusCode::OK,
                                 Json(json!({
@@ -847,7 +847,7 @@ async fn desktop_act_steps_short_circuits_on_error_and_preserves_trailing_wait()
     let err_res = client
         .act(&json!({
             "steps": [
-                {"action": "fail_here"},
+                {"action": "click", "element_token": "fail_here"},
                 {"action": "wait_ms", "ms": 50},
                 {"action": "click", "x": 10, "y": 10}
             ]

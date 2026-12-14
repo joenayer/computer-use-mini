@@ -8,15 +8,27 @@ use tokio::sync::Mutex;
 
 mod actions;
 mod observe;
+mod win_dialog;
 mod win_tab;
 mod window_select;
 
+pub(super) const TRANSIENT_RETRY_DELAYS_MS: &[u64] = &[150, 350];
+
 #[cfg(test)]
-use actions::{clamp_step_wait_ms, normalize_step, MAX_SINGLE_WAIT_MS, MAX_TOTAL_STEPS_WAIT_MS};
+use actions::{
+    clamp_step_wait_ms, enrich_set_value_response, extract_observed_element_value,
+    is_unverified_set_value_response, normalize_and_validate_steps, normalize_step,
+    MAX_SINGLE_WAIT_MS, MAX_TOTAL_STEPS_WAIT_MS,
+};
 #[cfg(test)]
 use observe::{
     annotate_windows_result, clamp_timeout_ms, effective_max_image_dimension, filter_apps_result,
     MAX_OBSERVE_TIMEOUT_MS, MIN_OBSERVE_TIMEOUT_MS,
+};
+#[cfg(test)]
+use win_dialog::{
+    extract_win_dialog_request, is_explicit_win32_dialog_target, should_try_win_dialog_fallback,
+    WIN_DIALOG_ACT_PS,
 };
 #[cfg(test)]
 use win_tab::{parse_select_tab_request, WIN_SELECT_TAB_PS};
@@ -82,6 +94,28 @@ fn should_retry_session(status_code: u16, body: &str) -> bool {
     false
 }
 
+fn is_transient_reqwest_error(err: &reqwest::Error) -> bool {
+    if err.is_connect() || err.is_timeout() {
+        return true;
+    }
+    let lower = err.to_string().to_ascii_lowercase();
+    [
+        "connection refused",
+        "connection reset",
+        "broken pipe",
+        "unexpected eof",
+        "closed before message completed",
+        "channel closed",
+        "timed out",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_transient_http_status(status: u16) -> bool {
+    matches!(status, 502..=504)
+}
+
 #[derive(Clone)]
 pub struct CuaClient {
     http: Client,
@@ -89,6 +123,7 @@ pub struct CuaClient {
     token: String,
     session_id: Arc<Mutex<Option<String>>>,
     next_id: Arc<AtomicU64>,
+    retry_delays_ms: Vec<u64>,
 }
 
 impl CuaClient {
@@ -132,6 +167,7 @@ impl CuaClient {
             token,
             session_id: Arc::new(Mutex::new(None)),
             next_id: Arc::new(AtomicU64::new(1)),
+            retry_delays_ms: TRANSIENT_RETRY_DELAYS_MS.to_vec(),
         }
     }
 
@@ -149,6 +185,7 @@ impl CuaClient {
             token: String::new(),
             session_id: Arc::new(Mutex::new(None)),
             next_id: Arc::new(AtomicU64::new(1)),
+            retry_delays_ms: vec![15, 30],
         }
     }
 
@@ -162,6 +199,44 @@ impl CuaClient {
             req.header("Authorization", format!("Bearer {}", self.token))
         } else {
             req
+        }
+    }
+
+    /// Sends a request with bounded fast backoff retries on transient transport errors
+    /// (connection refused/reset/timeout) or transient 502/503/504 responses, e.g. when
+    /// a WinForms modal dialog briefly blocks the local `127.0.0.1:8791` UI thread.
+    async fn send_with_retry<F>(
+        &self,
+        mut make_req: F,
+    ) -> std::result::Result<reqwest::Response, reqwest::Error>
+    where
+        F: FnMut() -> reqwest::RequestBuilder,
+    {
+        let mut attempt = 0usize;
+        loop {
+            match make_req().send().await {
+                Ok(resp) => {
+                    if is_transient_http_status(resp.status().as_u16())
+                        && attempt < self.retry_delays_ms.len()
+                    {
+                        let _ = resp.bytes().await;
+                        let delay_ms = self.retry_delays_ms[attempt];
+                        attempt += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    return Ok(resp);
+                }
+                Err(err) => {
+                    if is_transient_reqwest_error(&err) && attempt < self.retry_delays_ms.len() {
+                        let delay_ms = self.retry_delays_ms[attempt];
+                        attempt += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
         }
     }
 
@@ -183,9 +258,7 @@ impl CuaClient {
         });
         let handshake_timeout = std::time::Duration::from_secs(10);
         let resp = self
-            .post_json(&req_body)
-            .timeout(handshake_timeout)
-            .send()
+            .send_with_retry(|| self.post_json(&req_body).timeout(handshake_timeout))
             .await?;
 
         let status = resp.status();
@@ -232,12 +305,15 @@ impl CuaClient {
             }
         });
 
-        let mut req = self.post_json(&body);
-        if !sid.is_empty() {
-            req = req.header("mcp-session-id", &sid);
-        }
-
-        let resp = req.send().await?;
+        let resp = self
+            .send_with_retry(|| {
+                let mut req = self.post_json(&body);
+                if !sid.is_empty() {
+                    req = req.header("mcp-session-id", &sid);
+                }
+                req
+            })
+            .await?;
         let status = resp.status();
         if status.as_u16() == 404 || status.as_u16() == 400 {
             let err_bytes = resp.bytes().await.unwrap_or_default();
@@ -257,14 +333,18 @@ impl CuaClient {
                     "method": "tools/call",
                     "params": {
                         "name": name,
-                        "arguments": arguments
+                        "arguments": &arguments
                     }
                 });
-                let mut req2 = self.post_json(&body2);
-                if !sid2.is_empty() {
-                    req2 = req2.header("mcp-session-id", &sid2);
-                }
-                let resp2 = req2.send().await?;
+                let resp2 = self
+                    .send_with_retry(|| {
+                        let mut req2 = self.post_json(&body2);
+                        if !sid2.is_empty() {
+                            req2 = req2.header("mcp-session-id", &sid2);
+                        }
+                        req2
+                    })
+                    .await?;
                 return Self::parse_mcp_response(resp2).await;
             }
             return Err(anyhow!("cua-driver HTTP {status}: {err_text}"));
