@@ -166,59 +166,63 @@ async fn dispatch_single(
     let args = &effective_args;
     let is_handoff =
         name == "browser_act" && args.get("action").and_then(Value::as_str) == Some("ask_user");
-    let res = match name {
-        "about_this_machine" => Ok(Value::String(sysinfo_mod::about_text())),
-        "system_info" => {
-            let sections = args.get("sections").and_then(|v| v.as_array()).map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect::<Vec<String>>()
-            });
-            let want_mcp = match &sections {
-                None => true,
-                Some(list) if list.is_empty() => true,
-                Some(list) => list.iter().any(|s| s.eq_ignore_ascii_case("mcp")),
-            };
-            let mut val = sysinfo_mod::get_system_info(&state.sysmon, sections).await;
-            if want_mcp {
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert(
-                        "mcp".into(),
-                        state.metrics.snapshot(
-                            state.pty.active_count(),
-                            state.browser.active_session_count().await,
-                        ),
-                    );
+    let audit_agent = agent_id.unwrap_or("primary").to_string();
+    let res = crate::guard::with_audit_agent(audit_agent, async {
+        match name {
+            "about_this_machine" => Ok(Value::String(sysinfo_mod::about_text())),
+            "system_info" => {
+                let sections = args.get("sections").and_then(|v| v.as_array()).map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect::<Vec<String>>()
+                });
+                let want_mcp = match &sections {
+                    None => true,
+                    Some(list) if list.is_empty() => true,
+                    Some(list) => list.iter().any(|s| s.eq_ignore_ascii_case("mcp")),
+                };
+                let mut val = sysinfo_mod::get_system_info(&state.sysmon, sections).await;
+                if want_mcp {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "mcp".into(),
+                            state.metrics.snapshot(
+                                state.pty.active_count(),
+                                state.browser.active_session_count().await,
+                            ),
+                        );
+                    }
                 }
+                Ok(val)
             }
-            Ok(val)
+            "shell_exec" => shell::shell_exec(args).await,
+            "pty_start" => state.pty.start(args).await,
+            "pty_io" => state.pty.io(args).await,
+            "pty_manage" => state.pty.manage(args).await,
+            "fs_read" => fs_ops::fs_read(args, &state.http_client).await,
+            "fs_write" => fs_ops::fs_write(args, &state.browser).await,
+            "fs_edit" => fs_ops::fs_edit(args, &state.rollbacks).await,
+            "fs_search" => fs_ops::fs_search(args).await,
+            "fs_list" => fs_ops::fs_list(args).await,
+            "browser_tabs" => state.browser.tabs(args).await,
+            "browser_snapshot" => state.browser.snapshot(args).await,
+            "browser_act" if is_handoff => {
+                state
+                    .handoffs
+                    .handle_browser_ask_user(&state.browser, &state.ext_bridge, args, agent_id)
+                    .await
+            }
+            "browser_act" => state.browser.act(args).await,
+            "browser_eval" => state.browser.eval(args).await,
+            "browser_inspect" => state.browser.inspect(args).await,
+            "desktop_observe" => state.desktop.observe(args).await,
+            "desktop_act" => state.desktop.act(args).await,
+            "desktop_clipboard" => state.desktop.clipboard(args).await,
+            "desktop_advanced" => state.desktop.advanced(args).await,
+            _ => Err(anyhow::anyhow!("{}", unknown_tool_error(name))),
         }
-        "shell_exec" => shell::shell_exec(args).await,
-        "pty_start" => state.pty.start(args).await,
-        "pty_io" => state.pty.io(args).await,
-        "pty_manage" => state.pty.manage(args).await,
-        "fs_read" => fs_ops::fs_read(args, &state.http_client).await,
-        "fs_write" => fs_ops::fs_write(args, &state.browser).await,
-        "fs_edit" => fs_ops::fs_edit(args, &state.rollbacks).await,
-        "fs_search" => fs_ops::fs_search(args).await,
-        "fs_list" => fs_ops::fs_list(args).await,
-        "browser_tabs" => state.browser.tabs(args).await,
-        "browser_snapshot" => state.browser.snapshot(args).await,
-        "browser_act" if is_handoff => {
-            state
-                .handoffs
-                .handle_browser_ask_user(&state.browser, &state.ext_bridge, args, agent_id)
-                .await
-        }
-        "browser_act" => state.browser.act(args).await,
-        "browser_eval" => state.browser.eval(args).await,
-        "browser_inspect" => state.browser.inspect(args).await,
-        "desktop_observe" => state.desktop.observe(args).await,
-        "desktop_act" => state.desktop.act(args).await,
-        "desktop_clipboard" => state.desktop.clipboard(args).await,
-        "desktop_advanced" => state.desktop.advanced(args).await,
-        _ => Err(anyhow::anyhow!("{}", unknown_tool_error(name))),
-    };
+    })
+    .await;
     let elapsed_us = t0.elapsed().as_micros() as u64;
     let blocked = res.as_ref().ok().is_some_and(result_is_blocked);
     let ok = res.as_ref().ok().is_some_and(|v| !result_is_error(v));

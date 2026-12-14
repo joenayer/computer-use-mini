@@ -145,15 +145,10 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
         }
         found
     } else {
-        let created = store.create_agent(
+        let created = store.create_agent(crate::policy::CreateAgentParams::new(
             opts.name.clone(),
             opts.preset.clone(),
-            false,
-            false,
-            1920,
-            1080,
-            None,
-        )?;
+        ))?;
         println!(
             "Created agent profile '{}' (id: {}, preset: {}).",
             created.name, created.id, opts.preset

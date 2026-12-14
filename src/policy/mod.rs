@@ -185,7 +185,7 @@ impl PermissionSet {
                 .unwrap_or(ToolLevel::Off);
             self.tools.entry(t.to_string()).or_insert(default_level);
         }
-        self.max_fs_depth = self.max_fs_depth.clamp(1, 12);
+        self.max_fs_depth = self.max_fs_depth.clamp(1, 6);
         if !matches!(
             self.default_browser_profile.as_str(),
             "auto" | "agent" | "user"
@@ -305,11 +305,51 @@ impl AutoUpdateConfig {
     }
 }
 
+/// Parameters for creating a new agent profile.
+pub struct CreateAgentParams {
+    pub name: String,
+    pub preset: String,
+    pub enable_seat: bool,
+    pub enable_monitor: bool,
+    pub mon_width: u32,
+    pub mon_height: u32,
+    pub color: Option<String>,
+    pub setup: AgentSetup,
+}
+
+impl CreateAgentParams {
+    pub fn new(name: impl Into<String>, preset: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            preset: preset.into(),
+            enable_seat: false,
+            enable_monitor: false,
+            mon_width: 1920,
+            mon_height: 1080,
+            color: None,
+            setup: AgentSetup::default(),
+        }
+    }
+}
+
+/// Summary of the primary link metadata returned by primary lifecycle updates.
+#[derive(Debug, Clone, Serialize)]
+pub struct PrimaryAgentSummary {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyConfig {
     #[serde(default = "default_schema_version")]
     #[allow(dead_code)]
     version: u32,
+    #[serde(default = "default_true")]
+    pub primary_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_secret_path: Option<String>,
     #[serde(default)]
     pub public_base_url: Option<String>,
     #[serde(default)]
@@ -330,6 +370,8 @@ impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
             version: 1,
+            primary_enabled: true,
+            primary_secret_path: None,
             public_base_url: None,
             visual_indicators: VisualIndicatorConfig::default(),
             auto_update: AutoUpdateConfig::default(),
@@ -349,6 +391,14 @@ impl PolicyConfig {
     }
 
     fn normalize(&mut self) {
+        if let Some(ref mut sp) = self.primary_secret_path {
+            let trimmed = sp.trim().trim_end_matches('/');
+            if trimmed.len() <= 1 || !trimmed.starts_with('/') {
+                self.primary_secret_path = None;
+            } else {
+                *sp = trimmed.to_string();
+            }
+        }
         if let Some(ref mut u) = self.public_base_url {
             let trimmed = u.trim().trim_end_matches('/').to_string();
             if trimmed.is_empty()
@@ -488,26 +538,44 @@ impl PolicyStore {
 
     pub fn save_if_current(
         &self,
-        cfg: PolicyConfig,
+        mut cfg: PolicyConfig,
         revision: Option<&str>,
     ) -> Result<Option<PolicyConfig>> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if revision.is_some_and(|tag| tag != self.snapshot().revision()) {
+        let current = self.snapshot();
+        if revision.is_some_and(|tag| tag != current.revision()) {
             return Ok(None);
+        }
+        if cfg.primary_secret_path.is_none() {
+            cfg.primary_secret_path = current.primary_secret_path;
         }
         self.save_config_locked(cfg).map(Some)
     }
 
+    pub fn effective_primary_secret_path(&self, fallback: &str) -> String {
+        let cfg = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        cfg.primary_secret_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback)
+            .to_string()
+    }
+
     /// Resolve which agent's PermissionSet applies to `req_path` using constant-time path matching.
-    /// Returns `Some((agent_id, permissions))` if `req_path` matches the primary secret path or
-    /// any enabled agent's secret path.
+    /// Returns `Some((agent_id, permissions))` if `req_path` matches the primary secret path (when
+    /// enabled) or any enabled agent's secret path.
     pub fn resolve_for_request(
         &self,
         req_path: &str,
         primary_secret_path: &str,
     ) -> Option<(String, PermissionSet)> {
         let cfg = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        if path_matches_ct(req_path, primary_secret_path) {
+        let effective_primary = cfg
+            .primary_secret_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(primary_secret_path);
+        if cfg.primary_enabled && path_matches_ct(req_path, effective_primary) {
             return Some(("primary".to_string(), cfg.global.clone()));
         }
         for agent in &cfg.agents {
@@ -560,18 +628,8 @@ impl PolicyStore {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_agent(
-        &self,
-        name: String,
-        preset: String,
-        enable_seat: bool,
-        enable_monitor: bool,
-        mon_width: u32,
-        mon_height: u32,
-        color: Option<String>,
-    ) -> Result<AgentProfile> {
-        self.create_agent_with_setup(
+    pub fn create_agent(&self, params: CreateAgentParams) -> Result<AgentProfile> {
+        let CreateAgentParams {
             name,
             preset,
             enable_seat,
@@ -579,22 +637,8 @@ impl PolicyStore {
             mon_width,
             mon_height,
             color,
-            AgentSetup::default(),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_agent_with_setup(
-        &self,
-        name: String,
-        preset: String,
-        enable_seat: bool,
-        enable_monitor: bool,
-        mon_width: u32,
-        mon_height: u32,
-        color: Option<String>,
-        setup: AgentSetup,
-    ) -> Result<AgentProfile> {
+            setup,
+        } = params;
         if setup.app_id.as_ref().is_some_and(|s| {
             s.is_empty()
                 || s.len() > 64
@@ -608,7 +652,7 @@ impl PolicyStore {
         if clean_name.is_empty() {
             return Err(anyhow!("agent name cannot be empty"));
         }
-        if clean_name.len() > 128 {
+        if clean_name.chars().count() > 128 {
             return Err(anyhow!("agent name cannot exceed 128 characters"));
         }
         if !matches!(
@@ -719,13 +763,14 @@ impl PolicyStore {
         name: Option<String>,
         color: Option<String>,
         enabled: Option<bool>,
+        use_remote: Option<bool>,
     ) -> Result<Option<AgentProfile>> {
         if let Some(ref raw_name) = name {
             let trimmed = raw_name.trim();
             if trimmed.is_empty() {
                 return Err(anyhow!("agent name cannot be empty"));
             }
-            if trimmed.len() > 128 {
+            if trimmed.chars().count() > 128 {
                 return Err(anyhow!("agent name cannot exceed 128 characters"));
             }
         }
@@ -744,6 +789,9 @@ impl PolicyStore {
         if let Some(en) = enabled {
             agent.enabled = en;
         }
+        if let Some(remote) = use_remote {
+            agent.use_remote = Some(remote);
+        }
         let updated = agent.clone();
         self.save_config_locked(cfg)?;
         drop(_guard);
@@ -753,10 +801,76 @@ impl PolicyStore {
                 "id": updated.id,
                 "name": updated.name,
                 "color": updated.color,
-                "enabled": updated.enabled
+                "enabled": updated.enabled,
+                "use_remote": updated.use_remote
             }),
         );
         Ok(Some(updated))
+    }
+
+    pub fn update_primary_agent(
+        &self,
+        name: Option<String>,
+        color: Option<String>,
+        enabled: Option<bool>,
+    ) -> Result<PrimaryAgentSummary> {
+        if let Some(ref raw_name) = name {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                return Err(anyhow!("agent name cannot be empty"));
+            }
+            if trimmed.chars().count() > 128 {
+                return Err(anyhow!("agent name cannot exceed 128 characters"));
+            }
+        }
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.snapshot();
+        if let Some(raw_name) = name {
+            cfg.visual_indicators.primary_name = raw_name.trim().to_string();
+        }
+        if let Some(raw_color) = color {
+            let fallback = cfg.visual_indicators.primary_color.clone();
+            cfg.visual_indicators.primary_color = sanitize_hex_color(&raw_color, &fallback);
+        }
+        if let Some(en) = enabled {
+            cfg.primary_enabled = en;
+        }
+        let saved = self.save_config_locked(cfg)?;
+        drop(_guard);
+        let summary = PrimaryAgentSummary {
+            id: "primary".to_string(),
+            name: saved.visual_indicators.primary_name.clone(),
+            color: saved.visual_indicators.primary_color.clone(),
+            enabled: saved.primary_enabled,
+        };
+        guard::log_audit(
+            "agent_updated",
+            json!({
+                "id": "primary",
+                "name": summary.name,
+                "color": summary.color,
+                "enabled": summary.enabled
+            }),
+        );
+        Ok(summary)
+    }
+
+    pub fn rotate_primary_secret(&self) -> Result<String> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.snapshot();
+        let new_secret = generate_secret_path();
+        cfg.primary_secret_path = Some(new_secret.clone());
+        let name = cfg.visual_indicators.primary_name.clone();
+        self.save_config_locked(cfg)?;
+        drop(_guard);
+        guard::log_audit(
+            "agent_secret_rotated",
+            json!({
+                "id": "primary",
+                "name": name
+            }),
+        );
+        Ok(new_secret)
     }
 
     pub fn rotate_agent_secret(&self, agent_id: &str) -> Result<Option<AgentProfile>> {

@@ -1,6 +1,7 @@
 mod handlers;
 mod http;
 mod install;
+mod present;
 mod tunnel;
 
 #[cfg(test)]
@@ -15,17 +16,17 @@ pub use tunnel::{
 };
 
 use self::http::*;
-use self::tunnel::start_quick_tunnel;
+use self::tunnel::{invalidate_tunnel_provider_cache, start_quick_tunnel};
 use crate::guard;
 use crate::mcp::AppState;
-use crate::policy::{PolicyConfig, AGENT_COLOR_PALETTE, ALL_TOOLS};
+use crate::policy::{CreateAgentParams, PolicyConfig, AGENT_COLOR_PALETTE, ALL_TOOLS};
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const ADMIN_HTML: &str = include_str!("ui.html");
@@ -125,6 +126,11 @@ fn build_tool_defs() -> Vec<Value> {
         .collect()
 }
 
+fn cached_tool_defs() -> &'static [Value] {
+    static TOOL_DEFS: OnceLock<Vec<Value>> = OnceLock::new();
+    TOOL_DEFS.get_or_init(build_tool_defs)
+}
+
 fn render_admin_html() -> String {
     // Keep the portal self-contained in the executable, with inspectable source modules.
     ADMIN_HTML
@@ -143,6 +149,22 @@ fn render_admin_html() -> String {
 }
 
 impl AdminControl {
+    fn effective_primary_url(&self) -> String {
+        let effective_secret = self
+            .state
+            .policy
+            .effective_primary_secret_path(&self.state.secret_path);
+        if effective_secret == self.state.secret_path {
+            self.primary_url.clone()
+        } else {
+            format!(
+                "{}{}",
+                self.base_url.trim_end_matches('/'),
+                effective_secret
+            )
+        }
+    }
+
     async fn handle(self, peer: SocketAddr, req: Request<Body>) -> AdminResponse {
         let path = req.uri().path().to_string();
         let is_api = path.starts_with("/api/admin/");
@@ -176,12 +198,7 @@ impl AdminControl {
                 AdminResponse::svg_ok(body, "public, max-age=86400")
             }
             (&Method::GET | &Method::HEAD, "/ui" | "/ui/") => {
-                let html = if method == Method::HEAD {
-                    String::new()
-                } else {
-                    render_admin_html()
-                };
-                AdminResponse::html_ok(html)
+                AdminResponse::ui_bundle(&headers, method == Method::HEAD)
             }
             (&Method::GET, "/api/admin/state") => self.handle_state().await,
             (&Method::GET, "/api/admin/audit") => {
@@ -213,12 +230,15 @@ impl AdminControl {
             (&Method::POST, "/api/admin/update/apply") => {
                 handlers::handle_update_apply(&self.state, &headers, req.into_body()).await
             }
-            (&Method::GET, "/api/admin/mcp-config") => handlers::handle_mcp_config(
-                &self.state,
-                query_str.as_deref(),
-                &self.base_url,
-                &self.primary_url,
-            ),
+            (&Method::GET, "/api/admin/mcp-config") => {
+                let primary_url = self.effective_primary_url();
+                handlers::handle_mcp_config(
+                    &self.state,
+                    query_str.as_deref(),
+                    &self.base_url,
+                    &primary_url,
+                )
+            }
             (&Method::GET, "/api/admin/doctor") => {
                 handlers::handle_doctor(&self.state, &self.base_url).await
             }
@@ -233,8 +253,12 @@ impl AdminControl {
                     );
                 }
                 match tokio::task::spawn_blocking(install::install_cloudflared).await {
-                    Ok(Ok(())) => AdminResponse::json_ok(json!({ "ok": true })),
+                    Ok(Ok(())) => {
+                        invalidate_tunnel_provider_cache();
+                        AdminResponse::json_ok(json!({ "ok": true }))
+                    }
                     Ok(Err(err)) => {
+                        invalidate_tunnel_provider_cache();
                         AdminResponse::json_err(StatusCode::BAD_REQUEST, err.to_string())
                     }
                     Err(_) => AdminResponse::json_err(
@@ -331,6 +355,9 @@ impl AdminControl {
                         Ok(v) => v,
                         Err(resp) => return resp,
                     };
+                    if agent_id == "primary" {
+                        return handlers::handle_primary_rotate(&self.state, &self.base_url).await;
+                    }
                     return handlers::handle_agent_rotate(&self.state, &agent_id, &self.base_url)
                         .await;
                 }
@@ -343,6 +370,16 @@ impl AdminControl {
                 };
                 match *method {
                     Method::PATCH => {
+                        if agent_id == "primary" {
+                            let primary_url = self.effective_primary_url();
+                            return handlers::handle_primary_patch(
+                                &self.state,
+                                headers,
+                                body,
+                                &primary_url,
+                            )
+                            .await;
+                        }
                         return handlers::handle_agent_patch(&self.state, headers, body, &agent_id)
                             .await;
                     }
@@ -414,10 +451,12 @@ impl AdminControl {
         let (bind_url, _) = crate::resolve_local_bind_url();
         let cws_id = std::env::var("MINI_MCP_CWS_EXTENSION_ID").ok();
         let cws_url = resolve_cws_url_from_id(cws_id.as_deref());
+        let primary_url = self.effective_primary_url();
         AdminResponse::json_ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "base_url": self.base_url,
-            "primary_url": self.primary_url,
+            "primary_url": primary_url,
+            "primary_enabled": policy_snap.primary_enabled,
             "local_url": bind_url,
             "cws_url": cws_url,
             "is_public_https": self.base_url.starts_with("https://"),
@@ -434,7 +473,7 @@ impl AdminControl {
             "extension": self.state.ext_bridge.status(),
             "extension_dir": extension_dir,
             "pending_handoffs": self.state.handoffs.list_pending(),
-            "tool_defs": build_tool_defs(),
+            "tool_defs": cached_tool_defs(),
             "metrics": metrics_snap,
             "host": {
                 "rss_mb": rss_mb,
@@ -507,7 +546,8 @@ impl AdminControl {
         let target = body.url.trim().to_string();
         let port = crate::configured_port();
         let cfg = self.state.policy.snapshot();
-        if !is_allowed_test_link(&target, &self.primary_url, &self.base_url, port, &cfg) {
+        let primary_url = self.effective_primary_url();
+        if !is_allowed_test_link(&target, &primary_url, &self.base_url, port, &cfg) {
             return AdminResponse::json_err(
                 StatusCode::FORBIDDEN,
                 "Link target does not match this server",
@@ -633,16 +673,16 @@ impl AdminControl {
             };
         let policy = self.state.policy.clone();
         match tokio::task::spawn_blocking(move || {
-            policy.create_agent_with_setup(
-                body.name,
-                body.preset,
-                body.enable_seat,
-                body.enable_monitor,
-                body.mon_width,
-                body.mon_height,
-                body.color,
-                body.setup,
-            )
+            policy.create_agent(CreateAgentParams {
+                name: body.name,
+                preset: body.preset,
+                enable_seat: body.enable_seat,
+                enable_monitor: body.enable_monitor,
+                mon_width: body.mon_width,
+                mon_height: body.mon_height,
+                color: body.color,
+                setup: body.setup,
+            })
         })
         .await
         {

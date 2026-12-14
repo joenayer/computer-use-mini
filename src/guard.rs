@@ -137,13 +137,28 @@ fn audit_sender() -> &'static SyncSender<AuditMsg> {
     })
 }
 
+tokio::task_local! {
+    static AUDIT_AGENT_ID: String;
+}
+
+/// Run an async MCP tool dispatch with `agent_id` attributed to all `log_audit` calls on this task.
+pub async fn with_audit_agent<F: std::future::Future>(agent_id: String, fut: F) -> F::Output {
+    AUDIT_AGENT_ID.scope(agent_id, fut).await
+}
+
 /// Non-blocking audit logger — pushes JSONL line to a dedicated background writer thread.
 pub fn log_audit(action: &str, details: Value) {
-    let entry = json!({
+    let agent_id = AUDIT_AGENT_ID.try_with(|id| id.clone()).ok();
+    let mut entry = json!({
         "ts": crate::time_util::now_rfc3339(),
         "action": action,
         "details": details,
     });
+    if let Some(aid) = agent_id {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("agent_id".to_string(), Value::String(aid));
+        }
+    }
     let _ = audit_sender().try_send(AuditMsg::Line(entry.to_string()));
 }
 

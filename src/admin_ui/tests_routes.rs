@@ -304,7 +304,7 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
             ("x-content-type-options", "nosniff"),
             ("x-frame-options", "DENY"),
             ("referrer-policy", "no-referrer"),
-            ("cache-control", "no-store"),
+            ("cache-control", if csp { "private, no-cache" } else { "no-store" }),
         ] {
             assert_eq!(h.get(k).unwrap(), v);
         }
@@ -602,15 +602,7 @@ async fn admin_mcp_config_local_param_and_state_local_and_cws_urls() {
     let (state, dir) = make_test_state();
     let agent = state
         .policy
-        .create_agent(
-            "LocalCoder".into(),
-            "coder".into(),
-            false,
-            false,
-            1920,
-            1080,
-            None,
-        )
+        .create_agent(crate::policy::CreateAgentParams::new("LocalCoder", "coder"))
         .unwrap();
     let mut cfg = state.policy.snapshot();
     cfg.public_base_url = Some("https://mini.example.com".into());
@@ -671,6 +663,334 @@ async fn admin_mcp_config_local_param_and_state_local_and_cws_urls() {
         val["url"],
         json!("https://mini.example.com/mcp-primary-test")
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_primary_lifecycle_pause_update_and_rotate() {
+    let (state, dir) = make_test_state();
+    let old_secret = state.secret_path.clone();
+
+    // Default state exposes primary_enabled = true
+    let (st, sv) = call_admin(state.clone(), Method::GET, "/api/admin/state", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sv["primary_enabled"], json!(true));
+    assert!(state
+        .policy
+        .resolve_for_request(&old_secret, &old_secret)
+        .is_some());
+
+    // Pause + rename + recolor primary via PATCH /api/admin/agents/primary
+    let (st, pv) = call_admin(
+        state.clone(),
+        Method::PATCH,
+        "/api/admin/agents/primary",
+        Some(json!({"enabled": false, "name": "Desk Primary", "color": "#15803D"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pv["primary_enabled"], json!(false));
+    assert_eq!(pv["agent"]["name"], json!("Desk Primary"));
+    assert_eq!(pv["agent"]["color"], json!("#15803d"));
+
+    // Paused primary_url is blocked by MCP auth
+    assert!(state
+        .policy
+        .resolve_for_request(&old_secret, &old_secret)
+        .is_none());
+
+    // Resume primary and rotate secret path
+    let (st, _) = call_admin(
+        state.clone(),
+        Method::PATCH,
+        "/api/admin/agents/primary",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, rot) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/agents/primary/rotate",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let new_secret = rot["secret_path"].as_str().unwrap().to_string();
+    assert_ne!(new_secret, old_secret);
+    assert_eq!(
+        rot["primary_url"],
+        json!(format!("https://mini.example.com{new_secret}"))
+    );
+    // Old primary URL is invalidated; new primary URL resolves
+    assert!(state
+        .policy
+        .resolve_for_request(&old_secret, &old_secret)
+        .is_none());
+    assert!(state
+        .policy
+        .resolve_for_request(&new_secret, &old_secret)
+        .is_some());
+
+    // Persisted across reload
+    let reloaded = crate::policy::PolicyStore::load_from(state.policy.path().to_path_buf());
+    assert_eq!(
+        reloaded.effective_primary_secret_path(&old_secret),
+        new_secret
+    );
+    assert!(reloaded.snapshot().primary_enabled);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_presenter_strips_internal_jargon_and_humanizes_doctor_and_errors() {
+    let (state, dir) = make_test_state();
+    let ro = state
+        .policy
+        .create_agent(crate::policy::CreateAgentParams::new("Reader", "readonly"))
+        .unwrap();
+
+    // Command guard block, path guard block, and READ_ONLY/OFF policy block
+    for payload in [
+        json!({"mode": "command", "value": "rm -rf /etc", "target": "primary"}),
+        json!({"mode": "path", "value": "/etc/passwd", "target": "primary"}),
+        json!({"mode": "command", "value": "ls -la", "target": ro.id}),
+    ] {
+        let (st, val) = call_admin(
+            state.clone(),
+            Method::POST,
+            "/api/admin/guard-test",
+            Some(payload),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let reason = val["reason"].as_str().unwrap_or("");
+        for banned in [
+            "confirm_destructive=true",
+            "MINI_MCP_",
+            "READ_ONLY",
+            "shell_exec",
+            "os error",
+        ] {
+            assert!(
+                !reason.contains(banned),
+                "guard-test reason leaked '{banned}': {reason}"
+            );
+        }
+    }
+
+    // Doctor checks: humanized, no MINI_MCP_ or CDP fallback active, ext_token passes by default
+    let (st, doc) = call_admin(state.clone(), Method::GET, "/api/admin/doctor", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let checks = doc["checks"].as_array().unwrap();
+    for c in checks {
+        let detail = c["detail"].as_str().unwrap_or("");
+        for banned in ["MINI_MCP_", "CDP fallback active", "os error"] {
+            assert!(
+                !detail.contains(banned),
+                "doctor detail leaked '{banned}': {detail}"
+            );
+        }
+    }
+    let ext_tok = checks.iter().find(|c| c["name"] == "ext_token").unwrap();
+    assert_eq!(ext_tok["ok"], json!(true));
+    if !super::ext_token_configured() {
+        assert_eq!(ext_tok["detail"], json!("Local connections only (default)"));
+    }
+
+    // Presenter strips raw OS error / internal flags from HTTP error helper
+    let err_resp = AdminResponse::json_err(
+        StatusCode::BAD_REQUEST,
+        "failed on shell_exec (os error 2): MINI_MCP_EXT_TOKEN with READ_ONLY and confirm_destructive=true",
+    )
+    .into_http_response();
+    let err_bytes = axum::body::to_bytes(err_resp.into_body(), 16 * 1024)
+        .await
+        .unwrap();
+    let err_val: Value = serde_json::from_slice(&err_bytes).unwrap();
+    let err_msg = err_val["error"].as_str().unwrap();
+    for banned in [
+        "confirm_destructive=true",
+        "MINI_MCP_",
+        "READ_ONLY",
+        "shell_exec",
+        "os error",
+    ] {
+        assert!(!err_msg.contains(banned), "error leaked '{banned}': {err_msg}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_agent_patch_persists_use_remote_and_enforces_schema_limits() {
+    let (state, dir) = make_test_state();
+    let agent = state
+        .policy
+        .create_agent(crate::policy::CreateAgentParams::new("RemoteBot", "coder"))
+        .unwrap();
+
+    // PATCH use_remote = true and persist
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::PATCH,
+        &format!("/api/admin/agents/{}", agent.id),
+        Some(json!({"use_remote": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(val["agent"]["use_remote"], json!(true));
+    let reloaded = crate::policy::PolicyStore::load_from(state.policy.path().to_path_buf());
+    assert_eq!(reloaded.snapshot().agents[0].use_remote, Some(true));
+
+    // Unicode 128-char name accepted (matches HTML maxlength="128"), 129-char rejected
+    let ok_128: String = "é".repeat(128);
+    assert!(state
+        .policy
+        .create_agent(crate::policy::CreateAgentParams::new(ok_128, "coder"))
+        .is_ok());
+    let bad_129: String = "é".repeat(129);
+    assert!(state
+        .policy
+        .create_agent(crate::policy::CreateAgentParams::new(bad_129, "coder"))
+        .is_err());
+
+    // max_fs_depth clamped to 1..=6
+    let mut cfg = state.policy.snapshot();
+    cfg.global.max_fs_depth = 12;
+    let saved = state.policy.save_config(cfg).unwrap();
+    assert_eq!(saved.global.max_fs_depth, 6);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_ui_supports_etag_304_gzip_and_sha256_csp() {
+    let (state, dir) = make_test_state();
+    let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+    let send_ui = |extra_hdr: Option<(&str, &str)>| {
+        let mut b = Request::builder()
+            .method(Method::GET)
+            .uri("/ui")
+            .header("host", "127.0.0.1:8790");
+        if let Some((k, v)) = extra_hdr {
+            b = b.header(k, v);
+        }
+        handle_admin_request(
+            state.clone(),
+            peer,
+            b.body(Body::empty()).unwrap(),
+            "https://mini.example.com".to_string(),
+            "https://mini.example.com/mcp-primary-test".to_string(),
+        )
+    };
+
+    // Plain GET -> 200, ETag, Cache-Control: private, no-cache, Vary: Accept-Encoding, SHA-256 CSP
+    let resp = send_ui(None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let etag = resp.headers()["etag"].to_str().unwrap().to_string();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+    assert_eq!(resp.headers()["cache-control"], "private, no-cache");
+    assert_eq!(resp.headers()["vary"], "Accept-Encoding");
+    let csp = resp.headers()["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("script-src 'sha256-"), "expected sha256 CSP, got {csp}");
+    assert!(!csp.contains("script-src 'unsafe-inline'"));
+    let plain_bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
+
+    // Matching If-None-Match -> 304 Not Modified with empty body
+    let not_mod = send_ui(Some(("if-none-match", &etag))).await;
+    assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(not_mod.headers()["etag"], etag.as_str());
+    let empty = axum::body::to_bytes(not_mod.into_body(), 1024).await.unwrap();
+    assert!(empty.is_empty());
+
+    // Accept-Encoding: gzip -> Content-Encoding: gzip, valid gzip magic, smaller than plain HTML
+    let gz_resp = send_ui(Some(("accept-encoding", "gzip, deflate"))).await;
+    assert_eq!(gz_resp.status(), StatusCode::OK);
+    assert_eq!(gz_resp.headers()["content-encoding"], "gzip");
+    assert_eq!(gz_resp.headers()["vary"], "Accept-Encoding");
+    let gz_bytes = axum::body::to_bytes(gz_resp.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(gz_bytes.len() >= 18 && gz_bytes[0] == 0x1f && gz_bytes[1] == 0x8b);
+    assert!(
+        gz_bytes.len() < plain_bytes.len(),
+        "gzip ({}) should compress HTML ({})",
+        gz_bytes.len(),
+        plain_bytes.len()
+    );
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("gzip")
+            .arg("-dc")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn gzip -dc");
+        child.stdin.take().unwrap().write_all(&gz_bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "gzip -dc must succeed");
+        assert_eq!(out.stdout, plain_bytes.as_ref());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn admin_audit_server_side_filters_apply_before_limit() {
+    let dir = std::env::temp_dir().join(format!(
+        "mini_mcp_audit_filter_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let audit_file = dir.join("audit.jsonl");
+    std::fs::write(
+        &audit_file,
+        "{\"ts\":\"1\",\"agent_id\":\"bot-a\",\"action\":\"shell_exec_blocked\",\"details\":{\"cmd\":\"rm -rf /\"}}\n\
+         {\"ts\":\"2\",\"agent_id\":\"bot-b\",\"action\":\"fs_delete\",\"details\":{\"path\":\"/tmp/x\"}}\n\
+         {\"ts\":\"3\",\"agent_id\":\"primary\",\"action\":\"agent_updated\",\"details\":{\"id\":\"primary\"}}\n\
+         {\"ts\":\"4\",\"agent_id\":\"bot-a\",\"action\":\"fs_edit\",\"ok\":false,\"details\":{\"error\":\"boom\"}}\n",
+    )
+    .unwrap();
+
+    // Even with limit=1, filtering by agent+category+status finds ts="1" (oldest) before applying limit
+    let f = super::present::AuditFilter {
+        q: String::new(),
+        agent: "bot-a".into(),
+        category: "Terminal".into(),
+        status: "blocked".into(),
+    };
+    let rows = super::present::read_audit_entries_filtered(
+        &audit_file,
+        1,
+        &f,
+        super::present::MAX_AUDIT_TAIL_BYTES,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ts"], json!("1"));
+
+    // status="issues" matches both error and blocked for bot-a
+    let f_issues = super::present::AuditFilter {
+        q: String::new(),
+        agent: "bot-a".into(),
+        category: String::new(),
+        status: "issues".into(),
+    };
+    let issues = super::present::read_audit_entries_filtered(
+        &audit_file,
+        10,
+        &f_issues,
+        super::present::MAX_AUDIT_TAIL_BYTES,
+    );
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0]["ts"], json!("4"));
+    assert_eq!(issues[1]["ts"], json!("1"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

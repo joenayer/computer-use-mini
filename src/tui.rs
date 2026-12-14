@@ -416,15 +416,9 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                 KeyCode::Char('n') => {
                     let idx = cfg.agents.len() + 2;
                     let name = format!("Agent {idx}");
-                    match store.create_agent(
-                        name,
-                        "coder".into(),
-                        cfg!(target_os = "linux"),
-                        false,
-                        1920,
-                        1080,
-                        None,
-                    ) {
+                    let mut params = crate::policy::CreateAgentParams::new(name, "coder");
+                    params.enable_seat = cfg!(target_os = "linux");
+                    match store.create_agent(params) {
                         Ok(agent) => {
                             cfg.agents.push(agent.clone());
                             tab = 2;

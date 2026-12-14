@@ -5,7 +5,23 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const PROVIDER_CACHE_TTL: Duration = Duration::from_secs(30);
+
+struct ProviderCacheEntry {
+    status: TunnelProviderStatus,
+    fetched_at: Instant,
+}
+
+fn provider_cache() -> &'static Mutex<Option<ProviderCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Option<ProviderCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn invalidate_tunnel_provider_cache() {
+    *provider_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 static STOP_GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -245,6 +261,14 @@ fn cloudflared_install_command() -> &'static str {
 }
 
 pub fn detect_tunnel_providers() -> TunnelProviderStatus {
+    {
+        let cache = provider_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref entry) = *cache {
+            if entry.fetched_at.elapsed() < PROVIDER_CACHE_TTL {
+                return entry.status.clone();
+            }
+        }
+    }
     let tailscale_extra = {
         #[cfg(windows)]
         {
@@ -259,12 +283,17 @@ pub fn detect_tunnel_providers() -> TunnelProviderStatus {
             false
         }
     };
-    TunnelProviderStatus {
+    let status = TunnelProviderStatus {
         cloudflared: find_cloudflared_path().is_some(),
         tailscale: tailscale_extra || find_on_path("tailscale").is_some(),
         ngrok: find_on_path("ngrok").is_some(),
         cloudflared_install_cmd: cloudflared_install_command(),
-    }
+    };
+    *provider_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(ProviderCacheEntry {
+        status: status.clone(),
+        fetched_at: Instant::now(),
+    });
+    status
 }
 
 pub fn normalize_public_base_url(raw: &str) -> Result<Option<String>, String> {
@@ -312,6 +341,7 @@ pub fn normalize_public_base_url(raw: &str) -> Result<Option<String>, String> {
 }
 
 pub(super) fn start_quick_tunnel(port: u16) -> Result<String, String> {
+    invalidate_tunnel_provider_cache();
     let _start_guard = start_lock().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = active_tunnel_url() {
         return Ok(existing);
@@ -397,6 +427,7 @@ pub(super) fn start_quick_tunnel(port: u16) -> Result<String, String> {
 }
 
 pub fn stop_quick_tunnel() {
+    invalidate_tunnel_provider_cache();
     let mut guard = tunnel_state().lock().unwrap_or_else(|e| e.into_inner());
     STOP_GEN.fetch_add(1, Ordering::SeqCst);
     if let Some(mut child) = guard.child.take() {

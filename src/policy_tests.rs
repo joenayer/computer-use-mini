@@ -203,27 +203,11 @@ fn policy_agent_capability_revocation_and_concurrent_hot_reload() {
 
     // Unknown preset must be rejected rather than silently escalating to Full
     assert!(store
-        .create_agent(
-            "Bad Preset".into(),
-            "read_only".into(),
-            false,
-            false,
-            1920,
-            1080,
-            None,
-        )
+        .create_agent(CreateAgentParams::new("Bad Preset", "read_only"))
         .is_err());
 
     let agent = store
-        .create_agent(
-            "Audit Agent".into(),
-            "readonly".into(),
-            false,
-            false,
-            1920,
-            1080,
-            None,
-        )
+        .create_agent(CreateAgentParams::new("Audit Agent", "readonly"))
         .expect("create agent");
     assert!(store
         .resolve_for_request(&agent.secret_path, primary)
@@ -317,7 +301,7 @@ fn policy_store_load_save_normalization_and_corrupt_fallback() {
     cfg.global.default_browser_profile = "invalid_profile".into();
     cfg.public_base_url = Some("https://mini.example.com///".into());
     let saved = store.save_config(cfg).expect("save normalized config");
-    assert_eq!(saved.global.max_fs_depth, 12);
+    assert_eq!(saved.global.max_fs_depth, 6);
     assert_eq!(saved.global.default_browser_profile, "auto");
     assert_eq!(
         saved.public_base_url.as_deref(),
@@ -337,7 +321,7 @@ fn policy_store_load_save_normalization_and_corrupt_fallback() {
 
     // Fresh store reads back persisted normalized values
     let reopened = PolicyStore::load_from(path.clone());
-    assert_eq!(reopened.snapshot().global.max_fs_depth, 12);
+    assert_eq!(reopened.snapshot().global.max_fs_depth, 6);
 
     // Non-HTTP(S) public_base_url is stripped to None, falling back cleanly
     let mut bad_url = reopened.snapshot();
@@ -400,32 +384,16 @@ fn policy_store_agent_update_rotate_and_visual_identity() {
 
     // Empty and oversized agent names are rejected
     assert!(store
-        .create_agent("   ".into(), "coder".into(), false, false, 1920, 1080, None)
+        .create_agent(CreateAgentParams::new("   ", "coder"))
         .is_err());
     assert!(store
-        .create_agent(
-            "x".repeat(129),
-            "coder".into(),
-            false,
-            false,
-            1920,
-            1080,
-            None,
-        )
+        .create_agent(CreateAgentParams::new("x".repeat(129), "coder"))
         .is_err());
 
     // Create with explicit uppercase hex color -> normalized lowercase
-    let agent = store
-        .create_agent(
-            "Ops Bot".into(),
-            "browser".into(),
-            false,
-            false,
-            1920,
-            1080,
-            Some("#ABCDEF".into()),
-        )
-        .expect("create agent");
+    let mut ops_params = CreateAgentParams::new("Ops Bot", "browser");
+    ops_params.color = Some("#ABCDEF".into());
+    let agent = store.create_agent(ops_params).expect("create agent");
     assert_eq!(agent.isolation_summary(), ("disabled", "disabled"));
 
     let vi_agent = store.visual_identity(Some(&agent.id));
@@ -470,6 +438,7 @@ fn policy_store_agent_update_rotate_and_visual_identity() {
             Some("Ops Bot v2".into()),
             Some("#123456".into()),
             Some(false),
+            None,
         )
         .expect("update ok")
         .expect("agent existed");
@@ -483,7 +452,7 @@ fn policy_store_agent_update_rotate_and_visual_identity() {
         json!("#123456")
     );
     assert!(store
-        .update_agent("nonexistent", Some("X".into()), None, None)
+        .update_agent("nonexistent", Some("X".into()), None, None, None)
         .expect("update missing")
         .is_none());
 

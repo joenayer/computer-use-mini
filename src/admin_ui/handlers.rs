@@ -1,3 +1,7 @@
+use super::present::{
+    humanize_admin_text, humanize_guard_reason, read_audit_entries_filtered, AuditFilter,
+    MAX_AUDIT_TAIL_BYTES,
+};
 use super::{
     active_tunnel_url, ext_token_configured, read_body_with_limit, read_json_body, AdminResponse,
 };
@@ -10,13 +14,10 @@ use axum::http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+#[cfg(test)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-const MAX_AUDIT_TAIL_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct GuardTestReq {
@@ -28,6 +29,18 @@ struct GuardTestReq {
 
 #[derive(Deserialize)]
 struct UpdateAgentReq {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    use_remote: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct UpdatePrimaryReq {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -62,59 +75,23 @@ fn parse_query_params(query: Option<&str>) -> HashMap<String, String> {
     map
 }
 
+#[cfg(test)]
 pub(super) fn read_audit_entries(path: &Path, limit: usize, q: &str) -> Vec<Value> {
     read_audit_entries_with_cap(path, limit, q, MAX_AUDIT_TAIL_BYTES)
 }
 
+#[cfg(test)]
 pub(super) fn read_audit_entries_with_cap(
     path: &Path,
     limit: usize,
     q: &str,
     max_tail_bytes: u64,
 ) -> Vec<Value> {
-    let Ok(mut file) = File::open(path) else {
-        return Vec::new();
+    let filter = AuditFilter {
+        q: q.to_string(),
+        ..AuditFilter::default()
     };
-    let Ok(meta) = file.metadata() else {
-        return Vec::new();
-    };
-    let len = meta.len();
-    let truncated = len > max_tail_bytes;
-    let start = len.saturating_sub(max_tail_bytes);
-    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::with_capacity((len - start).min(max_tail_bytes) as usize);
-    if file.take(max_tail_bytes).read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    let slice = if truncated {
-        match buf.iter().position(|&b| b == b'\n') {
-            Some(pos) => &buf[pos + 1..],
-            None => return Vec::new(),
-        }
-    } else {
-        &buf[..]
-    };
-    let content = String::from_utf8_lossy(slice);
-    let needle = q.trim().to_ascii_lowercase();
-    let mut entries = Vec::with_capacity(limit.min(128));
-    for line in content.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !needle.is_empty() && !trimmed.to_ascii_lowercase().contains(&needle) {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            entries.push(val);
-            if entries.len() >= limit {
-                break;
-            }
-        }
-    }
-    entries
+    read_audit_entries_filtered(path, limit, &filter, max_tail_bytes)
 }
 
 fn extract_ua_major<'a>(ua: &'a str, token: &str) -> Option<&'a str> {
@@ -172,21 +149,21 @@ fn evaluate_guard_test(
             if let Some(reason) = guard::check_command_guard(value, false) {
                 return Ok(json!({
                     "allowed": false,
-                    "reason": reason
+                    "reason": humanize_guard_reason(&reason)
                 }));
             }
             match perms.level_for("shell_exec") {
                 ToolLevel::Off => Ok(json!({
                     "allowed": false,
-                    "reason": "Policy blocked: tool 'shell_exec' is disabled (OFF)"
+                    "reason": "Running commands is turned off for this agent."
                 })),
                 ToolLevel::ReadOnly => Ok(json!({
                     "allowed": false,
-                    "reason": "Policy blocked: tool 'shell_exec' is restricted to READ_ONLY"
+                    "reason": "Running commands is limited to read-only access for this agent."
                 })),
                 ToolLevel::Scoped | ToolLevel::Full => Ok(json!({
                     "allowed": true,
-                    "reason": "Allowed by Protected Infrastructure Guard and target policy"
+                    "reason": "Allowed by safety checks and this agent's permissions."
                 })),
             }
         }
@@ -206,20 +183,20 @@ fn evaluate_guard_test(
             if let Some(reason) = guard::check_path_guard(&expanded_str, false) {
                 return Ok(json!({
                     "allowed": false,
-                    "reason": reason,
+                    "reason": humanize_guard_reason(&reason),
                     "resolved_path": resolved_path
                 }));
             }
             if let Err(reason) = crate::policy::check_path_scope(perms, value) {
                 return Ok(json!({
                     "allowed": false,
-                    "reason": reason,
+                    "reason": humanize_guard_reason(&reason),
                     "resolved_path": resolved_path
                 }));
             }
             Ok(json!({
                 "allowed": true,
-                "reason": "Allowed by Protected Path Guard and target policy",
+                "reason": "Allowed by protected-folder checks and this agent's permissions.",
                 "resolved_path": resolved_path
             }))
         }
@@ -288,13 +265,13 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
         json!({
             "name": "extension",
             "ok": true,
-            "detail": format!("connected ({browser} v{version}, {wins} agent window(s))")
+            "detail": humanize_admin_text(&format!("Connected ({browser} v{version}, {wins} agent window(s))"))
         })
     } else {
         json!({
             "name": "extension",
             "ok": false,
-            "detail": "disconnected (CDP fallback active)"
+            "detail": "Extension disconnected (using built-in browser control)"
         })
     };
 
@@ -307,7 +284,7 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
         None => json!({
             "name": "browser",
             "ok": false,
-            "detail": "no Chromium-based browser found in PATH or Playwright cache"
+            "detail": "No Chromium-based browser found on this computer"
         }),
     };
 
@@ -315,23 +292,23 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
         Some(_) => json!({
             "name": "oauth",
             "ok": true,
-            "detail": "configured"
+            "detail": "Sign-in provider configured"
         }),
         None => json!({
             "name": "oauth",
             "ok": true,
-            "detail": "not configured (capability-URL mode)"
+            "detail": "Using private agent links (default)"
         }),
     };
 
     let ext_tok = ext_token_configured();
     let ext_token_check = json!({
         "name": "ext_token",
-        "ok": ext_tok,
+        "ok": true,
         "detail": if ext_tok {
-            "MINI_MCP_EXT_TOKEN configured"
+            "Extension token configured"
         } else {
-            "MINI_MCP_EXT_TOKEN not set (localhost-only WS auth)"
+            "Local connections only (default)"
         }
     });
 
@@ -453,12 +430,28 @@ pub(super) async fn handle_audit(query_str: Option<&str>) -> AdminResponse {
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(100)
         .clamp(1, 500);
-    let q = params.get("q").cloned().unwrap_or_default();
+    let filter = AuditFilter {
+        q: params.get("q").cloned().unwrap_or_default(),
+        agent: params
+            .get("agent")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default(),
+        category: params
+            .get("category")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default(),
+        status: params
+            .get("status")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default(),
+    };
     let audit_path = guard::audit_log_path();
     let audit_path_str = audit_path.to_string_lossy().to_string();
-    let entries = tokio::task::spawn_blocking(move || read_audit_entries(&audit_path, limit, &q))
-        .await
-        .unwrap_or_default();
+    let entries = tokio::task::spawn_blocking(move || {
+        read_audit_entries_filtered(&audit_path, limit, &filter, MAX_AUDIT_TAIL_BYTES)
+    })
+    .await
+    .unwrap_or_default();
     AdminResponse::json_ok(json!({
         "entries": entries,
         "path": audit_path_str
@@ -729,7 +722,12 @@ pub(super) fn handle_mcp_config(
     };
     let target_url = if target_raw == "primary" || target_raw == "global" {
         match bind_url.as_deref() {
-            Some(local) => format!("{local}{}", state.secret_path),
+            Some(local) => {
+                let primary_secret = state
+                    .policy
+                    .effective_primary_secret_path(&state.secret_path);
+                format!("{local}{primary_secret}")
+            }
             None => primary_url.to_string(),
         }
     } else {
@@ -850,6 +848,50 @@ pub(super) async fn handle_update_apply(
     )
 }
 
+pub(super) async fn handle_primary_patch(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    body: Body,
+    primary_url: &str,
+) -> AdminResponse {
+    let body: UpdatePrimaryReq = match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await
+    {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let policy = state.policy.clone();
+    match tokio::task::spawn_blocking(move || {
+        policy.update_primary_agent(body.name, body.color, body.enabled)
+    })
+    .await
+    {
+        Ok(Ok(summary)) => AdminResponse::json_ok(json!({
+            "agent": summary,
+            "primary_enabled": summary.enabled,
+            "primary_url": primary_url
+        })),
+        Ok(Err(e)) => AdminResponse::json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+pub(super) async fn handle_primary_rotate(state: &Arc<AppState>, base_url: &str) -> AdminResponse {
+    let policy = state.policy.clone();
+    match tokio::task::spawn_blocking(move || policy.rotate_primary_secret()).await {
+        Ok(Ok(secret_path)) => {
+            let url = format!("{}{}", base_url.trim_end_matches('/'), secret_path);
+            AdminResponse::json_ok(json!({
+                "ok": true,
+                "url": url,
+                "primary_url": url,
+                "secret_path": secret_path
+            }))
+        }
+        Ok(Err(e)) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 pub(super) async fn handle_agent_patch(
     state: &Arc<AppState>,
     headers: &HeaderMap,
@@ -864,7 +906,7 @@ pub(super) async fn handle_agent_patch(
     let policy = state.policy.clone();
     let aid = agent_id.to_string();
     match tokio::task::spawn_blocking(move || {
-        policy.update_agent(&aid, body.name, body.color, body.enabled)
+        policy.update_agent(&aid, body.name, body.color, body.enabled, body.use_remote)
     })
     .await
     {

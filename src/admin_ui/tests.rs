@@ -374,7 +374,7 @@ async fn new_cloud_agent_has_an_isolated_view_only_link_and_stable_brand() {
 fn new_agent(state: &AppState, name: &str, preset: &str) -> crate::policy::AgentProfile {
     state
         .policy
-        .create_agent(name.into(), preset.into(), false, false, 1920, 1080, None)
+        .create_agent(crate::policy::CreateAgentParams::new(name, preset))
         .unwrap()
 }
 

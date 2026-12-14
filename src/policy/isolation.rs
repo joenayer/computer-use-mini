@@ -147,6 +147,10 @@ impl VisualIndicatorConfig {
         let trimmed = self.primary_name.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("primary") {
             self.primary_name = default_primary_name();
+        } else if trimmed.chars().count() > 128 {
+            self.primary_name = trimmed.chars().take(128).collect();
+        } else {
+            self.primary_name = trimmed.to_string();
         }
         self.on_finish = sanitize_on_finish(&self.on_finish);
     }
