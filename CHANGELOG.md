@@ -3,6 +3,18 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.21] - 2026-12-14
+
+### Performance
+- **DOM walker hot-loop & zero-reflow text extraction (`extension/lib/dom_walker.js`)**: Added `INTERACTIVE_TAGS` + attribute pre-filter before `node.matches(sel)`, expanded ARIA interactive selector coverage (`combobox`, `listbox`, `option`, `switch`, `slider`, `spinbutton`), replaced regex/selector captcha checks with SVG-safe string checks, throttled `performance.now()` clock checks to every 64 nodes, replaced forced-reflow `node.innerText` with `node.textContent`/`composedText`, and emitted `has_iframes`.
+- **Zero-iframe fast path & parallel cross-origin iframe snapshotting (`src/browser/snapshot.rs`)**: Skips `Page.getFrameTree` when `has_iframes == false`, and snapshots cross-origin child frames concurrently via `futures_util::future::join_all` with deterministic `f<id>` ordering.
+- **Faster SPA settle (`src/browser/autowait_settle.rs`)**: Tuned `SPA_SETTLE_QUIET_MS` (`180` → `120 ms`) and `SPA_SETTLE_POLL_MS` (`40` → `25 ms`).
+
+### Added & Improved
+- **Browser resilience (`extension/lib/actions*.js`, `src/browser/dom_js.rs`, `src/browser/act_steps.rs`)**: Added resilient 3-tier `<select>` and ARIA combobox/listbox selection with available-options hints, sticky fixed header auto-recovery on click occlusion (while keeping full-screen modals fail-closed), and rich-text `contenteditable` fill firing `beforeinput`/`input` with read-back verification (`13/13` hostile-DOM E2E, `24/24` extension JS unit tests).
+- **Desktop & Batch DX (`src/desktop/{actions,steps,tests}.rs`, `src/mcp/batch.rs`)**: Added transient-only retry backoff with deterministic fast-fail in `batch`, per-step timing telemetry (`duration_ms`, `elapsed_ms`, `completed`), and improved desktop action/step ergonomics (`286/286` Rust unit tests).
+- **Popup & Control Center Portal UX (`extension/popup.{html,js}`, `src/admin_ui/portal.{css,js}`, `src/admin_ui/tests.rs`)**: Enhanced extension popup status/controls and Control Center portal poll/update error UX while maintaining `27/27` guardrails.
+
 ## [0.10.20] - 2026-12-14
 
 ### Added

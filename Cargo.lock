@@ -853,7 +853,7 @@ checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
 name = "mini-mcpd"
-version = "0.10.20"
+version = "0.10.21"
 dependencies = [
  "anyhow",
  "axum",
