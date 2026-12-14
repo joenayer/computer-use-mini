@@ -14,7 +14,7 @@
 
 **Connect Gemini, ChatGPT, Claude, Cursor, or any MCP client to your computer and your real signed-in Chrome with a single HTTPS link.**
 
-One 7.7 MB Rust binary (~11–13 MB idle RAM, zero Node, zero Docker, zero `unsafe`).
+One 8.6 MB Linux / 8.1 MB Windows Rust binary (~8 MB idle RAM, zero Node, zero Docker, zero `unsafe`).
 
 [Start in 2 Minutes](#choose-your-setup-path) · [Beginner Guides](docs/guides/README.md) · [Why This Exists](#why-computer-use-mini) · [Connect Any Client](#connect-any-ai-client-in-1-step) · [Workflows](docs/USE_CASES.md) · [Benchmarks](#verified-head-to-head-benchmarks) · [21 Tools](#tool-surface-21-tools) · [Security](#security-model)
 
@@ -52,7 +52,7 @@ mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>
 
 Cloud AI assistants like Gemini, ChatGPT, and Claude.ai have no built-in access to your local machine and typically only accept a single remote HTTPS MCP URL. Meanwhile, local computer-use setups often glue together 3–5 separate Python, Node, and Docker servers that consume 500 MB–2 GB of RAM, burn 70,000+ schema tokens, hijack your mouse, and stall on login or 2FA screens because headless browsers start logged out.
 
-`computer-use-mini` (`mini-mcpd`) puts the full stack into **one 7.7 MB safe Rust binary**:
+`computer-use-mini` (`mini-mcpd`) puts the full stack into **one safe Rust binary (8.6 MB Linux / 8.1 MB Windows)**:
 
 1. **One HTTPS URL, Zero OAuth Dance**: Authenticates via a constant-time high-entropy capability URL with a built-in **1-click Cloudflare Quick Tunnel** (or your own permanent named tunnel). Paste one URL into Gemini, Claude.ai, ChatGPT, Cursor, or VS Code with no OAuth callback setup and no local `stdio` bridge.
 2. **Your Real Signed-In Chrome + Live Human Takeover**: Pairs a lightweight Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). AI tabs live in their own color-coded Tab Group with a floating bottom **Control Pill** (`Working...` / `Take control` / `Done`) and a matching **Controlled Tabs** panel in the Chrome toolbar popup. While an agent is working, accidental clicks and keystrokes are shielded; click **Take control** (or click anywhere on the tab) to pause the agent, handle logins/2FA/CAPTCHAs across SSO redirects, and click **Done** to hand control back.
@@ -81,7 +81,7 @@ Full client setup guides (including Gemini CLI `httpUrl` and permanent Cloudflar
 - **Local workstation access from Gemini or ChatGPT**: Paste one link and let your AI inspect Docker containers, tail logs, patch files with atomic rollback, and check local health endpoints.
 - **Signed-in SaaS + local terminal in one loop**: Cross-reference open GitHub PRs or Jira tickets in your already-logged-in Chrome tab while running unit tests in a persistent PTY without hitting 2FA walls.
 - **Least-privilege multi-agent setup**: Give Gemini a read-only browser link, Claude a Shell + FS link, and an ops bot a scoped link from one `/ui` Control Center with distinct Chrome Tab Group colors.
-- **Home PC access from your phone**: Pair a permanent Cloudflare Tunnel with `mini-mcpd` (`MainWindowHandle=0`, ~11–13 MB RAM) and read local PDFs/spreadsheets or check long builds from mobile Gemini or Claude.
+- **Home PC access from your phone**: Pair a permanent Cloudflare Tunnel with `mini-mcpd` (`MainWindowHandle=0`, ~8 MB idle RAM) and read local PDFs/spreadsheets or check long builds from mobile Gemini or Claude.
 
 See all 6 copy-pasteable prompt recipes in **[docs/USE_CASES.md](docs/USE_CASES.md)**.
 
@@ -97,7 +97,7 @@ Measured live on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms in `v0.9.3` (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms in `v0.9.3` (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms in `v0.9.3` (**7.7x faster**) |
-| **Live E2E, Rust & CI Guardrail Gate** | **43/43 E2E PASS · 207/207 Rust tests · 18/18 guardrails · 0 CVEs · 0 warnings** | — |
+| **Live E2E, Rust & CI Guardrail Gate** | **43/43 E2E PASS · 245/245 Rust tests · 18/18 guardrails · 0 CVEs · 0 warnings** | — |
 
 ### Same-Host Competing MCP Server Comparison
 
@@ -133,7 +133,7 @@ Full 4-arm execution-verified benchmark report and reproducibility steps: [bench
 | **Single-URL Remote MCP (Gemini / Cloud AI)** | **Yes (1 URL + 1-Click Tunnel)** | No | No (`stdio` local) | No (`stdio` local) |
 | **Real Signed-In Chrome + Live Takeover / 2FA** | **Yes (MV3 + In-Tab Pill + `/ui`)** | No | Fresh logged-out profile | No |
 | **Built-In MCP Prompts (`prompts/list`) & `--init`** | **Yes (5 recipes + 30s wizard)** | No | No | No |
-| **Single Native Rust Binary (Zero `unsafe`)** | **Yes (~7.7 MB, 11–13 MB RAM)** | No (VM loop) | No (Node.js) | No (Node.js) |
+| **Single Native Rust Binary (Zero `unsafe`)** | **Yes (8.6 MB Linux / 8.1 MB Win, ~8 MB idle RAM)** | No (VM loop) | No (Node.js) | No (Node.js) |
 | **Non-Focus-Stealing Background Desktop GUI** | **Yes (Linux X11 + Win UIA)** | Focus-stealing | No | No |
 | **Per-Agent RBAC Control Center (`/ui`)** | **Yes (Live hot-reload)** | No | No | No |
 | **Shell + Persistent Interactive PTY (`wait_idle_ms`)** | **Yes** | No | No | Partial |

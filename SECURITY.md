@@ -4,9 +4,9 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.9.x` | Yes (active maintenance) |
-| `0.8.x` | Security fixes only |
-| `< 0.8.0` | No (EOL) |
+| `0.10.x` | Yes (active maintenance) |
+| `0.9.x` | Security fixes only |
+| `< 0.9.0` | No (EOL) |
 
 ## Reporting a Vulnerability
 
