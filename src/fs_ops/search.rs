@@ -74,6 +74,7 @@ fn glob_to_regex(glob: &str) -> Result<Regex> {
 }
 
 pub async fn fs_search(args: &Value, perms: &crate::policy::PermissionSet) -> Result<Value> {
+    let started = std::time::Instant::now();
     let perms = perms.clone();
     let root = expand_path(args.get("path").and_then(|v| v.as_str()).unwrap_or("."));
     let pattern = args
@@ -169,6 +170,10 @@ pub async fn fs_search(args: &Value, perms: &crate::policy::PermissionSet) -> Re
                 let s = p.to_string_lossy();
                 if re.is_match(&s) {
                     matches.push(json!({"path": s}));
+                    if matches.len() >= max_results {
+                        truncated = true;
+                        break;
+                    }
                 }
             } else {
                 if entry.metadata().map(|m| m.len()).unwrap_or(0) > MAX_SEARCH_FILE_BYTES {
@@ -201,13 +206,26 @@ pub async fn fs_search(args: &Value, perms: &crate::policy::PermissionSet) -> Re
             }
         }
 
-        Ok(json!({
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let mut out = json!({
             "root": root.to_string_lossy(),
             "mode": mode,
             "count": matches.len(),
             "truncated": truncated,
+            "elapsed_ms": elapsed_ms,
             "matches": matches
-        }))
+        });
+        if truncated {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "hint".to_string(),
+                    json!(format!(
+                        "Result cap reached ({max_results}). Narrow with glob, path, or higher max_results."
+                    )),
+                );
+            }
+        }
+        Ok(out)
     })
     .await?
 }
@@ -510,6 +528,87 @@ mod tests {
             .collect();
         assert!(paths.iter().any(|p| p == "public/ok.txt"));
         assert!(!paths.iter().any(|p| p.contains("secret")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_search_reports_elapsed_ms_and_truncation_hint() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_trunc_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("a.txt"),
+            "match one\nmatch two\nmatch three\nmatch four\nmatch five\n",
+        )
+        .unwrap();
+        fs::write(dir.join("b.txt"), "other").unwrap();
+        fs::write(dir.join("c.txt"), "other").unwrap();
+
+        let perms = crate::policy::PermissionSet::default();
+
+        // Under cap: truncated == false, elapsed_ms present, no hint
+        let under = fs_search(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "pattern": "match",
+                "mode": "content",
+                "max_results": 10
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(under["count"], json!(5));
+        assert_eq!(under["truncated"], json!(false));
+        assert!(under["elapsed_ms"].is_u64(), "expected elapsed_ms u64");
+        assert!(
+            under.get("hint").is_none(),
+            "expected no hint when not truncated"
+        );
+
+        // Hit cap in content mode: truncated == true, elapsed_ms present, actionable hint
+        let capped = fs_search(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "pattern": "match",
+                "mode": "content",
+                "max_results": 2
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(capped["count"], json!(2));
+        assert_eq!(capped["truncated"], json!(true));
+        assert!(capped["elapsed_ms"].is_u64(), "expected elapsed_ms u64");
+        let hint = capped["hint"].as_str().expect("expected truncation hint");
+        assert!(
+            hint.contains("(2)")
+                && hint.contains("glob")
+                && hint.contains("path")
+                && hint.contains("max_results"),
+            "unexpected hint: {hint}"
+        );
+
+        // Hit cap in files mode: truncated == true, elapsed_ms present, actionable hint
+        let files_capped = fs_search(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "pattern": "\\.txt$",
+                "mode": "files",
+                "max_results": 2
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(files_capped["count"], json!(2));
+        assert_eq!(files_capped["truncated"], json!(true));
+        assert!(files_capped["elapsed_ms"].is_u64());
+        assert!(files_capped["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Result cap reached (2)"));
 
         let _ = fs::remove_dir_all(&dir);
     }

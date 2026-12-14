@@ -141,7 +141,7 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
                     let hint = if count == 0 {
                         closest_line_hint(current, &old_s)
                     } else {
-                        String::new()
+                        multi_match_hint(current, &old_s, count, expected)
                     };
                     return Err(anyhow!(
                         "edit[{idx}] on {} expected {expected} match(es) for old_string, found {count}{hint}",
@@ -228,21 +228,122 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
     .await?
 }
 
+const MAX_HINT_SNIPPET_CHARS: usize = 100;
+const MAX_REPORTED_MATCH_LINES: usize = 10;
+
+fn clamp_snippet(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let truncated: String = head.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{truncated}...")
+    } else {
+        head
+    }
+}
+
+fn match_line_numbers(content: &str, needle: &str, max_lines: usize) -> Vec<usize> {
+    if needle.is_empty() || max_lines == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut search_from = 0;
+    let mut current_line = 1usize;
+    while let Some(rel_idx) = content[search_from..].find(needle) {
+        let abs_idx = search_from + rel_idx;
+        current_line += content[search_from..abs_idx]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count();
+        lines.push(current_line);
+        if lines.len() >= max_lines {
+            break;
+        }
+        let next_from = abs_idx + needle.len();
+        current_line += content[abs_idx..next_from]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count();
+        search_from = next_from;
+    }
+    lines
+}
+
+fn multi_match_hint(content: &str, needle: &str, total_count: usize, expected: usize) -> String {
+    let line_nums = match_line_numbers(content, needle, MAX_REPORTED_MATCH_LINES);
+    if line_nums.is_empty() {
+        return String::new();
+    }
+    let joined = line_nums
+        .iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let lines_summary = if total_count > line_nums.len() {
+        format!(
+            "lines {joined} (showing first {} of {total_count})",
+            line_nums.len()
+        )
+    } else {
+        format!("line(s) {joined}")
+    };
+    if total_count > expected {
+        format!(
+            " — matched at {lines_summary}. Hint: add surrounding context to disambiguate or pass replace_all: true."
+        )
+    } else {
+        format!(
+            " — matched at {lines_summary}. Hint: verify expected_replacements or include surrounding context."
+        )
+    }
+}
+
 fn closest_line_hint(content: &str, needle: &str) -> String {
     let content_has_crlf = content.contains("\r\n");
     let needle_has_crlf = needle.contains("\r\n");
-    let crlf_hint = if content_has_crlf && !needle_has_crlf && needle.contains('\n') {
-        " (line-ending mismatch: file uses CRLF \\r\\n while old_string uses LF \\n)"
-    } else if !content_has_crlf && needle_has_crlf {
-        " (line-ending mismatch: file uses LF \\n while old_string uses CRLF \\r\\n)"
+    let has_eol_diff =
+        content_has_crlf != needle_has_crlf && (needle.contains('\n') || needle_has_crlf);
+
+    if has_eol_diff {
+        let norm_content = content.replace("\r\n", "\n");
+        let norm_needle = needle.replace("\r\n", "\n");
+        if norm_content.contains(&norm_needle) {
+            let line_nums = match_line_numbers(&norm_content, &norm_needle, 5);
+            let loc = if line_nums.is_empty() {
+                String::new()
+            } else {
+                let joined = line_nums
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(" at line(s) {joined}")
+            };
+            let detail = if content_has_crlf {
+                "file uses CRLF (\\r\\n) while old_string uses LF (\\n)"
+            } else {
+                "file uses LF (\\n) while old_string uses CRLF (\\r\\n)"
+            };
+            return format!(
+                " — Line ending mismatch (CRLF vs LF): {detail}; normalized match found{loc}."
+            );
+        }
+    }
+
+    let crlf_note = if has_eol_diff {
+        if content_has_crlf {
+            " (Line ending mismatch (CRLF vs LF): file uses CRLF \\r\\n while old_string uses LF \\n)"
+        } else {
+            " (Line ending mismatch (CRLF vs LF): file uses LF \\n while old_string uses CRLF \\r\\n)"
+        }
     } else {
         ""
     };
 
-    let first_line = needle.lines().next().unwrap_or(needle).trim();
-    if first_line.is_empty() {
-        return crlf_hint.to_string();
-    }
+    let Some(first_line) = needle.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return crlf_note.to_string();
+    };
+
     let mut best_score = 0.0f32;
     let mut best_line_no = 0usize;
     let mut best_text = "";
@@ -250,6 +351,14 @@ fn closest_line_hint(content: &str, needle: &str) -> String {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
+        }
+        if trimmed == first_line {
+            let preview = clamp_snippet(trimmed, MAX_HINT_SNIPPET_CHARS);
+            return format!(
+                "{crlf_note} — Hint: trimmed first line matches at line {} (check indentation/whitespace): `{preview}`. Re-read around line {} with fs_read.",
+                idx + 1,
+                idx + 1
+            );
         }
         let ratio = TextDiff::from_chars(first_line, trimmed).ratio();
         if ratio > best_score {
@@ -259,13 +368,13 @@ fn closest_line_hint(content: &str, needle: &str) -> String {
         }
     }
     if best_score >= 0.45 {
-        let preview: String = best_text.chars().take(120).collect();
+        let preview = clamp_snippet(best_text, MAX_HINT_SNIPPET_CHARS);
         format!(
-            "{crlf_hint} (closest line {best_line_no} [{:.0}% match]: {preview})",
+            "{crlf_note} — Hint: closest line {best_line_no} ({:.0}% match): `{preview}`. Re-read around line {best_line_no} with fs_read.",
             best_score * 100.0
         )
     } else {
-        crlf_hint.to_string()
+        crlf_note.to_string()
     }
 }
 
@@ -394,6 +503,147 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("0 matches"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_edit_crlf_mismatch_reports_actionable_hint() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_crlf_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("win.txt");
+        fs::write(&file, "header\r\nalpha\r\nbeta\r\n").unwrap();
+
+        let store = RollbackStore::new();
+        let err = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": "alpha\nbeta",
+                "new_string": "alpha\ngamma"
+            }),
+            &store,
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Line ending mismatch (CRLF vs LF)"),
+            "expected CRLF vs LF hint, got: {msg}"
+        );
+        assert!(msg.contains("line(s) 2"), "expected line 2, got: {msg}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_edit_whitespace_and_closest_line_hint_with_clamped_snippet() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_ws_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("indent.rs");
+        let long_line = format!("    let payload = \"{}\";", "a".repeat(140));
+        fs::write(
+            &file,
+            format!("fn demo() {{\n    let x = 42;\n{long_line}\n}}\n"),
+        )
+        .unwrap();
+
+        let store = RollbackStore::new();
+        // Wrong indentation + leading blank line -> trimmed first non-empty line matches line 2
+        let err_ws = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": "\n  let x = 42;\n  let y = 0;",
+                "new_string": "  let x = 99;"
+            }),
+            &store,
+        )
+        .await
+        .unwrap_err();
+        let msg_ws = err_ws.to_string();
+        assert!(
+            msg_ws.contains("line 2") && msg_ws.contains("let x = 42;"),
+            "expected trimmed line 2 hint, got: {msg_ws}"
+        );
+
+        // Closest line match on a very long line -> 1-based line 3 + snippet clamped <= 100 chars
+        let near_long = format!("let paylod = \"{}\";", "a".repeat(140));
+        let err_close = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": near_long,
+                "new_string": "let payload = \"ok\";"
+            }),
+            &store,
+        )
+        .await
+        .unwrap_err();
+        let msg_close = err_close.to_string();
+        assert!(
+            msg_close.contains("line 3"),
+            "expected closest line 3, got: {msg_close}"
+        );
+        let snippet = msg_close
+            .split('`')
+            .nth(1)
+            .expect("expected backtick-quoted snippet");
+        assert!(
+            snippet.chars().count() <= MAX_HINT_SNIPPET_CHARS,
+            "snippet exceeded {} chars: {}",
+            MAX_HINT_SNIPPET_CHARS,
+            snippet.chars().count()
+        );
+        assert!(snippet.ends_with("..."), "expected ellipsis: {snippet}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_edit_multi_match_reports_exact_line_numbers_and_hint() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_mm_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dups.txt");
+        fs::write(&file, "one\ntarget\nthree\nfour\ntarget\nsix\ntarget\n").unwrap();
+
+        let store = RollbackStore::new();
+        let err = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": "target",
+                "new_string": "updated"
+            }),
+            &store,
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("found 3") && msg.contains("line(s) 2, 5, 7"),
+            "expected exact line numbers 2, 5, 7, got: {msg}"
+        );
+        assert!(
+            msg.contains("replace_all: true") && msg.contains("surrounding context"),
+            "expected disambiguation hint, got: {msg}"
+        );
+
+        // 12 occurrences -> caps at first 10 line numbers and reports total count
+        let many = dir.join("many.txt");
+        let lines: Vec<String> = (1..=12).map(|_| "dup_token".to_string()).collect();
+        fs::write(&many, format!("{}\n", lines.join("\n"))).unwrap();
+        let err_many = fs_edit(
+            &json!({
+                "path": many.to_string_lossy(),
+                "old_string": "dup_token",
+                "new_string": "fixed"
+            }),
+            &store,
+        )
+        .await
+        .unwrap_err();
+        let msg_many = err_many.to_string();
+        assert!(
+            msg_many.contains("lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 (showing first 10 of 12)"),
+            "expected capped 10-of-12 line list, got: {msg_many}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
