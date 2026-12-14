@@ -132,7 +132,10 @@ impl SettleTracker {
 
     fn finish(&self, reason: SettleReason, now: tokio::time::Instant) -> SettleOutcome {
         SettleOutcome {
-            settled: matches!(reason, SettleReason::QuietWindow | SettleReason::DialogOpened),
+            settled: matches!(
+                reason,
+                SettleReason::QuietWindow | SettleReason::DialogOpened
+            ),
             reason,
             elapsed_ms: now.saturating_duration_since(self.start).as_millis() as u64,
             polls: self.polls,
@@ -346,7 +349,9 @@ impl BrowserEngine {
                     dialog_open: true,
                 };
                 let now = tokio::time::Instant::now();
-                let reason = tracker.record(&sig, now).unwrap_or(SettleReason::DialogOpened);
+                let reason = tracker
+                    .record(&sig, now)
+                    .unwrap_or(SettleReason::DialogOpened);
                 return tracker.finish(reason, now);
             }
 

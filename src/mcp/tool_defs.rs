@@ -518,9 +518,7 @@ mod tests {
             .expect("browser_inspect");
         let inspect_props = &inspect["inputSchema"]["properties"];
         assert!(inspect_props.get("bypass_sw").is_some());
-        let modes = inspect_props["mode"]["enum"]
-            .as_array()
-            .expect("mode enum");
+        let modes = inspect_props["mode"]["enum"].as_array().expect("mode enum");
         for m in ["youtube_transcript", "workspace_export", "webmcp"] {
             assert!(modes.iter().any(|v| v == m), "missing inspect mode {m}");
         }

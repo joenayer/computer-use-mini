@@ -27,7 +27,7 @@ function resumeTabForAgent(tabId) {
 }
 
 function injectedCleanupVisuals(removeSom = false) {
-  try { window.__mcpVisualAbort?.abort(); } catch (_) {}
+  try { window.__mcpVisualAbort?.abort(); } catch (_err) { /* abort controller already closed */ }
   delete window.__mcpVisualAbort;
   document.getElementById("__mini_mcp_ind__")?.remove();
   if (removeSom) document.getElementById("__mcp_som_overlay__")?.remove();
@@ -135,7 +135,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
   const ID = "__mini_mcp_ind__", VER = "6";
   const mode = control?.mode || "working";
   if (mode === "remove" || (!visual && mode === "working") || (visual && !visual.enabled && mode === "working")) {
-    try { window.__mcpVisualAbort?.abort(); } catch (_) {}
+    try { window.__mcpVisualAbort?.abort(); } catch (_err) { /* abort controller already closed */ }
     delete window.__mcpVisualAbort;
     document.getElementById(ID)?.remove();
     return;
@@ -145,7 +145,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     : (typeof visual?.color === "string" && /^#[0-9a-f]{6}$/i.test(visual.color) ? visual.color : "#E84A27");
   const name = String(control?.agentName || visual?.name || "Agent").slice(0, 28);
   const showBorder = mode !== "working" || visual?.show_border !== false;
-  const sendControl = (payload) => { try { chrome.runtime.sendMessage({ type: "mini_control", ...payload }); } catch (_) {} };
+  const sendControl = (payload) => { try { chrome.runtime.sendMessage({ type: "mini_control", ...payload }); } catch (_err) { /* extension context invalidated */ } };
   const mk = (tag, cls, text, opts) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -159,13 +159,13 @@ function injectedUpdateVisualIndicator(visual, point, control) {
 
   let host = document.getElementById(ID);
   if (host && (host.getAttribute("data-mini-v") !== VER || !window.__mcpVisualAbort || window.__mcpVisualAbort.signal.aborted)) {
-    try { window.__mcpVisualAbort?.abort(); } catch (_) {}
+    try { window.__mcpVisualAbort?.abort(); } catch (_err) { /* abort controller already closed */ }
     host.remove();
     host = null;
   }
 
   if (!host) {
-    try { window.__mcpVisualAbort?.abort(); } catch (_) {}
+    try { window.__mcpVisualAbort?.abort(); } catch (_err) { /* abort controller already closed */ }
     const ac = new AbortController();
     window.__mcpVisualAbort = ac;
     const { signal } = ac;

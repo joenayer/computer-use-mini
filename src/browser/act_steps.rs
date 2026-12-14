@@ -895,7 +895,14 @@ mod tests {
         ] {
             assert!(is_mutating_action(action), "expected mutating: {action}");
         }
-        for action in ["hover", "scroll", "wait_ms", "wait_for", "emulate", "block_urls"] {
+        for action in [
+            "hover",
+            "scroll",
+            "wait_ms",
+            "wait_for",
+            "emulate",
+            "block_urls",
+        ] {
             assert!(
                 !is_mutating_action(action),
                 "expected non-mutating: {action}"

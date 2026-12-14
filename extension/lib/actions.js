@@ -145,10 +145,10 @@ async function tryCdpFillFallback(tabId, step, stepRes) {
           const el = document.activeElement;
           if (!el) return false;
           if (typeof el.select === "function") {
-            try { el.select(); } catch (_) {}
+            try { el.select(); } catch (_err) { /* selection unsupported on non-text input */ }
           }
-          try { document.execCommand("selectAll", false, null); } catch (_) {}
-          try { document.execCommand("delete", false, null); } catch (_) {}
+          try { document.execCommand("selectAll", false, null); } catch (_err) { /* execCommand selectAll best-effort */ }
+          try { document.execCommand("delete", false, null); } catch (_err) { /* execCommand delete best-effort */ }
           return true;
         })()`,
         returnByValue: true,

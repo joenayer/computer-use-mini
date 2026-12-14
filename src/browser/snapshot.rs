@@ -287,6 +287,15 @@ impl BrowserEngine {
         if let Some(dlg) = pending_dialog {
             meta["pending_dialog"] = dlg;
         }
+        if let Some(blockers) = val
+            .get("blockers")
+            .filter(|b| b.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            meta["blockers"] = blockers.clone();
+        }
+        if let Some(truncated) = val.get("truncated").filter(|t| !t.is_null()) {
+            meta["truncated"] = truncated.clone();
+        }
 
         if use_som_hybrid {
             let _ = self
