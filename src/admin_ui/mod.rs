@@ -267,7 +267,7 @@ impl AdminControl {
                     }
                     Ok(Err(err)) => {
                         invalidate_tunnel_provider_cache();
-                        AdminResponse::json_err(StatusCode::BAD_REQUEST, err.to_string())
+                        AdminResponse::json_err(StatusCode::BAD_GATEWAY, err.to_string())
                     }
                     Err(_) => AdminResponse::json_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -279,9 +279,6 @@ impl AdminControl {
             (&Method::POST, "/api/admin/tunnel/stop") => self.handle_tunnel_stop().await,
             (&Method::POST, "/api/admin/test-link") => {
                 self.handle_test_link(&headers, req.into_body()).await
-            }
-            (&Method::GET, "/api/admin/policy") => {
-                AdminResponse::json_ok(self.state.policy.snapshot())
             }
             (&Method::POST, "/api/admin/reload") => {
                 let policy = self.state.policy.clone();
@@ -392,6 +389,12 @@ impl AdminControl {
                             .await;
                     }
                     Method::DELETE => {
+                        if agent_id == "primary" {
+                            return AdminResponse::json_err(
+                                StatusCode::BAD_REQUEST,
+                                "Primary agent cannot be deleted",
+                            );
+                        }
                         let policy = self.state.policy.clone();
                         return match tokio::task::spawn_blocking(move || {
                             policy.delete_agent(&agent_id)
@@ -527,14 +530,8 @@ impl AdminControl {
         let port = crate::configured_port();
         match tokio::task::spawn_blocking(move || start_quick_tunnel(port)).await {
             Ok(Ok(url)) => AdminResponse::json_ok(json!({ "active": true, "url": url })),
-            Ok(Err(err)) => AdminResponse::json_status(
-                StatusCode::BAD_REQUEST,
-                json!({ "ok": false, "active": false, "error": err }),
-            ),
-            Err(e) => AdminResponse::json_status(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "ok": false, "active": false, "error": e.to_string() }),
-            ),
+            Ok(Err(err)) => AdminResponse::json_err(StatusCode::BAD_GATEWAY, err),
+            Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
     }
 

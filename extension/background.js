@@ -161,22 +161,39 @@ registerVisualListeners();
 // Popup & Content-Script Message Handlers
 // ---------------------------------------------------------------------------
 
+const POPUP_ONLY_MESSAGES = new Set([
+  "get_status",
+  "set_ws_url",
+  "reconnect",
+  "reload_extension",
+  "close_agent_windows",
+]);
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
+      if (!sender || sender.id !== chrome.runtime.id) {
+        sendResponse({ ok: false, error: "Unauthorized sender" });
+        return;
+      }
       if (!msg || typeof msg !== "object") {
         sendResponse({ ok: false, error: "Invalid message" });
+        return;
+      }
+      if (POPUP_ONLY_MESSAGES.has(msg.type) && sender.tab) {
+        sendResponse({ ok: false, error: "Action restricted to extension popup" });
         return;
       }
 
       switch (msg.type) {
       case "mini_control": {
-        const tabId =
-          typeof msg.tabId === "number"
+        const tabId = sender.tab
+          ? typeof sender.tab.id === "number"
+            ? sender.tab.id
+            : null
+          : typeof msg.tabId === "number"
             ? msg.tabId
-            : sender && sender.tab && typeof sender.tab.id === "number"
-              ? sender.tab.id
-              : null;
+            : null;
         if (tabId === null) {
           sendResponse({ ok: false, error: "Missing sender tab" });
           break;

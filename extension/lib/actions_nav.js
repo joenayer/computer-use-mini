@@ -165,7 +165,6 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
 
 export {
   ACT_NAV_WAIT_TIMEOUT_MS,
-  SPA_AUTO_WAIT_MAX_MS,
   SPA_AUTO_WAIT_POLL_MS,
   isNavigationContextError,
   isTargetNotFoundError,

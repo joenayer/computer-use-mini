@@ -249,20 +249,24 @@ async fn body_size_limit_returns_413_payload_too_large() {
 
 #[test]
 fn admin_ui_sets_security_headers_and_escapes_html() {
-    let resp = with_admin_security_headers((StatusCode::OK, ADMIN_HTML).into_response(), true);
+    let resp = with_admin_security_headers((StatusCode::OK, "ok").into_response());
     assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
     assert_eq!(
         resp.headers().get("x-content-type-options").unwrap(),
         "nosniff"
     );
     assert_eq!(resp.headers().get("cache-control").unwrap(), "no-store");
-    assert!(resp
+    assert!(resp.headers().get("content-security-policy").is_none());
+
+    let ui_resp = AdminResponse::ui_bundle(&HeaderMap::new(), false).into_http_response();
+    let ui_csp = ui_resp
         .headers()
         .get("content-security-policy")
         .unwrap()
         .to_str()
-        .unwrap()
-        .contains("frame-ancestors 'none'"));
+        .unwrap();
+    assert!(ui_csp.contains("frame-ancestors 'none'"));
+    assert!(ui_csp.contains("script-src 'sha256-"));
 
     // Verify XSS helper is present and dynamic agent fields are HTML-escaped
     let rendered = render_admin_html();
@@ -293,10 +297,7 @@ fn admin_ui_sets_security_headers_and_escapes_html() {
             "missing {marker}"
         );
     }
-    assert!(resp.headers()["content-security-policy"]
-        .to_str()
-        .unwrap()
-        .contains("img-src 'self' data:"));
+    assert!(ui_csp.contains("img-src 'self' data:"));
 }
 
 #[test]
@@ -597,10 +598,23 @@ async fn admin_mcp_config_and_doctor_endpoints() {
         "oauth",
         "ext_token",
         "tunnel",
+        "updater",
         "port",
     ] {
         assert!(names.contains(&expected), "missing doctor check {expected}");
     }
+
+    // Deleting the primary agent must be rejected with 400 Bad Request
+    let (del_st, del_val) = call_admin(
+        state.clone(),
+        Method::DELETE,
+        "/api/admin/agents/primary",
+        None,
+    )
+    .await;
+    assert_eq!(del_st, StatusCode::BAD_REQUEST);
+    assert_eq!(del_val["ok"], json!(false));
+    assert_eq!(del_val["error"], json!("Primary agent cannot be deleted"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -85,8 +85,8 @@ async function probeDialogViaDebugger(tabId, probeMs = 600) {
     if (!activeDialogs.has(tabId)) {
       await new Promise((resolve) => setTimeout(resolve, 60));
     }
-  } catch (_) {
-    // Ignore probe errors (e.g. restricted chrome:// tab or detached target)
+  } catch (err) {
+    logIgnored("probeDialogViaDebugger", err);
   } finally {
     if (attachedNow && !debuggerAttachedTabs.has(tabId)) {
       try {

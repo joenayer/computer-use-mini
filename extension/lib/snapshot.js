@@ -101,6 +101,16 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
     if (node.nodeType !== 1) return;
     if (visited.has(node)) return;
     visited.add(node);
+    const upperTag = node.tagName ? node.tagName.toUpperCase() : "";
+    if (
+      upperTag === "HEAD" ||
+      upperTag === "SCRIPT" ||
+      upperTag === "STYLE" ||
+      upperTag === "NOSCRIPT" ||
+      upperTag === "TEMPLATE"
+    ) {
+      return;
+    }
     if (
       node.id === "__mcp_som_overlay__" ||
       node.id === "__mini_mcp_ind__" ||
@@ -147,11 +157,14 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
               : tag === "input"
               ? node.type || "input"
               : tag);
-          const rawText = node.shadowRoot
-            ? composedText(node, new Set())
-            : node.innerText || composedText(node, new Set());
+          const ariaLabel = node.getAttribute("aria-label");
+          const rawText = ariaLabel
+            ? ""
+            : node.shadowRoot
+              ? composedText(node, new Set())
+              : node.innerText || composedText(node, new Set());
           const label = (
-            node.getAttribute("aria-label") ||
+            ariaLabel ||
             rawText ||
             node.placeholder ||
             node.title ||
@@ -190,6 +203,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
     }
 
     if (!q && rows.length >= maxEl) return;
+    if (upperTag === "SVG") return;
 
     if (node.shadowRoot) {
       walkNode(node.shadowRoot, ox, oy, prefix + "(shadow)");
@@ -530,11 +544,4 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   return out;
 }
 
-export {
-  injectedSnapshotPass,
-  injectedRemoveSomOverlay,
-  captureTabJpegBase64,
-  stripRefPrefix,
-  diffSnapshotRows,
-  rpcSnapshot,
-};
+export { rpcSnapshot };

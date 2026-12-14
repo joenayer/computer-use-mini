@@ -19,7 +19,7 @@ steps:
       - python3 -m json.tool extension/manifest.json > /dev/null
       - bash -n scripts/*.sh
       - test -x scripts/install.sh
-      - python3 -m py_compile benchmarks/bench_transport.py benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py tests/benchmark_vs_legacy.py tests/portal_smoke.py
+      - python3 -m py_compile benchmarks/bench_transport.py benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py tests/portal_smoke.py
       - python3 benchmarks/run_mcp_bench.py --help > /dev/null
       - python3 benchmarks/bench_transport.py --help > /dev/null
 

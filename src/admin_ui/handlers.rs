@@ -262,10 +262,19 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
             .get("agent_windows")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
+        let server_version = env!("CARGO_PKG_VERSION");
+        let version_ok = version == server_version;
+        let detail = if version_ok {
+            format!("Connected ({browser} v{version}, {wins} agent window(s))")
+        } else {
+            format!(
+                "Extension version mismatch ({browser} v{version}, server v{server_version}; reload extension)"
+            )
+        };
         json!({
             "name": "extension",
-            "ok": true,
-            "detail": humanize_admin_text(&format!("Connected ({browser} v{version}, {wins} agent window(s))"))
+            "ok": version_ok,
+            "detail": humanize_admin_text(&detail)
         })
     } else {
         json!({
@@ -325,6 +334,12 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
             "ok": true,
             "detail": format!("public HTTPS configured ({base_url})")
         })
+    } else if let Some(err) = super::tunnel::last_tunnel_error() {
+        json!({
+            "name": "tunnel",
+            "ok": false,
+            "detail": humanize_admin_text(&err)
+        })
     } else {
         json!({
             "name": "tunnel",
@@ -332,6 +347,40 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
             "detail": "inactive (localhost only)"
         })
     };
+
+    let upd = state.updater.status_json();
+    let upd_state = upd.get("state").and_then(|v| v.as_str()).unwrap_or("idle");
+    let upd_ok = upd_state != "error";
+    let upd_detail = if upd_ok {
+        let current = upd
+            .get("current_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        if upd
+            .get("update_available")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            let latest = upd
+                .get("latest_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("newer");
+            format!("v{current} (update available: v{latest})")
+        } else {
+            format!("v{current} ({upd_state})")
+        }
+    } else {
+        let err = upd
+            .get("last_error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("update check failed");
+        humanize_admin_text(&format!("Update error: {err}"))
+    };
+    let updater_check = json!({
+        "name": "updater",
+        "ok": upd_ok,
+        "detail": upd_detail
+    });
 
     let port_check = json!({
         "name": "port",
@@ -346,6 +395,7 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
         oauth_check,
         ext_token_check,
         tunnel_check,
+        updater_check,
         port_check,
     ]
 }

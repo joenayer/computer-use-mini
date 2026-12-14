@@ -25,7 +25,7 @@ release:
 	./$(BIN) --check
 
 bench-check:
-	python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py benchmarks/bench_transport.py tests/e2e_suite.py tests/benchmark_vs_legacy.py tests/portal_smoke.py
+	python3 -m py_compile benchmarks/fixture_server.py benchmarks/run_mcp_bench.py benchmarks/bench_transport.py tests/e2e_suite.py tests/portal_smoke.py
 	python3 benchmarks/run_mcp_bench.py --help > /dev/null
 	python3 benchmarks/bench_transport.py --help > /dev/null
 

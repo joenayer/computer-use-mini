@@ -41,6 +41,7 @@ const TOOL_LABELS: &[(&str, &str)] = &[
     ("desktop_act", "Click or type"),
     ("desktop_clipboard", "Use the clipboard"),
     ("desktop_advanced", "Desktop controls"),
+    ("batch", "Run multiple actions"),
 ];
 
 fn confirm_clause_re() -> &'static Regex {

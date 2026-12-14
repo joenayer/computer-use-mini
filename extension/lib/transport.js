@@ -190,8 +190,16 @@ async function connect(force = false) {
       connecting = false;
       stopKeepaliveTimer();
       ws = null;
-      if (!lastError && ev && ev.reason) {
-        lastError = ev.reason;
+      if (ev) {
+        const detail = [
+          typeof ev.code === "number" ? `code ${ev.code}` : "",
+          ev.reason ? String(ev.reason) : "",
+        ]
+          .filter(Boolean)
+          .join(": ");
+        if (detail) {
+          lastError = lastError ? `${lastError} (${detail})` : detail;
+        }
       }
       onDisconnectHandler();
       updateBadge(false);
@@ -250,14 +258,10 @@ export function registerTransportListeners() {
 }
 
 export {
-  loadConfig,
   persistAgentWindows,
   sendJson,
-  stopKeepaliveTimer,
-  startKeepaliveTimer,
   ensureKeepaliveAlarm,
   updateBadge,
-  scheduleReconnect,
   connect,
   getStatusSnapshot,
 };
