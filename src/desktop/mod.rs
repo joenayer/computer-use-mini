@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 mod actions;
+mod steps;
 mod observe;
 mod win_dialog;
 mod win_tab;
