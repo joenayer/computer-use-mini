@@ -1,6 +1,7 @@
 /* The portal uses white surfaces and the same carbon key and vermilion detail as the desktop icon. */
 :root {
   color-scheme: light;
+  scrollbar-gutter: stable;
   --paper:#fff; --soft:#f7f8f8; --ink:#202224; --muted:#63676c;
   --line:#e1e3e5; --edge:#878c92; --accent:#c23b19; --led:#e84a27;
   --green:#10704c; --amber:#99570a; --bad:#b22d21;
@@ -43,7 +44,8 @@ small { font-size:.8667rem; display:block; line-height:1.5 }
 a { color:var(--accent); font-size:.9333rem; text-underline-offset:3px }
 button,input,textarea,select { font:inherit; color:inherit; accent-color:var(--accent); caret-color:var(--accent); min-width:0; max-width:100% }
 button,select,summary,input[type="checkbox"],input[type="color"] { cursor:pointer }
-button,summary,a { touch-action:manipulation }
+button,summary,a { touch-action:manipulation; -webkit-tap-highlight-color:transparent }
+.btn,summary { user-select:none }
 button { background:none; border:0 }
 input,select,textarea { padding:9px 11px; border:1px solid var(--edge); border-radius:7px; background:var(--paper); width:100%; font-weight:400 }
 textarea { resize:vertical }
@@ -95,12 +97,12 @@ details p + p { margin-top:5px }
 .top .wrap { min-height:68px; gap:40px }
 .brand { gap:10px; font-weight:660; font-size:1.1333rem; letter-spacing:-.035em; white-space:nowrap }
 #navigation { gap:4px }
-#navigation .btn { color:var(--muted); padding-inline:11px }
+#navigation .btn { position:relative; color:var(--muted); padding-inline:11px }
 #navigation .btn[aria-current] { color:var(--accent); background:var(--selected) }
 #system [data-action="connection"] svg { color:var(--accent) }
 #system { margin-left:auto; gap:5px; color:var(--muted) }
 #system .btn { min-height:36px; padding:7px }
-main.wrap { padding:34px 0 52px; min-height:calc(100dvh - 133px) }
+main.wrap { padding:34px 0 52px; min-height:calc(100svh - 69px) }
 main>h1 { margin-bottom:25px }
 footer { min-height:62px; border-top:1px solid var(--line); font-size:.8rem; color:var(--muted); gap:20px }
 #notice:not(:empty) { margin-top:16px; color:var(--bad) }
@@ -136,7 +138,7 @@ footer { min-height:62px; border-top:1px solid var(--line); font-size:.8rem; col
 .tabs .btn[aria-pressed=true]:after { content:""; height:2px; background:var(--led); position:absolute; bottom:-1px; inset-inline:0 }
 .search { position:relative; margin-bottom:9px; width:228px }
 .search svg { position:absolute; left:11px; color:var(--muted) }
-.search input { padding:7px 12px 7px 36px; background:var(--soft); border-color:transparent }
+.search input { padding:7px 12px 7px 36px; background:var(--soft); border-color:var(--edge) }
 .app-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); column-gap:18px; padding-top:6px }
 .app-item.btn { min-height:67px; text-align:left; border:0; border-radius:0; justify-content:flex-start; gap:14px; padding:11px 7px; border-bottom:1px solid var(--line); font-size:1rem; font-weight:550 }
 .app-item>svg { margin-left:auto; color:var(--muted); width:14px; opacity:.52 }
@@ -187,7 +189,7 @@ footer { min-height:62px; border-top:1px solid var(--line); font-size:.8rem; col
 .connection-info h2 { display:flex; align-items:center; gap:9px }
 .connection-info h2 svg { color:var(--accent); width:23px; height:23px }
 .connection-info p { margin:5px 0 14px; color:var(--muted); font-size:.9333rem }
-.connection-info .btn:not(.primary) { color:var(--accent); border-color:color-mix(in srgb,var(--led) 34%,var(--line)) }
+.connection-info .btn:not(.primary) { color:var(--accent); border-color:var(--edge) }
 .waiting:not(.condensed) h2 { font-size:1.2667rem }
 .waiting .connection-info p { color:var(--ink) }
 .desk-computer { display:block; width:34%; max-width:295px; height:auto }
@@ -209,7 +211,8 @@ footer { min-height:62px; border-top:1px solid var(--line); font-size:.8rem; col
 .list-search input { padding:7px 12px 7px 36px; background:var(--soft); border-color:var(--edge); font-size:.9333rem }
 .list-pager { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:12px; font-size:.8667rem; color:var(--muted); font-variant-numeric:tabular-nums }
 .list-pager .btn { min-height:33px; padding:5px 10px; font-size:.8667rem }
-.dirty-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--led); flex:none; margin-left:4px }
+.dirty-dot { position:absolute; top:6px; right:6px; width:7px; height:7px; border-radius:50%; background:var(--led); pointer-events:none }
+.list-heading span,#agent-search-count,#tool-count,.recent-action small,.activity-match,.utility-info .muted,.utility-pairs dd { font-variant-numeric:tabular-nums }
 .agents { padding:0; list-style:none }
 .desk-sheet { border:1px solid var(--line); border-radius:12px; background:var(--paper) }
 .agent-row { display:grid; align-items:start; grid-template-columns:minmax(155px,1.2fr) minmax(108px,.7fr) 110px 1fr 225px; gap:10px; padding:12px 14px; min-height:69px; border-bottom:1px solid var(--line); font-size:.9333rem }
@@ -253,7 +256,7 @@ dialog::backdrop { background:#14171a55 }
 .dialog-head h2 { max-width:calc(100% - 46px) }
 .dialog-content,#confirm { padding:23px }
 .ruled { padding-top:17px; border-top:1px solid var(--line) }
-#toast { position:fixed; inset:auto 0 22px; margin:auto; width:fit-content; max-width:calc(100% - 32px); background:var(--ink); color:var(--paper); border:0; border-radius:9px; padding:12px 18px; font-size:.9333rem; overflow-wrap:anywhere; z-index:20 }
+#toast { position:fixed; inset:auto 0 calc(22px + env(safe-area-inset-bottom, 0px)); margin:auto; width:fit-content; max-width:calc(100% - 32px); background:var(--ink); color:var(--paper); border:0; border-radius:9px; padding:12px 18px; font-size:.9333rem; overflow-wrap:anywhere; z-index:20 }
 #toast.bad { background:color-mix(in srgb,var(--bad) 16%,var(--paper)); color:var(--bad); border:1px solid color-mix(in srgb,var(--bad) 36%,var(--paper)) }
 #toast:empty { display:none }
 @media (prefers-reduced-motion: no-preference) {
@@ -324,7 +327,7 @@ dialog::backdrop { background:#14171a55 }
 @media(max-width:760px) {
   .wrap { width:calc(100% - 36px) }
   .top .wrap { flex-wrap:wrap; gap:4px; padding:12px 0 5px }
-  #navigation { order:3; width:100%; margin-top:5px }
+  #navigation { order:3; width:100%; margin-top:5px; min-height:38px }
   #navigation .btn { flex:1 }
   #system span { display:inline }
   main.wrap { padding-top:22px }
@@ -379,7 +382,7 @@ dialog::backdrop { background:#14171a55 }
   .desk-computer { width:36% }
   .row { gap:6px }
   .tool { grid-template-columns:minmax(0,1fr) 112px }
-  .tool select { font-size:.9333rem }
+  .tool select { font-size:1.0667rem }
   .list-heading .btn { padding-inline:6px }
   #system span { display:none }
   input:not([type=color]),textarea,select { font-size:1.0667rem }

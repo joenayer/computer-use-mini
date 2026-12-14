@@ -248,7 +248,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       :host { all: initial; }
       .shield { position:fixed; inset:0; pointer-events:none; background:transparent; transition:background 160ms ease; }
       .shield.active { pointer-events:auto; cursor:pointer; background:rgba(20,20,19,.035); }
-      .frame { position:fixed; inset:0; pointer-events:none; transition:box-shadow 180ms ease; }
+      .frame { position:fixed; inset:0; pointer-events:none; }
       .dock {
         position:fixed; bottom:18px; left:50%; transform:translateX(-50%);
         pointer-events:auto; font-family:-apple-system,BlinkMacSystemFont,'DM Sans','Segoe UI',system-ui,sans-serif;
@@ -256,7 +256,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
         box-shadow:0 10px 30px rgba(20,20,19,.32), 0 1px 0 rgba(245,243,238,.06) inset;
         display:flex; align-items:center; gap:10px; padding:7px 10px 7px 14px;
         max-width:min(560px, calc(100vw - 32px)); box-sizing:border-box;
-        transition:border-color 180ms ease, border-radius 180ms ease;
+        transition:border-color 180ms ease;
       }
       .dock.card { border-radius:14px; flex-direction:column; align-items:stretch; padding:12px 14px; gap:8px; min-width:340px; }
       .row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
@@ -264,6 +264,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       .dot { width:8px; height:8px; border-radius:50%; flex:none; }
       .dot.pulse { animation:miniPulse 1.6s ease-in-out infinite; }
       @keyframes miniPulse { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:.45; transform:scale(.82); } }
+      @media (prefers-reduced-motion: reduce) { .dot.pulse { animation:none; } button:active { transform:none; } }
       .title { font-size:12.5px; font-weight:600; letter-spacing:-.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#F5F3EE; }
       .sub { font-size:11.5px; color:#A8A49C; white-space:nowrap; }
       .msg { font-size:12.5px; line-height:1.4; color:#EDEAE2; word-break:break-word; }

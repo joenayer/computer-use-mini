@@ -62,7 +62,7 @@ function consoleView(agents) {
       </div>
       ${agents.map(agent => consoleAgentRow(agent,groups)).join('')}
     </div>
-    <div class="console-legend" aria-label="Tool access levels"><span>Select a count to review those tools.</span>${toolLevels.map(([id,label]) =>
+    <div class="console-legend" role="note" aria-label="Tool access levels"><span>Select a count to review those tools.</span>${toolLevels.map(([id,label]) =>
       `<span class="console-key"><i data-console-level="${id}" aria-hidden="true"></i>${label}</span>`).join('')}</div>
   </div>`;
 }

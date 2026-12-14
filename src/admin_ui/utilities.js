@@ -132,7 +132,7 @@ function utilitySelect(name, options, value) {
 function utilitySections(sections, current, action, label) {
   return `<nav class="utility-nav" aria-label="${label}">${sections.map(([id, name, mark]) => {
     const dirty = action === 'util-settings-section' && utilityDrafts.has(id)
-      ? '<span class="dirty-dot" aria-label="Unsaved edits"></span>' : '';
+      ? '<span class="dirty-dot" role="img" aria-label="Unsaved edits"></span>' : '';
     return btn(action,(mark?icon(mark):'')+esc(name)+dirty,'small',`data-section="${id}"${id === current ? ' aria-current="true"' : ''}`);
   }).join('')}</nav>`;
 }
@@ -145,6 +145,7 @@ function utilitySyncDirty() {
     if (isDirty && !existing) {
       const dot = document.createElement('span');
       dot.className = 'dirty-dot';
+      dot.setAttribute('role', 'img');
       dot.setAttribute('aria-label', 'Unsaved edits');
       button.append(dot);
     } else if (!isDirty && existing) {

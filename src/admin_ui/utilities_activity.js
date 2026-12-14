@@ -101,15 +101,25 @@ function utilityActivityKey(section) {
   return `audit:${utilityFilters.query.trim()}|${utilityFilters.agent}|${utilityFilters.category}|${utilityFilters.status}`;
 }
 
+let lastAuditData = null;
+
 function utilityActivityResults() {
   const section = utilityActivitySection;
   if (section === 'recent') return utilityLogRows(S?.recent_activity ?? [], false);
   const item = utilityActivityData.get(utilityActivityKey(section));
-  if (!item || item.pending) return utilityEmpty('Loading…');
-  if (item.error) return utilityEmpty(item.error);
+  if (!item || item.pending) {
+    const stale = item?.data || (section === 'audit' ? lastAuditData : null);
+    if (!stale) return utilityEmpty('Loading…');
+    if (section === 'audit') return utilityLogRows(stale.entries ?? [], true)
+      + (stale.path ? `<details class="utility-details"><summary>Where is the log saved?</summary><code>${esc(stale.path)}</code></details>` : '');
+  }
+  if (item?.error) return utilityEmpty(item.error);
   const data = item.data;
-  if (section === 'audit') return utilityLogRows(data.entries ?? [], true)
-    + (data.path ? `<details class="utility-details"><summary>Where is the log saved?</summary><code>${esc(data.path)}</code></details>` : '');
+  if (section === 'audit') {
+    lastAuditData = data;
+    return utilityLogRows(data.entries ?? [], true)
+      + (data.path ? `<details class="utility-details"><summary>Where is the log saved?</summary><code>${esc(data.path)}</code></details>` : '');
+  }
   if (section === 'ptys') return utilityTerminals(data.sessions ?? []);
   if (section === 'tabs') return utilityBrowserTabs(data);
   if (section === 'rollbacks') return utilityRollbacks(data.rollbacks ?? []);
@@ -118,7 +128,10 @@ function utilityActivityResults() {
 
 function utilityPaintActivity() {
   const element = document.getElementById('utility-activity-results');
-  if (element) setHtml(element, utilityActivityResults());
+  if (!element) return;
+  const item = utilityActivitySection === 'recent' ? null : utilityActivityData.get(utilityActivityKey(utilityActivitySection));
+  element.setAttribute?.('aria-busy', item?.pending ? 'true' : 'false');
+  setHtml(element, utilityActivityResults());
 }
 
 async function utilityLoadActivity(section, force = false) {

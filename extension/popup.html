@@ -10,6 +10,7 @@
       --surface: #EDEAE2;
       --card: #FFFFFF;
       --border: #D6D3CD;
+      --control-border: #8B8780;
       --text: #141413;
       --muted: #625F59;
       --ok: #15803D;
@@ -19,12 +20,14 @@
       --err: #B91C1C;
       --err-text: #B91C1C;
       --accent: #E84A27;
+      --accent-badge: #9A2A12;
+      --ok-badge: #116631;
       --accent-btn: #C83C1D;
       --accent-hover: #A92E14;
       --btn-hover: #E5E1D8;
-      --btn-border-hover: #B8B4AC;
+      --btn-border-hover: #736F68;
       --danger: #B91C1C;
-      --danger-border: rgba(185, 28, 28, 0.28);
+      --danger-border: #B91C1C;
       --danger-bg-hover: rgba(185, 28, 28, 0.08);
       --danger-border-hover: rgba(185, 28, 28, 0.45);
       --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -35,6 +38,7 @@
         --surface: #1C1C1A;
         --card: #1F1F1D;
         --border: #2C2C2A;
+        --control-border: #6F6D68;
         --text: #F5F3EE;
         --muted: #A19E97;
         --ok: #22C55E;
@@ -44,12 +48,14 @@
         --err: #EF4444;
         --err-text: #FCA5A5;
         --accent: #E84A27;
+        --accent-badge: #FF8A6B;
+        --ok-badge: #4ADE80;
         --accent-btn: #C83C1D;
         --accent-hover: #A92E14;
         --btn-hover: #282826;
-        --btn-border-hover: #3D3D3A;
+        --btn-border-hover: #8A8780;
         --danger: #FCA5A5;
-        --danger-border: rgba(239, 68, 68, 0.35);
+        --danger-border: #EF4444;
         --danger-bg-hover: rgba(239, 68, 68, 0.14);
         --danger-border-hover: rgba(239, 68, 68, 0.55);
       }
@@ -140,7 +146,7 @@
       flex: 1;
       background: var(--bg);
       color: var(--text);
-      border: 1px solid var(--border);
+      border: 1px solid var(--control-border);
       border-radius: 6px;
       padding: 6px 8px;
       font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -193,11 +199,11 @@
       border-radius: 999px;
       flex-shrink: 0;
       background: rgba(232, 74, 39, 0.14);
-      color: var(--accent);
+      color: var(--accent-badge);
     }
     .tab-badge.user {
       background: var(--ok-soft);
-      color: var(--ok);
+      color: var(--ok-badge);
     }
     .tab-actions {
       display: flex;
@@ -214,7 +220,7 @@
       margin-top: 4px;
     }
     button {
-      border: 1px solid var(--border);
+      border: 1px solid var(--control-border);
       background: var(--card);
       color: var(--text);
       border-radius: 6px;
@@ -239,7 +245,7 @@
       font-weight: 600;
     }
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+      button { transition: none; }
       button:active { transform: none; }
     }
     button.danger {
@@ -268,7 +274,7 @@
     <span class="version" id="version">—</span>
   </div>
 
-  <div class="card">
+  <div class="card" role="status" aria-live="polite">
     <div class="status-row">
       <div class="status-pill">
         <span class="dot" id="status-dot"></span>

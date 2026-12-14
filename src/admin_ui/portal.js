@@ -104,10 +104,12 @@ function toast(message, isError = false) {
   resumeToast();
 }
 function showDialog(title, bodyHtml) {
-  setHtml(modal, `<div class="dialog-head"><h2 id="modal-title">${esc(title)}</h2>
+  const wasOpen = modal.open;
+  setHtml(modal, `<div class="dialog-head"><h2 id="modal-title" tabindex="-1">${esc(title)}</h2>
     ${btn('close',icon('close'),'plain','aria-label="Close"')}
     <div class="requests" role="status" id="modal-requests">${requestNotice()}</div></div><div class="dialog-content">${bodyHtml}</div>`);
-  if (!modal.open) modal.showModal();
+  if (!wasOpen) modal.showModal();
+  else (modal.querySelector('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') || byId('modal-title'))?.focus();
 }
 function requestNotice() {
   const pending = S.pending_handoffs;
@@ -178,14 +180,15 @@ function renderBar() {
   const dark = document.documentElement.classList.contains('dark');
   const navHtml = ['desk','activity','settings'].map((name,i) => {
     const dot = name === 'settings' && utilityDrafts.size > 0
-      ? '<span class="dirty-dot" aria-label="Unsaved edits"></span>' : '';
+      ? '<span class="dirty-dot" role="img" aria-label="Unsaved edits"></span>' : '';
     return btn(name, icon(name) + ['Desk','Activity','Settings'][i] + dot, 'plain', page === name ? 'aria-current="page"' : '');
   }).join('');
   if (navHtml !== navKey) {
     navKey = navHtml;
     setHtml(byId('navigation'), navHtml);
   }
-  const sysHtml = btn('connection',icon(S.is_public_https ? 'cloud' : 'desk') + `<span>${connectionLabel()}</span>`,'plain small','aria-label="Connection settings"')
+  const connLabel = connectionLabel();
+  const sysHtml = btn('connection',icon(S.is_public_https ? 'cloud' : 'desk') + `<span>${connLabel}</span>`,'plain small',`aria-label="${esc(connLabel)}, Connection settings"`)
     + btn('theme',icon(dark?'sun':'moon'),'plain small',`aria-label="Use ${dark ? 'light' : 'dark'} appearance"`);
   if (sysHtml !== sysKey) {
     sysKey = sysHtml;
@@ -491,10 +494,12 @@ async function deskAction(action,b) {
       compact = b.dataset.value === '1';
       try { localStorage.setItem('mini.compact', String(compact)); } catch {}
       render();
+      main.querySelector(`[data-action="density"][data-value="${compact ? '1' : '0'}"]`)?.focus();
       break;
     case 'agent-page':
       agentPage = Math.max(0, Number(b.dataset.page) || 0);
       render();
+      (main.querySelector('.list-pager .btn:not(:disabled)') || main)?.focus();
       break;
     case 'add': startGuide(); go('guide'); break;
     case 'agent': manageAgent(a); break;

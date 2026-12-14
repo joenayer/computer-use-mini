@@ -95,7 +95,7 @@ function utilityIndicatorPreview(values) {
   const ink = .2126 * red + .7152 * green + .0722 * blue > .179 ? '#151515' : '#fff';
   return `<figure class="utility-preview" style="--preview-color:${color};--preview-ink:${ink}">
     <figcaption>Preview</figcaption>
-    <div class="utility-preview-tabs" aria-label="Browser tab">
+    <div class="utility-preview-tabs" aria-hidden="true">
       ${group ? `<span class="utility-preview-chip" dir="auto" title="${esc(name)}">${esc(name)}</span>` : ''}
       <span class="utility-preview-tab">Agent tab</span><span class="preview-personal-tab">Your tab</span>
     </div>
@@ -406,6 +406,7 @@ async function utilitiesSettingsAction(action, button) {
       utilityDrafts.delete(section);
       utilitySyncDirty();
       render();
+      main.querySelector('.utility-settings [aria-current="true"]')?.focus();
       return;
     case 'util-preview-cursor':
       button.classList.toggle('cursor-moved');

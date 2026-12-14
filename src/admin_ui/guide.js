@@ -308,7 +308,7 @@ async function guideAction(action,b) {
         Object.assign(edit,{permissions:readPermissions(),custom:byId('preset').value==='custom'});
       }
       showDialog('Connection',connections(false)); break;
-    case 'group': guide.group=+b.dataset.index; guide.query=''; render(); break;
+    case 'group': guide.group=+b.dataset.index; guide.query=''; render(); main.querySelector(`[data-action="group"][data-index="${guide.group}"]`)?.focus(); break;
     case 'choose': {
       const app = APPS.find(a=>a.id===b.dataset.id) || customApp;
       let name = app.name, i = 2;
@@ -319,7 +319,8 @@ async function guideAction(action,b) {
     }
     case 'route':
       if (guide.remote !== (b.dataset.remote==='1')) edit=null;
-      guide.remote=b.dataset.remote==='1'; render(); break;
+      guide.remote=b.dataset.remote==='1'; render();
+      main.querySelector(`[data-action="route"][data-remote="${guide.remote ? '1' : '0'}"]`)?.focus(); break;
     case 'guide-back':
       if (guide.step===2) {
         Object.assign(guide,{name:byId('agent-name').value,color:byId('agent-color').value});
