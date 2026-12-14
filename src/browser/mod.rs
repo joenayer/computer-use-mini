@@ -2,6 +2,7 @@ mod act;
 mod act_cdp_ops;
 mod act_steps;
 mod autowait;
+mod autowait_settle;
 mod cdp;
 mod dom_js;
 mod fetch;
