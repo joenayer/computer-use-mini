@@ -1,4 +1,4 @@
-# AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.24)
+# AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.25)
 
 ## Architecture
 - Single native Rust binary (`src/main.rs`, `src/cli.rs`, `src/cli_doctor.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.

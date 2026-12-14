@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.25] - 2026-12-14
+
+### Added & Improved
+- **Chrome Extension Current Tab card & 1-click Copy Tab ID / Copy for Agent (`extension/popup.html`, `extension/popup.js`, `tests/ext_unit_tests.mjs`)**: Added a compact Current Tab card displaying the active tab's title, clean URL, and `ID #<id>` badge with 1-click **Copy Tab ID** and **Copy for Agent** (`Work on Chrome tab_id <id> ("<title>" — <url>): `) buttons, plus a 1-click **Copy ID** button on every controlled tab row (`0px` horizontal overflow at `360×600`, all buttons `>= 26px`).
+- **2-Click "Take control" confirmation (`extension/popup.html`, `extension/popup.js`)**: Guarded **Take control** with an armed `"Confirm takeover?"` state (`aria-label="Confirm taking control of this tab"`) that auto-cancels after `3.5s` (or immediately on `Escape`, blur, or list re-render) to prevent accidental single-click takeovers.
+- **Skydive-inspired `Esc ×2` instant stop (`extension/lib/visuals.js`)**: Added a repeat-guarded double-`Escape` listener (`450ms` window, automatically cleaned up via `AbortController`) that pauses agent control on the active tab and hints `Esc ×2` in the HUD (`484/550` LOC, `34/34` extension unit tests, `29/29` guardrails).
+
 ## [0.10.24] - 2026-12-14
 
 ### Fixed & Improved

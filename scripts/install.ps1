@@ -41,7 +41,7 @@ if ([string]::IsNullOrWhiteSpace($Tag) -or $Tag -eq 'latest') {
         }
     }
     if ([string]::IsNullOrWhiteSpace($Tag)) {
-        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.10.24' to pin a version)."
+        throw "Failed to resolve latest release tag from $ApiUrl (set `$env:MINI_MCP_VERSION = 'v0.10.25' to pin a version)."
     }
 } elseif (-not $Tag.StartsWith('v')) {
     $Tag = "v$Tag"
