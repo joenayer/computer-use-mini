@@ -125,6 +125,51 @@ pub(super) fn kill_process_group(pid: u32) {
     }
 }
 
+fn validate_cwd(cwd: &str) -> Result<std::path::PathBuf> {
+    let expanded = crate::fs_ops::expand_path(cwd);
+    match std::fs::metadata(&expanded) {
+        Ok(meta) if meta.is_dir() => Ok(expanded),
+        Ok(_) => Err(anyhow!(
+            "invalid cwd '{}': path exists but is not a directory",
+            expanded.display()
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(anyhow!(
+            "invalid cwd '{}': directory does not exist",
+            expanded.display()
+        )),
+        Err(e) => Err(anyhow!(
+            "invalid cwd '{}': cannot access directory ({e})",
+            expanded.display()
+        )),
+    }
+}
+
+async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<R>,
+    buf: &mut Vec<u8>,
+    capped: &mut bool,
+) {
+    let Some(mut reader) = pipe else {
+        return;
+    };
+    let mut chunk = [0u8; 8192];
+    let max_bytes = MAX_STREAM_CAPTURE as usize;
+    while let Ok(n) = reader.read(&mut chunk).await {
+        if n == 0 {
+            break;
+        }
+        if buf.len() < max_bytes {
+            let take = n.min(max_bytes - buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+            if take < n {
+                *capped = true;
+            }
+        } else {
+            *capped = true;
+        }
+    }
+}
+
 pub async fn shell_exec(args: &Value) -> Result<Value> {
     let command = args
         .get("command")
@@ -186,6 +231,11 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         })
         .unwrap_or_default();
 
+    let resolved_cwd = match cwd {
+        Some(dir) => Some(validate_cwd(dir)?),
+        None => None,
+    };
+
     let start = Instant::now();
     #[cfg(unix)]
     let mut cmd = if use_sudo {
@@ -220,8 +270,8 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         }
     };
 
-    if let Some(dir) = cwd {
-        cmd.current_dir(crate::fs_ops::expand_path(dir));
+    if let Some(dir) = resolved_cwd {
+        cmd.current_dir(dir);
     }
     for (k, val) in &env_pairs {
         cmd.env(k, val);
@@ -278,78 +328,54 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         Ok::<(), anyhow::Error>(())
     };
 
-    let read_stdout = async move {
-        let mut buf = Vec::new();
-        let mut capped = false;
-        if let Some(mut out) = stdout_pipe {
-            let mut limited = (&mut out).take(MAX_STREAM_CAPTURE);
-            let _ = limited.read_to_end(&mut buf).await;
-            if buf.len() as u64 >= MAX_STREAM_CAPTURE {
-                let mut sink = [0u8; 8192];
-                while let Ok(n) = out.read(&mut sink).await {
-                    if n == 0 {
-                        break;
-                    }
-                    capped = true;
-                }
-            }
-        }
-        (buf, capped)
-    };
-    let read_stderr = async move {
-        let mut buf = Vec::new();
-        let mut capped = false;
-        if let Some(mut err) = stderr_pipe {
-            let mut limited = (&mut err).take(MAX_STREAM_CAPTURE);
-            let _ = limited.read_to_end(&mut buf).await;
-            if buf.len() as u64 >= MAX_STREAM_CAPTURE {
-                let mut sink = [0u8; 8192];
-                while let Ok(n) = err.read(&mut sink).await {
-                    if n == 0 {
-                        break;
-                    }
-                    capped = true;
-                }
-            }
-        }
-        (buf, capped)
-    };
+    let mut stdout_buf = Vec::new();
+    let mut stdout_capped = false;
+    let mut stderr_buf = Vec::new();
+    let mut stderr_capped = false;
 
     let output = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
+        let read_stdout = drain_pipe(stdout_pipe, &mut stdout_buf, &mut stdout_capped);
+        let read_stderr = drain_pipe(stderr_pipe, &mut stderr_buf, &mut stderr_capped);
         #[cfg(windows)]
         {
-            let (stdin_res, (stdout_bytes, out_capped), (stderr_bytes, err_capped), status) =
+            let (stdin_res, (), (), status) =
                 tokio::join!(write_stdin, read_stdout, read_stderr, child.wait());
             stdin_res?;
-            status
-                .map_err(|e| anyhow!("failed to execute command: {e}"))
-                .map(|st| (stdout_bytes, out_capped, stderr_bytes, err_capped, st))
+            status.map_err(|e| anyhow!("failed to execute command: {e}"))
         }
         #[cfg(not(windows))]
         {
-            let ((stdout_bytes, out_capped), (stderr_bytes, err_capped), status) =
-                tokio::join!(read_stdout, read_stderr, child.wait());
-            status
-                .map_err(|e| anyhow!("failed to execute command: {e}"))
-                .map(|st| (stdout_bytes, out_capped, stderr_bytes, err_capped, st))
+            let ((), (), status) = tokio::join!(read_stdout, read_stderr, child.wait());
+            status.map_err(|e| anyhow!("failed to execute command: {e}"))
         }
     })
     .await;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     match output {
-        Ok(Ok((stdout_bytes, out_capped, stderr_bytes, err_capped, status))) => {
-            let stdout_clean = strip_ansi_str(&String::from_utf8_lossy(&stdout_bytes));
-            let stderr_clean = strip_ansi_str(&String::from_utf8_lossy(&stderr_bytes));
+        Ok(Ok(status)) => {
+            let stdout_clean = strip_ansi_str(&String::from_utf8_lossy(&stdout_buf));
+            let stderr_clean = strip_ansi_str(&String::from_utf8_lossy(&stderr_buf));
             let (stdout, out_trunc) = fold_output(&stdout_clean, max_chars);
             let (stderr, err_trunc) = fold_output(&stderr_clean, max_chars / 2);
-            Ok(json!({
+            let stdout_truncated = out_trunc || stdout_capped;
+            let stderr_truncated = err_trunc || stderr_capped;
+            let truncated = stdout_truncated || stderr_truncated;
+            let mut resp = json!({
                 "exit_code": status.code().unwrap_or(-1),
                 "duration_ms": duration_ms,
                 "stdout": stdout,
                 "stderr": stderr,
-                "truncated": out_trunc || err_trunc || out_capped || err_capped
-            }))
+                "truncated": truncated
+            });
+            if truncated {
+                resp["stdout_truncated"] = json!(stdout_truncated);
+                resp["stderr_truncated"] = json!(stderr_truncated);
+                resp["hint"] = json!(
+                    "Output was truncated to fit max_output_chars. Increase max_output_chars, filter output (e.g. head/tail/grep), or redirect to a file and inspect with fs_read."
+                );
+            }
+            Ok(resp)
         }
         Ok(Err(e)) => Err(e),
         Err(_) => {
@@ -370,12 +396,30 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
             }
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
-            Ok(json!({
+
+            let stdout_clean = strip_ansi_str(&String::from_utf8_lossy(&stdout_buf));
+            let stderr_clean = strip_ansi_str(&String::from_utf8_lossy(&stderr_buf));
+            let (stdout, out_trunc) = fold_output(&stdout_clean, max_chars);
+            let (stderr, err_trunc) = fold_output(&stderr_clean, max_chars / 2);
+            let stdout_truncated = out_trunc || stdout_capped;
+            let stderr_truncated = err_trunc || stderr_capped;
+            let truncated = stdout_truncated || stderr_truncated;
+
+            let mut resp = json!({
                 "timed_out": true,
                 "timeout_ms": timeout_ms,
+                "elapsed_ms": duration_ms,
                 "duration_ms": duration_ms,
-                "hint": "Command exceeded timeout_ms. For long-running or interactive processes, use pty_start."
-            }))
+                "stdout": stdout,
+                "stderr": stderr,
+                "truncated": truncated,
+                "hint": "Command exceeded timeout_ms. Increase timeout_ms for slower one-shot commands, or use pty_start for long-running or interactive processes."
+            });
+            if truncated {
+                resp["stdout_truncated"] = json!(stdout_truncated);
+                resp["stderr_truncated"] = json!(stderr_truncated);
+            }
+            Ok(resp)
         }
     }
 }

@@ -5,6 +5,59 @@ use serde_json::{json, Value};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 impl PtyManager {
+    fn list_sessions_detailed(&self) -> Vec<Value> {
+        super::pty::prune_exited_sessions(&self.sessions);
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries: Vec<(&String, &std::sync::Arc<super::pty::PtySession>)> =
+            sessions.iter().collect();
+        entries.sort_by_key(|(a, _)| *a);
+        entries
+            .into_iter()
+            .map(|(_, s)| {
+                let alive = matches!(
+                    s.child.lock().unwrap_or_else(|e| e.into_inner()).try_wait(),
+                    Ok(None)
+                );
+                let uptime_secs = s.started_at.elapsed().as_secs();
+                let (buffer_bytes, idle_secs) = {
+                    let ring = s.ring.lock().unwrap_or_else(|e| e.into_inner());
+                    let idle = ring
+                        .last_output_at()
+                        .map(|t| t.elapsed().as_secs())
+                        .unwrap_or(uptime_secs);
+                    (ring.len(), idle)
+                };
+                json!({
+                    "session_id": s.id,
+                    "pid": s.pid,
+                    "command": s.command,
+                    "alive": alive,
+                    "uptime_secs": uptime_secs,
+                    "idle_secs": idle_secs,
+                    "buffer_bytes": buffer_bytes
+                })
+            })
+            .collect()
+    }
+
+    fn unknown_session_manage_err(&self, session_id: &str) -> anyhow::Error {
+        let mut active_ids: Vec<String> = {
+            let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.keys().cloned().collect()
+        };
+        active_ids.sort();
+        if active_ids.is_empty() {
+            anyhow!(
+                "unknown PTY session '{session_id}': 0 PTY sessions are active. Call pty_manage(action=\"list\") or pty_start(...) to start a session."
+            )
+        } else {
+            anyhow!(
+                "unknown PTY session '{session_id}': active sessions: [{}]. Call pty_manage(action=\"list\") to inspect active sessions or pty_start(...) to start a new one.",
+                active_ids.join(", ")
+            )
+        }
+    }
+
     pub async fn manage(&self, args: &Value) -> Result<Value> {
         let action = args
             .get("action")
@@ -16,11 +69,13 @@ impl PtyManager {
             .unwrap_or(false);
 
         match action {
-            "list" => Ok(json!({"sessions": self.list_sessions()})),
+            "list" => Ok(json!({"sessions": self.list_sessions_detailed()})),
             "kill" | "close" => {
                 if let Some(sid) = args.get("session_id").and_then(|v| v.as_str()) {
-                    let pid = self.kill_session_detailed(sid).await?;
-                    return Ok(json!({"killed": true, "session_id": sid, "pid": pid}));
+                    return match self.kill_session_detailed(sid).await {
+                        Ok(pid) => Ok(json!({"killed": true, "session_id": sid, "pid": pid})),
+                        Err(_) => Err(self.unknown_session_manage_err(sid)),
+                    };
                 }
                 if let Some(pid_raw) = args.get("pid").and_then(|v| v.as_u64()) {
                     let pid_u32 = u32::try_from(pid_raw)

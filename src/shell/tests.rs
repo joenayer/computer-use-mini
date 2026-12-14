@@ -504,3 +504,165 @@ async fn pty_concurrent_starts_never_exceed_max_pty_sessions() {
     assert!(mgr.kill_session(reused_sid).await);
     assert_eq!(mgr.active_count(), 0);
 }
+
+#[tokio::test]
+async fn shell_exec_invalid_cwd_returns_clear_error() {
+    let missing =
+        std::env::temp_dir().join(format!("mini-mcp-missing-cwd-{}", uuid::Uuid::new_v4()));
+    let missing_str = missing.to_string_lossy().to_string();
+    let err = shell_exec(&json!({
+        "command": "echo hi",
+        "cwd": missing_str
+    }))
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("invalid cwd") && err.contains("does not exist") && err.contains(&missing_str),
+        "expected clear missing cwd error naming path, got: {err}"
+    );
+
+    // Also test a path that exists as a regular file, not a directory.
+    let file_path =
+        std::env::temp_dir().join(format!("mini-mcp-file-cwd-{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&file_path, b"not a dir").unwrap();
+    let file_str = file_path.to_string_lossy().to_string();
+    let file_err = shell_exec(&json!({
+        "command": "echo hi",
+        "cwd": file_str
+    }))
+    .await
+    .unwrap_err()
+    .to_string();
+    let _ = std::fs::remove_file(&file_path);
+    assert!(
+        file_err.contains("invalid cwd")
+            && file_err.contains("not a directory")
+            && file_err.contains(&file_str),
+        "expected clear non-directory cwd error, got: {file_err}"
+    );
+}
+
+#[tokio::test]
+async fn shell_exec_timeout_includes_diagnostics_partial_output_and_hint() {
+    #[cfg(unix)]
+    let cmd = "printf 'PARTIAL_OUT\\n'; printf 'PARTIAL_ERR\\n' >&2; sleep 30";
+    #[cfg(windows)]
+    let cmd = "Write-Output 'PARTIAL_OUT'; [Console]::Error.WriteLine('PARTIAL_ERR'); Start-Sleep -Seconds 30";
+
+    let res = shell_exec(&json!({
+        "command": cmd,
+        "timeout_ms": 300
+    }))
+    .await
+    .unwrap();
+    assert_eq!(res["timed_out"], true);
+    assert_eq!(res["timeout_ms"], 300);
+    assert!(res["elapsed_ms"].as_u64().is_some());
+    assert!(res["duration_ms"].as_u64().is_some());
+    let hint = res["hint"].as_str().unwrap_or("");
+    assert!(
+        hint.contains("timeout_ms") && hint.contains("pty_start"),
+        "expected actionable timeout hint, got: {hint}"
+    );
+    let out = res["stdout"].as_str().unwrap_or("");
+    let err = res["stderr"].as_str().unwrap_or("");
+    assert!(
+        out.contains("PARTIAL_OUT"),
+        "expected partial stdout before timeout, got: {res}"
+    );
+    assert!(
+        err.contains("PARTIAL_ERR"),
+        "expected partial stderr before timeout, got: {res}"
+    );
+}
+
+#[tokio::test]
+async fn shell_exec_truncation_surfaces_flags_and_hint() {
+    #[cfg(unix)]
+    let cmd = "printf '%0.sX' {1..600}";
+    #[cfg(windows)]
+    let cmd = "Write-Output ('X' * 600)";
+
+    let res = shell_exec(&json!({
+        "command": cmd,
+        "max_output_chars": 120
+    }))
+    .await
+    .unwrap();
+    assert_eq!(res["exit_code"], 0);
+    assert_eq!(res["truncated"], true);
+    assert_eq!(res["stdout_truncated"], true);
+    assert_eq!(res["stderr_truncated"], false);
+    let hint = res["hint"].as_str().unwrap_or("");
+    assert!(
+        hint.contains("fs_read"),
+        "expected truncation hint mentioning fs_read, got: {hint}"
+    );
+
+    // Non-truncated output should not emit a truncation hint.
+    let small = shell_exec(&json!({
+        "command": "echo short",
+        "max_output_chars": 500
+    }))
+    .await
+    .unwrap();
+    assert_eq!(small["truncated"], false);
+    assert!(small.get("hint").is_none());
+}
+
+#[tokio::test]
+async fn pty_manage_unknown_session_hint_and_list_metadata() {
+    let mgr = PtyManager::new();
+
+    // 0 active sessions -> clear error mentioning 0 PTY sessions and suggesting list/start
+    let err_empty = mgr
+        .manage(&json!({"action": "kill", "session_id": "pty-doesnotexist"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_empty.contains("pty-doesnotexist")
+            && err_empty.contains("0 PTY sessions")
+            && err_empty.contains("pty_manage(action=\"list\")")
+            && err_empty.contains("pty_start"),
+        "unexpected empty-sessions manage error: {err_empty}"
+    );
+
+    // Start one session and verify list includes uptime_secs + idle_secs and unknown kill lists it
+    #[cfg(unix)]
+    let cmd = "sleep 30";
+    #[cfg(windows)]
+    let cmd = "Start-Sleep -Seconds 30";
+    let started = mgr
+        .start(&json!({"command": cmd, "wait_ms": 20}))
+        .await
+        .unwrap();
+    let sid = started["session_id"].as_str().unwrap().to_string();
+
+    let listed = mgr.manage(&json!({"action": "list"})).await.unwrap();
+    let sessions = listed["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["session_id"], sid);
+    assert!(sessions[0]["uptime_secs"].as_u64().is_some());
+    assert!(sessions[0]["idle_secs"].as_u64().is_some());
+
+    let err_active = mgr
+        .manage(&json!({"action": "kill", "session_id": "pty-wrong"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_active.contains("pty-wrong")
+            && err_active.contains(&sid)
+            && err_active.contains("pty_manage(action=\"list\")")
+            && err_active.contains("pty_start"),
+        "unexpected active-sessions manage error: {err_active}"
+    );
+
+    let killed = mgr
+        .manage(&json!({"action": "kill", "session_id": sid}))
+        .await
+        .unwrap();
+    assert_eq!(killed["killed"], true);
+}
