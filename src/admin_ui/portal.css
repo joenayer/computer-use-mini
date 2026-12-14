@@ -100,7 +100,7 @@ details p + p { margin-top:5px }
 #navigation .btn[aria-current] { color:var(--accent); background:var(--selected) }
 #system [data-action="connection"] svg { color:var(--accent) }
 #system { margin-left:auto; gap:5px; color:var(--muted) }
-#system .btn { min-height:36px; padding:7px }
+#system .btn { min-width:36px; min-height:36px; padding:7px }
 main.wrap { padding:34px 0 52px; min-height:calc(100svh - 69px) }
 main>h1 { margin-bottom:25px }
 footer { min-height:62px; border-top:1px solid var(--line); font-size:.8rem; color:var(--muted); gap:20px }
@@ -385,9 +385,13 @@ dialog::backdrop { background:#14171a55 }
   .tool select { font-size:1.0667rem }
   .list-heading .btn { padding-inline:6px }
   #system span { display:none }
+  #system .btn { min-width:44px; min-height:44px }
   input:not([type=color]),textarea,select { font-size:1.0667rem }
   #navigation .btn { font-size:.8667rem; padding-inline:5px }
   .btn.small { min-height:37px }
+}
+@media(pointer:coarse) {
+  #system .btn { min-width:44px; min-height:44px }
 }
 #link-view .link-steps { padding-inline-start:20px; font-size:.9333rem }
 #link-view .link-steps li + li { margin-top:6px }

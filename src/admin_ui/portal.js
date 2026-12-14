@@ -583,6 +583,40 @@ async function deskAction(action,b) {
     default: await guideAction(action,b);
   }
 }
+async function copyWithInlineFeedback(text, button, toastMessage) {
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {}
+  }
+  if (!copied) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    try { copied = document.execCommand('copy'); } catch {}
+    area.remove();
+  }
+  const labelEl = button?.querySelector?.('[data-copy-label]') || button;
+  if (labelEl) {
+    const restore = button.dataset.copyOrig || labelEl.textContent;
+    button.dataset.copyOrig = restore;
+    labelEl.textContent = copied ? 'Copied' : 'Select & copy';
+    clearTimeout(button._copyTimer);
+    button._copyTimer = setTimeout(() => { labelEl.textContent = restore; }, copied ? 1500 : 2000);
+  }
+  if (copied) {
+    if (toastMessage) toast(toastMessage);
+  } else {
+    toast('Clipboard unavailable — select and copy manually.', true);
+  }
+  return copied;
+}
 async function dispatch(action,b) {
   if (action.startsWith('util-')) return utilitiesAction(action,b);
   if (action === 'close') return closeDialog();
@@ -591,11 +625,11 @@ async function dispatch(action,b) {
   if (action === 'theme') {
     const root = document.documentElement;
     root.classList.add('theme-switching');
-    void root.offsetWidth;
     const dark = root.classList.toggle('dark');
+    void root.offsetWidth;
     try { localStorage.setItem('mini.dark',String(dark)); } catch {}
     renderBar();
-    requestAnimationFrame(() => root.classList.remove('theme-switching'));
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
     return;
   }
   if (['desk','activity','settings'].includes(action)) {

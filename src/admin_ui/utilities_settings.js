@@ -418,8 +418,7 @@ async function utilitiesSettingsAction(action, button) {
       toast('Access policy reloaded.');
       return;
     case 'util-copy-extension':
-      await navigator.clipboard.writeText(S.extension_dir);
-      toast('Extension folder path copied.');
+      await copyWithInlineFeedback(S.extension_dir, button, 'Extension folder path copied.');
       return;
     case 'util-open-chrome-extensions':
       await api('/open-chrome-extensions', 'POST');

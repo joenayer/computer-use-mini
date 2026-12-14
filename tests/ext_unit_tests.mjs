@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   parseFrameRef,
   formatFrameRef,
@@ -1008,6 +1009,23 @@ test("verifyTabClaim: mismatch errors include actionable recovery hint and force
 
   assert.equal(verifyTabClaim(tab, { expected_url: "docs.google.com", force: true }), false);
   assert.equal(verifyTabClaim(tab, { expected_url: "other.example.com" }), true);
+});
+
+test("popup.html: tab-actions target size >= 24px and status card live region", () => {
+  const popupHtml = readFileSync(new URL("../extension/popup.html", import.meta.url), "utf8");
+  const ruleMatch = popupHtml.match(/\.tab-actions\s+button\s*\{([^}]+)\}/);
+  assert.ok(ruleMatch, "expected .tab-actions button CSS rule in extension/popup.html");
+  const minHeightMatch = ruleMatch[1].match(/min-height\s*:\s*(\d+)px/);
+  assert.ok(minHeightMatch, "expected min-height on .tab-actions button");
+  assert.ok(
+    Number(minHeightMatch[1]) >= 24,
+    `expected .tab-actions button min-height >= 24px, got ${minHeightMatch[1]}px`
+  );
+  assert.ok(
+    /<div\s+class="card"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/.test(popupHtml),
+    "expected status card with role=status, aria-live=polite, and aria-atomic=true"
+  );
+  assert.equal(/\bon[a-z]+\s*=/i.test(popupHtml), false, "popup.html must not contain inline on*= handlers");
 });
 
 if (failed > 0) {

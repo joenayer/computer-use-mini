@@ -835,3 +835,40 @@ fn admin_console_and_activity_ux_shortcuts_copy_wiring_and_csp_integrity() {
         );
     }
 }
+
+#[test]
+fn admin_ui_theme_switch_touch_targets_and_copy_feedback_wiring() {
+    let portal_js = include_str!("portal.js");
+    let toggle_pos = portal_js
+        .find("const dark = root.classList.toggle('dark');")
+        .expect("theme toggle must exist in portal.js");
+    let flush_pos = portal_js[toggle_pos..]
+        .find("void root.offsetWidth;")
+        .expect("portal.js must flush layout after toggling dark class");
+    assert!(flush_pos > 0);
+    assert!(
+        portal_js.contains(
+            "requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')))"
+        ),
+        "portal.js must remove theme-switching in a double rAF"
+    );
+    assert!(portal_js.contains("async function copyWithInlineFeedback("));
+    assert!(portal_js.contains("'Copied'"));
+    assert!(portal_js.contains("'Select & copy'"));
+
+    let portal_css = include_str!("portal.css");
+    assert!(
+        portal_css.contains("#system .btn { min-width:36px; min-height:36px;"),
+        "portal.css must set min-width:36px on #system .btn"
+    );
+    assert!(
+        portal_css.contains("#system .btn { min-width:44px; min-height:44px }"),
+        "portal.css must set 44px mobile/touch targets on #system .btn"
+    );
+
+    let util_settings_js = include_str!("utilities_settings.js");
+    assert!(
+        util_settings_js.contains("copyWithInlineFeedback(S.extension_dir, button"),
+        "utilities_settings.js must wire inline copy feedback for util-copy-extension"
+    );
+}

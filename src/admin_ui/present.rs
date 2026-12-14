@@ -71,6 +71,55 @@ fn raw_os_error_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)\bos error\s+\d+\b").unwrap())
 }
 
+fn is_unknown_tool_string(raw: &str) -> bool {
+    let normalized = raw.trim().replace('_', " ").to_ascii_lowercase();
+    normalized == "no such tool"
+        || normalized == "unknown tool"
+        || normalized.starts_with("no such tool:")
+        || normalized.starts_with("unknown tool:")
+}
+
+/// Normalize a tool name for primary Activity row titles (mapping unrecognized/error
+/// placeholders like `"no such tool"` to `"Unknown tool"`).
+pub(super) fn humanize_tool_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || is_unknown_tool_string(trimmed) {
+        return "Unknown tool".to_string();
+    }
+    let base = trimmed.strip_suffix("_blocked").unwrap_or(trimmed);
+    for &(tool_id, label) in TOOL_LABELS {
+        if base == tool_id {
+            return label.to_string();
+        }
+    }
+    humanize_admin_text(trimmed)
+}
+
+fn normalize_audit_entry_tool(entry: &mut Value) {
+    let Some(raw_tool) = entry
+        .get("tool")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    if !is_unknown_tool_string(&raw_tool) {
+        return;
+    }
+    let normalized = humanize_tool_name(&raw_tool);
+    if let Some(obj) = entry.as_object_mut() {
+        let details = obj
+            .entry("details")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Some(details_obj) = details.as_object_mut() {
+            details_obj
+                .entry("raw_tool".to_string())
+                .or_insert_with(|| Value::String(raw_tool));
+        }
+        obj.insert("tool".to_string(), Value::String(normalized));
+    }
+}
+
 fn replace_tool_ids(input: &str) -> String {
     let mut out = input.to_string();
     for &(tool_id, label) in TOOL_LABELS {
@@ -296,10 +345,11 @@ pub(super) fn read_audit_entries_filtered(
         if !needle.is_empty() && !trimmed.to_ascii_lowercase().contains(&needle) {
             continue;
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if let Ok(mut val) = serde_json::from_str::<Value>(trimmed) {
             if !audit_matches_filter(&val, filter) {
                 continue;
             }
+            normalize_audit_entry_tool(&mut val);
             entries.push(val);
             if entries.len() >= limit {
                 break;
@@ -307,4 +357,30 @@ pub(super) fn read_audit_entries_filtered(
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn humanizes_no_such_tool_to_unknown_tool() {
+        assert_eq!(humanize_tool_name("no such tool"), "Unknown tool");
+        assert_eq!(humanize_tool_name("no_such_tool"), "Unknown tool");
+        assert_eq!(humanize_tool_name("No Such Tool: foo"), "Unknown tool");
+        assert_eq!(humanize_tool_name("shell_exec"), "Run a command");
+    }
+
+    #[test]
+    fn normalizes_unknown_tool_audit_entry_and_preserves_raw_detail() {
+        let mut entry = json!({
+            "tool": "no such tool",
+            "ok": false,
+            "summary": "no such tool: foo"
+        });
+        normalize_audit_entry_tool(&mut entry);
+        assert_eq!(entry["tool"], "Unknown tool");
+        assert_eq!(entry["details"]["raw_tool"], "no such tool");
+    }
 }
