@@ -1,9 +1,10 @@
+use super::act_steps::{compute_micro_delta, steps_are_mutating};
+use super::autowait::SettleConfig;
 use super::snapshot::{attach_snapshot_error, merge_act_snapshot};
 use super::transport::build_observe_snapshot_args;
 use super::{parse_observe_mode, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 impl BrowserEngine {
     /// Tool: browser_act
@@ -21,6 +22,12 @@ impl BrowserEngine {
             arr.clone()
         } else {
             vec![args.clone()]
+        };
+
+        let pre_state = if steps_are_mutating(&steps) {
+            self.capture_micro_state(&profile, &tab_id, &mut sess).await
+        } else {
+            None
         };
 
         let mut step_results = Vec::new();
@@ -58,17 +65,40 @@ impl BrowserEngine {
             step_results.push(step_res);
         }
 
-        let out = json!({
+        if observe_mode.is_some()
+            && !dialog_blocked
+            && !matches!(last_action, Some("wait_ms") | Some("wait_for"))
+        {
+            let _ = self
+                .settle_cdp_session(&profile, &tab_id, &mut sess, SettleConfig::default())
+                .await;
+        }
+
+        let mut out = json!({
             "profile": profile.kind,
             "attach_mode": profile.attach_mode,
             "cdp_port": profile.cdp_port,
             "tab_id": tab_id,
             "steps": step_results
         });
+
+        if let Some(before) = pre_state {
+            let pending_dialog = sess
+                .pending_dialog
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let after = if dialog_blocked || pending_dialog.is_some() {
+                before.clone()
+            } else {
+                self.capture_micro_state(&profile, &tab_id, &mut sess)
+                    .await
+                    .unwrap_or_else(|| before.clone())
+            };
+            out["delta"] = compute_micro_delta(&before, &after, pending_dialog.as_ref());
+        }
+
         if let Some(obs_mode) = observe_mode {
-            if !dialog_blocked && !matches!(last_action, Some("wait_ms") | Some("wait_for")) {
-                tokio::time::sleep(Duration::from_millis(40)).await;
-            }
             let snap_args = build_observe_snapshot_args(args, obs_mode, None, false);
             return match self
                 .snapshot_on_session(&profile, &tab_id, &mut sess, &snap_args)

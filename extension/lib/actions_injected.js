@@ -279,6 +279,17 @@ function injectedExecuteSteps(steps) {
     }
   }
 
+  function captureDomState() {
+    return {
+      url: location.href,
+      title: document.title,
+      dom_len:
+        (document.body ? (document.body.textContent || "").length : 0) +
+        document.getElementsByTagName("*").length,
+    };
+  }
+
+  const preState = captureDomState();
   const results = [];
 
   for (let i = 0; i < steps.length; i++) {
@@ -397,12 +408,37 @@ function injectedExecuteSteps(steps) {
       } else if (action === "fill") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
-        const val = step.value ?? step.text ?? "";
-        setNativeValue(el, val, true);
-        if (step.submit) {
-          dispatchKey(el, "Enter", step);
+        const strVal = String(step.value ?? step.text ?? "");
+        setNativeValue(el, strVal, true);
+        let actual = "";
+        let verified = false;
+        if (el.isContentEditable) {
+          const tc = String(el.textContent ?? "");
+          const it = String(el.innerText ?? "");
+          actual = tc;
+          verified = tc === strVal || it.trim() === strVal.trim();
+        } else if ("value" in el) {
+          actual = String(el.value ?? "");
+          verified = actual === strVal;
+        } else {
+          actual = String(el.textContent ?? "");
+          verified = actual === strVal;
         }
-        results.push({ index: i, action, ok: true });
+        if (verified) {
+          if (step.submit) {
+            dispatchKey(el, "Enter", step);
+          }
+          results.push({ index: i, action, ok: true, verified: true });
+        } else {
+          results.push({
+            index: i,
+            action,
+            ok: true,
+            verified: false,
+            fallback_needed: true,
+            actual_len: actual.length,
+          });
+        }
       } else if (action === "type") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
@@ -461,9 +497,12 @@ function injectedExecuteSteps(steps) {
     }
   }
 
+  const postState = captureDomState();
   return {
-    url: location.href,
-    title: document.title,
+    url: postState.url,
+    title: postState.title,
+    dom_len: postState.dom_len,
+    pre_state: preState,
     steps: results,
     ok: results.every((r) => r.ok),
   };

@@ -1,4 +1,7 @@
-use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
+use super::autowait::{
+    format_step_error, selector_autowait_timeout_ms, SettleConfig, SELECTOR_AUTOWAIT_POLL_MS,
+    SPA_SETTLE_POLL_MS, SPA_SETTLE_QUIET_MS,
+};
 use super::cdp::{ActiveProfile, TabSession};
 use super::transport::modifier_mask;
 use super::{dom_js, BrowserEngine};
@@ -6,6 +9,110 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
+
+const MICRO_STATE_JS: &str = "(() => ({ url: location.href, title: document.title, dom_len: (document.body ? (document.body.textContent || '').length : 0) + document.getElementsByTagName('*').length }))()";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MicroState {
+    pub url: String,
+    pub title: String,
+    pub dom_len: Option<u64>,
+}
+
+pub(super) fn is_mutating_action(action: &str) -> bool {
+    matches!(
+        action,
+        "click"
+            | "double_click"
+            | "right_click"
+            | "fill"
+            | "type"
+            | "press_key"
+            | "select"
+            | "submit"
+            | "drag"
+            | "upload"
+            | "navigate"
+            | "dialog"
+    )
+}
+
+pub(super) fn steps_are_mutating(steps: &[Value]) -> bool {
+    steps.iter().any(|s| {
+        s.get("action")
+            .and_then(|v| v.as_str())
+            .is_some_and(is_mutating_action)
+    })
+}
+
+pub(super) fn compute_micro_delta(
+    before: &MicroState,
+    after: &MicroState,
+    dialog: Option<&Value>,
+) -> Value {
+    let url_changed = !before.url.is_empty() && !after.url.is_empty() && before.url != after.url;
+    let title_changed = before.title != after.title;
+    let dom_delta = match (before.dom_len, after.dom_len) {
+        (Some(b), Some(a)) if a != b => Some(a as i128 - b as i128),
+        _ => None,
+    };
+
+    let mut obj = serde_json::Map::new();
+    let mut parts: Vec<String> = Vec::new();
+    let mut changed = false;
+
+    if url_changed {
+        changed = true;
+        obj.insert("url_changed".into(), json!(true));
+        obj.insert("new_url".into(), json!(after.url));
+        parts.push(format!("url->{}", after.url));
+    }
+    if title_changed {
+        changed = true;
+        obj.insert("title_changed".into(), json!(true));
+        obj.insert("new_title".into(), json!(after.title));
+        parts.push("title changed".to_string());
+    }
+    if let Some(diff) = dom_delta {
+        changed = true;
+        obj.insert("dom_changed".into(), json!(true));
+        obj.insert("dom_delta".into(), json!(diff as i64));
+        if diff >= 0 {
+            parts.push(format!("dom +{diff}"));
+        } else {
+            parts.push(format!("dom {diff}"));
+        }
+    }
+    if let Some(dlg) = dialog {
+        changed = true;
+        let dlg_type = dlg
+            .get("type")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown");
+        let dlg_msg: String = dlg
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        obj.insert(
+            "dialog".into(),
+            json!({"type": dlg_type, "message": dlg_msg}),
+        );
+        parts.push(format!("dialog({dlg_type}): {dlg_msg}"));
+    }
+
+    obj.insert("changed".into(), json!(changed));
+    let summary = if parts.is_empty() {
+        "no_change".to_string()
+    } else {
+        parts.join("; ")
+    };
+    obj.insert("summary".into(), json!(summary));
+    Value::Object(obj)
+}
 
 const SUPPORTED_BROWSER_ACTIONS: &str = "click, double_click, right_click, hover, drag, fill, type, press_key, select, upload, dialog, scroll, wait_ms, navigate, wait_for, emulate, block_urls";
 
@@ -43,6 +150,49 @@ impl<'a> StepCtx<'a> {
 }
 
 impl BrowserEngine {
+    pub(super) async fn capture_micro_state(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+    ) -> Option<MicroState> {
+        if sess
+            .pending_dialog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            return None;
+        }
+        let res = self
+            .call_tab_cdp_dialog_aware(
+                profile,
+                tab_id,
+                sess,
+                "Runtime.evaluate",
+                json!({"expression": MICRO_STATE_JS, "returnByValue": true}),
+            )
+            .await
+            .ok()?;
+        if res.get("dialog_opened").is_some() {
+            return None;
+        }
+        let val = res.pointer("/result/value")?;
+        Some(MicroState {
+            url: val
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            title: val
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            dom_len: val.get("dom_len").and_then(|v| v.as_u64()),
+        })
+    }
+
     fn key_info(key: &str) -> (i64, &'static str) {
         match key {
             "Enter" => (13, "Enter"),
@@ -567,21 +717,19 @@ impl BrowserEngine {
         )
         .await?;
         if wait_for_load && url != "about:blank" {
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            while tokio::time::Instant::now() < deadline {
-                if let Ok(r) = self
-                    .eval_dialog_aware(ctx, sess, "document.readyState", true)
-                    .await
-                {
-                    if r.get("dialog_opened").is_some()
-                        || r.pointer("/result/value").and_then(|v| v.as_str()) == Some("complete")
-                    {
-                        break;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(80)).await;
-            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = self
+                .settle_cdp_session(
+                    ctx.profile,
+                    ctx.tab_id,
+                    sess,
+                    SettleConfig {
+                        quiet_window_ms: SPA_SETTLE_QUIET_MS,
+                        max_wait_ms: wait_ms,
+                        poll_interval_ms: SPA_SETTLE_POLL_MS,
+                    },
+                )
+                .await;
         }
         self.last_snapshots
             .lock()
@@ -722,5 +870,90 @@ impl BrowserEngine {
         )
         .await?;
         Ok(json!({"action": "block_urls", "count": patterns.len(), "ok": true}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutating_action_and_steps_classification() {
+        for action in [
+            "click",
+            "double_click",
+            "right_click",
+            "fill",
+            "type",
+            "press_key",
+            "select",
+            "submit",
+            "drag",
+            "upload",
+            "navigate",
+            "dialog",
+        ] {
+            assert!(is_mutating_action(action), "expected mutating: {action}");
+        }
+        for action in ["hover", "scroll", "wait_ms", "wait_for", "emulate", "block_urls"] {
+            assert!(
+                !is_mutating_action(action),
+                "expected non-mutating: {action}"
+            );
+        }
+
+        assert!(steps_are_mutating(&[
+            json!({"action": "scroll", "delta_y": 200}),
+            json!({"action": "click", "ref": 1}),
+        ]));
+        assert!(!steps_are_mutating(&[
+            json!({"action": "scroll", "delta_y": 200}),
+            json!({"action": "wait_ms", "ms": 50}),
+        ]));
+    }
+
+    #[test]
+    fn compute_micro_delta_reports_no_change_compactly() {
+        let state = MicroState {
+            url: "https://example.com/form".to_string(),
+            title: "Form".to_string(),
+            dom_len: Some(420),
+        };
+        let delta = compute_micro_delta(&state, &state, None);
+        assert_eq!(delta["changed"], false);
+        assert_eq!(delta["summary"], "no_change");
+        assert!(delta.get("url_changed").is_none());
+        assert!(delta.get("title_changed").is_none());
+        assert!(delta.get("dom_changed").is_none());
+        assert!(delta.get("dialog").is_none());
+    }
+
+    #[test]
+    fn compute_micro_delta_reports_url_title_dom_and_dialog_changes() {
+        let before = MicroState {
+            url: "https://example.com/step1".to_string(),
+            title: "Step 1".to_string(),
+            dom_len: Some(500),
+        };
+        let after = MicroState {
+            url: "https://example.com/step2".to_string(),
+            title: "Step 2".to_string(),
+            dom_len: Some(642),
+        };
+        let dlg = json!({"type": "confirm", "message": "Submit order?"});
+        let delta = compute_micro_delta(&before, &after, Some(&dlg));
+        assert_eq!(delta["changed"], true);
+        assert_eq!(delta["url_changed"], true);
+        assert_eq!(delta["new_url"], "https://example.com/step2");
+        assert_eq!(delta["title_changed"], true);
+        assert_eq!(delta["new_title"], "Step 2");
+        assert_eq!(delta["dom_changed"], true);
+        assert_eq!(delta["dom_delta"], 142);
+        assert_eq!(delta["dialog"]["type"], "confirm");
+        assert_eq!(delta["dialog"]["message"], "Submit order?");
+        assert_eq!(
+            delta["summary"],
+            "url->https://example.com/step2; title changed; dom +142; dialog(confirm): Submit order?"
+        );
     }
 }
