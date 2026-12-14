@@ -1,4 +1,4 @@
-.PHONY: verify verify-win test release bench-check bench-transport portal-demo portal-smoke ext-zip release-assets release-macos cws-bundle reload-ext e2e-live
+.PHONY: verify verify-win test test-ext test-hostile-dom release bench-check bench-transport portal-demo portal-smoke ext-zip release-assets release-macos cws-bundle reload-ext e2e-live
 
 BIN := target/release/mini-mcpd
 
@@ -18,6 +18,12 @@ verify-win:
 
 test:
 	cargo test --locked
+
+test-ext:
+	node tests/ext_unit_tests.mjs
+
+test-hostile-dom:
+	node tests/hostile_dom_e2e.mjs
 
 release:
 	cargo build --release --locked
