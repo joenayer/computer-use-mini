@@ -3,6 +3,18 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.22] - 2026-12-14
+
+### Performance
+- **Faster `browser_inspect(mode='text')` visibility checks (`extension/lib/inspect.js`)**: Short-circuits `hidden` and `aria-hidden="true"` subtrees immediately, adopts Chrome's native `Element.prototype.checkVisibility` fast path (preserving `<slot>`), and eliminates `getComputedStyle` calls on known block, inline, table, slot, and custom-element tags.
+- **Zero-regex non-HTML `fast_fetch` & guarded HTML cleaning (`src/browser/fetch.rs`, `src/browser/inspect.rs`)**: Added a zero-regex fast path for JSON, plain-text, Markdown, CSV, and XML content types (preserving `<`/`>` verbatim with safe UTF-8 truncation and `content_type`), guarded `script`/`style`/`svg`/`noscript`/`comment`/`title` regex passes with fast ASCII substring checks, and added per-URL and batch `elapsed_ms` telemetry.
+- **Targeted blocker-cleared polling (`extension/lib/actions_cdp.js`, `src/browser/dom_js.rs`)**: Replaced full-DOM scans during `wait_for(blocker_cleared: true)` polling with targeted blocker probes.
+
+### Added & Improved
+- **Idempotent checkbox/ARIA switch fill & disabled-element fail-fast (`extension/lib/actions_injected.js`, `src/browser/dom_js.rs`, `tests/ext_unit_tests.mjs`, `tests/hostile_dom_e2e.mjs`)**: Added idempotent boolean fill for native checkboxes and ARIA switches plus immediate fail-fast diagnostics on disabled elements (`27/27` extension JS unit tests, `14/14` hostile-DOM E2E).
+- **Desktop window filtering & limits (`src/desktop/observe.rs`, `src/desktop/window_select.rs`)**: Added case-insensitive `filter` (matching title, app, and process) and bounded `limit` truncation with metadata on `desktop_observe(mode='windows')` (`296/296` Rust unit tests).
+- **Console & Activity UX + Guardrail 28 (`src/admin_ui/{activity,console}.js`, `src/admin_ui/tests.rs`, `scripts/check_guardrails.sh`)**: Improved Control Center Console and Activity ergonomics and added Guardrail 28 enforcing zero `.innerText` in `extension/lib/dom_walker.js` and zero inline `on*=` handlers in `extension/popup.html` & `src/admin_ui/ui.html` (`28/28` guardrails passing).
+
 ## [0.10.21] - 2026-12-14
 
 ### Performance

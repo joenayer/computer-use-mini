@@ -832,7 +832,9 @@ mod tests {
             "/opt/google/chrome/chrome",
             "--user-data-dir=/tmp/google-chrome-mcp"
         ]));
-        assert!(!is_interactive_chrome_without_basic_store(&["/usr/bin/bash"]));
+        assert!(!is_interactive_chrome_without_basic_store(&[
+            "/usr/bin/bash"
+        ]));
         assert!(!is_interactive_chrome_without_basic_store(&[]));
 
         let blocked = classify_linux_keyring_state(false, 2, true, true);
@@ -843,7 +845,9 @@ mod tests {
 
         let prompt_while_connected = classify_linux_keyring_state(true, 1, true, true);
         assert_eq!(prompt_while_connected.status, DoctorStatus::Warn);
-        assert!(prompt_while_connected.detail.contains("1 visible window(s)"));
+        assert!(prompt_while_connected
+            .detail
+            .contains("1 visible window(s)"));
 
         let suspected = classify_linux_keyring_state(false, 0, true, true);
         assert_eq!(suspected.status, DoctorStatus::Warn);
