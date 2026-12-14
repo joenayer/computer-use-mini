@@ -632,6 +632,16 @@ function injectedExecuteSteps(steps) {
       }
       const el = target.el;
       const withMeta = (res) => (target.re_resolved ? { ...res, re_resolved: true } : res);
+      const isDisabled = el.disabled === true || (el.getAttribute && el.getAttribute("aria-disabled") === "true");
+      if (isDisabled && step.force !== true && (action === "click" || action === "double_click" || action === "right_click" || action === "fill" || action === "select")) {
+        results.push(withMeta({
+          index: i, action, ok: false, disabled: true,
+          error: "Target element is disabled",
+          hint: "Wait for it to become enabled, fill required fields first, or pass force:true",
+        }));
+        if (step.stop_on_error !== false) break;
+        continue;
+      }
 
       if (action === "click" || action === "double_click" || action === "right_click") {
         const mode = action === "double_click" ? "double" : action === "right_click" ? "right" : "click";
@@ -648,14 +658,7 @@ function injectedExecuteSteps(steps) {
         const rect = el.getBoundingClientRect();
         const clientX = rect.left + rect.width / 2;
         const clientY = rect.top + rect.height / 2;
-        const opts = {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          view: win,
-          clientX,
-          clientY,
-        };
+        const opts = { bubbles: true, cancelable: true, composed: true, view: win, clientX, clientY };
         el.dispatchEvent(new win.PointerEvent("pointerover", opts));
         el.dispatchEvent(new win.PointerEvent("pointerenter", { ...opts, bubbles: false }));
         el.dispatchEvent(new win.MouseEvent("mouseover", opts));
@@ -663,15 +666,27 @@ function injectedExecuteSteps(steps) {
         el.dispatchEvent(new win.MouseEvent("mousemove", opts));
         results.push(withMeta({ index: i, action, ok: true, x: Math.round(clientX), y: Math.round(clientY) }));
       } else if (action === "fill") {
+        const tagU = (el.tagName || "").toUpperCase();
+        const inpType = (el.type || "").toLowerCase();
+        const elRole = ((el.getAttribute && el.getAttribute("role")) || "").toLowerCase();
+        if ((tagU === "INPUT" && (inpType === "checkbox" || inpType === "radio")) || elRole === "checkbox" || elRole === "switch") {
+          const norm = String(step.value ?? step.text ?? "").trim().toLowerCase();
+          const desired = /^(true|1|yes|on|checked)$/.test(norm) ? true : /^(false|0|no|off|unchecked)$/.test(norm) ? false : null;
+          if (desired !== null) {
+            const curr = el.checked === true || (el.getAttribute && el.getAttribute("aria-checked") === "true");
+            const toggled = curr !== desired;
+            if (toggled) dispatchPointerClick(el, { force: true }, "click");
+            results.push(withMeta({ index: i, action, ok: true, verified: true, checked: desired, toggled }));
+            continue;
+          }
+        }
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
         const strVal = String(step.value ?? step.text ?? "");
         setNativeValue(el, strVal, true);
-        let actual = "";
-        let verified = false;
+        let actual = "", verified = false;
         if (el.isContentEditable) {
-          const tc = String(el.textContent ?? "");
-          const it = String(el.innerText ?? "");
+          const tc = String(el.textContent ?? ""), it = String(el.innerText ?? "");
           actual = tc;
           verified = tc === strVal || it.trim() === strVal.trim();
         } else if ("value" in el) {
@@ -682,26 +697,16 @@ function injectedExecuteSteps(steps) {
           verified = actual === strVal;
         }
         if (verified) {
-          if (step.submit) {
-            dispatchKey(el, "Enter", step);
-          }
+          if (step.submit) dispatchKey(el, "Enter", step);
           results.push(withMeta({ index: i, action, ok: true, verified: true }));
         } else {
-          results.push(withMeta({
-            index: i,
-            action,
-            ok: true,
-            verified: false,
-            fallback_needed: true,
-            actual_len: actual.length,
-          }));
+          results.push(withMeta({ index: i, action, ok: true, verified: false, fallback_needed: true, actual_len: actual.length }));
         }
       } else if (action === "type") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
         const text = String(step.text ?? step.value ?? "");
-        const base = step.clear ? "" : String(el.isContentEditable ? el.textContent || "" : el.value || "");
-        let acc = base;
+        let acc = step.clear ? "" : String(el.isContentEditable ? el.textContent || "" : el.value || "");
         for (const ch of text) {
           acc += ch;
           dispatchKey(el, ch, step);
@@ -709,20 +714,16 @@ function injectedExecuteSteps(steps) {
         }
         const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
         el.dispatchEvent(new win.Event("change", { bubbles: true, cancelable: true, composed: true }));
-        if (step.submit) {
-          dispatchKey(el, "Enter", step);
-        }
+        if (step.submit) dispatchKey(el, "Enter", step);
         results.push(withMeta({ index: i, action, ok: true }));
       } else if (action === "select") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const want = String(step.value ?? step.text ?? step.label ?? "");
-        const wantTrim = want.trim();
-        const wantLower = wantTrim.toLowerCase();
+        const wantLower = want.trim().toLowerCase();
         const matchTier = (items, getFields) => {
           for (let tier = 0; tier < 3; tier++) {
             for (let idx = 0; idx < items.length; idx++) {
-              const fields = getFields(items[idx]);
-              for (const f of fields) {
+              for (const f of getFields(items[idx])) {
                 if (!f) continue;
                 const ft = String(f).trim();
                 if (tier === 0 && (f === want || ft === want)) return idx;
@@ -744,33 +745,21 @@ function injectedExecuteSteps(steps) {
           const opts = Array.from(el.options);
           const matchedIdx = matchTier(opts, (o) => [o.value, o.text, o.label]);
           if (matchedIdx < 0) {
-            const avail = opts.map((o) => {
-              const t = (o.text || "").trim();
-              return t && o.value && t !== o.value ? `${t} (${o.value})` : (t || o.value);
-            });
+            const avail = opts.map((o) => { const t = (o.text || "").trim(); return t && o.value && t !== o.value ? `${t} (${o.value})` : (t || o.value); });
             throw new Error(`Option "${want}" not found in <select>. Available options: ${fmtAvail(avail)}`);
           }
           el.selectedIndex = matchedIdx;
           setNativeValue(el, el.options[matchedIdx].value, true);
-          results.push(withMeta({
-            index: i,
-            action,
-            ok: true,
-            selected: el.options[matchedIdx].value,
-          }));
+          results.push(withMeta({ index: i, action, ok: true, selected: el.options[matchedIdx].value }));
         } else if (isAriaSelect) {
           if (role !== "listbox" && el.getAttribute("aria-expanded") !== "true") {
             dispatchPointerClick(el, { force: true }, "click");
           }
-          const seenOpts = new Set();
-          const candidates = [];
+          const seenOpts = new Set(), candidates = [];
           const pushOpts = (root, requireVis) => {
             if (!root || !root.querySelectorAll) return;
             for (const o of root.querySelectorAll('[role="option"]')) {
-              if (!seenOpts.has(o) && (!requireVis || isVisibleForRef(o))) {
-                seenOpts.add(o);
-                candidates.push(o);
-              }
+              if (!seenOpts.has(o) && (!requireVis || isVisibleForRef(o))) { seenOpts.add(o); candidates.push(o); }
             }
           };
           const linkedIds = `${el.getAttribute("aria-controls") || ""} ${el.getAttribute("aria-owns") || ""}`.trim().split(/\s+/).filter(Boolean);
@@ -800,13 +789,7 @@ function injectedExecuteSteps(steps) {
           const matchedOpt = candidates[matchedIdx];
           const matchedText = optText(matchedOpt) || optVal(matchedOpt);
           dispatchPointerClick(matchedOpt, { force: true }, "click");
-          results.push(withMeta({
-            index: i,
-            action,
-            ok: true,
-            selected: matchedText,
-            custom_select: true,
-          }));
+          results.push(withMeta({ index: i, action, ok: true, selected: matchedText, custom_select: true }));
         } else {
           throw new Error(`select target is <${el.tagName.toLowerCase()}>, expected <select> or ARIA combobox/listbox`);
         }
@@ -814,27 +797,13 @@ function injectedExecuteSteps(steps) {
         throw new Error(`Unsupported act action: ${action}`);
       }
     } catch (err) {
-      results.push({
-        index: i,
-        action,
-        ok: false,
-        error: err?.message || String(err),
-      });
-      if (step.stop_on_error !== false) {
-        break;
-      }
+      results.push({ index: i, action, ok: false, error: err?.message || String(err) });
+      if (step.stop_on_error !== false) break;
     }
   }
 
   const postState = captureDomState();
-  return {
-    url: postState.url,
-    title: postState.title,
-    dom_len: postState.dom_len,
-    pre_state: preState,
-    steps: results,
-    ok: results.every((r) => r.ok),
-  };
+  return { url: postState.url, title: postState.title, dom_len: postState.dom_len, pre_state: preState, steps: results, ok: results.every((r) => r.ok) };
 }
 
 export { injectedExecuteSteps };

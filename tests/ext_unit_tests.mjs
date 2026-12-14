@@ -6,6 +6,7 @@ import {
   mergeChildFrameSnapshots,
 } from "../extension/lib/frame_routing.js";
 import { injectedExecuteSteps } from "../extension/lib/actions_injected.js";
+import { injectedProbeBlockersCleared } from "../extension/lib/actions_cdp.js";
 
 let passed = 0;
 let failed = 0;
@@ -738,6 +739,172 @@ test("injectedExecuteSteps: contenteditable fill uses execCommand and falls back
     assert.ok(ed._events.some((e) => e.type === "input" && e.data === "Fallback Text"));
     assert.ok(ed._events.some((e) => e.type === "change"));
   });
+});
+
+test("injectedExecuteSteps: idempotent checkbox and ARIA switch fill", () => {
+  withMockDom(({ win, doc }) => {
+    let cbClicks = 0;
+    const cb = makeMockEl(doc, {
+      tagName: "INPUT",
+      type: "checkbox",
+      checked: false,
+      click: () => {
+        cbClicks += 1;
+        cb.checked = !cb.checked;
+      },
+    });
+    let swClicks = 0;
+    const sw = makeMockEl(doc, {
+      tagName: "BUTTON",
+      attrs: { role: "switch", "aria-checked": "false" },
+      click: () => {
+        swClicks += 1;
+        sw.setAttribute("aria-checked", sw.getAttribute("aria-checked") === "true" ? "false" : "true");
+      },
+    });
+    win.__mcpRefMap.set("10", cb);
+    win.__mcpRefMap.set("11", sw);
+
+    const r1 = injectedExecuteSteps([{ action: "fill", ref: 10, value: "yes" }]);
+    assert.equal(r1.ok, true);
+    assert.equal(r1.steps[0].verified, true);
+    assert.equal(r1.steps[0].checked, true);
+    assert.equal(r1.steps[0].toggled, true);
+    assert.equal(cb.checked, true);
+
+    const r2 = injectedExecuteSteps([{ action: "fill", ref: 10, value: "checked" }]);
+    assert.equal(r2.ok, true);
+    assert.equal(r2.steps[0].checked, true);
+    assert.equal(r2.steps[0].toggled, false);
+    assert.equal(cbClicks, 1);
+
+    const r3 = injectedExecuteSteps([{ action: "fill", ref: 10, value: "0" }]);
+    assert.equal(r3.ok, true);
+    assert.equal(r3.steps[0].checked, false);
+    assert.equal(r3.steps[0].toggled, true);
+    assert.equal(cb.checked, false);
+
+    const s1 = injectedExecuteSteps([{ action: "fill", ref: 11, value: "on" }]);
+    assert.equal(s1.ok, true);
+    assert.equal(s1.steps[0].checked, true);
+    assert.equal(s1.steps[0].toggled, true);
+    assert.equal(sw.getAttribute("aria-checked"), "true");
+
+    const s2 = injectedExecuteSteps([{ action: "fill", ref: 11, value: "true" }]);
+    assert.equal(s2.ok, true);
+    assert.equal(s2.steps[0].toggled, false);
+    assert.equal(swClicks, 1);
+
+    const s3 = injectedExecuteSteps([{ action: "fill", ref: 11, value: "off" }]);
+    assert.equal(s3.ok, true);
+    assert.equal(s3.steps[0].checked, false);
+    assert.equal(s3.steps[0].toggled, true);
+    assert.equal(sw.getAttribute("aria-checked"), "false");
+  });
+});
+
+test("injectedExecuteSteps: disabled-element fail-fast on click, fill, and select", () => {
+  withMockDom(({ win, doc }) => {
+    const disBtn = makeMockEl(doc, { tagName: "BUTTON", disabled: true });
+    const ariaDisInput = makeMockEl(doc, { tagName: "INPUT", attrs: { "aria-disabled": "true" }, value: "" });
+    const disSelect = makeMockEl(doc, { tagName: "SELECT", disabled: true, options: [] });
+    win.__mcpRefMap.set("20", disBtn);
+    win.__mcpRefMap.set("21", ariaDisInput);
+    win.__mcpRefMap.set("22", disSelect);
+
+    const cRes = injectedExecuteSteps([{ action: "click", ref: 20 }]);
+    assert.equal(cRes.ok, false);
+    assert.equal(cRes.steps[0].disabled, true);
+    assert.equal(cRes.steps[0].error, "Target element is disabled");
+    assert.ok(cRes.steps[0].hint.includes("force:true"));
+    assert.equal(Boolean(disBtn._clicked), false);
+
+    const fRes = injectedExecuteSteps([{ action: "fill", ref: 21, value: "abc" }]);
+    assert.equal(fRes.ok, false);
+    assert.equal(fRes.steps[0].disabled, true);
+
+    const sRes = injectedExecuteSteps([{ action: "select", ref: 22, value: "us" }]);
+    assert.equal(sRes.ok, false);
+    assert.equal(sRes.steps[0].disabled, true);
+
+    // force:true bypasses disabled fail-fast
+    const forced = injectedExecuteSteps([{ action: "click", ref: 20, force: true }]);
+    assert.equal(forced.ok, true);
+    assert.equal(disBtn._clicked, true);
+  });
+});
+
+test("injectedProbeBlockersCleared: targeted modal selector and shadow-host traversal without wildcard *", () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  try {
+    const seenSelectors = [];
+    const makeNode = (tagName, opts = {}) => ({
+      nodeType: 1,
+      tagName,
+      id: opts.id || "",
+      className: opts.className || "",
+      isConnected: true,
+      children: opts.children || [],
+      shadowRoot: opts.shadowRoot || null,
+      ownerDocument: null,
+      getAttribute: (k) => (opts.attrs && k in opts.attrs ? opts.attrs[k] : null),
+      getBoundingClientRect: () => opts.rect || { width: 1280, height: 800, left: 0, top: 0 },
+      _style: opts.style || { display: "block", visibility: "visible", opacity: "1", position: "fixed", pointerEvents: "auto" },
+    });
+    const win = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      getComputedStyle: (el) => el._style,
+    };
+    const modalEl = makeNode("DIV", { id: "paywall-modal", className: "modal-overlay" });
+    const shadowPassword = makeNode("INPUT", { attrs: { type: "password" }, rect: { width: 200, height: 30, left: 10, top: 10 } });
+    const shadowRoot = {
+      children: [],
+      querySelectorAll: (sel) => {
+        seenSelectors.push(sel);
+        if (sel === 'input[type="password"]') return [shadowPassword];
+        return [];
+      },
+    };
+    const shadowHost = makeNode("CUSTOM-LOGIN", { shadowRoot });
+
+    let mode = "modal";
+    const doc = {
+      title: "Blocker Test",
+      body: { children: [shadowHost] },
+      querySelectorAll: (sel) => {
+        seenSelectors.push(sel);
+        if (mode === "modal" && sel.includes('modal')) return [modalEl];
+        return [];
+      },
+    };
+    globalThis.window = win;
+    globalThis.document = doc;
+    globalThis.location = { href: "https://example.test/page" };
+
+    // 1. Detects targeted modal overlay without scanning "*"
+    const rModal = injectedProbeBlockersCleared();
+    assert.equal(rModal.cleared, false);
+    assert.equal(seenSelectors.includes("*"), false, "must never call querySelectorAll('*')");
+
+    // 2. Detects password input inside Shadow DOM via lightweight shadow-host walk
+    mode = "shadow";
+    const rShadow = injectedProbeBlockersCleared();
+    assert.equal(rShadow.cleared, false);
+    assert.equal(seenSelectors.includes("*"), false, "must never call querySelectorAll('*')");
+
+    // 3. Reports cleared:true when no blockers exist
+    shadowHost.shadowRoot = null;
+    mode = "clean";
+    const rClean = injectedProbeBlockersCleared();
+    assert.equal(rClean.cleared, true);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
 });
 
 if (failed > 0) {
