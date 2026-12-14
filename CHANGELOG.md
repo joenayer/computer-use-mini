@@ -3,6 +3,32 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.13] - 2026-12-13
+
+### Product-Loop Hardening: Admin & Policy Parity, WCAG/Motion Polish, Safe DOM Sink, Desktop/PTY & MV3 Extension Resilience
+- **Admin & Policy Backend (`src/admin_ui/{present,routes,bundle}.rs`, `src/policy/`, `src/guard_audit.rs`)**:
+  - Added Primary link lifecycle parity (`primary_enabled` + `primary_secret_path` persistence, `PATCH /api/admin/agents/primary`, `POST /api/admin/agents/primary/rotate`, and MCP auth enforcement) and `use_remote` support in `PATCH /api/admin/agents/{id}`.
+  - Added a human-facing admin presenter (`src/admin_ui/present.rs`) that strips internal flags, env var names, raw tool IDs, and OS error noise from guard-test, doctor, and HTTP error responses; added 128-char Unicode name bounds, `max_fs_depth` clamping (`1..=6`), and `CreateAgentParams`.
+  - Added `OnceLock` `UiBundle` serving with ETag/304, pure-Rust RFC 1952 gzip (`Vary: Accept-Encoding`, `Cache-Control: private, no-cache`), SHA-256 `script-src` CSP, `OnceLock` `tool_defs` cache, 30s TTL tunnel provider cache, server-side audit filtering (`agent`, `category`, `status` before limit), and task-local `agent_id` attribution.
+  - Extracted audit logging into `src/guard_audit.rs` to keep `src/guard.rs` under the 900-line ratchet.
+- **Control Center Accessibility, Motion Craft & Portal JS (`src/admin_ui/{ui.html,portal.css,portal.js}`, 36-app catalog)**:
+  - Raised WCAG 1.4.11 UI contrast (`--edge`), added skip link, `::selection`, `caret-color`, 24px switch targets, dark-mode `color-mix` surfaces, unified `--logo-plate`, `.theme-switching` transition suppression, targeted `prefers-reduced-motion`, `(hover: hover) and (pointer: fine)` hover gating, and animated dialogs/toasts.
+  - Normalized all 36 app catalog entries (`setup_mode`, optional `config_client`, square-padded SVG/64x64 RGBA icons, consistent Cloud/Local link wording).
+  - Routed all DOM HTML insertions in `portal.js` through a single audited `setHtml()` sink (enforced by Guardrail #17), added hash routing (`#desk`, `#activity/<section>`, `#settings/<section>`, `#guide`), Primary link pause/resume/rotate + Pause All, preset sync, Desk/Console search + 50/page pagination, nested object serialization, and epoch-0/NaN timestamp guards.
+- **Desktop PowerShell Seam, Shell/PTY & MV3 Extension (`src/desktop/win_ps.rs`, `src/shell/{exec,pty}.rs`, `extension/background.js`)**:
+  - Extracted shared Windows PowerShell JSON runner (`src/desktop/win_ps.rs`) with `CREATE_NO_WINDOW`, `kill_on_drop(true)`, checked stdin writes, and timeout; refactored `win_dialog.rs` and `win_tab.rs` onto it.
+  - Added Windows `shell_exec` stdin fallback (`-Command -`) when PowerShell commands exceed 8,192 bytes, and replaced the `MAX_PTY_SESSIONS` TOCTOU check with an atomic `Arc<tokio::sync::Semaphore>` slot reservation.
+  - Hardened `extension/background.js` with refcounted `debuggerLeases` in `withDebugger`, stale-socket `ws !== socket` guards, and `logIgnored(scope, err)` eliminating all 35 bare `catch (_) {}` blocks (enforced by Guardrail #16; **245/245** Rust tests, **18/18** guardrails, **43/43** live E2E PASS).
+
+## [0.10.12] - 2026-12-13
+
+### Unified Portal Redesign, Windows Compatibility & Desktop/Browser Friction Fixes
+- **Unified Desk, Guided Setup & Console Portal (`src/admin_ui/`, `scripts/portal_demo.cjs`, `tests/admin_portal.cjs`)**: Embedded the redesigned Control Center with 36 branded AI client presets, guided Cloudflare Tunnel and custom address setup, per-agent tool access, live terminal counting, handoff outcome surfacing, and an offline interactive demo with automated portal tests.
+- **Desktop & Browser Friction Fixes (`src/desktop/{steps,actions,win_dialog}.rs`, `src/browser/{inspect,snapshot,act}.rs`)**:
+  - Extracted `steps` normalization and `set_value` readback into `src/desktop/steps.rs` and resolved `#32770` modal dialog handling and plain-text window readback.
+  - Fast-failed native JS dialog stalls and added Shadow DOM + slot traversal in `browser_inspect` and `browser_snapshot`.
+- **Windows Compatibility (`src/fs_ops/`, `src/shell/pty.rs`, `src/sysinfo_mod.rs`)**: Normalized Unix-style path checks on Windows, answered the initial ConPTY cursor query to unblock terminal startup, verified warm system probes with or without optional tools, and fixed `MINI_MCP_INSTALL_DIR` handling and Windows target compilation.
+
 ## [0.10.11] - 2026-12-13
 
 ### Stdin-Piped Windows `select_tab` Execution (Fixes `os error 206`)
