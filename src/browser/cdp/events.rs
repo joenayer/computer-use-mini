@@ -367,6 +367,21 @@ mod tests {
             "Delete?"
         );
         assert_eq!(load_gen.load(Ordering::SeqCst), 2);
+
+        record_event(
+            "Page.javascriptDialogClosed",
+            &json!({"result": true, "userInput": ""}),
+            &console,
+            &network,
+            &dialog,
+            &dialog_notify,
+            &load_gen,
+            &load_notify,
+        );
+        assert!(
+            dialog.lock().unwrap().is_none(),
+            "Page.javascriptDialogClosed must clear pending_dialog"
+        );
     }
 
     #[test]

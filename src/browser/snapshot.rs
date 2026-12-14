@@ -1,6 +1,6 @@
-use super::cdp::{ActiveProfile, TabSession};
+use super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use super::transport::{normalize_screenshot_quality, ExtensionCommand};
-use super::{dom_js, BrowserEngine};
+use super::{build_dialog_blocked_payload, dom_js, BrowserEngine, DIALOG_PROBE_TIMEOUT};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -104,22 +104,18 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
         args: &Value,
     ) -> Result<Value> {
-        // Short-circuit immediately when a JS dialog is blocking page execution
-        if let Some(dlg) = sess
-            .pending_dialog
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            return Ok(json!({
+        let base_meta = || {
+            json!({
                 "profile": profile.kind,
                 "attach_mode": profile.attach_mode,
                 "cdp_port": profile.cdp_port,
                 "tab_id": tab_id,
-                "pending_dialog": dlg,
-                "tree": "",
-                "note": "A JavaScript dialog is currently open and blocking page execution. Handle it with browser_act(action='dialog', accept=true|false) before taking a snapshot."
-            }));
+            })
+        };
+
+        // Short-circuit immediately when a JS dialog is blocking page execution
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Ok(build_dialog_blocked_payload(base_meta(), Some(&dlg), true));
         }
 
         let mode = match args
@@ -206,15 +202,31 @@ impl BrowserEngine {
 
         let js = dom_js::snapshot_walk_js(&query, max_elements, viewport_only)?;
 
-        let eval_res = self
-            .call_tab_cdp(
+        let eval_res = match self
+            .call_tab_cdp_dialog_aware_timeout(
                 profile,
                 tab_id,
                 sess,
                 "Runtime.evaluate",
                 json!({"expression": js, "returnByValue": true}),
+                DIALOG_PROBE_TIMEOUT,
             )
-            .await?;
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if is_cdp_timeout_error(&e) => {
+                let dlg = sess.pending_dialog_snapshot();
+                return Ok(build_dialog_blocked_payload(
+                    base_meta(),
+                    dlg.as_ref(),
+                    true,
+                ));
+            }
+            Err(e) => return Err(e),
+        };
+        if let Some(dlg) = eval_res.get("dialog_opened") {
+            return Ok(build_dialog_blocked_payload(base_meta(), Some(dlg), true));
+        }
         let val = eval_res
             .pointer("/result/value")
             .cloned()

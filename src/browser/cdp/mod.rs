@@ -3,7 +3,7 @@ mod launcher;
 mod session;
 
 pub(super) use launcher::ActiveProfile;
-pub(super) use session::TabSession;
+pub(super) use session::{is_cdp_timeout_error, TabSession};
 
 use super::BrowserEngine;
 use anyhow::{anyhow, Result};
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use session::is_cdp_disconnect_error;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 impl BrowserEngine {
     async fn prune_dead_sessions(&self, profile: &ActiveProfile, live_target_ids: &[String]) {
@@ -101,6 +102,7 @@ impl BrowserEngine {
         Ok(targets)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn call_tab_cdp_inner(
         &self,
         profile: &ActiveProfile,
@@ -109,11 +111,13 @@ impl BrowserEngine {
         method: &str,
         params: Value,
         dialog_aware: bool,
+        timeout: Option<Duration>,
     ) -> Result<Value> {
-        let first = if dialog_aware {
-            sess.call_dialog_aware(method, params.clone()).await
-        } else {
-            sess.call(method, params.clone()).await
+        let first = match (dialog_aware, timeout) {
+            (true, Some(t)) => sess.call_dialog_aware_timeout(method, params.clone(), t).await,
+            (true, None) => sess.call_dialog_aware(method, params.clone()).await,
+            (false, Some(t)) => sess.call_with_timeout(method, params.clone(), t).await,
+            (false, None) => sess.call(method, params.clone()).await,
         };
         match first {
             Ok(v) => Ok(v),
@@ -123,10 +127,11 @@ impl BrowserEngine {
                 self.sessions.lock().await.remove(&key);
                 let (_, fresh) = self.get_tab_session(profile, Some(tab_id)).await?;
                 *sess = fresh;
-                if dialog_aware {
-                    sess.call_dialog_aware(method, params).await
-                } else {
-                    sess.call(method, params).await
+                match (dialog_aware, timeout) {
+                    (true, Some(t)) => sess.call_dialog_aware_timeout(method, params, t).await,
+                    (true, None) => sess.call_dialog_aware(method, params).await,
+                    (false, Some(t)) => sess.call_with_timeout(method, params, t).await,
+                    (false, None) => sess.call(method, params).await,
                 }
             }
             Err(e) => Err(e),
@@ -141,7 +146,7 @@ impl BrowserEngine {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, false)
+        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, false, None)
             .await
     }
 
@@ -153,7 +158,20 @@ impl BrowserEngine {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, true)
+        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, true, None)
+            .await
+    }
+
+    pub(super) async fn call_tab_cdp_dialog_aware_timeout(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, true, Some(timeout))
             .await
     }
 

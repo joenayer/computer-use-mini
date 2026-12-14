@@ -1,5 +1,9 @@
+use super::cdp::is_cdp_timeout_error;
 use super::transport::ExtensionCommand;
-use super::{atomic_write_bytes, dom_js, drain_ring_events, fetch, BrowserEngine};
+use super::{
+    atomic_write_bytes, build_dialog_blocked_payload, dom_js, drain_ring_events, fetch,
+    BrowserEngine, DIALOG_PROBE_TIMEOUT,
+};
 use crate::guard;
 use anyhow::{anyhow, Result};
 use futures_util::future::join_all;
@@ -138,20 +142,35 @@ impl BrowserEngine {
 
         match mode {
             "text" => {
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
+                }
                 let max_chars = args
                     .get("max_chars")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(24_000);
                 let expr = dom_js::extract_text_js(max_chars);
-                let res = self
-                    .call_tab_cdp(
+                let res = match self
+                    .call_tab_cdp_dialog_aware_timeout(
                         &profile,
                         &tab_id,
                         &mut sess,
                         "Runtime.evaluate",
                         json!({"expression": expr, "returnByValue": true}),
+                        DIALOG_PROBE_TIMEOUT,
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) if is_cdp_timeout_error(&e) => {
+                        let dlg = sess.pending_dialog_snapshot();
+                        return Ok(build_dialog_blocked_payload(base, dlg.as_ref(), false));
+                    }
+                    Err(e) => return Err(e),
+                };
+                if let Some(dlg) = res.get("dialog_opened") {
+                    return Ok(build_dialog_blocked_payload(base, Some(dlg), false));
+                }
                 base["page"] = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
                 Ok(base)
             }
@@ -256,15 +275,30 @@ impl BrowserEngine {
                 Ok(base)
             }
             "perf" => {
-                let res = self
-                    .call_tab_cdp(
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
+                }
+                let res = match self
+                    .call_tab_cdp_dialog_aware_timeout(
                         &profile,
                         &tab_id,
                         &mut sess,
                         "Runtime.evaluate",
                         json!({"expression": dom_js::PERF_METRICS_JS, "returnByValue": true}),
+                        DIALOG_PROBE_TIMEOUT,
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) if is_cdp_timeout_error(&e) => {
+                        let dlg = sess.pending_dialog_snapshot();
+                        return Ok(build_dialog_blocked_payload(base, dlg.as_ref(), false));
+                    }
+                    Err(e) => return Err(e),
+                };
+                if let Some(dlg) = res.get("dialog_opened") {
+                    return Ok(build_dialog_blocked_payload(base, Some(dlg), false));
+                }
                 base["perf"] = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
                 Ok(base)
             }

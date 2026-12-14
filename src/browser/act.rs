@@ -519,19 +519,30 @@ impl BrowserEngine {
                     if let Some(pt) = step.get("prompt_text").and_then(|v| v.as_str()) {
                         p["promptText"] = json!(pt);
                     }
-                    self.call_tab_cdp(
-                        &profile,
-                        &tab_id,
-                        &mut sess,
-                        "Page.handleJavaScriptDialog",
-                        p,
-                    )
-                    .await?;
-                    *sess
-                        .pending_dialog
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = None;
-                    step_results.push(json!({"action": "dialog", "accept": accept, "ok": true}));
+                    let dlg_res = self
+                        .call_tab_cdp(
+                            &profile,
+                            &tab_id,
+                            &mut sess,
+                            "Page.handleJavaScriptDialog",
+                            p,
+                        )
+                        .await;
+                    // Clear tracked dialog state on success or when Chrome reports no dialog is open
+                    match dlg_res {
+                        Ok(_) => {
+                            sess.clear_pending_dialog();
+                            step_results.push(
+                                json!({"action": "dialog", "accept": accept, "ok": true}),
+                            );
+                        }
+                        Err(e) => {
+                            if e.to_string().contains("No dialog is showing") {
+                                sess.clear_pending_dialog();
+                            }
+                            return Err(e);
+                        }
+                    }
                 }
                 "scroll" => {
                     let dx = step.get("delta_x").and_then(|v| v.as_i64()).unwrap_or(0);

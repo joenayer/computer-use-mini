@@ -80,56 +80,118 @@ pub(super) fn snapshot_walk_js(
             const rows = [];
             const staleRefs = [];
             const toTag = [];
+            const visited = new Set();
             let refIdx = 0;
 
-            // Pure read-only pass (zero DOM mutations while reading layout/style)
-            function walkRoot(root, ox, oy, prefix) {{
-                if (!root || (!q && rows.length >= maxEl)) return;
-                const prevTagged = root.querySelectorAll ? root.querySelectorAll('[data-mcp-ref]') : [];
-                for (const p of prevTagged) staleRefs.push(p);
+            function composedText(node, seen) {{
+                if (!node) return '';
+                if (node.nodeType === 3) return node.nodeValue || '';
+                if (node.nodeType !== 1 && node.nodeType !== 11) return '';
+                if (node.nodeType === 1) {{
+                    if (seen.has(node)) return '';
+                    seen.add(node);
+                    const tag = node.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return '';
+                }}
+                const parts = [];
+                if (node.shadowRoot) {{
+                    for (const c of node.shadowRoot.childNodes) {{
+                        const t = composedText(c, seen);
+                        if (t) parts.push(t);
+                    }}
+                }} else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {{
+                    const assigned = node.assignedNodes({{flatten: true}});
+                    const list = assigned.length > 0 ? assigned : node.childNodes;
+                    for (const c of list) {{
+                        const t = composedText(c, seen);
+                        if (t) parts.push(t);
+                    }}
+                }} else {{
+                    for (const c of node.childNodes) {{
+                        const t = composedText(c, seen);
+                        if (t) parts.push(t);
+                    }}
+                }}
+                return parts.join(' ');
+            }}
 
-                const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-                for (const el of all) {{
-                    if (!q && rows.length >= maxEl) break;
-                    if (el.matches && el.matches(sel)) {{
-                        const rect = el.getBoundingClientRect();
-                        const style = (el.ownerDocument.defaultView || window).getComputedStyle(el);
-                        if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {{
-                            const r = {{ left: ox + rect.left, right: ox + rect.right, top: oy + rect.top, bottom: oy + rect.bottom }};
-                            const outOfViewport = viewportOnly && (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth);
-                            if (!outOfViewport) {{
-                                refIdx++;
-                                refMap[refIdx] = {{ el, ox, oy }};
-                                toTag.push([el, String(refIdx)]);
-                                const tag = el.tagName.toLowerCase();
-                                const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (el.type || 'input') : tag);
-                                const label = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.title || el.name || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-                                const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(el.value || '').slice(0, 60) : '';
-                                const href = tag === 'a' ? (el.getAttribute('href') || '').slice(0, 80) : '';
-                                const line = `[${{refIdx}}]${{prefix}} ${{role}} "${{label}}"${{val ? ' val="' + val + '"' : ''}}${{href ? ' href="' + href + '"' : ''}}`;
-                                if (!q || line.toLowerCase().includes(q)) {{
-                                    if (rows.length < maxEl) rows.push(line);
-                                }}
+            // Pure read-only composed-tree pass (open Shadow DOM + <slot> in document order, zero duplication)
+            function walkNode(node, ox, oy, prefix) {{
+                if (!node || (!q && rows.length >= maxEl)) return;
+                if (node.nodeType === 9 || node.nodeType === 11) {{
+                    if (node.querySelectorAll) {{
+                        for (const p of node.querySelectorAll('[data-mcp-ref]')) staleRefs.push(p);
+                    }}
+                    const kids = node.children || [];
+                    for (const child of kids) {{
+                        if (!q && rows.length >= maxEl) break;
+                        walkNode(child, ox, oy, prefix);
+                    }}
+                    return;
+                }}
+                if (node.nodeType !== 1) return;
+                if (visited.has(node)) return;
+                visited.add(node);
+                if (node.id === '__mcp_som_overlay__' || node.id === '__mini_mcp_ind__' || (node.hasAttribute && node.hasAttribute('data-mcp-som'))) return;
+
+                if (node.matches && node.matches(sel)) {{
+                    const rect = node.getBoundingClientRect();
+                    const style = ((node.ownerDocument && node.ownerDocument.defaultView) || window).getComputedStyle(node);
+                    if (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' && rect.width > 0 && rect.height > 0) {{
+                        const r = {{ left: ox + rect.left, right: ox + rect.right, top: oy + rect.top, bottom: oy + rect.bottom }};
+                        const outOfViewport = viewportOnly && (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth);
+                        if (!outOfViewport) {{
+                            refIdx++;
+                            refMap[refIdx] = {{ el: node, ox, oy }};
+                            toTag.push([node, String(refIdx)]);
+                            const tag = node.tagName.toLowerCase();
+                            const role = node.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (node.type || 'input') : tag);
+                            const rawText = node.shadowRoot ? composedText(node, new Set()) : (node.innerText || composedText(node, new Set()));
+                            const label = (node.getAttribute('aria-label') || rawText || node.placeholder || node.title || node.name || node.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+                            const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(node.value || '').slice(0, 60) : '';
+                            const href = tag === 'a' ? (node.getAttribute('href') || '').slice(0, 80) : '';
+                            const line = `[${{refIdx}}]${{prefix}} ${{role}} "${{label}}"${{val ? ' val="' + val + '"' : ''}}${{href ? ' href="' + href + '"' : ''}}`;
+                            if (!q || line.toLowerCase().includes(q)) {{
+                                if (rows.length < maxEl) rows.push(line);
                             }}
                         }}
                     }}
+                }}
+                if (!q && rows.length >= maxEl) return;
+
+                if (node.shadowRoot) {{
+                    walkNode(node.shadowRoot, ox, oy, prefix + '(shadow)');
+                    return;
+                }}
+                if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {{
+                    const assigned = node.assignedNodes({{flatten: true}});
+                    const list = assigned.length > 0 ? assigned : node.childNodes;
+                    for (const child of list) {{
+                        if (!q && rows.length >= maxEl) break;
+                        if (child && child.nodeType === 1) {{
+                            walkNode(child, ox, oy, prefix);
+                        }}
+                    }}
+                    return;
+                }}
+                if (node.tagName === 'IFRAME') {{
+                    try {{
+                        const fdoc = node.contentDocument;
+                        if (fdoc) {{
+                            const fr = node.getBoundingClientRect();
+                            walkNode(fdoc, ox + fr.left, oy + fr.top, prefix + '(iframe)');
+                        }}
+                    }} catch (_) {{}}
+                    return;
+                }}
+                const kids = node.children || [];
+                for (const child of kids) {{
                     if (!q && rows.length >= maxEl) break;
-                    if (el.shadowRoot) {{
-                        walkRoot(el.shadowRoot, ox, oy, prefix + '(shadow)');
-                    }}
-                    if (el.tagName === 'IFRAME') {{
-                        try {{
-                            const fdoc = el.contentDocument;
-                            if (fdoc) {{
-                                const fr = el.getBoundingClientRect();
-                                walkRoot(fdoc, ox + fr.left, oy + fr.top, prefix + '(iframe)');
-                            }}
-                        }} catch (_) {{}}
-                    }}
+                    walkNode(child, ox, oy, prefix);
                 }}
             }}
 
-            walkRoot(document, 0, 0, '');
+            walkNode(document, 0, 0, '');
             // Batched DOM write pass after all layout reads complete
             for (const p of staleRefs) p.removeAttribute('data-mcp-ref');
             for (const [el, id] of toTag) el.setAttribute('data-mcp-ref', id);
@@ -151,7 +213,7 @@ pub(super) fn snapshot_walk_js(
 pub(super) fn target_entry_js(step: &Value) -> Result<String> {
     if let Some(r) = step.get("ref").and_then(|v| v.as_u64()) {
         Ok(format!(
-            "(window.__mcpRefMap && window.__mcpRefMap[{r}]) || (() => {{ const el = document.querySelector('[data-mcp-ref=\"{r}\"]'); return el ? {{el, ox:0, oy:0}} : null; }})()"
+            "(window.__mcpRefMap && window.__mcpRefMap[{r}]) || (() => {{ const s = '[data-mcp-ref=\"{r}\"]'; const direct = document.querySelector(s); if (direct) return {{el: direct, ox:0, oy:0}}; function findShadow(root) {{ for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{ if (n.shadowRoot) {{ const hit = n.shadowRoot.querySelector(s); if (hit) return hit; const deep = findShadow(n.shadowRoot); if (deep) return deep; }} }} return null; }} const el = findShadow(document); return el ? {{el, ox:0, oy:0}} : null; }})()"
         ))
     } else if let Some(sel) = step.get("selector").and_then(|v| v.as_str()) {
         Ok(format!(
@@ -308,7 +370,108 @@ pub(super) fn eval_fetch_js(fetch_url: &str, method: &str, body: Option<&str>) -
 
 pub(super) fn extract_text_js(max_chars: u64) -> String {
     format!(
-        "({{url: location.href, title: document.title, text: (document.body ? document.body.innerText : '').slice(0, {max_chars})}})"
+        r#"(() => {{
+            const limit = {max_chars};
+            const hardLimit = limit + 512;
+            const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'TITLE']);
+            const BLOCK = new Set([
+                'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DETAILS', 'DIALOG', 'DIV', 'DL', 'DT',
+                'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+                'HEADER', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'SUMMARY', 'TABLE', 'TBODY',
+                'TFOOT', 'THEAD', 'TR', 'UL'
+            ]);
+            const visited = new Set();
+            const chunks = [];
+            let approxLen = 0;
+
+            function pushSep(sep) {{
+                if (chunks.length === 0) return;
+                const last = chunks[chunks.length - 1];
+                if (sep === '\n') {{
+                    if (last !== '\n') {{
+                        chunks.push('\n');
+                        approxLen += 1;
+                    }}
+                }} else if (last !== '\n' && last !== ' ') {{
+                    chunks.push(' ');
+                    approxLen += 1;
+                }}
+            }}
+
+            function walkText(node, hidden) {{
+                if (!node || approxLen >= hardLimit) return;
+                if (node.nodeType === 3) {{
+                    if (hidden) return;
+                    const s = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+                    if (s) {{
+                        if (chunks.length > 0 && chunks[chunks.length - 1] !== '\n' && chunks[chunks.length - 1] !== ' ') {{
+                            chunks.push(' ');
+                            approxLen += 1;
+                        }}
+                        chunks.push(s);
+                        approxLen += s.length;
+                    }}
+                    return;
+                }}
+                if (node.nodeType === 9 || node.nodeType === 11) {{
+                    for (const c of node.childNodes) {{
+                        if (approxLen >= hardLimit) break;
+                        walkText(c, hidden);
+                    }}
+                    return;
+                }}
+                if (node.nodeType !== 1) return;
+                if (visited.has(node)) return;
+                visited.add(node);
+
+                const tag = (node.tagName || '').toUpperCase();
+                if (SKIP.has(tag)) return;
+                if (node.id === '__mcp_som_overlay__' || node.id === '__mini_mcp_ind__' || (node.hasAttribute && node.hasAttribute('data-mcp-som'))) return;
+
+                const view = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+                let style = null;
+                try {{ style = view.getComputedStyle(node); }} catch (_) {{}}
+                if (style && style.display === 'none') return;
+                const isHidden = style ? (style.visibility === 'hidden' || style.visibility === 'collapse') : hidden;
+
+                if (tag === 'BR' || tag === 'HR') {{
+                    pushSep('\n');
+                    return;
+                }}
+
+                const disp = style ? style.display : '';
+                const isBlock = BLOCK.has(tag) || tag.includes('-') || disp === 'block' || disp === 'flex' || disp === 'grid' || disp === 'list-item' || disp === 'table' || disp === 'table-row';
+                if (isBlock) pushSep('\n');
+
+                if (node.shadowRoot) {{
+                    walkText(node.shadowRoot, isHidden);
+                }} else if (tag === 'SLOT' && typeof node.assignedNodes === 'function') {{
+                    const assigned = node.assignedNodes({{flatten: true}});
+                    const list = assigned.length > 0 ? assigned : node.childNodes;
+                    for (const c of list) {{
+                        if (approxLen >= hardLimit) break;
+                        walkText(c, isHidden);
+                    }}
+                }} else {{
+                    for (const c of node.childNodes) {{
+                        if (approxLen >= hardLimit) break;
+                        walkText(c, isHidden);
+                    }}
+                }}
+
+                if (isBlock) pushSep('\n');
+                else if (tag === 'TD' || tag === 'TH') pushSep(' ');
+            }}
+
+            const root = document.body || document.documentElement;
+            if (root) walkText(root, false);
+            const cleaned = chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{{3,}}/g, '\n\n').trim();
+            return {{
+                url: location.href,
+                title: document.title,
+                text: cleaned.slice(0, limit)
+            }};
+        }})()"#
     )
 }
 
@@ -418,5 +581,35 @@ mod tests {
             "[12] button \"Delete\"".to_string(),
         ];
         assert_eq!(diff_snapshot_rows(&prev, &renumbered), "no change");
+    }
+
+    #[test]
+    fn extract_text_js_traverses_shadow_dom_and_slots_without_duplication() {
+        let js = extract_text_js(12_345);
+        assert!(js.contains("const limit = 12345;"));
+        assert!(js.contains("node.shadowRoot"));
+        assert!(js.contains("assignedNodes({flatten: true})"));
+        assert!(js.contains("visited.has(node)"));
+        assert!(js.contains("SKIP.has(tag)"));
+        assert!(js.contains("tag.includes('-')"));
+    }
+
+    #[test]
+    fn snapshot_walk_js_traverses_shadow_dom_and_slots_with_composed_labels() {
+        let js = snapshot_walk_js("sku", 90, false).unwrap();
+        assert!(js.contains("node.shadowRoot"));
+        assert!(js.contains("node.tagName === 'SLOT'"));
+        assert!(js.contains("assignedNodes({flatten: true})"));
+        assert!(js.contains("composedText("));
+        assert!(js.contains("visited.has(node)"));
+        assert!(js.contains("prefix + '(shadow)'"));
+    }
+
+    #[test]
+    fn target_entry_js_searches_shadow_dom_for_ref_fallback() {
+        let js = target_entry_js(&serde_json::json!({"ref": 7})).unwrap();
+        assert!(js.contains("__mcpRefMap[7]"));
+        assert!(js.contains("findShadow(document)"));
+        assert!(js.contains("[data-mcp-ref=\"7\"]"));
     }
 }

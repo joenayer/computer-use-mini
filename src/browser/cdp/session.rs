@@ -16,6 +16,10 @@ pub(super) fn is_cdp_disconnect_error(err: &anyhow::Error) -> bool {
         || msg.contains("CDP WebSocket closed")
 }
 
+pub(in crate::browser) fn is_cdp_timeout_error(err: &anyhow::Error) -> bool {
+    err.to_string().contains("timed out after")
+}
+
 /// RAII guard that removes a pending CDP request ID on drop (timeout, dialog
 /// interrupt, disconnect, or future cancellation), preventing map leaks.
 struct PendingGuard<'a> {
@@ -150,12 +154,15 @@ impl TabSession {
             load_notify,
         });
 
-        // Enable core CDP domains concurrently once per persistent session
+        // Enable core CDP domains concurrently once per persistent session.
+        // Use a short bounded timeout so attaching to a tab with an already-open
+        // native JS dialog (which pauses Runtime.enable / DOM.enable) never stalls 25s.
+        let init_timeout = Duration::from_secs(3);
         let _ = tokio::join!(
-            sess.call("Page.enable", json!({})),
-            sess.call("Runtime.enable", json!({})),
-            sess.call("Network.enable", json!({})),
-            sess.call("DOM.enable", json!({})),
+            sess.call_with_timeout("Page.enable", json!({}), init_timeout),
+            sess.call_dialog_aware_timeout("Runtime.enable", json!({}), init_timeout),
+            sess.call_with_timeout("Network.enable", json!({}), init_timeout),
+            sess.call_dialog_aware_timeout("DOM.enable", json!({}), init_timeout),
         );
 
         Ok(sess)
@@ -163,6 +170,20 @@ impl TabSession {
 
     pub(in crate::browser) fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    pub(in crate::browser) fn pending_dialog_snapshot(&self) -> Option<Value> {
+        self.pending_dialog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(in crate::browser) fn clear_pending_dialog(&self) {
+        *self
+            .pending_dialog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub(in crate::browser) async fn wait_for_load_after(
@@ -203,15 +224,20 @@ impl TabSession {
         method: &str,
         params: Value,
     ) -> Result<Value> {
+        self.call_dialog_aware_timeout(method, params, Duration::from_secs(25))
+            .await
+    }
+
+    pub(in crate::browser) async fn call_dialog_aware_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         if !self.is_alive() {
             return Err(anyhow!("CDP session disconnected"));
         }
-        if let Some(dlg) = self
-            .pending_dialog
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+        if let Some(dlg) = self.pending_dialog_snapshot() {
             return Ok(json!({"dialog_opened": dlg}));
         }
 
@@ -238,18 +264,14 @@ impl TabSession {
             }
         }
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+        let timeout_ms = timeout.as_millis();
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let notified = self.dialog_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            if let Some(dlg) = self
-                .pending_dialog
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            {
+            if let Some(dlg) = self.pending_dialog_snapshot() {
                 return Ok(json!({"dialog_opened": dlg}));
             }
 
@@ -259,7 +281,7 @@ impl TabSession {
 
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(anyhow!("CDP {method} timed out after 25s"));
+                return Err(anyhow!("CDP {method} timed out after {timeout_ms}ms"));
             }
 
             tokio::select! {
@@ -271,7 +293,7 @@ impl TabSession {
                             return Err(anyhow!("CDP WebSocket closed before response to {method}"));
                         }
                         Err(_) => {
-                            return Err(anyhow!("CDP {method} timed out after 25s"));
+                            return Err(anyhow!("CDP {method} timed out after {timeout_ms}ms"));
                         }
                     };
                     if let Some(err) = resp_val.get("error") {
@@ -280,12 +302,7 @@ impl TabSession {
                     return Ok(resp_val.get("result").cloned().unwrap_or_else(|| json!({})));
                 }
                 _ = &mut notified => {
-                    if let Some(dlg) = self
-                        .pending_dialog
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                    {
+                    if let Some(dlg) = self.pending_dialog_snapshot() {
                         return Ok(json!({"dialog_opened": dlg}));
                     }
                     if !self.is_alive() {
@@ -297,6 +314,16 @@ impl TabSession {
     }
 
     pub(in crate::browser) async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_timeout(method, params, Duration::from_secs(25))
+            .await
+    }
+
+    pub(in crate::browser) async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         if !self.is_alive() {
             return Err(anyhow!("CDP session disconnected"));
         }
@@ -323,14 +350,15 @@ impl TabSession {
             }
         }
 
-        let resp_val = match tokio::time::timeout(Duration::from_secs(25), resp_rx).await {
+        let timeout_ms = timeout.as_millis();
+        let resp_val = match tokio::time::timeout(timeout, resp_rx).await {
             Ok(Ok(v)) => v,
             Ok(Err(_)) => {
                 self.alive.store(false, Ordering::SeqCst);
                 return Err(anyhow!("CDP WebSocket closed before response to {method}"));
             }
             Err(_) => {
-                return Err(anyhow!("CDP {method} timed out after 25s"));
+                return Err(anyhow!("CDP {method} timed out after {timeout_ms}ms"));
             }
         };
 
@@ -344,6 +372,23 @@ impl TabSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mock_session() -> (Arc<TabSession>, mpsc::Receiver<String>) {
+        let (tx, rx) = mpsc::channel(16);
+        let sess = Arc::new(TabSession {
+            tx,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: AtomicU64::new(1),
+            alive: Arc::new(AtomicBool::new(true)),
+            console_logs: Arc::new(Mutex::new(VecDeque::new())),
+            network_events: Arc::new(Mutex::new(VecDeque::new())),
+            pending_dialog: Arc::new(Mutex::new(None)),
+            dialog_notify: Arc::new(Notify::new()),
+            load_gen: Arc::new(AtomicU64::new(0)),
+            load_notify: Arc::new(Notify::new()),
+        });
+        (sess, rx)
+    }
 
     #[test]
     fn pending_guard_removes_entry_on_drop() {
@@ -361,5 +406,79 @@ mod tests {
             !pending.lock().unwrap().contains_key(&42),
             "PendingGuard must remove pending entry when dropped (e.g. future cancelled)"
         );
+    }
+
+    #[tokio::test]
+    async fn call_dialog_aware_timeout_short_circuits_immediately_when_dialog_open() {
+        let (sess, mut rx) = mock_session();
+        *sess.pending_dialog.lock().unwrap() = Some(json!({
+            "type": "alert",
+            "message": "Session expired"
+        }));
+
+        let start = tokio::time::Instant::now();
+        let res = sess
+            .call_dialog_aware_timeout(
+                "Runtime.evaluate",
+                json!({"expression": "1+1"}),
+                Duration::from_secs(4),
+            )
+            .await
+            .expect("should short-circuit with dialog_opened");
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert_eq!(res["dialog_opened"]["type"], "alert");
+        assert_eq!(res["dialog_opened"]["message"], "Session expired");
+        assert!(
+            rx.try_recv().is_err(),
+            "short-circuit should not send outbound CDP request"
+        );
+    }
+
+    #[tokio::test]
+    async fn call_dialog_aware_timeout_interrupts_inflight_call_on_dialog_opening_and_clears() {
+        let (sess, _rx) = mock_session();
+        let sess_bg = sess.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            *sess_bg.pending_dialog.lock().unwrap() = Some(json!({
+                "type": "confirm",
+                "message": "Proceed with refund?"
+            }));
+            sess_bg.dialog_notify.notify_waiters();
+        });
+
+        let start = tokio::time::Instant::now();
+        let res = sess
+            .call_dialog_aware_timeout(
+                "Runtime.evaluate",
+                json!({"expression": "document.title"}),
+                Duration::from_secs(4),
+            )
+            .await
+            .expect("should wake on dialog_notify");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert_eq!(res["dialog_opened"]["type"], "confirm");
+        assert_eq!(res["dialog_opened"]["message"], "Proceed with refund?");
+        assert!(sess.pending.lock().unwrap().is_empty());
+
+        sess.clear_pending_dialog();
+        assert!(sess.pending_dialog_snapshot().is_none());
+    }
+
+    #[tokio::test]
+    async fn call_dialog_aware_timeout_bounds_stalled_eval_fast() {
+        let (sess, _rx) = mock_session();
+        let start = tokio::time::Instant::now();
+        let err = sess
+            .call_dialog_aware_timeout(
+                "Runtime.evaluate",
+                json!({"expression": "document.body.innerText"}),
+                Duration::from_millis(80),
+            )
+            .await
+            .expect_err("stalled eval should time out cleanly");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(is_cdp_timeout_error(&err), "unexpected error: {err}");
+        assert!(sess.pending.lock().unwrap().is_empty());
     }
 }

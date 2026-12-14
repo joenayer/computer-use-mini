@@ -21,6 +21,41 @@ use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::Mutex as AsyncMutex;
 
+pub(super) const DIALOG_BLOCKED_HINT: &str = "A native browser dialog is open and blocking page inspection. Dismiss it with browser_act(action='dialog', accept=true|false) and retry.";
+pub(super) const DIALOG_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
+pub(super) fn build_dialog_blocked_payload(
+    mut base: Value,
+    dlg: Option<&Value>,
+    include_empty_tree: bool,
+) -> Value {
+    let dialog_type = dlg
+        .and_then(|d| d.get("type"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let dialog_message = dlg
+        .and_then(|d| d.get("message"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    base["blocked_by_dialog"] = json!(true);
+    base["dialog_type"] = json!(dialog_type);
+    base["dialog_message"] = json!(dialog_message);
+    base["hint"] = json!(DIALOG_BLOCKED_HINT);
+    if let Some(d) = dlg {
+        base["pending_dialog"] = d.clone();
+    } else {
+        base["pending_dialog"] = json!({
+            "type": dialog_type,
+            "message": dialog_message
+        });
+    }
+    if include_empty_tree {
+        base["tree"] = json!("");
+    }
+    base
+}
+
 pub(crate) fn parse_observe_mode(val: Option<&Value>) -> Option<&'static str> {
     match val? {
         Value::Bool(true) => Some("diff"),
@@ -245,5 +280,31 @@ mod tests {
         assert!(empty.is_empty());
         assert_eq!(total_zero, 4);
         assert!(ring.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn build_dialog_blocked_payload_populates_structured_fields_and_fallback() {
+        let base = json!({"profile": "user", "tab_id": "t1"});
+        let dlg = json!({
+            "type": "confirm",
+            "message": "Delete order #42?",
+            "default_prompt": "",
+            "url": "https://example.com/orders"
+        });
+        let snap_blocked = build_dialog_blocked_payload(base.clone(), Some(&dlg), true);
+        assert_eq!(snap_blocked["blocked_by_dialog"], true);
+        assert_eq!(snap_blocked["dialog_type"], "confirm");
+        assert_eq!(snap_blocked["dialog_message"], "Delete order #42?");
+        assert_eq!(snap_blocked["hint"], DIALOG_BLOCKED_HINT);
+        assert_eq!(snap_blocked["pending_dialog"]["type"], "confirm");
+        assert_eq!(snap_blocked["tree"], "");
+        assert_eq!(snap_blocked["tab_id"], "t1");
+
+        let inspect_fallback = build_dialog_blocked_payload(base, None, false);
+        assert_eq!(inspect_fallback["blocked_by_dialog"], true);
+        assert_eq!(inspect_fallback["dialog_type"], "unknown");
+        assert_eq!(inspect_fallback["dialog_message"], "");
+        assert_eq!(inspect_fallback["hint"], DIALOG_BLOCKED_HINT);
+        assert!(inspect_fallback.get("tree").is_none());
     }
 }
