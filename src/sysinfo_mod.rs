@@ -559,8 +559,14 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     let want_services = want("services") || want("service");
     let want_docker = want("docker");
     let want_tailscale = want("tailscale");
-    let any_valid_section =
-        want_hw || want_disks || want_ports || want_services || want_docker || want_tailscale;
+    let want_mcp = want("mcp");
+    let any_valid_section = want_hw
+        || want_disks
+        || want_ports
+        || want_services
+        || want_docker
+        || want_tailscale
+        || want_mcp;
 
     let hw = if want_hw {
         Some(monitor.hardware_snapshot())
@@ -621,7 +627,7 @@ pub async fn get_system_info(monitor: &SysMonitor, sections: Option<Vec<String>>
     if !any_valid_section {
         out.insert(
             "hint".into(),
-            json!("Unrecognized section(s). Valid sections: hardware, os, cpu, memory, disks, ports, services, docker, tailscale"),
+            json!("Unrecognized section(s). Valid sections: hardware, os, cpu, memory, disks, ports, services, docker, tailscale, mcp"),
         );
     }
     Value::Object(out)
@@ -894,5 +900,25 @@ mod tests {
         let parsed_launchctl = parse_macos_launchctl_services(&launchctl_out);
         assert_eq!(parsed_launchctl.len(), MAX_PROBE_ENTRIES);
         assert_eq!(parsed_launchctl[0], "com.example.svc0");
+    }
+
+    #[tokio::test]
+    async fn mcp_section_is_recognized_without_false_unrecognized_hint() {
+        let monitor = SysMonitor::new();
+        let mcp_only = get_system_info(&monitor, Some(vec!["mcp".to_string()])).await;
+        assert!(
+            mcp_only.get("hint").is_none(),
+            "sections=[mcp] must not emit an unrecognized-section hint: {mcp_only}"
+        );
+
+        let bogus = get_system_info(&monitor, Some(vec!["bogus".to_string()])).await;
+        let hint = bogus
+            .get("hint")
+            .and_then(|v| v.as_str())
+            .expect("bogus section should emit a hint");
+        assert!(
+            hint.contains("mcp"),
+            "valid sections hint should include mcp: {hint}"
+        );
     }
 }

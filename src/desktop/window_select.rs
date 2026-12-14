@@ -34,11 +34,26 @@ pub(super) fn window_matches_filter(win: &Value, needle_lc: &str) -> bool {
         .is_some_and(|s| s.to_lowercase().contains(needle_lc))
 }
 
+fn is_plain_text_windows_header(trimmed: &str) -> bool {
+    let s = trimmed
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+        .trim_start();
+    if let Some(rest) = s.strip_prefix("Found ") {
+        let digits_end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+        if digits_end > 0 {
+            let after = rest[digits_end..].trim_start();
+            return after.starts_with("window");
+        }
+    }
+    false
+}
+
 pub(super) fn filter_and_truncate_plain_text_windows(
     annotated: &str,
     filter_lc: Option<&str>,
     limit: usize,
 ) -> Option<String> {
+    let mut header_lines: Vec<&str> = Vec::new();
     let mut window_lines: Vec<&str> = Vec::new();
     let mut hint_lines: Vec<&str> = Vec::new();
     for line in annotated.lines() {
@@ -48,6 +63,8 @@ pub(super) fn filter_and_truncate_plain_text_windows(
         }
         if trimmed.starts_with("multi_instance_hint:") {
             hint_lines.push(line);
+        } else if window_lines.is_empty() && is_plain_text_windows_header(trimmed) {
+            header_lines.push(line);
         } else {
             window_lines.push(line);
         }
@@ -67,7 +84,13 @@ pub(super) fn filter_and_truncate_plain_text_windows(
     }
 
     let returned_windows = window_lines.len();
-    let mut out: Vec<String> = window_lines.into_iter().map(str::to_string).collect();
+    let mut out: Vec<String> = Vec::new();
+    if !is_filtered {
+        for h in header_lines {
+            out.push(h.to_string());
+        }
+    }
+    out.extend(window_lines.into_iter().map(str::to_string));
     if !is_filtered {
         for h in hint_lines {
             out.push(h.to_string());
@@ -610,5 +633,43 @@ mod tests {
         assert!(filtered.contains("returned_windows=1"));
         assert!(filtered.contains("filtered=true"));
         assert!(filtered.contains("truncated=true"));
+    }
+
+    #[test]
+    fn plain_text_windows_excludes_linux_and_windows_summary_headers_from_count_and_limit() {
+        let linux_out = concat!(
+            "Found 8 windows:\n",
+            "  window_id=39845917 pid=6498 \"Desktop — Plasma\" 3440x1440+0+0 app=plasmashell\n",
+            "  window_id=73400332 pid=7193 \"LINUX — Dolphin\" 1140x960+1340+437 app=dolphin\n",
+            "  window_id=14680076 pid=8436 \"Quick Settings\" 1530x1050+955+238 app=systemsettings\n",
+            "multi_instance_hint: multiple windows share app 'plasmashell' (pids: 6498)"
+        );
+        let lim1 = filter_and_truncate_plain_text_windows(linux_out, None, 1).unwrap();
+        assert!(lim1.contains("Found 8 windows:"));
+        assert!(lim1.contains("window_id=39845917"));
+        assert!(!lim1.contains("window_id=73400332"));
+        assert!(lim1.contains("total_windows=3"));
+        assert!(lim1.contains("returned_windows=1"));
+        assert!(lim1.contains("truncated=true"));
+
+        let win_out = concat!(
+            "✅ Found 34 window(s) across 23 app(s); 27 on-screen. (SkyLight Space SPIs unavailable — on_current_space / space_ids omitted.)\n",
+            "- Gemini.exe (pid 39608) \"Gemini\" [window_id: 40764794]\n",
+            "- chrome.exe (pid 97108) \"Docs - Google Chrome\" [window_id: 2097822]\n",
+            "- chrome.exe (pid 97108) \"Ads - Google Chrome\" [window_id: 77479676]\n",
+            "multi_instance_hint: multiple windows share app 'chrome.exe' (pids: 97108)"
+        );
+        let win_lim1 = filter_and_truncate_plain_text_windows(win_out, None, 1).unwrap();
+        assert!(win_lim1.contains("Gemini.exe"));
+        assert!(!win_lim1.contains("chrome.exe (pid 97108)"));
+        assert!(win_lim1.contains("total_windows=3"));
+        assert!(win_lim1.contains("returned_windows=1"));
+        assert!(win_lim1.contains("truncated=true"));
+
+        let win_flt = filter_and_truncate_plain_text_windows(win_out, Some("chrome"), 5).unwrap();
+        assert!(!win_flt.contains("Found 34 window(s)"));
+        assert!(win_flt.contains("total_windows=3"));
+        assert!(win_flt.contains("returned_windows=2"));
+        assert!(win_flt.contains("filtered=true"));
     }
 }

@@ -109,6 +109,11 @@ pub async fn fs_search(args: &Value, perms: &crate::policy::PermissionSet) -> Re
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
+    if pattern.is_empty() {
+        return Err(anyhow!(
+            "'pattern' must not be empty (use fs_list to browse files)"
+        ));
+    }
     if pattern.len() > 2048 {
         return Err(anyhow!("pattern too long (max 2048 chars)"));
     }
@@ -610,6 +615,25 @@ mod tests {
             .unwrap_or("")
             .contains("Result cap reached (2)"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_search_rejects_empty_pattern() {
+        let dir = std::env::temp_dir().join(format!("cum_search_empty_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let perms = crate::policy::PermissionSet::from_preset("full");
+        let err = fs_search(
+            &json!({"path": dir.to_string_lossy(), "pattern": ""}),
+            &perms,
+        )
+        .await
+        .expect_err("empty pattern must be rejected");
+        assert!(
+            err.to_string()
+                .contains("'pattern' must not be empty (use fs_list to browse files)"),
+            "unexpected error: {err}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

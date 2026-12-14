@@ -148,19 +148,30 @@ pub(super) fn verify_tab_claim(
     Ok(expected_url.is_some() || expected_title.is_some())
 }
 
+pub(super) fn validate_tabs_action(action: &str) -> Result<()> {
+    match action {
+        "list" | "open" | "navigate" | "focus" | "select" | "claim" | "release" | "close"
+        | "finish" => Ok(()),
+        other => Err(anyhow!(
+            "unknown action '{other}'; use list, open, navigate, focus, select, claim, release, close, or finish"
+        )),
+    }
+}
+
 impl BrowserEngine {
     /// Tool: browser_tabs
     pub async fn tabs(&self, args: &Value) -> Result<Value> {
+        let requested_action = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("list");
+        validate_tabs_action(requested_action)?;
         if self.transport.select(args).is_extension() {
             return self
                 .transport
                 .execute_extension(ExtensionCommand::tabs(args))
                 .await;
         }
-        let requested_action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("list");
         let action = if requested_action == "finish" {
             if args
                 .pointer("/_visual/on_finish")
@@ -808,5 +819,28 @@ mod tests {
         assert_eq!(out_def["returned_tabs"], 50);
         assert_eq!(out_def["filtered"], false);
         assert_eq!(out_def["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn browser_tabs_rejects_unknown_action_locally_before_transport_dispatch() {
+        for valid in [
+            "list", "open", "navigate", "focus", "select", "claim", "release", "close", "finish",
+        ] {
+            assert!(
+                validate_tabs_action(valid).is_ok(),
+                "expected {valid} valid"
+            );
+        }
+        let engine = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+        let err = engine
+            .tabs(&json!({"action": "bogus_action", "transport": "extension"}))
+            .await
+            .expect_err("unknown action should fail locally before extension dispatch");
+        let msg = err.to_string();
+        assert!(msg.contains("unknown action 'bogus_action'"), "{msg}");
+        assert!(
+            msg.contains("list, open, navigate, focus, select, claim, release, close, or finish"),
+            "{msg}"
+        );
     }
 }

@@ -11,9 +11,23 @@ fn ann(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -
     })
 }
 
+#[cfg(windows)]
+const SHELL_EXEC_DESC: &str = "Run a PowerShell command with optional cwd, env, timeout_ms. Protected Infrastructure Guard blocks accidental stops/wipes unless confirm_destructive=true.";
+#[cfg(not(windows))]
+const SHELL_EXEC_DESC: &str = "Run a /bin/bash command with optional sudo=true, cwd, env, timeout_ms. Protected Infrastructure Guard blocks accidental stops/wipes unless confirm_destructive=true.";
+
 pub fn tool_definitions() -> Value {
     static DEFS: OnceLock<Value> = OnceLock::new();
-    DEFS.get_or_init(build_tool_definitions).clone()
+    DEFS.get_or_init(|| {
+        let mut defs = build_tool_definitions();
+        if let Some(arr) = defs.as_array_mut() {
+            if let Some(shell) = arr.iter_mut().find(|t| t["name"] == "shell_exec") {
+                shell["description"] = Value::String(SHELL_EXEC_DESC.to_string());
+            }
+        }
+        defs
+    })
+    .clone()
 }
 
 pub fn filtered_tool_definitions(perms: &PermissionSet) -> Value {
@@ -239,7 +253,10 @@ fn build_tool_definitions() -> Value {
                     "all": {"type": "boolean", "default": false},
                     "isolated_window": {"type": "boolean", "default": false},
                     "wait_for_load": {"type": "boolean", "default": true},
-                    "wait_ms": {"type": "integer", "default": 2500}
+                    "wait_ms": {"type": "integer", "default": 2500},
+                    "filter": {"type": "string"},
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"}
                 }
             }
         },
@@ -391,7 +408,7 @@ fn build_tool_definitions() -> Value {
                     "include_accessibility_tree": {"type": "boolean"},
                     "max_elements": {"type": "integer"},
                     "max_image_dimension": {"type": "integer"},
-                    "filter": {"type": "string", "description": "Substring filter for mode='apps'"},
+                    "filter": {"type": "string", "description": "Substring filter for mode='windows' or 'apps'"},
                     "limit": {"type": "integer", "default": 50},
                     "x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}
                 }
@@ -513,6 +530,32 @@ mod tests {
         let tabs_props = &tabs["inputSchema"]["properties"];
         assert!(tabs_props.get("expected_url").is_some());
         assert!(tabs_props.get("expected_title").is_some());
+        assert!(tabs_props.get("filter").is_some());
+        assert!(tabs_props.get("query").is_some());
+        assert!(tabs_props.get("limit").is_some());
+
+        let obs = arr
+            .iter()
+            .find(|t| t["name"] == "desktop_observe")
+            .expect("desktop_observe");
+        let obs_filter_desc = obs["inputSchema"]["properties"]["filter"]["description"]
+            .as_str()
+            .expect("desktop_observe filter description");
+        assert!(obs_filter_desc.contains("windows"));
+        assert!(obs_filter_desc.contains("apps"));
+
+        let shell = arr
+            .iter()
+            .find(|t| t["name"] == "shell_exec")
+            .expect("shell_exec");
+        let shell_desc = shell["description"].as_str().expect("shell_exec desc");
+        if cfg!(windows) {
+            assert!(shell_desc.contains("PowerShell"));
+            assert!(!shell_desc.contains("/bin/bash"));
+            assert!(!shell_desc.contains("sudo=true"));
+        } else {
+            assert!(shell_desc.contains("/bin/bash"));
+        }
         let tab_actions = tabs_props["action"]["enum"]
             .as_array()
             .expect("action enum");
