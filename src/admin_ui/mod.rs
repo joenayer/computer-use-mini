@@ -1,5 +1,6 @@
 mod handlers;
 mod http;
+mod install;
 mod tunnel;
 
 #[cfg(test)]
@@ -39,6 +40,8 @@ struct AdminControl {
 #[derive(Deserialize)]
 struct CreateAgentReq {
     name: String,
+    #[serde(flatten)]
+    setup: crate::policy::AgentSetup,
     #[serde(default = "default_full")]
     preset: String,
     #[serde(default)]
@@ -123,7 +126,20 @@ fn build_tool_defs() -> Vec<Value> {
 }
 
 fn render_admin_html() -> String {
-    ADMIN_HTML.replace("__MINI_MCP_VERSION__", env!("CARGO_PKG_VERSION"))
+    // Keep the portal self-contained in the executable, with inspectable source modules.
+    ADMIN_HTML
+        .replace("__MINI_MCP_VERSION__", env!("CARGO_PKG_VERSION"))
+        .replace("/* portal.css */", include_str!("portal.css"))
+        .replace("/* utilities.css */", include_str!("utilities.css"))
+        .replace("/* console.css */", include_str!("console.css"))
+        .replace("/* console.js */", include_str!("console.js"))
+        .replace("/* illustrations.js */", include_str!("illustrations.js"))
+        .replace("/* portal.js */", include_str!("portal.js"))
+        .replace("/* access.js */", include_str!("access.js"))
+        .replace("/* activity.js */", include_str!("activity.js"))
+        .replace("/* guide.js */", include_str!("guide.js"))
+        .replace("/* utilities.js */", include_str!("utilities.js"))
+        .replace("/* catalog.js */", include_str!("catalog.js"))
 }
 
 impl AdminControl {
@@ -205,6 +221,27 @@ impl AdminControl {
             ),
             (&Method::GET, "/api/admin/doctor") => {
                 handlers::handle_doctor(&self.state, &self.base_url).await
+            }
+            (&Method::POST, "/api/admin/tunnel/install") => {
+                // Installing software always requires an explicit request from the portal.
+                if headers.get("x-mini-install").and_then(|v| v.to_str().ok())
+                    != Some("cloudflared")
+                {
+                    return AdminResponse::json_err(
+                        StatusCode::BAD_REQUEST,
+                        "Confirm installation in Settings.",
+                    );
+                }
+                match tokio::task::spawn_blocking(install::install_cloudflared).await {
+                    Ok(Ok(())) => AdminResponse::json_ok(json!({ "ok": true })),
+                    Ok(Err(err)) => {
+                        AdminResponse::json_err(StatusCode::BAD_REQUEST, err.to_string())
+                    }
+                    Err(_) => AdminResponse::json_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Could not finish installation.",
+                    ),
+                }
             }
             (&Method::POST, "/api/admin/tunnel/start") => self.handle_tunnel_start().await,
             (&Method::POST, "/api/admin/tunnel/stop") => self.handle_tunnel_stop().await,
@@ -387,9 +424,11 @@ impl AdminControl {
             "tunnel_active": tunnel_url.is_some(),
             "tunnel_url": tunnel_url,
             "tunnel_providers": tunnel_providers,
+            "cloudflared_install": install::cloudflared_install_status(),
             "policy_path": self.state.policy.path().to_string_lossy(),
             "tools": ALL_TOOLS,
             "palette": AGENT_COLOR_PALETTE,
+            "revision": policy_snap.revision(),
             "policy": policy_snap,
             "update": self.state.updater.status_json(),
             "extension": self.state.ext_bridge.status(),
@@ -537,7 +576,9 @@ impl AdminControl {
                     "latency_ms": latency_ms
                 }))
             }
-            Err(e) => AdminResponse::json_ok(json!({ "ok": false, "error": e.to_string() })),
+            Err(_) => AdminResponse::json_ok(
+                json!({ "ok": false, "error": "Could not reach this address. Check the connection and try again." }),
+            ),
         }
     }
 
@@ -548,7 +589,7 @@ impl AdminControl {
         };
         if !matches!(
             body.preset.as_str(),
-            "full" | "coder" | "browser" | "readonly"
+            "full" | "coder" | "browser" | "readonly" | "screen"
         ) {
             return AdminResponse::json_err(StatusCode::BAD_REQUEST, "unknown preset");
         }
@@ -568,8 +609,17 @@ impl AdminControl {
             }
         }
         let policy = self.state.policy.clone();
-        match tokio::task::spawn_blocking(move || policy.save_config(cfg)).await {
-            Ok(Ok(saved)) => AdminResponse::json_ok(saved),
+        let revision = headers
+            .get("if-match")
+            .map(|h| h.to_str().unwrap_or("").trim_matches('"').to_owned());
+        match tokio::task::spawn_blocking(move || policy.save_if_current(cfg, revision.as_deref()))
+            .await
+        {
+            Ok(Ok(Some(saved))) => AdminResponse::json_ok(saved),
+            Ok(Ok(None)) => AdminResponse::json_err(
+                StatusCode::PRECONDITION_FAILED,
+                "Settings changed elsewhere. Reload and review your changes.",
+            ),
             Ok(Err(e)) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         }
@@ -583,7 +633,7 @@ impl AdminControl {
             };
         let policy = self.state.policy.clone();
         match tokio::task::spawn_blocking(move || {
-            policy.create_agent(
+            policy.create_agent_with_setup(
                 body.name,
                 body.preset,
                 body.enable_seat,
@@ -591,6 +641,7 @@ impl AdminControl {
                 body.mon_width,
                 body.mon_height,
                 body.color,
+                body.setup,
             )
         })
         .await

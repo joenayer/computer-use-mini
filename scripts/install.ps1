@@ -163,10 +163,47 @@ sh.Run """$EscapedDest""", 0, False
         } catch {
             Write-Warning "Registered Scheduled Task 'ComputerUseMiniMcp' but could not start it immediately: $($_.Exception.Message)"
         }
-        $StartMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-        $UrlFile = Join-Path $StartMenu 'Computer Use Mini Control Center.url'
-        Set-Content -Path $UrlFile -Value "[InternetShortcut]`r`nURL=http://127.0.0.1:8790/ui`r`n" -Encoding Unicode
-        Write-Host "Registered and started 100% headless Scheduled Task 'ComputerUseMiniMcp' and Start Menu GUI shortcut."
+        Write-Host "Registered headless Scheduled Task 'ComputerUseMiniMcp'."
+    }
+
+    # The GUI launcher starts the local service on demand, even without a logon task.
+    try {
+        $StartMenu = [Environment]::GetFolderPath('Programs')
+        $ShortcutPath = Join-Path $StartMenu 'computer-use-mini.lnk'
+        if (-not (Get-Item -LiteralPath $ShortcutPath -Force -ErrorAction SilentlyContinue)) {
+            $Shell = New-Object -ComObject WScript.Shell
+            $LaunchPath = Join-Path $InstallRoot 'open-control-center.vbs'
+            $EscapedDest = $DestPath.Replace('"', '""')
+            $GuiLauncher = @"
+Set sh = CreateObject("WScript.Shell")
+sh.Run """$EscapedDest"" --gui", 0, False
+"@
+            Set-Content -LiteralPath $LaunchPath -Value $GuiLauncher -Encoding Unicode
+            $Shortcut = $Shell.CreateShortcut($ShortcutPath)
+            $Shortcut.TargetPath = Join-Path ([Environment]::SystemDirectory) 'wscript.exe'
+            $Shortcut.Arguments = "//B //NoLogo `"$LaunchPath`""
+            $Shortcut.WorkingDirectory = $InstallRoot
+            $Shortcut.IconLocation = "$DestPath,0"
+            $Shortcut.Description = 'Connect apps and manage access to this computer'
+            $Shortcut.Save()
+
+            # Remove only the exact shortcut written by the previous installer.
+            try {
+                $LegacyPath = Join-Path $StartMenu 'Computer Use Mini Control Center.url'
+                $Legacy = Get-Item -LiteralPath $LegacyPath -Force -ErrorAction SilentlyContinue
+                $LegacyContents = "[InternetShortcut]`r`nURL=http://127.0.0.1:8790/ui"
+                if ($Legacy -is [System.IO.FileInfo] -and
+                    -not ($Legacy.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and
+                    [System.IO.File]::ReadAllText($LegacyPath).TrimEnd("`r", "`n") -ceq $LegacyContents) {
+                    Remove-Item -LiteralPath $LegacyPath
+                }
+            } catch {
+                Write-Warning 'The previous Start menu shortcut could not be removed.'
+            }
+        }
+        Write-Host 'Open computer-use-mini from the Start menu to set up your first agent.'
+    } catch {
+        Write-Warning 'Could not create a Start menu shortcut. Run mini-mcpd --gui to open the app.'
     }
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')

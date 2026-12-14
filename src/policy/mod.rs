@@ -121,6 +121,10 @@ impl PermissionSet {
         let mut tools = BTreeMap::new();
         for &t in ALL_TOOLS {
             let lvl = match preset {
+                "screen" => match t {
+                    "desktop_observe" => ToolLevel::ReadOnly,
+                    _ => ToolLevel::Off,
+                },
                 "readonly" => match t {
                     "about_this_machine" | "system_info" | "fs_read" | "fs_search" | "fs_list"
                     | "browser_snapshot" | "browser_inspect" | "desktop_observe" => {
@@ -154,7 +158,7 @@ impl PermissionSet {
             max_fs_depth: if preset == "readonly" { 4 } else { 6 },
             allow_sudo: preset == "full",
             allow_destructive: preset == "full",
-            allow_network_fetch: true,
+            allow_network_fetch: preset != "screen",
             default_browser_profile: if preset == "browser" {
                 "agent".to_string()
             } else {
@@ -200,6 +204,10 @@ pub struct AgentProfile {
     #[allow(dead_code)]
     created_at: String,
     pub preset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_remote: Option<bool>,
     #[serde(default = "default_agent_color")]
     color: String,
     pub permissions: PermissionSet,
@@ -207,6 +215,14 @@ pub struct AgentProfile {
     input_seat: InputSeatConfig,
     #[serde(default)]
     virtual_monitor: VirtualMonitorConfig,
+}
+
+/// Optional setup choices supplied together, before an agent becomes reachable.
+#[derive(Default, Deserialize)]
+pub struct AgentSetup {
+    pub app_id: Option<String>,
+    pub use_remote: Option<bool>,
+    pub permissions: Option<PermissionSet>,
 }
 
 impl AgentProfile {
@@ -225,6 +241,8 @@ impl AgentProfile {
             secret_path: secret_path.to_string(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             preset: "full".to_string(),
+            app_id: None,
+            use_remote: None,
             color: default_agent_color(),
             permissions: PermissionSet::default(),
             input_seat: InputSeatConfig::default(),
@@ -322,6 +340,14 @@ impl Default for PolicyConfig {
 }
 
 impl PolicyConfig {
+    /// An opaque comparison tag, not a credential. Older clients can still omit If-Match.
+    pub fn revision(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        serde_json::to_vec(self).unwrap_or_default().hash(&mut hash);
+        format!("{:016x}", hash.finish())
+    }
+
     fn normalize(&mut self) {
         if let Some(ref mut u) = self.public_base_url {
             let trimmed = u.trim().trim_end_matches('/').to_string();
@@ -460,6 +486,18 @@ impl PolicyStore {
         self.save_config_locked(cfg)
     }
 
+    pub fn save_if_current(
+        &self,
+        cfg: PolicyConfig,
+        revision: Option<&str>,
+    ) -> Result<Option<PolicyConfig>> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if revision.is_some_and(|tag| tag != self.snapshot().revision()) {
+            return Ok(None);
+        }
+        self.save_config_locked(cfg).map(Some)
+    }
+
     /// Resolve which agent's PermissionSet applies to `req_path` using constant-time path matching.
     /// Returns `Some((agent_id, permissions))` if `req_path` matches the primary secret path or
     /// any enabled agent's secret path.
@@ -533,6 +571,39 @@ impl PolicyStore {
         mon_height: u32,
         color: Option<String>,
     ) -> Result<AgentProfile> {
+        self.create_agent_with_setup(
+            name,
+            preset,
+            enable_seat,
+            enable_monitor,
+            mon_width,
+            mon_height,
+            color,
+            AgentSetup::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_agent_with_setup(
+        &self,
+        name: String,
+        preset: String,
+        enable_seat: bool,
+        enable_monitor: bool,
+        mon_width: u32,
+        mon_height: u32,
+        color: Option<String>,
+        setup: AgentSetup,
+    ) -> Result<AgentProfile> {
+        if setup.app_id.as_ref().is_some_and(|s| {
+            s.is_empty()
+                || s.len() > 64
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) {
+            return Err(anyhow!("invalid app identifier"));
+        }
         let clean_name = name.trim();
         if clean_name.is_empty() {
             return Err(anyhow!("agent name cannot be empty"));
@@ -540,9 +611,12 @@ impl PolicyStore {
         if clean_name.len() > 128 {
             return Err(anyhow!("agent name cannot exceed 128 characters"));
         }
-        if !matches!(preset.as_str(), "full" | "coder" | "browser" | "readonly") {
+        if !matches!(
+            preset.as_str(),
+            "full" | "coder" | "browser" | "readonly" | "screen"
+        ) {
             return Err(anyhow!(
-                "unknown preset '{preset}'; expected one of: full, coder, browser, readonly"
+                "unknown preset '{preset}'; expected one of: full, coder, browser, readonly, screen"
             ));
         }
         let short_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
@@ -614,7 +688,11 @@ impl PolicyStore {
             created_at: crate::time_util::now_rfc3339(),
             preset: preset.clone(),
             color: chosen_color,
-            permissions: PermissionSet::from_preset(&preset),
+            app_id: setup.app_id,
+            use_remote: setup.use_remote,
+            permissions: setup
+                .permissions
+                .unwrap_or_else(|| PermissionSet::from_preset(&preset)),
             input_seat,
             virtual_monitor,
         };

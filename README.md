@@ -27,7 +27,7 @@ One 7.7 MB Rust binary (~11–13 MB idle RAM, zero Node, zero Docker, zero `unsa
 ### New to MCP or Non-Technical? (2 Minutes, No Coding)
 
 1. **Install**: Open **Terminal** (Mac/Linux) or **PowerShell** (Windows) and paste the single install line from [Quick Start](#quick-start).
-2. **Get your private link**: Run `mini-mcpd --gui`, click **Start Quick Tunnel**, and click **Copy URL**.
+2. **Get your private link**: Open **computer-use-mini** from the Windows Start menu or run `mini-mcpd --gui`. Choose an app, start a temporary tunnel or enter an existing HTTPS address, choose access, then select **Create private link** and **Copy URL**.
 3. **Paste into your AI app**: Open **Gemini**, **Claude.ai**, or **ChatGPT**, paste that one HTTPS link into Custom MCP / Connectors, and save.
 
 Want step-by-step plain-English walkthroughs (including signed-in Chrome, 2FA handoff, phone access, and folder locks)? Start with the **[Beginner Guides](docs/guides/README.md)**.
@@ -67,8 +67,8 @@ Cloud AI assistants like Gemini, ChatGPT, and Claude.ai have no built-in access 
 
 | AI Client / Platform | How It Connects | Command / Action |
 | :--- | :--- | :--- |
-| **Gemini (Web / Custom MCP)** | Single HTTPS URL (Streamable HTTP) | Open `mini-mcpd --gui` -> **Start Quick Tunnel** -> **Copy URL** -> Paste into Gemini |
-| **Claude.ai / ChatGPT Connectors** | Single HTTPS URL (Streamable HTTP) | Copy your tunnel URL from `/ui` -> Paste into Custom MCP Connector |
+| **Gemini (Web / Custom MCP)** | Single HTTPS URL (Streamable HTTP) | Open the guide, choose Gemini, set up the connection and permissions, then paste the private URL in Gemini |
+| **Claude.ai / ChatGPT Connectors** | Single HTTPS URL (Streamable HTTP) | In Desk, choose **Link → Copy URL** for that agent. Paste the full private link into the custom MCP connector. |
 | **Gemini CLI** | Streamable HTTP (`httpUrl`, not SSE `url`) | `mini-mcpd --mcp-config --client gemini` |
 | **Claude Desktop / Claude Code** | Streamable HTTP (`url`) | `mini-mcpd --mcp-config --client claude` |
 | **Cursor / Windsurf** | Streamable HTTP (`mcpServers`) | `mini-mcpd --mcp-config --client cursor` |
@@ -145,7 +145,11 @@ Full 4-arm execution-verified benchmark report and reproducibility steps: [bench
 
 Launch the localhost Control Center anytime with `mini-mcpd --gui` (opens `http://127.0.0.1:8790/ui` in Chrome/Edge app mode with zero console flash on Windows) or use the terminal UI with `mini-mcpd --tui`:
 
-- **Control Center (`/ui`)**: Manage multiple provisioned agents with distinct color swatches, live full working URLs, 1-click **Copy URL**, live **Test Link** (`POST /api/admin/test-link` running a real MCP `initialize` handshake with latency readout), and instant enable/pause toggles.
+- **Control Center (`/ui`)**: Desk and Console share agent records and permissions. Use **Add agent** to select an app, choose a connection, review access and copy a private URL. Cloud apps start with screen viewing only. A link test checks the MCP handshake, not whether the app has saved the URL. Pausing agents leaves the primary link active.
+- **Recent activity** on Desk opens individual requests. Select **See all** to filter the last 50 requests since startup by agent, action or result. **Audit log** lists saved events such as agent changes. Some events have no recorded agent or outcome.
+- **Console** groups tools by Browser, Desktop, Files, Terminal and System. Select a count to review those tools or **Show all tools** to see all 21.
+- **Settings** groups Chrome and remote access under **Connections**. In **Browser indicators**, choose an agent under **Preview as** to see its tab color and cursor. Use **This computer** for machine details and connection checks.
+- **Interactive walkthrough** runs locally with sample data. From the repository root, run `node scripts/portal_demo.cjs` and open `dist/portal/activity.html`. Choose **Try a request** to simulate an action. Open `dist/portal/setup.html` to start with an empty Desk. Reload the page to reset the demo.
 - **Per-Agent 21-Tool Matrix**: Select any agent and toggle any of the 21 tools across `Off` / `RO` / `Scoped` / `Full` with category switches and instant `policy.json` hot-reload.
 - **Chrome Bridge Extension (`extension/`)**: Connects over loopback WebSocket (`ws://127.0.0.1:8790/ws/ext`), places agent tabs in isolated color-coded Tab Groups with an animated cursor, shields human clicks/keys while the agent is working, and offers **Take control / Done / Detach** both in the bottom-center Control Pill and in the Chrome toolbar popup. First-time setup is guided directly from the `/ui` Control Center (**Open `chrome://extensions`** + **Open Folder** drag-and-drop + live auto-connect indicator), or package a clean store zip with `make ext-zip` -> `dist/computer-use-mini-chrome-extension.zip` (see [docs/CHROME_WEB_STORE.md](docs/CHROME_WEB_STORE.md)).
 - **Hybrid Semantic + Visual Grounding (`mode="hybrid"`)**: Returns a compact `[1]..[N]` ARIA/DOM (browser) or AT-SPI2 (desktop) map plus a lightweight Set-of-Mark annotated JPEG (`quality=55`) in one tool call.

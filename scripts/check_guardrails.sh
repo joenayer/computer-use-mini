@@ -318,6 +318,21 @@ if size > 76800:
     errors.append(f"size {size} bytes exceeds 76800 bytes (75 KB)")
 
 html = raw_bytes.decode("utf-8")
+# Check the embedded source, including every module the UI shell assembles.
+for module in sorted(ui_path.parent.iterdir()):
+    if module.suffix not in {".css", ".js"}:
+        continue
+    marker = f"/* {module.name} */"
+    if html.count(marker) != 1:
+        errors.append(f"missing or duplicate module {module.name}")
+    source = module.read_text(encoding="utf-8")
+    limit = 196608 if module.name == "catalog.js" else 76800
+    if len(source.encode("utf-8")) > limit:
+        errors.append(f"{module.name} exceeds {limit} bytes")
+    html = html.replace(marker, source)
+size = len(html.encode("utf-8"))
+if size > 327680:
+    errors.append("embedded admin page exceeds 320 KB including offline logos")
 
 cdn_patterns = [
     (r'<script[^>]+src=', "external <script src=...>"),
@@ -354,12 +369,9 @@ if node_bin:
     for idx, block in enumerate(scripts, 1):
         if not block.strip():
             continue
-        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=True) as tf:
-            tf.write(block)
-            tf.flush()
-            res = subprocess.run([node_bin, "--check", tf.name], capture_output=True, text=True)
-            if res.returncode != 0:
-                errors.append(f"inline <script> #{idx} failed node --check: {res.stderr.strip()}")
+        res = subprocess.run([node_bin, "--check"], input=block.encode("utf-8"), capture_output=True)
+        if res.returncode != 0:
+            errors.append(f"inline <script> #{idx} failed node --check: {res.stderr.decode().strip()}")
     js_note = f"{len(scripts)} inline <script> block(s) passed node --check"
 
 if errors:
@@ -903,7 +915,7 @@ for path in sorted(pathlib.Path("src").rglob("*.rs")):
     text = path.read_text(encoding="utf-8")
     for idx, line in enumerate(text.splitlines(), 1):
         if re.search(r"\bfn\s+is_blocked_ip\s*\(", line):
-            ip_fn_hits.append(f"{path}:{idx}")
+            ip_fn_hits.append(f"{path.as_posix()}:{idx}")
 
 if ip_fn_hits != ["src/net_guard.rs:" + ip_fn_hits[0].split(":")[1]] if ip_fn_hits else True:
     errors.append(

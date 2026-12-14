@@ -363,7 +363,7 @@ def main() -> int:
             assert len(body_ok) > 100, f"unexpectedly small /ui body: {len(body_ok)}B"
             expected_pill = f'id="ver">v{live_ver}'.encode()
             assert expected_pill in body_ok, f"/ui SSR version pill missing {expected_pill!r}"
-            for hook in (b"opcx", b"opxd", b"cpex"):
+            for hook in (b"util-open-chrome-extensions", b"util-open-extension-dir", b"util-copy-extension"):
                 assert hook in body_ok, f"/ui missing Chrome onboarding hook {hook!r}"
             st_evil, _, body_evil, _ = runner.http_request(
                 f"{base_url}/ui", headers={"Host": "evil.com"}

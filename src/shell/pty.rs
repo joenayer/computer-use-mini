@@ -33,6 +33,18 @@ pub(super) struct PtySession {
     pending_line: Mutex<String>,
 }
 
+impl PtySession {
+    fn is_alive(&self) -> bool {
+        matches!(
+            self.child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .try_wait(),
+            Ok(None)
+        )
+    }
+}
+
 pub(super) fn terminate_and_reap_session(sess: Arc<PtySession>) {
     let mut ch = sess.child.lock().unwrap_or_else(|e| e.into_inner());
     let still_running = matches!(ch.try_wait(), Ok(None));
@@ -46,14 +58,7 @@ pub(super) fn terminate_and_reap_session(sess: Arc<PtySession>) {
 }
 
 fn prune_exited_sessions_locked(map: &mut HashMap<String, Arc<PtySession>>) {
-    map.retain(|_, sess| {
-        sess.child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .try_wait()
-            .map(|st| st.is_none())
-            .unwrap_or(false)
-    });
+    map.retain(|_, session| session.is_alive());
 }
 
 pub(super) fn prune_exited_sessions(sessions: &Mutex<HashMap<String, Arc<PtySession>>>) {
@@ -90,7 +95,9 @@ impl PtyManager {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .len()
+            .values()
+            .filter(|session| session.is_alive())
+            .count()
     }
 
     pub fn list_sessions(&self) -> Vec<Value> {
@@ -99,18 +106,11 @@ impl PtyManager {
         sessions
             .values()
             .map(|s| {
-                let alive = s
-                    .child
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .try_wait()
-                    .map(|st| st.is_none())
-                    .unwrap_or(false);
                 json!({
                     "session_id": s.id,
                     "pid": s.pid,
                     "command": s.command,
-                    "alive": alive,
+                    "alive": s.is_alive(),
                     "uptime_secs": s.started_at.elapsed().as_secs(),
                     "buffer_bytes": s.ring.lock().unwrap_or_else(|e| e.into_inner()).len()
                 })

@@ -324,7 +324,7 @@ impl HandoffHub {
             .map(String::from);
         let url = args.get("url").and_then(|v| v.as_str()).map(String::from);
         let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64());
-        let agent = agent_id.unwrap_or("default");
+        let agent = agent_id.unwrap_or("primary");
         let outcome = self
             .request_with_bridge(
                 agent,

@@ -19,6 +19,15 @@ pub fn strip_url_query(u: &str) -> Cow<'_, str> {
     Cow::Borrowed(base)
 }
 
+pub fn summarize_handoff_outcome(response: &Value) -> Option<&'static str> {
+    match response.get("status")?.as_str()? {
+        "resolved" => Some("ask_user resolved"),
+        "cancelled" => Some("ask_user cancelled"),
+        "timeout" => Some("ask_user timeout"),
+        _ => None,
+    }
+}
+
 pub fn summarize_tool_call(
     name: &str,
     args: &Value,
@@ -219,6 +228,19 @@ pub fn summarize_tool_call(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn handoff_activity_preserves_user_outcome() {
+        for (status, summary) in [
+            ("resolved", "ask_user resolved"),
+            ("cancelled", "ask_user cancelled"),
+            ("timeout", "ask_user timeout"),
+        ] {
+            let response = json!({"status": status, "user_reply": "private reply"});
+            assert_eq!(summarize_handoff_outcome(&response), Some(summary));
+        }
+        assert_eq!(summarize_handoff_outcome(&json!({})), None);
+    }
 
     #[test]
     fn strip_url_query_strips_query_fragment_and_userinfo() {

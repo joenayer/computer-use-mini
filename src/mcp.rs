@@ -119,7 +119,7 @@ fn inject_browser_agent_identity(
     }
 }
 
-use crate::mcp_activity::summarize_tool_call;
+use crate::mcp_activity::{summarize_handoff_outcome, summarize_tool_call};
 
 async fn dispatch_single(
     state: &AppState,
@@ -164,6 +164,8 @@ async fn dispatch_single(
         inject_browser_agent_identity(&state.policy, agent_id, &mut effective_args);
     }
     let args = &effective_args;
+    let is_handoff =
+        name == "browser_act" && args.get("action").and_then(Value::as_str) == Some("ask_user");
     let res = match name {
         "about_this_machine" => Ok(Value::String(sysinfo_mod::about_text())),
         "system_info" => {
@@ -202,7 +204,7 @@ async fn dispatch_single(
         "fs_list" => fs_ops::fs_list(args).await,
         "browser_tabs" => state.browser.tabs(args).await,
         "browser_snapshot" => state.browser.snapshot(args).await,
-        "browser_act" if args.get("action").and_then(|v| v.as_str()) == Some("ask_user") => {
+        "browser_act" if is_handoff => {
             state
                 .handoffs
                 .handle_browser_ask_user(&state.browser, &state.ext_bridge, args, agent_id)
@@ -228,14 +230,18 @@ async fn dispatch_single(
         Err(e) => Some(e.to_string()),
         _ => None,
     };
+    let handoff_summary = if is_handoff {
+        res.as_ref().ok().and_then(summarize_handoff_outcome)
+    } else {
+        None
+    };
+    let summary = handoff_summary
+        .map(str::to_owned)
+        .unwrap_or_else(|| summarize_tool_call(name, args, blocked, reason_or_err.as_deref()));
     state.metrics.record_call(name, ok, blocked, elapsed_us);
-    state.metrics.record_activity(
-        agent_id,
-        name,
-        ok,
-        elapsed_us / 1000,
-        &summarize_tool_call(name, args, blocked, reason_or_err.as_deref()),
-    );
+    state
+        .metrics
+        .record_activity(agent_id, name, ok, elapsed_us / 1000, &summary);
     res
 }
 

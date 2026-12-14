@@ -141,6 +141,22 @@ fn test_link_allowlist_blocks_ssrf_host_suffix_userinfo_and_foreign_ports() {
         8790,
         &cfg
     ));
+    let prefixed_base = "https://mini.example.com/computer";
+    let prefixed_primary = "https://mini.example.com/computer/mcp-primary123";
+    for url in [
+        prefixed_primary,
+        "https://mini.example.com/computer/mcp-agent-active",
+        "http://[::1]:8790/mcp-primary123",
+        "http://[::1]:8790/mcp-agent-active",
+    ] {
+        assert!(is_allowed_test_link(
+            url,
+            prefixed_primary,
+            prefixed_base,
+            8790,
+            &cfg
+        ));
+    }
 
     // Rejected SSRF & bypass vectors
     for bad in [
@@ -252,69 +268,107 @@ fn admin_ui_sets_security_headers_and_escapes_html() {
     let rendered = render_admin_html();
     assert!(rendered.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
     assert!(!rendered.contains("__MINI_MCP_VERSION__"));
-    assert!(
-        ADMIN_HTML.contains("const X=s=>")
-            || ADMIN_HTML.contains(",X=s=>")
-            || ADMIN_HTML.contains("function esc(s)"),
-        "HTML escape helper must be present in ui.html"
-    );
-    assert!(
-        ADMIN_HTML.contains("X(e.name)")
-            || ADMIN_HTML.contains("X(a.name)")
-            || ADMIN_HTML.contains("esc(e.name)")
-            || ADMIN_HTML.contains("esc(a.name)"),
-        "dynamic agent name must be HTML-escaped"
-    );
-    assert!(
-        ADMIN_HTML.contains("X(e.id)")
-            || ADMIN_HTML.contains("X(a.id)")
-            || ADMIN_HTML.contains("esc(e.id)")
-            || ADMIN_HTML.contains("esc(a.id)"),
-        "dynamic agent id must be HTML-escaped"
-    );
-    assert!(
-        ADMIN_HTML.contains("X(e.url)")
-            || ADMIN_HTML.contains("X(url)")
-            || ADMIN_HTML.contains("esc(e.url)")
-            || ADMIN_HTML.contains("esc(url)"),
-        "dynamic agent url must be HTML-escaped"
-    );
+    assert!(rendered.contains("function esc(s)"));
+    assert!(rendered.contains("esc(a.name)") && rendered.contains("esc(a.id)"));
+    assert!(rendered.contains("esc(route?S.base_url:S.local_url)"));
+    assert!(rendered.contains("byId('url-value').textContent"));
+    assert!(rendered.contains("const APPS ="));
+    for marker in [
+        "illustrations.js",
+        "portal.js",
+        "activity.js",
+        "console.css",
+        "console.js",
+        "access.js",
+        "guide.js",
+        "catalog.js",
+        "utilities.js",
+        "portal.css",
+        "utilities.css",
+    ] {
+        assert!(
+            !rendered.contains(&format!("/* {marker} */")),
+            "missing {marker}"
+        );
+    }
+    assert!(resp.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("img-src 'self' data:"));
 }
 
 #[test]
-fn ui_html_poll_error_precedence_and_mobile_wrap_guards() {
-    assert!(
-        ADMIN_HTML.contains(r#"<div class="m pw" id="cfgH">"#),
-        "#cfgH must carry .pw for mobile wrapping"
+fn admin_poll_preserves_edits_and_reports_update_errors_first() {
+    let html = render_admin_html();
+    assert!(html.contains("overflow-wrap:anywhere"));
+    assert!(html.contains(
+        "modal.open || promptBox.open || review.open || page === 'guide' || page === 'settings'"
+    ));
+    assert!(html.contains("main.contains(document.activeElement)"));
+    let update = html
+        .split("function utilityUpdateLabel(update)")
+        .nth(1)
+        .unwrap();
+    let error = update
+        .find("update.last_error || update.state === 'error'")
+        .unwrap();
+    let applying = update.find("utilityUpdateBusy === 'apply'").unwrap();
+    assert!(error < applying);
+    assert!(html.contains("update?.last_error || update?.state === 'error'"));
+    assert!(html.contains("update?.state === 'up_to_date'"));
+}
+
+#[tokio::test]
+async fn new_cloud_agent_has_an_isolated_view_only_link_and_stable_brand() {
+    let (state, dir) = make_test_state();
+    let old = state.policy.snapshot();
+    let revision = old.revision();
+    let (status, preset) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/preset",
+        Some(json!({"preset":"screen"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preset["tools"]["desktop_observe"], "read_only");
+    assert_eq!(
+        preset["tools"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|v| **v != "off")
+            .count(),
+        1
     );
-    assert!(
-        ADMIN_HTML.contains("if(view==='overview')rOc();},5000)"),
-        "5s poll must update #ovC via rOc() instead of full rO()"
+    let (status,created) = call_admin(state.clone(),Method::POST,"/api/admin/agents",Some(json!({
+        "name":"Research", "app_id":"gemini", "color":"#3186ff", "use_remote":true, "preset":"screen", "permissions":preset
+    }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["agent"]["app_id"], "gemini");
+    assert_eq!(created["agent"]["use_remote"], true);
+    assert_eq!(created["agent"]["permissions"], preset);
+    assert!(state
+        .policy
+        .save_if_current(old, Some(&revision))
+        .unwrap()
+        .is_none());
+    let saved = serde_json::to_value(state.policy.reload().unwrap()).unwrap();
+    assert_eq!(saved["agents"][0]["app_id"], "gemini");
+    assert_eq!(
+        saved["agents"][0]["color"].as_str().unwrap().to_lowercase(),
+        "#3186ff"
     );
-    assert!(
-        !ADMIN_HTML.contains("if(view==='overview')rO();},5000)"),
-        "5s poll must not call full rO()"
-    );
-    assert!(
-        ADMIN_HTML.contains("if(e.dataset.k===k)return;e.dataset.k=k;"),
-        "rExtOnb must guard DOM rewrites with dataset.k"
-    );
-    let r_up_pos = ADMIN_HTML.find("rUp=()=>").expect("rUp present");
-    let r_up_slice = &ADMIN_HTML[r_up_pos..r_up_pos + 500];
-    let err_pos = r_up_slice
-        .find("er0||st0==='error'")
-        .expect("error branch in rUp");
-    let app_pos = r_up_slice
-        .find("auB==='a'")
-        .expect("applying branch in rUp");
-    assert!(
-        err_pos < app_pos,
-        "rUp must evaluate error state before applying state"
-    );
-    assert!(
-        ADMIN_HTML.contains("u.state==='error'||u.last_error||(!dn&&u.state==='up_to_date')"),
-        "pHl must exit early on update error or up_to_date without restart"
-    );
+    assert_eq!(saved["agents"][0]["permissions"], preset);
+    let (status, _) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/tunnel/install",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn new_agent(state: &AppState, name: &str, preset: &str) -> crate::policy::AgentProfile {

@@ -312,10 +312,10 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
     };
 
     let oauth_check = match state.oauth_upstream.as_deref() {
-        Some(up) => json!({
+        Some(_) => json!({
             "name": "oauth",
             "ok": true,
-            "detail": format!("configured ({up})")
+            "detail": "configured"
         }),
         None => json!({
             "name": "oauth",
@@ -373,7 +373,9 @@ fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
     ]
 }
 
-async fn fetch_admin_browser_tabs(state: &AppState) -> (String, Vec<Value>) {
+async fn fetch_admin_browser_tabs(
+    state: &AppState,
+) -> (&'static str, Option<&'static str>, Vec<Value>) {
     if state.ext_bridge.is_connected() {
         if let Ok(Ok(val)) = tokio::time::timeout(
             Duration::from_secs(2),
@@ -388,7 +390,7 @@ async fn fetch_admin_browser_tabs(state: &AppState) -> (String, Vec<Value>) {
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            return ("extension".to_string(), tabs);
+            return ("extension", Some("user"), tabs);
         }
     }
 
@@ -407,7 +409,7 @@ async fn fetch_admin_browser_tabs(state: &AppState) -> (String, Vec<Value>) {
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        return ("cdp".to_string(), tabs);
+        return ("cdp", Some("user"), tabs);
     }
 
     let agent_cdp_port: u16 = std::env::var("MINI_MCP_AGENT_CDP_PORT")
@@ -436,12 +438,12 @@ async fn fetch_admin_browser_tabs(state: &AppState) -> (String, Vec<Value>) {
                         })
                     })
                     .collect();
-                return ("cdp".to_string(), tabs);
+                return ("cdp", Some("agent"), tabs);
             }
         }
     }
 
-    ("none".to_string(), Vec::new())
+    ("none", None, Vec::new())
 }
 
 pub(super) async fn handle_audit(query_str: Option<&str>) -> AdminResponse {
@@ -546,9 +548,10 @@ pub(super) async fn handle_rollback_restore(state: &Arc<AppState>, rb_id: &str) 
 }
 
 pub(super) async fn handle_browser_tabs(state: &Arc<AppState>) -> AdminResponse {
-    let (transport, tabs) = fetch_admin_browser_tabs(state).await;
+    let (transport, profile, tabs) = fetch_admin_browser_tabs(state).await;
     AdminResponse::json_ok(json!({
         "transport": transport,
+        "profile": profile,
         "tabs": tabs
     }))
 }

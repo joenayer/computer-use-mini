@@ -122,7 +122,27 @@ fn find_on_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_cloudflared_path() -> Option<PathBuf> {
+#[cfg(windows)]
+pub(super) fn managed_cloudflared_install_dir(local_app_data: &Path) -> PathBuf {
+    local_app_data.join("computer-use-mini").join("cloudflared")
+}
+
+#[cfg(windows)]
+fn find_managed_cloudflared(local_app_data: &Path) -> Option<PathBuf> {
+    // Portable WinGet installs can omit the Links alias on some Windows setups.
+    let managed_dir = managed_cloudflared_install_dir(local_app_data);
+    [
+        "cloudflared.exe",
+        "cloudflared-windows-amd64.exe",
+        "cloudflared-windows-386.exe",
+        "cloudflared-windows-arm64.exe",
+    ]
+    .into_iter()
+    .map(|name| managed_dir.join(name))
+    .find(|path| path.is_file())
+}
+
+pub(super) fn find_cloudflared_path() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let name = if cfg!(windows) {
@@ -140,13 +160,17 @@ fn find_cloudflared_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
-            let winget = PathBuf::from(local_app)
+            let local_app = Path::new(&local_app);
+            let winget = local_app
                 .join("Microsoft")
                 .join("WinGet")
                 .join("Links")
                 .join("cloudflared.exe");
             if winget.is_file() {
                 return Some(winget);
+            }
+            if let Some(path) = find_managed_cloudflared(local_app) {
+                return Some(path);
             }
         }
         for p in [
@@ -167,6 +191,8 @@ fn find_cloudflared_path() -> Option<PathBuf> {
             PathBuf::from("/opt/homebrew/bin/cloudflared"),
             PathBuf::from("/usr/local/bin/cloudflared"),
             PathBuf::from("/usr/bin/cloudflared"),
+            #[cfg(target_os = "linux")]
+            super::install::linuxbrew_bin().join("cloudflared"),
         ] {
             if p.is_file() {
                 return Some(p);
@@ -264,6 +290,9 @@ pub(super) fn start_quick_tunnel(port: u16) -> Result<String, String> {
     if let Some(existing) = active_tunnel_url() {
         return Ok(existing);
     }
+    if super::install::cloudflared_install_status().in_progress {
+        return Err("Wait for Cloudflare Tunnel to finish installing.".into());
+    }
     let gen = STOP_GEN.load(Ordering::SeqCst);
     // Pass an explicit empty config file inside the user's private config dir so
     // cloudflared does not auto-load ~/.cloudflared/config.yml ingress rules
@@ -356,6 +385,27 @@ pub fn stop_quick_tunnel() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_portable_winget_install_without_an_alias() {
+        let app_data = std::env::temp_dir().join(format!(
+            "mini-mcpd-cloudflared-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let install_dir = managed_cloudflared_install_dir(&app_data);
+        fs::create_dir_all(&install_dir).unwrap();
+        assert_eq!(find_managed_cloudflared(&app_data), None);
+
+        let binary = install_dir.join("cloudflared-windows-amd64.exe");
+        fs::write(&binary, b"test placeholder").unwrap();
+        assert_eq!(find_managed_cloudflared(&app_data), Some(binary.clone()));
+
+        fs::remove_file(binary).unwrap();
+        fs::remove_dir(install_dir).unwrap();
+        fs::remove_dir(app_data.join("computer-use-mini")).unwrap();
+        fs::remove_dir(app_data).unwrap();
+    }
 
     #[test]
     fn quick_tunnel_config_path_permissions_and_cleanup() {

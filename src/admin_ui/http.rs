@@ -237,10 +237,13 @@ pub(super) fn is_allowed_test_link(
     if !primary.is_empty() && target == primary {
         return true;
     }
+    let exact_loopback_link = |path: &str| {
+        ["127.0.0.1", "localhost", "[::1]"]
+            .iter()
+            .any(|host| target == format!("http://{host}:{local_port}{path}"))
+    };
     if let Some(primary_path) = extract_primary_secret_path(primary, base) {
-        if target == format!("http://127.0.0.1:{local_port}{primary_path}")
-            || target == format!("http://localhost:{local_port}{primary_path}")
-        {
+        if exact_loopback_link(primary_path) {
             return true;
         }
     }
@@ -251,9 +254,7 @@ pub(super) fn is_allowed_test_link(
         if !base.is_empty() && target == format!("{base}{}", agent.secret_path) {
             return true;
         }
-        if target == format!("http://127.0.0.1:{local_port}{}", agent.secret_path)
-            || target == format!("http://localhost:{local_port}{}", agent.secret_path)
-        {
+        if exact_loopback_link(&agent.secret_path) {
             return true;
         }
     }
@@ -273,7 +274,7 @@ pub(super) fn with_admin_security_headers(mut resp: Response, is_html: bool) -> 
         h.insert(
             "content-security-policy",
             HeaderValue::from_static(
-                "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
             ),
         );
     }

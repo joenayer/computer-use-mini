@@ -246,6 +246,32 @@ fn kill_process_group_uses_double_dash_separator_for_negative_pgid() {
 }
 
 #[tokio::test]
+async fn pty_active_count_excludes_naturally_exited_sessions() {
+    let manager = PtyManager::new();
+    let started = manager
+        .start(&json!({"command": "exit", "wait_ms": 0}))
+        .await
+        .unwrap();
+    let id = started["session_id"].as_str().unwrap();
+
+    let exited = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(session) = manager
+                .list_sessions()
+                .into_iter()
+                .find(|session| session["session_id"] == id && session["alive"] == false)
+            {
+                break session;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    assert!(exited.is_ok(), "terminal should have exited");
+    assert_eq!(manager.active_count(), 0);
+}
+
+#[tokio::test]
 async fn shell_exec_scrubs_sensitive_env_vars() {
     #[cfg(unix)]
     let command = "printf '%s|%s|%s|%s' \"$MINI_MCP_SECRET_PATH\" \"$OAUTH_UPSTREAM\" \"$MINI_MCP_EXT_TOKEN\" \"$SAFE_TEST_VAR\"";
