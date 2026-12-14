@@ -29,6 +29,8 @@ steps:
       - for f in extension/*.js extension/lib/*.js src/admin_ui/*.js; do node --check "$f"; done
       - test -f extension/popup.html
       - node tests/admin_portal.cjs
+      - node --check tests/hostile_dom_e2e.mjs
+      - node tests/ext_unit_tests.mjs
 
   - name: security-audit
     image: rust:1.98-bookworm
