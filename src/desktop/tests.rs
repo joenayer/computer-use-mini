@@ -1,4 +1,11 @@
 use super::*;
+use axum::{
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::IntoResponse,
+    routing::post,
+    Json, Router,
+};
 
 #[test]
 fn parses_cua_env_with_comments_and_blank_lines() {
@@ -82,13 +89,6 @@ fn hybrid_fallback_decision_handles_omitted_null_and_disappeared_window() {
 
 #[tokio::test]
 async fn cua_client_retries_once_on_expired_session_and_not_on_bad_arg() {
-    use axum::{
-        extract::State,
-        http::{HeaderMap, HeaderValue, StatusCode},
-        response::IntoResponse,
-        routing::post,
-        Json, Router,
-    };
     use std::sync::atomic::AtomicUsize;
 
     #[derive(Clone)]
@@ -179,14 +179,6 @@ async fn cua_client_retries_once_on_expired_session_and_not_on_bad_arg() {
 
 #[tokio::test]
 async fn hybrid_observe_falls_back_to_desktop_on_tool_is_error_and_clamps_timeout() {
-    use axum::{
-        extract::State,
-        http::{HeaderMap, HeaderValue, StatusCode},
-        response::IntoResponse,
-        routing::post,
-        Json, Router,
-    };
-
     let seen_timeout = Arc::new(Mutex::new(None::<u64>));
     let st = seen_timeout.clone();
 
@@ -494,14 +486,6 @@ fn select_auto_hybrid_window_returns_none_on_empty_or_malformed_payloads() {
 
 #[tokio::test]
 async fn hybrid_observe_auto_resolves_active_window_and_injects_header() {
-    use axum::{
-        extract::State,
-        http::{HeaderMap, HeaderValue, StatusCode},
-        response::IntoResponse,
-        routing::post,
-        Json, Router,
-    };
-
     type CallLog = Arc<Mutex<Vec<(String, Value)>>>;
 
     let captured: CallLog = Arc::new(Mutex::new(Vec::new()));
@@ -605,14 +589,6 @@ async fn hybrid_observe_auto_resolves_active_window_and_injects_header() {
 
 #[tokio::test]
 async fn hybrid_observe_auto_resolve_falls_back_to_desktop_with_note_when_no_window() {
-    use axum::{
-        extract::State,
-        http::{HeaderMap, HeaderValue, StatusCode},
-        response::IntoResponse,
-        routing::post,
-        Json, Router,
-    };
-
     type CallLog = Arc<Mutex<Vec<(String, Value)>>>;
 
     let captured: CallLog = Arc::new(Mutex::new(Vec::new()));
@@ -757,14 +733,6 @@ fn clamp_step_wait_ms_enforces_single_and_cumulative_cap() {
 
 #[tokio::test]
 async fn desktop_act_steps_short_circuits_on_error_and_preserves_trailing_wait() {
-    use axum::{
-        extract::State,
-        http::{HeaderMap, HeaderValue, StatusCode},
-        response::IntoResponse,
-        routing::post,
-        Json, Router,
-    };
-
     type CallLog = Arc<Mutex<Vec<(String, Value)>>>;
 
     let captured: CallLog = Arc::new(Mutex::new(Vec::new()));
@@ -938,9 +906,25 @@ fn verify_expected_window_title_matches_and_fails_closed() {
     assert_eq!(err["window_mismatch"], json!(true));
     assert_eq!(err["expected_title"], json!("Firefox"));
     assert_eq!(err["actual_title"], json!("Invoice #42 — LibreOffice Calc"));
+    let avail = err["available_windows"].as_array().unwrap();
+    assert_eq!(avail.len(), 3);
+    assert_eq!(
+        avail[0],
+        json!({"title": "Terminal - bash", "pid": 100, "window_id": 10})
+    );
     assert!(err["hint"]
         .as_str()
         .is_some_and(|h| h.contains("desktop_observe")));
+    // Cap available_windows to at most 5 entries
+    let many = json!({"windows": (1..=8).map(|i| json!({"pid": i, "window_id": i * 10, "title": format!("Win {i}")})).collect::<Vec<_>>()});
+    assert_eq!(
+        actions::verify_expected_window_title("Missing", &many, None, None).unwrap_err()
+            ["available_windows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
     // (c) Matching by target_pid and target_window_id across multiple windows
     assert!(actions::verify_expected_window_title("bash", &payload, Some(100), None).is_ok());
     assert!(
@@ -960,4 +944,39 @@ fn verify_expected_window_title_matches_and_fails_closed() {
             ["window_mismatch"],
         json!(true)
     );
+}
+
+#[test]
+fn step_aliases_key_normalization_and_unsupported_action_hints() {
+    for (raw, want) in [
+        ("dblclick", "double_click"),
+        ("doubleclick", "double_click"),
+        ("rightclick", "right_click"),
+        ("context_click", "right_click"),
+        ("focus", "bring_to_front"),
+        ("activate", "bring_to_front"),
+        ("focus_window", "bring_to_front"),
+        ("shortcut", "hotkey"),
+    ] {
+        assert_eq!(
+            normalize_step(&json!({"action": raw}))["action"],
+            json!(want)
+        );
+    }
+    let hk = normalize_step(&json!({"action": "shortcut", "key": "control + return"}));
+    assert_eq!(hk["action"], json!("hotkey"));
+    assert_eq!(hk["keys"], json!(["ctrl", "Enter"]));
+    assert_eq!(
+        normalize_step(&json!({"action": "press_key", "key": "esc"}))["key"],
+        json!("Escape")
+    );
+    for bad in ["screenshot", "observe"] {
+        let err = normalize_and_validate_steps(&json!({}), &[json!({"action": bad})])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("desktop_observe"),
+            "missing hint for {bad}: {err}"
+        );
+    }
 }

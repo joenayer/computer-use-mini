@@ -43,8 +43,40 @@ fn win_is_active(w: &Value) -> bool {
     })
 }
 
-fn mismatch(expected: &str, actual: Option<String>) -> Value {
-    json!({"ok": false, "window_mismatch": true, "expected_title": expected, "actual_title": actual, "hint": "Target window title changed or lost focus; call desktop_observe(mode='windows') to re-verify"})
+fn summarize_available_windows(wins: &[Value]) -> Vec<Value> {
+    wins.iter()
+        .filter_map(|w| {
+            let title = win_title(w);
+            let pid = pick_u64(w, &["pid", "process_id", "processId"]);
+            let wid = pick_u64(w, &["window_id", "windowId", "id", "hwnd"]);
+            if title.is_none() && pid.is_none() && wid.is_none() {
+                return None;
+            }
+            let mut obj = serde_json::Map::new();
+            if let Some(t) = title {
+                obj.insert("title".into(), json!(t));
+            }
+            if let Some(p) = pid {
+                obj.insert("pid".into(), json!(p));
+            }
+            if let Some(id) = wid {
+                obj.insert("window_id".into(), json!(id));
+            }
+            Some(Value::Object(obj))
+        })
+        .take(5)
+        .collect()
+}
+
+fn mismatch(expected: &str, actual: Option<String>, available_windows: Vec<Value>) -> Value {
+    json!({
+        "ok": false,
+        "window_mismatch": true,
+        "expected_title": expected,
+        "actual_title": actual,
+        "available_windows": available_windows,
+        "hint": "Target window title changed or lost focus; pick from available_windows or call desktop_observe(mode='windows') to re-verify"
+    })
 }
 
 fn extract_windows(p: &Value) -> Option<Vec<Value>> {
@@ -76,7 +108,7 @@ pub(crate) fn verify_expected_window_title(
         return Ok(());
     }
     if is_mcp_tool_error(windows_payload) {
-        return Err(mismatch(expected_title, None));
+        return Err(mismatch(expected_title, None, Vec::new()));
     }
     let Some(mut wins) = extract_windows(windows_payload) else {
         let mut txt = windows_payload.as_str().unwrap_or("").to_string();
@@ -96,8 +128,13 @@ pub(crate) fn verify_expected_window_title(
             .filter(|l| !l.is_empty())
             .collect();
         if lines.is_empty() {
-            return Err(mismatch(expected_title, None));
+            return Err(mismatch(expected_title, None, Vec::new()));
         }
+        let available: Vec<Value> = lines
+            .iter()
+            .take(5)
+            .map(|l| Value::String((*l).to_string()))
+            .collect();
         let is_act = |l: &&str| {
             let lc = l.to_ascii_lowercase();
             lc.contains("active") || lc.contains("frontmost") || lc.contains("focused")
@@ -115,8 +152,10 @@ pub(crate) fn verify_expected_window_title(
         return Err(mismatch(
             expected_title,
             lines.first().map(|s| (*s).to_string()),
+            available,
         ));
     };
+    let available = summarize_available_windows(&wins);
     let wid_of = |w: &Value| pick_u64(w, &["window_id", "windowId", "id", "hwnd"]);
     let pid_of = |w: &Value| pick_u64(w, &["pid", "process_id", "processId"]);
     if let Some(wid) = target_window_id {
@@ -147,6 +186,7 @@ pub(crate) fn verify_expected_window_title(
     Err(mismatch(
         expected_title,
         act.and_then(win_title).map(str::to_string),
+        available,
     ))
 }
 
@@ -311,11 +351,20 @@ impl CuaClient {
         if let Some(s) = args.get("session").filter(|v| !v.is_null()) {
             obs.insert("session".into(), s.clone());
         }
-        let res = self.observe(&Value::Object(obs)).await;
-        res.map_or_else(
-            |_| Some(mismatch(expected, None)),
-            |p| verify_expected_window_title(expected, &p, pid, wid).err(),
-        )
+        let obs_val = Value::Object(obs);
+        let first = match self.observe(&obs_val).await {
+            Ok(p) => verify_expected_window_title(expected, &p, pid, wid).err(),
+            Err(_) => Some(mismatch(expected, None, Vec::new())),
+        };
+        let first_err = first?;
+        if first_err.get("actual_title").is_some_and(|v| !v.is_null()) {
+            return Some(first_err);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        match self.observe(&obs_val).await {
+            Ok(p) => verify_expected_window_title(expected, &p, pid, wid).err(),
+            Err(_) => Some(mismatch(expected, None, Vec::new())),
+        }
     }
 
     /// Tool: desktop_act
@@ -577,8 +626,11 @@ impl CuaClient {
             "bring_to_front" => "bring_to_front",
             "verify_state" => "verify_state",
             other => {
+                let hint = unsupported_action_hint(other)
+                    .map(|h| format!(" ({h})"))
+                    .unwrap_or_default();
                 return Err(anyhow!(
-                    "unknown desktop action '{other}'; supported: {SUPPORTED_DESKTOP_ACTIONS}"
+                    "unknown desktop action '{other}'{hint}; supported: {SUPPORTED_DESKTOP_ACTIONS}"
                 ));
             }
         };
