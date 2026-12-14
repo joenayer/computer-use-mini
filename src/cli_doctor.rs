@@ -802,4 +802,58 @@ mod tests {
         assert_eq!(unreachable.status, DoctorStatus::Warn);
         assert!(unreachable.detail.contains("9999"));
     }
+
+    #[test]
+    fn linux_keyring_helpers_parse_windows_detect_chrome_flags_and_classify_states() {
+        assert_eq!(parse_xdotool_window_ids(""), 0);
+        assert_eq!(parse_xdotool_window_ids("44040220\n  44040227 \n\n"), 2);
+        assert_eq!(parse_xdotool_window_ids("err: no display\n12345\n"), 1);
+
+        assert!(is_interactive_chrome_without_basic_store(&[
+            "/opt/google/chrome/chrome"
+        ]));
+        assert!(is_interactive_chrome_without_basic_store(&[
+            "google-chrome-stable",
+            "--enable-features=UseOzonePlatform"
+        ]));
+        assert!(!is_interactive_chrome_without_basic_store(&[
+            "/opt/google/chrome/chrome",
+            "--password-store=basic"
+        ]));
+        assert!(!is_interactive_chrome_without_basic_store(&[
+            "/opt/google/chrome/chrome",
+            "--type=renderer"
+        ]));
+        assert!(!is_interactive_chrome_without_basic_store(&[
+            "/opt/google/chrome/chrome",
+            "--headless=new"
+        ]));
+        assert!(!is_interactive_chrome_without_basic_store(&[
+            "/opt/google/chrome/chrome",
+            "--user-data-dir=/tmp/google-chrome-mcp"
+        ]));
+        assert!(!is_interactive_chrome_without_basic_store(&["/usr/bin/bash"]));
+        assert!(!is_interactive_chrome_without_basic_store(&[]));
+
+        let blocked = classify_linux_keyring_state(false, 2, true, true);
+        assert_eq!(blocked.name, "keyring");
+        assert_eq!(blocked.status, DoctorStatus::Warn);
+        assert!(blocked.detail.contains("2 visible window(s)"));
+        assert!(blocked.detail.contains("blocking Chrome NetworkService"));
+
+        let prompt_while_connected = classify_linux_keyring_state(true, 1, true, true);
+        assert_eq!(prompt_while_connected.status, DoctorStatus::Warn);
+        assert!(prompt_while_connected.detail.contains("1 visible window(s)"));
+
+        let suspected = classify_linux_keyring_state(false, 0, true, true);
+        assert_eq!(suspected.status, DoctorStatus::Warn);
+        assert!(suspected.detail.contains("--password-store=basic"));
+
+        let healthy = classify_linux_keyring_state(true, 0, true, true);
+        assert_eq!(healthy.status, DoctorStatus::Pass);
+        assert!(healthy.detail.contains("no blocking"));
+
+        let basic_store_ok = classify_linux_keyring_state(false, 0, true, false);
+        assert_eq!(basic_store_ok.status, DoctorStatus::Pass);
+    }
 }
