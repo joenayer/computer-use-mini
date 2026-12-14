@@ -1,15 +1,15 @@
 // RPC 'snapshot' (semantic | hybrid | visual + Set-of-Mark overlay + captureVisibleTab pacing).
 //
-// DOM Walker Parity Note: `injectedSnapshotPass` below MUST stay aligned with
-// `snapshot_walk_js` in `src/browser/dom_js.rs` (same interactive CSS selector,
-// Shadow DOM + <slot> + same-origin <iframe> traversal, `window.__mcpRefMap`,
-// `data-mcp-ref` attribute tagging, and overlay skip IDs). Verified by Rust unit
-// test `dom_walker_parity_between_cdp_and_mv3` in `src/mcp_tests.rs`.
+// DOM Walker Single-Source Contract: delegates to `injectedSnapshotPass` in `./dom_walker.js`
+// (also embedded by `src/browser/dom_js.rs` via `include_str!`). Shared contract tokens:
+//   selector: a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],
+//             [role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],
+//             [contenteditable="true"],[onclick]
+//   refs/overlays: window.__mcpRefMap, data-mcp-ref, __mcp_som_overlay__, __mini_mcp_ind__, data-mcp-som
 
 import {
   activeDialogs,
   lastSnapshots,
-  logIgnored,
   pendingSomCleanup,
   sleepMs,
 } from "./state.js";
@@ -17,8 +17,9 @@ import {
   buildDialogBlockedResponse,
   executeScriptWithDialogGuard,
 } from "./debugger.js";
-import { applyVisualIndicator, waitIfTabPaused } from "./visuals.js";
+import { waitIfTabPaused } from "./visuals.js";
 import { resolveTab } from "./tabs.js";
+import { injectedSnapshotPass } from "./dom_walker.js";
 
 // Chrome MV3 enforces MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec per extension).
 // Serialize and pace captureVisibleTab calls across concurrent agents to avoid quota errors.
@@ -27,274 +28,6 @@ const CAPTURE_QUOTA_WINDOW_MS = 1010;
 const captureTimestamps = [];
 let captureChain = Promise.resolve();
 let captureQueuedCount = 0;
-
-function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
-  const existingOverlay = document.getElementById("__mcp_som_overlay__");
-  if (existingOverlay) existingOverlay.remove();
-
-  const q = (queryStr || "").toLowerCase();
-  const maxEl = Number(maxElements) || 120;
-  const vpOnly = Boolean(viewportOnly);
-  const wantSom = Boolean(renderSom);
-  const sel =
-    'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],' +
-    '[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],' +
-    '[contenteditable="true"],[onclick]';
-
-  const refMap = {};
-  window.__mcpRefMap = refMap;
-  const rows = [];
-  const boxes = [];
-  const staleRefs = [];
-  const toTag = [];
-  const visited = new Set();
-  let refIdx = 0;
-
-  function composedText(node, seen) {
-    if (!node) return "";
-    if (node.nodeType === 3) return node.nodeValue || "";
-    if (node.nodeType !== 1 && node.nodeType !== 11) return "";
-    if (node.nodeType === 1) {
-      if (seen.has(node)) return "";
-      seen.add(node);
-      const tag = node.tagName;
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
-        return "";
-      }
-    }
-    const parts = [];
-    if (node.shadowRoot) {
-      for (const c of node.shadowRoot.childNodes) {
-        const t = composedText(c, seen);
-        if (t) parts.push(t);
-      }
-    } else if (node.tagName === "SLOT" && typeof node.assignedNodes === "function") {
-      const assigned = node.assignedNodes({ flatten: true });
-      const list = assigned.length > 0 ? assigned : node.childNodes;
-      for (const c of list) {
-        const t = composedText(c, seen);
-        if (t) parts.push(t);
-      }
-    } else {
-      for (const c of node.childNodes) {
-        const t = composedText(c, seen);
-        if (t) parts.push(t);
-      }
-    }
-    return parts.join(" ");
-  }
-
-  // Pure read-only composed-tree pass (open Shadow DOM + <slot> in document order, zero duplication)
-  function walkNode(node, ox, oy, prefix) {
-    if (!node || (!q && rows.length >= maxEl)) return;
-    if (node.nodeType === 9 || node.nodeType === 11) {
-      if (node.querySelectorAll) {
-        for (const p of node.querySelectorAll("[data-mcp-ref]")) staleRefs.push(p);
-      }
-      const kids = node.children || [];
-      for (const child of kids) {
-        if (!q && rows.length >= maxEl) break;
-        walkNode(child, ox, oy, prefix);
-      }
-      return;
-    }
-    if (node.nodeType !== 1) return;
-    if (visited.has(node)) return;
-    visited.add(node);
-    const upperTag = node.tagName ? node.tagName.toUpperCase() : "";
-    if (
-      upperTag === "HEAD" ||
-      upperTag === "SCRIPT" ||
-      upperTag === "STYLE" ||
-      upperTag === "NOSCRIPT" ||
-      upperTag === "TEMPLATE"
-    ) {
-      return;
-    }
-    if (
-      node.id === "__mcp_som_overlay__" ||
-      node.id === "__mini_mcp_ind__" ||
-      (node.hasAttribute && node.hasAttribute("data-mcp-som"))
-    ) {
-      return;
-    }
-
-    if (node.matches && node.matches(sel)) {
-      const rect = node.getBoundingClientRect();
-      const view = (node.ownerDocument && node.ownerDocument.defaultView) || window;
-      const style = view.getComputedStyle(node);
-      if (
-        style.display !== "none" &&
-        style.visibility !== "hidden" &&
-        style.opacity !== "0" &&
-        rect.width > 0 &&
-        rect.height > 0
-      ) {
-        const r = {
-          left: ox + rect.left,
-          right: ox + rect.right,
-          top: oy + rect.top,
-          bottom: oy + rect.bottom,
-          width: rect.width,
-          height: rect.height,
-        };
-        const inViewport =
-          r.bottom >= 0 &&
-          r.top <= window.innerHeight &&
-          r.right >= 0 &&
-          r.left <= window.innerWidth;
-        if (!vpOnly || inViewport) {
-          refIdx++;
-          refMap[refIdx] = { el: node, ox, oy };
-          toTag.push([node, String(refIdx)]);
-          const tag = node.tagName.toLowerCase();
-          const role =
-            node.getAttribute("role") ||
-            (tag === "a"
-              ? "link"
-              : tag === "button"
-              ? "button"
-              : tag === "input"
-              ? node.type || "input"
-              : tag);
-          const ariaLabel = node.getAttribute("aria-label");
-          const rawText = ariaLabel
-            ? ""
-            : node.shadowRoot
-              ? composedText(node, new Set())
-              : node.innerText || composedText(node, new Set());
-          const label = (
-            ariaLabel ||
-            rawText ||
-            node.placeholder ||
-            node.title ||
-            node.name ||
-            node.value ||
-            ""
-          )
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 80);
-          const val =
-            tag === "input" || tag === "textarea" || tag === "select"
-              ? String(node.value || "").slice(0, 60)
-              : "";
-          const href = tag === "a" ? (node.getAttribute("href") || "").slice(0, 80) : "";
-          const line = `[${refIdx}]${prefix} ${role} "${label}"${
-            val ? ` val="${val}"` : ""
-          }${href ? ` href="${href}"` : ""}`;
-
-          if (!q || line.toLowerCase().includes(q)) {
-            if (rows.length < maxEl) {
-              rows.push(line);
-              if (wantSom && inViewport) {
-                boxes.push({
-                  ref: refIdx,
-                  left: Math.round(r.left),
-                  top: Math.round(r.top),
-                  width: Math.round(r.width),
-                  height: Math.round(r.height),
-                });
-              }
-            }
-          }
-        }
-      }
-    }
-
-    if (!q && rows.length >= maxEl) return;
-    if (upperTag === "SVG") return;
-
-    if (node.shadowRoot) {
-      walkNode(node.shadowRoot, ox, oy, prefix + "(shadow)");
-      return;
-    }
-    if (node.tagName === "SLOT" && typeof node.assignedNodes === "function") {
-      const assigned = node.assignedNodes({ flatten: true });
-      const list = assigned.length > 0 ? assigned : node.childNodes;
-      for (const child of list) {
-        if (!q && rows.length >= maxEl) break;
-        if (child && child.nodeType === 1) {
-          walkNode(child, ox, oy, prefix);
-        }
-      }
-      return;
-    }
-    if (node.tagName && node.tagName.toUpperCase() === "IFRAME") {
-      try {
-        const fdoc = node.contentDocument;
-        if (fdoc) {
-          const fr = node.getBoundingClientRect();
-          walkNode(fdoc, ox + fr.left, oy + fr.top, prefix + "(iframe)");
-        }
-      } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.walkNode.iframe", err); }
-      return;
-    }
-    const kids = node.children || [];
-    for (const child of kids) {
-      if (!q && rows.length >= maxEl) break;
-      walkNode(child, ox, oy, prefix);
-    }
-  }
-
-  walkNode(document, 0, 0, "");
-
-  // Batched DOM write pass after all layout reads complete
-  for (const p of staleRefs) p.removeAttribute("data-mcp-ref");
-  for (const [el, id] of toTag) el.setAttribute("data-mcp-ref", id);
-
-  // Render Set-of-Mark overlay in the same script execution (saves a full executeScript IPC round-trip)
-  let somRendered = false;
-  if (wantSom && boxes.length > 0) {
-    const host = document.createElement("div");
-    host.id = "__mcp_som_overlay__";
-    host.style.cssText =
-      "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;" +
-      "z-index:2147483647;overflow:hidden;contain:layout style size;";
-
-    const frag = document.createDocumentFragment();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-
-    for (const b of boxes) {
-      const left = Math.max(0, Math.min(vw - 24, b.left));
-      const top = Math.max(0, Math.min(vh - 14, b.top));
-
-      const box = document.createElement("div");
-      box.style.cssText =
-        `position:fixed;left:${Math.max(0, b.left)}px;top:${Math.max(0, b.top)}px;` +
-        `width:${Math.max(2, b.width)}px;height:${Math.max(2, b.height)}px;` +
-        "border:1px solid #ff3b30;box-sizing:border-box;pointer-events:none;";
-      frag.appendChild(box);
-
-      const badge = document.createElement("div");
-      badge.textContent = `[${b.ref}]`;
-      badge.style.cssText =
-        `position:fixed;left:${left}px;top:${top}px;` +
-        "background:#111;color:#fff;border:1px solid #ff3b30;border-radius:2px;" +
-        "font:700 10px/11px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
-        "padding:1px 3px;white-space:nowrap;pointer-events:none;";
-      frag.appendChild(badge);
-    }
-
-    host.appendChild(frag);
-    (document.documentElement || document.body).appendChild(host);
-    somRendered = true;
-  }
-
-  return {
-    url: location.href,
-    title: document.title,
-    viewport: {
-      w: window.innerWidth,
-      h: window.innerHeight,
-      scrollY: Math.round(window.scrollY),
-    },
-    total_interactive: refIdx,
-    rows,
-    som_rendered: somRendered,
-  };
-}
 
 function injectedRemoveSomOverlay() {
   const el = document.getElementById("__mcp_som_overlay__");
@@ -516,6 +249,12 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
     tree: renderedTree,
     rows: outRows,
   };
+  if (Array.isArray(snap?.blockers) && snap.blockers.length > 0) {
+    out.blockers = snap.blockers;
+  }
+  if (snap?.truncated) {
+    out.truncated = snap.truncated;
+  }
 
   if (wantScreenshot) {
     const somRendered = Boolean(snap?.som_rendered);
