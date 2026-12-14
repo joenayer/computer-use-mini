@@ -1,8 +1,11 @@
+#[cfg(test)]
+pub(super) use super::window_select::annotate_windows_result;
 use super::window_select::{
-    extract_mcp_error_text, filter_and_truncate_plain_text_windows, format_auto_hybrid_header,
-    has_non_null_field, is_mcp_tool_error, is_phantom_popup_only_response, prepend_hybrid_note,
-    select_auto_hybrid_window, should_fallback_hybrid_to_desktop, window_matches_filter,
-    AutoHybridWindow, DEFAULT_WINDOWS_LIMIT,
+    extract_mcp_error_text, extract_windows_array, filter_and_annotate_windows_result,
+    format_auto_hybrid_header, has_non_null_field, is_mcp_tool_error,
+    is_phantom_popup_only_response, is_window_active, prepend_hybrid_note,
+    select_auto_hybrid_window, should_fallback_hybrid_to_desktop, window_app_name,
+    AutoHybridWindow,
 };
 use super::CuaClient;
 use anyhow::{anyhow, Result};
@@ -495,27 +498,16 @@ fn line_looks_active(line: &str) -> bool {
     false
 }
 
-fn annotate_plain_text_windows(text: &str, structured: Option<&Value>) -> String {
+pub(super) fn annotate_plain_text_windows(text: &str, structured: Option<&Value>) -> String {
     let mut active_pids: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut pid_to_app: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
 
     if let Some(s) = structured {
-        let arr = s
-            .as_array()
-            .or_else(|| s.get("windows").and_then(|w| w.as_array()));
-        if let Some(wins) = arr {
-            for win in wins {
+        if let Some(wins) = extract_windows_array(s) {
+            for win in &wins {
                 let pid = win.get("pid").and_then(|v| v.as_u64());
-                let app = win
-                    .get("app")
-                    .or_else(|| win.get("app_name"))
-                    .or_else(|| win.get("process"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let is_active = ["active", "is_active", "focused", "is_focused", "frontmost"]
-                    .iter()
-                    .any(|k| win.get(*k).and_then(|v| v.as_bool()) == Some(true));
+                let app = window_app_name(win);
+                let is_active = is_window_active(win);
                 if let Some(p) = pid {
                     if is_active {
                         active_pids.insert(p);
@@ -592,192 +584,6 @@ fn annotate_plain_text_windows(text: &str, structured: Option<&Value>) -> String
     }
 
     out_lines.join("\n")
-}
-
-#[cfg(test)]
-pub(super) fn annotate_windows_result(res: Value) -> Value {
-    filter_and_annotate_windows_result(res, None, None)
-}
-
-pub(super) fn filter_and_annotate_windows_result(
-    mut res: Value,
-    filter: Option<&str>,
-    limit: Option<usize>,
-) -> Value {
-    if is_mcp_tool_error(&res) {
-        return res;
-    }
-    let filter_lc = filter
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-    let effective_limit = limit.unwrap_or(DEFAULT_WINDOWS_LIMIT);
-    let structured_snapshot = res.get("structuredContent").cloned();
-    let content_arr = match res.get_mut("content").and_then(|c| c.as_array_mut()) {
-        Some(arr) => arr,
-        None => return res,
-    };
-    for block in content_arr.iter_mut() {
-        if block.get("type").and_then(|t| t.as_str()) != Some("text") {
-            continue;
-        }
-        let Some(text) = block.get("text").and_then(|t| t.as_str()) else {
-            continue;
-        };
-        let Ok(mut parsed) = serde_json::from_str::<Value>(text) else {
-            let annotated = annotate_plain_text_windows(text, structured_snapshot.as_ref());
-            let final_text = filter_and_truncate_plain_text_windows(
-                &annotated,
-                filter_lc.as_deref(),
-                effective_limit,
-            )
-            .unwrap_or(annotated);
-            if final_text != text {
-                block["text"] = Value::String(final_text);
-                if let Some(obj) = res.as_object_mut() {
-                    obj.remove("structuredContent");
-                }
-            }
-            return res;
-        };
-        let is_top_array = parsed.is_array();
-        let windows_slice: Option<&mut Vec<Value>> = if is_top_array {
-            parsed.as_array_mut()
-        } else {
-            parsed.get_mut("windows").and_then(|w| w.as_array_mut())
-        };
-        let Some(windows) = windows_slice else {
-            return res;
-        };
-
-        let total_windows = windows.len();
-
-        // Track distinct PIDs per app name (case-insensitive) for multi-instance disambiguation.
-        let mut app_pids: std::collections::BTreeMap<String, Vec<u64>> =
-            std::collections::BTreeMap::new();
-        for win in windows.iter() {
-            let app = win
-                .get("app")
-                .or_else(|| win.get("app_name"))
-                .or_else(|| win.get("process"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let pid = win.get("pid").and_then(|v| v.as_u64());
-            if let (Some(app_name), Some(p)) = (app, pid) {
-                let entry = app_pids.entry(app_name.to_lowercase()).or_default();
-                if !entry.contains(&p) {
-                    entry.push(p);
-                }
-            }
-        }
-
-        let mut frontmost_summary: Option<Value> = None;
-        for win in windows.iter_mut() {
-            let Some(obj) = win.as_object_mut() else {
-                continue;
-            };
-            let is_active = ["active", "is_active", "focused", "is_focused", "frontmost"]
-                .iter()
-                .any(|k| obj.get(*k).and_then(|v| v.as_bool()) == Some(true));
-            if is_active {
-                obj.insert("frontmost".into(), json!(true));
-                if frontmost_summary.is_none() {
-                    frontmost_summary = Some(json!({
-                        "pid": obj.get("pid").cloned().unwrap_or(Value::Null),
-                        "window_id": obj.get("window_id").cloned().unwrap_or(Value::Null),
-                        "app": obj.get("app").or_else(|| obj.get("app_name")).cloned().unwrap_or(Value::Null),
-                        "title": obj.get("title").cloned().unwrap_or(Value::Null),
-                    }));
-                }
-            }
-            let app_opt = obj
-                .get("app")
-                .or_else(|| obj.get("app_name"))
-                .or_else(|| obj.get("process"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let pid_opt = obj.get("pid").and_then(|v| v.as_u64());
-            if let (Some(app_name), Some(pid)) = (app_opt, pid_opt) {
-                if app_pids
-                    .get(&app_name.to_lowercase())
-                    .is_some_and(|pids| pids.len() > 1)
-                {
-                    obj.insert(
-                        "multi_instance_hint".into(),
-                        json!(format!(
-                            "multiple instances of '{app_name}' running; target by pid={pid}"
-                        )),
-                    );
-                }
-            }
-        }
-
-        let is_filtered = filter_lc.is_some();
-        if let Some(ref f) = filter_lc {
-            windows.retain(|win| window_matches_filter(win, f));
-        }
-        let is_truncated = effective_limit > 0 && windows.len() > effective_limit;
-        if is_truncated {
-            windows.truncate(effective_limit);
-        }
-        let returned_windows = windows.len();
-        let include_meta = is_filtered || is_truncated;
-
-        let multi_apps: serde_json::Map<String, Value> = app_pids
-            .into_iter()
-            .filter(|(_, pids)| pids.len() > 1)
-            .map(|(app, pids)| (app, json!(pids)))
-            .collect();
-
-        if is_top_array {
-            let mut wrapper = serde_json::Map::new();
-            wrapper.insert("windows".into(), parsed);
-            if let Some(fm) = frontmost_summary {
-                wrapper.insert("frontmost_window".into(), fm);
-            }
-            if !multi_apps.is_empty() {
-                wrapper.insert("multi_instance_apps".into(), Value::Object(multi_apps));
-            }
-            if include_meta {
-                wrapper.insert("total_windows".into(), json!(total_windows));
-                wrapper.insert("returned_windows".into(), json!(returned_windows));
-                if is_filtered {
-                    wrapper.insert("filtered".into(), json!(true));
-                }
-                if is_truncated {
-                    wrapper.insert("truncated".into(), json!(true));
-                }
-            }
-            block["text"] = Value::String(Value::Object(wrapper).to_string());
-        } else {
-            if let Some(obj) = parsed.as_object_mut() {
-                if let Some(fm) = frontmost_summary {
-                    obj.insert("frontmost_window".into(), fm);
-                }
-                if !multi_apps.is_empty() {
-                    obj.insert("multi_instance_apps".into(), Value::Object(multi_apps));
-                }
-                if include_meta {
-                    obj.insert("total_windows".into(), json!(total_windows));
-                    obj.insert("returned_windows".into(), json!(returned_windows));
-                    if is_filtered {
-                        obj.insert("filtered".into(), json!(true));
-                    }
-                    if is_truncated {
-                        obj.insert("truncated".into(), json!(true));
-                    }
-                }
-            }
-            block["text"] = Value::String(parsed.to_string());
-        }
-        if let Some(obj) = res.as_object_mut() {
-            obj.remove("structuredContent");
-        }
-        return res;
-    }
-    res
 }
 
 pub(super) fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: usize) -> Value {
