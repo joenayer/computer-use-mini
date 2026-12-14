@@ -1,8 +1,7 @@
-use super::pty::{terminate_and_reap_session, unknown_pty_session_err, PtyManager};
+use super::pty::PtyManager;
 use crate::guard;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::time::Duration;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 impl PtyManager {
@@ -20,21 +19,7 @@ impl PtyManager {
             "list" => Ok(json!({"sessions": self.list_sessions()})),
             "kill" | "close" => {
                 if let Some(sid) = args.get("session_id").and_then(|v| v.as_str()) {
-                    let removed = {
-                        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                        match map.remove(sid) {
-                            Some(sess) => Ok(sess),
-                            None => Err(unknown_pty_session_err(sid, &map)),
-                        }
-                    }?;
-                    let pid = removed.pid;
-                    let reap_sess = removed.clone();
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(3),
-                        tokio::task::spawn_blocking(move || terminate_and_reap_session(reap_sess)),
-                    )
-                    .await;
-                    guard::log_audit("pty_kill", json!({"session_id": sid, "pid": pid}));
+                    let pid = self.kill_session_detailed(sid).await?;
                     return Ok(json!({"killed": true, "session_id": sid, "pid": pid}));
                 }
                 if let Some(pid_raw) = args.get("pid").and_then(|v| v.as_u64()) {

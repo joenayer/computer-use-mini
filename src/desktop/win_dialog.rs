@@ -1,6 +1,4 @@
 use anyhow::Result;
-#[cfg(windows)]
-use anyhow::anyhow;
 #[cfg(not(windows))]
 use serde_json::json;
 use serde_json::Value;
@@ -395,61 +393,29 @@ Emit-Json @{
 
 #[cfg(windows)]
 pub(super) async fn act_win_dialog_windows(req: &WinDialogRequest) -> Result<Value> {
-    use std::process::Stdio;
-    use tokio::io::AsyncWriteExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = tokio::process::Command::new("powershell.exe");
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        "-",
-    ]);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut envs: Vec<(&str, String)> = Vec::new();
     if let Some(pid) = req.pid {
-        cmd.env("MINI_DLG_PID", pid.to_string());
+        envs.push(("MINI_DLG_PID", pid.to_string()));
     }
     if let Some(hwnd) = req.window_id {
-        cmd.env("MINI_DLG_HWND", hwnd.to_string());
+        envs.push(("MINI_DLG_HWND", hwnd.to_string()));
     }
     if let Some(ref title) = req.window_title {
-        cmd.env("MINI_DLG_TITLE", title);
+        envs.push(("MINI_DLG_TITLE", title.clone()));
     }
     if let Some(ref btn) = req.button_name {
-        cmd.env("MINI_DLG_BUTTON", btn);
+        envs.push(("MINI_DLG_BUTTON", btn.clone()));
     }
     if let Some(ref key) = req.key {
-        cmd.env("MINI_DLG_KEY", key);
+        envs.push(("MINI_DLG_KEY", key.clone()));
     }
-
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(WIN_DIALOG_ACT_PS.as_bytes()).await;
-        let _ = stdin.write_all(b"\n").await;
-        let _ = stdin.shutdown().await;
-    }
-
-    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
-        .await
-        .map_err(|_| anyhow!("win32 #32770 dialog helper timed out after 10s"))??;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if let Ok(parsed) = serde_json::from_str::<Value>(&stdout) {
-        return Ok(parsed);
-    }
-    Err(anyhow!(
-        "win32 #32770 dialog helper failed (exit {:?}): stdout='{}' stderr='{}'",
-        output.status.code(),
-        stdout,
-        stderr
-    ))
+    super::win_ps::run_ps_json(
+        WIN_DIALOG_ACT_PS,
+        &envs,
+        std::time::Duration::from_secs(10),
+        "win32 #32770 dialog helper",
+    )
+    .await
 }
 
 #[cfg(not(windows))]

@@ -18,6 +18,14 @@ pub(super) const PS_UTF8_PREFIX: &str =
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ";
 
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(super) const WINDOWS_PS_STDIN_THRESHOLD: usize = 8_192;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn should_pipe_windows_ps_via_stdin(ps_command: &str) -> bool {
+    ps_command.len() > WINDOWS_PS_STDIN_THRESHOLD
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn wrap_powershell_utf8_command(shell_exe: &str, command: &str) -> String {
     if shell_exe.eq_ignore_ascii_case("powershell.exe")
         || shell_exe.eq_ignore_ascii_case("powershell")
@@ -196,13 +204,20 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
     };
 
     #[cfg(windows)]
-    let mut cmd = {
+    let (mut cmd, stdin_script) = {
         let shell_exe = resolve_windows_shell();
         let ps_command = wrap_powershell_utf8_command(shell_exe, command);
         let mut c = Command::new(shell_exe);
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &ps_command]);
         c.creation_flags(CREATE_NO_WINDOW);
-        c
+        c.kill_on_drop(true);
+        if should_pipe_windows_ps_via_stdin(&ps_command) {
+            c.args(["-NoProfile", "-NonInteractive", "-Command", "-"]);
+            c.stdin(Stdio::piped());
+            (c, Some(ps_command))
+        } else {
+            c.args(["-NoProfile", "-NonInteractive", "-Command", &ps_command]);
+            (c, None)
+        }
     };
 
     if let Some(dir) = cwd {
@@ -230,8 +245,38 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
         .map_err(|e| anyhow!("failed to execute command: {e}"))?;
     let child_pid = child.id();
 
+    #[cfg(windows)]
+    let stdin_pipe = if stdin_script.is_some() {
+        child.stdin.take()
+    } else {
+        None
+    };
+
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
+
+    #[cfg(windows)]
+    let write_stdin = async move {
+        use tokio::io::AsyncWriteExt;
+        if let (Some(mut stdin), Some(script)) = (stdin_pipe, stdin_script) {
+            stdin
+                .write_all(script.as_bytes())
+                .await
+                .map_err(|e| anyhow!("failed to write PowerShell command to stdin: {e}"))?;
+            if !script.ends_with('\n') {
+                stdin
+                    .write_all(b"\n")
+                    .await
+                    .map_err(|e| anyhow!("failed to write trailing newline to stdin: {e}"))?;
+            }
+            stdin
+                .shutdown()
+                .await
+                .map_err(|e| anyhow!("failed to close PowerShell stdin: {e}"))?;
+            drop(stdin);
+        }
+        Ok::<(), anyhow::Error>(())
+    };
 
     let read_stdout = async move {
         let mut buf = Vec::new();
@@ -271,9 +316,23 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
     };
 
     let output = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        let ((stdout_bytes, out_capped), (stderr_bytes, err_capped), status) =
-            tokio::join!(read_stdout, read_stderr, child.wait());
-        status.map(|st| (stdout_bytes, out_capped, stderr_bytes, err_capped, st))
+        #[cfg(windows)]
+        {
+            let (stdin_res, (stdout_bytes, out_capped), (stderr_bytes, err_capped), status) =
+                tokio::join!(write_stdin, read_stdout, read_stderr, child.wait());
+            stdin_res?;
+            status
+                .map_err(|e| anyhow!("failed to execute command: {e}"))
+                .map(|st| (stdout_bytes, out_capped, stderr_bytes, err_capped, st))
+        }
+        #[cfg(not(windows))]
+        {
+            let ((stdout_bytes, out_capped), (stderr_bytes, err_capped), status) =
+                tokio::join!(read_stdout, read_stderr, child.wait());
+            status
+                .map_err(|e| anyhow!("failed to execute command: {e}"))
+                .map(|st| (stdout_bytes, out_capped, stderr_bytes, err_capped, st))
+        }
     })
     .await;
     let duration_ms = start.elapsed().as_millis() as u64;
@@ -292,7 +351,7 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
                 "truncated": out_trunc || err_trunc || out_capped || err_capped
             }))
         }
-        Ok(Err(e)) => Err(anyhow!("failed to execute command: {e}")),
+        Ok(Err(e)) => Err(e),
         Err(_) => {
             if let Some(pid) = child_pid {
                 let _ = tokio::task::spawn_blocking(move || {

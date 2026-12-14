@@ -1,7 +1,10 @@
 #[cfg(unix)]
 use super::exec::kill_process_group_args;
-use super::exec::{fold_output, shell_exec, wrap_powershell_utf8_command, PS_UTF8_PREFIX};
-use super::pty::PtyManager;
+use super::exec::{
+    fold_output, shell_exec, should_pipe_windows_ps_via_stdin, wrap_powershell_utf8_command,
+    PS_UTF8_PREFIX, WINDOWS_PS_STDIN_THRESHOLD,
+};
+use super::pty::{PtyManager, MAX_PTY_SESSIONS};
 use super::pty_ring::{
     check_split_line_guard, pty_enter_bytes, update_pending_line, PtyRing, MAX_PENDING_LINE_BYTES,
     MAX_PTY_BUFFER,
@@ -430,4 +433,74 @@ async fn shell_exec_drains_large_stdout_without_sigpipe() {
     .unwrap();
     assert_eq!(res["exit_code"], 0);
     assert_eq!(res["truncated"], true);
+}
+
+#[test]
+fn windows_ps_stdin_threshold_triggers_above_8192_bytes() {
+    let at_limit = "a".repeat(WINDOWS_PS_STDIN_THRESHOLD);
+    let over_limit = "a".repeat(WINDOWS_PS_STDIN_THRESHOLD + 1);
+    assert!(!should_pipe_windows_ps_via_stdin(&at_limit));
+    assert!(should_pipe_windows_ps_via_stdin(&over_limit));
+}
+
+#[tokio::test]
+async fn pty_concurrent_starts_never_exceed_max_pty_sessions() {
+    let mgr = PtyManager::new();
+    let total_attempts = MAX_PTY_SESSIONS + 4;
+    #[cfg(unix)]
+    let cmd = "sleep 30";
+    #[cfg(windows)]
+    let cmd = "Start-Sleep -Seconds 30";
+
+    let mut handles = Vec::with_capacity(total_attempts);
+    for _ in 0..total_attempts {
+        let m = mgr.clone();
+        handles.push(tokio::spawn(async move {
+            m.start(&json!({
+                "command": cmd,
+                "wait_ms": 0
+            }))
+            .await
+        }));
+    }
+
+    let mut succeeded = Vec::new();
+    let mut rejected = 0usize;
+    for h in handles {
+        match h.await.unwrap() {
+            Ok(v) => succeeded.push(v["session_id"].as_str().unwrap().to_string()),
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(
+                    msg.contains("maximum active PTY sessions"),
+                    "unexpected error under concurrency: {msg}"
+                );
+                rejected += 1;
+            }
+        }
+    }
+
+    assert!(
+        succeeded.len() <= MAX_PTY_SESSIONS,
+        "succeeded {} > MAX_PTY_SESSIONS ({MAX_PTY_SESSIONS})",
+        succeeded.len()
+    );
+    assert_eq!(succeeded.len(), MAX_PTY_SESSIONS);
+    assert_eq!(rejected, 4);
+    assert_eq!(mgr.active_count(), MAX_PTY_SESSIONS);
+
+    // Clean up all sessions and verify permits are released for reuse.
+    mgr.shutdown_all();
+    assert_eq!(mgr.active_count(), 0);
+
+    let reused = mgr
+        .start(&json!({
+            "command": cmd,
+            "wait_ms": 0
+        }))
+        .await
+        .expect("slot permit should be released after shutdown_all");
+    let reused_sid = reused["session_id"].as_str().unwrap();
+    assert!(mgr.kill_session(reused_sid).await);
+    assert_eq!(mgr.active_count(), 0);
 }
