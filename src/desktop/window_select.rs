@@ -1,5 +1,97 @@
 use serde_json::{json, Value};
 
+pub(super) const DEFAULT_WINDOWS_LIMIT: usize = 50;
+
+pub(super) fn window_matches_filter(win: &Value, needle_lc: &str) -> bool {
+    if let Some(obj) = win.as_object() {
+        return [
+            "title",
+            "name",
+            "window_title",
+            "app",
+            "app_name",
+            "appName",
+            "application",
+            "process_name",
+            "processName",
+            "process",
+            "wm_class",
+            "wmClass",
+            "class_name",
+            "className",
+            "executable",
+            "exe",
+            "bundle_id",
+        ]
+        .iter()
+        .any(|key| {
+            obj.get(*key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.to_lowercase().contains(needle_lc))
+        });
+    }
+    win.as_str()
+        .is_some_and(|s| s.to_lowercase().contains(needle_lc))
+}
+
+pub(super) fn filter_and_truncate_plain_text_windows(
+    annotated: &str,
+    filter_lc: Option<&str>,
+    limit: usize,
+) -> Option<String> {
+    let mut window_lines: Vec<&str> = Vec::new();
+    let mut hint_lines: Vec<&str> = Vec::new();
+    for line in annotated.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("multi_instance_hint:") {
+            hint_lines.push(line);
+        } else {
+            window_lines.push(line);
+        }
+    }
+
+    let total_windows = window_lines.len();
+    let is_filtered = filter_lc.is_some();
+    if let Some(needle) = filter_lc {
+        window_lines.retain(|line| line.to_lowercase().contains(needle));
+    }
+    let is_truncated = limit > 0 && window_lines.len() > limit;
+    if is_truncated {
+        window_lines.truncate(limit);
+    }
+    if !is_filtered && !is_truncated {
+        return None;
+    }
+
+    let returned_windows = window_lines.len();
+    let mut out: Vec<String> = window_lines.into_iter().map(str::to_string).collect();
+    if !is_filtered {
+        for h in hint_lines {
+            out.push(h.to_string());
+        }
+    }
+    let mut meta = vec![
+        format!("total_windows={total_windows}"),
+        format!("returned_windows={returned_windows}"),
+    ];
+    if is_filtered {
+        meta.push("filtered=true".to_string());
+    }
+    if is_truncated {
+        meta.push("truncated=true".to_string());
+    }
+    let suffix = if is_truncated {
+        " — pass filter/query or higher limit"
+    } else {
+        ""
+    };
+    out.push(format!("[windows: {}{suffix}]", meta.join(", ")));
+    Some(out.join("\n"))
+}
+
 pub(super) fn is_mcp_tool_error(val: &Value) -> bool {
     val.get("isError").and_then(|v| v.as_bool()) == Some(true)
 }
@@ -498,5 +590,25 @@ pub(super) fn prepend_hybrid_note(res: &mut Value, note: &str) {
     }
     if let Some(obj) = res.as_object_mut() {
         obj.insert("hybrid_note".into(), Value::String(note.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_windows_filter_and_truncate_metadata() {
+        let text = "pid=1 app=Firefox title=\"Docs\"\npid=2 app=Code title=\"observe.rs\"\npid=3 app=Code title=\"tests.rs\"";
+        assert!(filter_and_truncate_plain_text_windows(text, None, 50).is_none());
+
+        let filtered = filter_and_truncate_plain_text_windows(text, Some("code"), 1).unwrap();
+        assert!(filtered.contains("observe.rs"));
+        assert!(!filtered.contains("Docs"));
+        assert!(!filtered.contains("tests.rs"));
+        assert!(filtered.contains("total_windows=3"));
+        assert!(filtered.contains("returned_windows=1"));
+        assert!(filtered.contains("filtered=true"));
+        assert!(filtered.contains("truncated=true"));
     }
 }
