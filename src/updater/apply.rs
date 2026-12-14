@@ -123,6 +123,117 @@ pub fn find_asset<'a>(release: &'a ReleaseInfo, name: &str) -> Result<&'a Releas
         })
 }
 
+#[cfg(any(unix, test))]
+pub(crate) fn sh_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Build a POSIX `sh` detached watchdog script for Unix daemon self-updates (`from_cli == false`).
+/// Waits for `old_pid` to exit, starts the new binary if not managed by systemd, polls
+/// `http://127.0.0.1:<port>/health` (fail-safe: exits 0 without rollback if no HTTP probe tool
+/// is installed), and restores `backup_path -> current_exe` + restarts if `/health` stays unreachable.
+#[cfg(any(unix, test))]
+pub(crate) fn build_unix_rollback_watchdog_script(
+    old_pid: u32,
+    current_exe: &Path,
+    backup_path: &Path,
+    port: u16,
+    systemd_active: bool,
+    extra_args: &[String],
+) -> String {
+    let exe_q = sh_single_quote(&current_exe.to_string_lossy());
+    let backup_q = sh_single_quote(&backup_path.to_string_lossy());
+    let args_q: String = extra_args
+        .iter()
+        .map(|a| format!(" {}", sh_single_quote(a)))
+        .collect();
+    let max_polls: u32 = if systemd_active { 24 } else { 20 };
+    let start_block = if systemd_active {
+        String::new()
+    } else {
+        format!("{exe_q}{args_q} </dev/null >/dev/null 2>&1 &\nNEW_PID=$!\n")
+    };
+    let restart_block = if systemd_active {
+        "systemctl --user restart mini-mcpd.service >/dev/null 2>&1 || true".to_string()
+    } else {
+        format!(
+            "[ -n \"$NEW_PID\" ] && kill \"$NEW_PID\" 2>/dev/null || true\nsleep 0.3\nexec {exe_q}{args_q} </dev/null >/dev/null 2>&1"
+        )
+    };
+    format!(
+        r#"i=0
+while [ "$i" -lt 50 ] && kill -0 {old_pid} 2>/dev/null; do
+  sleep 0.2
+  i=$((i+1))
+done
+NEW_PID=""
+{start_block}PROBE=""
+if command -v curl >/dev/null 2>&1; then
+  PROBE="curl"
+elif command -v python3 >/dev/null 2>&1; then
+  PROBE="python3"
+elif command -v wget >/dev/null 2>&1; then
+  PROBE="wget"
+fi
+[ -z "$PROBE" ] && exit 0
+probe_health() {{
+  case "$PROBE" in
+    curl) curl -fsS --max-time 2 "http://127.0.0.1:{port}/health" >/dev/null 2>&1 ;;
+    python3) python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:{port}/health', timeout=2).status == 200 else 1)" >/dev/null 2>&1 ;;
+    wget) wget -q -T 2 -O /dev/null "http://127.0.0.1:{port}/health" >/dev/null 2>&1 ;;
+    *) return 0 ;;
+  esac
+}}
+HEALTHY=0
+i=0
+while [ "$i" -lt {max_polls} ]; do
+  sleep 0.5
+  if probe_health; then
+    HEALTHY=1
+    break
+  fi
+  i=$((i+1))
+done
+[ "$HEALTHY" -eq 1 ] && exit 0
+[ -f {backup_q} ] || exit 1
+mv -f {backup_q} {exe_q} 2>/dev/null || cp -f {backup_q} {exe_q} || exit 1
+{restart_block}
+"#
+    )
+}
+
+#[cfg(unix)]
+fn spawn_sh_script(script: &str) -> Result<()> {
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .context("failed to spawn detached Unix rollback watchdog")?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn spawn_unix_rollback_watchdog(
+    current_exe: &Path,
+    backup_path: &Path,
+    port: u16,
+    systemd_active: bool,
+    extra_args: &[String],
+) -> Result<()> {
+    let script = build_unix_rollback_watchdog_script(
+        std::process::id(),
+        current_exe,
+        backup_path,
+        port,
+        systemd_active,
+        extra_args,
+    );
+    spawn_sh_script(&script)
+}
+
 #[cfg(unix)]
 fn spawn_detached_unix_restart(current_exe: &Path, extra_args: &[String]) -> Result<()> {
     let old_pid = std::process::id().to_string();
@@ -157,6 +268,38 @@ async fn probe_local_health(port: u16) -> bool {
         .await
         .map(|r| r.status().is_success())
         .unwrap_or(false)
+}
+
+#[cfg(unix)]
+async fn wait_for_local_health(port: u16, attempts: usize, interval: Duration) -> bool {
+    for _ in 0..attempts {
+        tokio::time::sleep(interval).await;
+        if probe_local_health(port).await {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn rollback_unix_backup(backup_path: &Path, current_exe: &Path, context_msg: &str) -> Result<()> {
+    if !backup_path.exists() {
+        return Ok(());
+    }
+    if let Err(rb_err) = fs::rename(backup_path, current_exe) {
+        tracing::error!(
+            error = %rb_err,
+            backup = %backup_path.display(),
+            target = %current_exe.display(),
+            "{context_msg}"
+        );
+        return Err(anyhow!(
+            "rollback rename {} -> {} also failed: {rb_err}",
+            backup_path.display(),
+            current_exe.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Atomically swap the running binary with `staged_bin` and schedule a detached restart
@@ -211,17 +354,42 @@ pub async fn apply_staged_binary_and_restart(
                 .map(|s| s.success())
                 .unwrap_or(false);
             if systemd_active {
-                let status = std::process::Command::new("systemctl")
+                let restart_res = std::process::Command::new("systemctl")
                     .args(["--user", "restart", "mini-mcpd.service"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .status()
-                    .context("failed to run systemctl --user restart mini-mcpd.service")?;
-                if !status.success() {
-                    return Err(anyhow!(
+                    .status();
+                let failure_reason = match restart_res {
+                    Err(e) => Some(format!(
+                        "failed to run systemctl --user restart mini-mcpd.service: {e}"
+                    )),
+                    Ok(status) if !status.success() => Some(format!(
                         "systemctl --user restart mini-mcpd.service exited with {status}"
-                    ));
+                    )),
+                    Ok(_) => {
+                        if wait_for_local_health(port, 20, Duration::from_millis(250)).await {
+                            None
+                        } else {
+                            Some("daemon failed /health check after systemd CLI update".to_string())
+                        }
+                    }
+                };
+                if let Some(reason) = failure_reason {
+                    if let Err(rb_err) = rollback_unix_backup(
+                        &backup_path,
+                        &current_exe,
+                        "Rollback rename failed after systemd CLI update failure",
+                    ) {
+                        return Err(anyhow!("{reason}; {rb_err}"));
+                    }
+                    let _ = std::process::Command::new("systemctl")
+                        .args(["--user", "restart", "mini-mcpd.service"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    return Err(anyhow!("{reason}; rolled back to previous binary"));
                 }
                 return Ok(true);
             }
@@ -232,46 +400,24 @@ pub async fn apply_staged_binary_and_restart(
             }
             if let Err(e) = spawn_detached_unix_restart(&current_exe, &[]) {
                 tracing::warn!(error = %e, "Failed to spawn detached daemon after CLI update");
-                if backup_path.exists() {
-                    if let Err(rb_err) = fs::rename(&backup_path, &current_exe) {
-                        tracing::error!(
-                            error = %rb_err,
-                            backup = %backup_path.display(),
-                            target = %current_exe.display(),
-                            "Rollback rename failed after detached restart failure"
-                        );
-                        return Err(anyhow!(
-                            "{e}; rollback rename {} -> {} also failed: {rb_err}",
-                            backup_path.display(),
-                            current_exe.display()
-                        ));
-                    }
+                if let Err(rb_err) = rollback_unix_backup(
+                    &backup_path,
+                    &current_exe,
+                    "Rollback rename failed after detached restart failure",
+                ) {
+                    return Err(anyhow!("{e}; {rb_err}"));
                 }
                 return Err(e);
             }
-            let mut healthy = false;
-            for _ in 0..20 {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                if probe_local_health(port).await {
-                    healthy = true;
-                    break;
-                }
-            }
-            if !healthy {
-                if backup_path.exists() {
-                    if let Err(rb_err) = fs::rename(&backup_path, &current_exe) {
-                        tracing::error!(
-                            error = %rb_err,
-                            backup = %backup_path.display(),
-                            target = %current_exe.display(),
-                            "Rollback rename failed after post-update /health failure"
-                        );
-                        return Err(anyhow!(
-                            "daemon failed /health check after CLI update; rollback rename {} -> {} also failed: {rb_err}",
-                            backup_path.display(),
-                            current_exe.display()
-                        ));
-                    }
+            if !wait_for_local_health(port, 20, Duration::from_millis(250)).await {
+                if let Err(rb_err) = rollback_unix_backup(
+                    &backup_path,
+                    &current_exe,
+                    "Rollback rename failed after post-update /health failure",
+                ) {
+                    return Err(anyhow!(
+                        "daemon failed /health check after CLI update; {rb_err}"
+                    ));
                 }
                 return Err(anyhow!(
                     "daemon failed /health check after CLI update; rolled back to previous binary"
@@ -280,10 +426,20 @@ pub async fn apply_staged_binary_and_restart(
             return Ok(true);
         }
 
-        if std::env::var_os("INVOCATION_ID").is_none() {
-            let args: Vec<String> = std::env::args().skip(1).collect();
-            if let Err(e) = spawn_detached_unix_restart(&current_exe, &args) {
-                tracing::warn!(error = %e, "Failed to spawn detached restart helper");
+        let systemd_active = std::env::var_os("INVOCATION_ID").is_some();
+        let args: Vec<String> = if systemd_active {
+            Vec::new()
+        } else {
+            std::env::args().skip(1).collect()
+        };
+        if let Err(e) =
+            spawn_unix_rollback_watchdog(&current_exe, &backup_path, port, systemd_active, &args)
+        {
+            tracing::warn!(error = %e, "Failed to spawn detached Unix rollback watchdog");
+            if !systemd_active {
+                if let Err(re) = spawn_detached_unix_restart(&current_exe, &args) {
+                    tracing::warn!(error = %re, "Failed to spawn detached restart helper");
+                }
             }
         }
         if let Some(notify) = shutdown_notify {

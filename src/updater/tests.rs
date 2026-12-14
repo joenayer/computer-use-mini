@@ -1,7 +1,7 @@
 use super::apply::{
-    binary_asset_name_for, find_extracted_entry, resolve_extension_dir, swap_extension_dir_atomic,
-    validate_archive_entry_path, validate_tar_listing, validate_zip_listing,
-    version_output_matches,
+    binary_asset_name_for, build_unix_rollback_watchdog_script, find_extracted_entry,
+    resolve_extension_dir, sh_single_quote, swap_extension_dir_atomic, validate_archive_entry_path,
+    validate_tar_listing, validate_zip_listing, version_output_matches,
 };
 use super::github::{
     format_github_api_error, is_allowed_github_url, is_newer, is_valid_release_tag,
@@ -316,4 +316,55 @@ fn binary_asset_name_for_maps_supported_targets_and_rejects_unsupported() {
 
     let err_freebsd = binary_asset_name_for("freebsd", "x86_64").unwrap_err();
     assert!(err_freebsd.to_string().contains("freebsd-x86_64"));
+}
+
+#[test]
+fn sh_single_quote_escapes_injection_and_spaces() {
+    assert_eq!(
+        sh_single_quote("/usr/local/bin/mini-mcpd"),
+        "'/usr/local/bin/mini-mcpd'"
+    );
+    assert_eq!(
+        sh_single_quote("/tmp/it's $(id)/mini-mcpd"),
+        "'/tmp/it'\\''s $(id)/mini-mcpd'"
+    );
+}
+
+#[test]
+fn unix_rollback_watchdog_script_handles_systemd_and_standalone_safely() {
+    let exe = std::path::Path::new("/home/user's bin/mini-mcpd");
+    let bak = std::path::Path::new("/home/user's bin/mini-mcpd.bak");
+
+    let systemd_script = build_unix_rollback_watchdog_script(4242, exe, bak, 8790, true, &[]);
+    assert!(systemd_script.contains("kill -0 4242"));
+    assert!(systemd_script.contains("http://127.0.0.1:8790/health"));
+    assert!(systemd_script.contains("[ -z \"$PROBE\" ] && exit 0"));
+    assert!(systemd_script.contains("'/home/user'\\''s bin/mini-mcpd.bak'"));
+    assert!(systemd_script.contains("'/home/user'\\''s bin/mini-mcpd'"));
+    assert!(systemd_script.contains("systemctl --user restart mini-mcpd.service"));
+    assert!(!systemd_script.contains("exec '/home/user"));
+
+    let args = vec!["--port".to_string(), "8790".to_string(), "a'b".to_string()];
+    let standalone_script = build_unix_rollback_watchdog_script(9999, exe, bak, 8790, false, &args);
+    assert!(standalone_script.contains("kill -0 9999"));
+    assert!(standalone_script.contains("http://127.0.0.1:8790/health"));
+    assert!(standalone_script
+        .contains("mv -f '/home/user'\\''s bin/mini-mcpd.bak' '/home/user'\\''s bin/mini-mcpd'"));
+    assert!(standalone_script
+        .contains("exec '/home/user'\\''s bin/mini-mcpd' '--port' '8790' 'a'\\''b'"));
+    assert!(!standalone_script.contains("systemctl --user restart"));
+
+    #[cfg(unix)]
+    {
+        for script in [&systemd_script, &standalone_script] {
+            let status = std::process::Command::new("/bin/sh")
+                .args(["-n", "-c", script])
+                .status()
+                .expect("spawn /bin/sh -n");
+            assert!(
+                status.success(),
+                "watchdog script failed POSIX sh -n syntax check"
+            );
+        }
+    }
 }

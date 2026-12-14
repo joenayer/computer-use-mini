@@ -295,6 +295,12 @@ async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
             .and_then(|v| v.to_str().ok()),
         Some("DENY")
     );
+    assert_eq!(
+        resp.headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
     let body = axum::body::to_bytes(resp.into_body(), 16 * 1024)
         .await
         .unwrap();
@@ -320,7 +326,7 @@ async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
             let mut buf = [0u8; 1024];
             let _ = sock.read(&mut buf).await;
             let raw = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cc_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nServer: uvicorn\r\nX-Powered-By: FastAPI\r\n{cc_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                 payload.len()
             );
             let _ = sock.write_all(raw.as_bytes()).await;
@@ -352,7 +358,16 @@ async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
         "nosniff"
     );
     assert_eq!(r1.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(r1.headers().get("referrer-policy").unwrap(), "no-referrer");
     assert_eq!(r1.headers().get("cache-control").unwrap(), "no-store");
+    assert!(
+        r1.headers().get("server").is_none(),
+        "upstream server header must be stripped"
+    );
+    assert!(
+        r1.headers().get("x-powered-by").is_none(),
+        "upstream x-powered-by header must be stripped"
+    );
 
     let r2 = proxy_to_oauth(
         &state2,
@@ -368,6 +383,9 @@ async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
         "nosniff"
     );
     assert_eq!(r2.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(r2.headers().get("referrer-policy").unwrap(), "no-referrer");
+    assert!(r2.headers().get("server").is_none());
+    assert!(r2.headers().get("x-powered-by").is_none());
     assert_eq!(
         r2.headers().get("cache-control").unwrap(),
         "public, max-age=60"
@@ -375,4 +393,14 @@ async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
 
     let _ = srv.await;
     let _ = fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn with_security_headers_sets_referrer_policy_and_core_headers() {
+    let resp = with_security_headers((StatusCode::OK, "ok").into_response());
+    let h = resp.headers();
+    assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(h.get("cache-control").unwrap(), "no-store");
+    assert_eq!(h.get("referrer-policy").unwrap(), "no-referrer");
 }

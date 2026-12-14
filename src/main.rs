@@ -170,6 +170,7 @@ fn with_security_headers(mut resp: Response) -> Response {
     );
     h.insert("cache-control", HeaderValue::from_static("no-store"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     resp
 }
 
@@ -358,6 +359,8 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
                 let name = k.as_str();
                 if !name.eq_ignore_ascii_case("transfer-encoding")
                     && !name.eq_ignore_ascii_case("connection")
+                    && !name.eq_ignore_ascii_case("server")
+                    && !name.eq_ignore_ascii_case("x-powered-by")
                 {
                     if name.eq_ignore_ascii_case("cache-control") {
                         has_cache_control = true;
@@ -370,6 +373,7 @@ async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
                 HeaderValue::from_static("nosniff"),
             );
             out_headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+            out_headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
             if !has_cache_control {
                 out_headers.insert("cache-control", HeaderValue::from_static("no-store"));
             }
