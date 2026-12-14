@@ -9,6 +9,7 @@ import {
   logIgnored,
   persistSessionControlState,
   restoreAgentWindows,
+  tabVisualMeta,
 } from "./lib/state.js";
 import { registerDebuggerListeners } from "./lib/debugger.js";
 import {
@@ -40,6 +41,14 @@ import { rpcInspect, rpcEval } from "./lib/inspect.js";
 // ---------------------------------------------------------------------------
 // RPC Dispatcher
 // ---------------------------------------------------------------------------
+
+function normalizeRpcError(err) {
+  const msg = err?.message ? String(err.message) : String(err);
+  if (/user (?:disconnected|paused|interrupted|stopped)|tab closed while paused|paused by the user|detached by the user/i.test(msg)) {
+    return "Browser control was paused by the user.";
+  }
+  return msg;
+}
 
 async function handleSocketMessage(raw) {
   let msg;
@@ -140,7 +149,7 @@ async function handleSocketMessage(raw) {
     }
   } catch (err) {
     if (id !== undefined) {
-      sendJson({ id, error: err?.message ? err.message : String(err) });
+      sendJson({ id, error: normalizeRpcError(err) });
     }
   }
 }
@@ -156,6 +165,22 @@ setTransportHandlers({
 registerDebuggerListeners();
 registerTransportListeners();
 registerVisualListeners();
+
+chrome.commands?.onCommand?.addListener((command) => {
+  if (command !== "stop-agent") return;
+  (async () => {
+    try {
+      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const tabId = activeTab?.id;
+      if (typeof tabId !== "number") return;
+      if (!tabVisualMeta.has(tabId) && !activeHandoffs.has(tabId)) return;
+      pauseTabForHuman(tabId);
+      await refreshTabOverlay(tabId);
+    } catch (err) {
+      logIgnored("commands.stopAgent", err);
+    }
+  })();
+});
 
 // ---------------------------------------------------------------------------
 // Popup & Content-Script Message Handlers

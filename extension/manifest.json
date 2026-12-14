@@ -36,5 +36,14 @@
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
+  },
+  "commands": {
+    "stop-agent": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+X",
+        "mac": "Command+Shift+X"
+      },
+      "description": "Pause agent control on the active tab"
+    }
   }
 }
