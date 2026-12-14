@@ -1,6 +1,6 @@
+use super::window_select::{extract_mcp_error_text, is_mcp_tool_error};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use super::window_select::{extract_mcp_error_text, is_mcp_tool_error};
 
 pub(super) const MAX_SINGLE_WAIT_MS: u64 = 15_000;
 pub(super) const MAX_TOTAL_STEPS_WAIT_MS: u64 = 30_000;
@@ -289,7 +289,10 @@ pub(super) fn extract_top_level_context(args: &Value) -> serde_json::Map<String,
 /// Normalizes and validates every step in a `steps` batch, inheriting top-level targeting fields
 /// (`pid`, `window_id`, `hwnd`, `window`, `window_title`, `app`, `delivery_mode`, `session`) and
 /// returning a precise error naming `steps[i]`, the offending value, and the supported action list.
-pub(super) fn normalize_and_validate_steps(args: &Value, raw_steps: &[Value]) -> Result<Vec<Value>> {
+pub(super) fn normalize_and_validate_steps(
+    args: &Value,
+    raw_steps: &[Value],
+) -> Result<Vec<Value>> {
     let top_ctx = extract_top_level_context(args);
     let mut out = Vec::with_capacity(raw_steps.len());
 
@@ -489,7 +492,8 @@ pub(super) fn enrich_set_value_response(
             }),
         ),
         None => {
-            let reason = readback_error.unwrap_or("element value could not be read back from UIA tree");
+            let reason =
+                readback_error.unwrap_or("element value could not be read back from UIA tree");
             (
                 false,
                 json!({
@@ -502,7 +506,10 @@ pub(super) fn enrich_set_value_response(
         }
     };
 
-    if let Some(content) = original_res.get_mut("content").and_then(|c| c.as_array_mut()) {
+    if let Some(content) = original_res
+        .get_mut("content")
+        .and_then(|c| c.as_array_mut())
+    {
         for block in content.iter_mut() {
             if block.get("type").and_then(|t| t.as_str()) == Some("text") {
                 let raw_text = block
@@ -547,4 +554,3 @@ pub(super) fn enrich_set_value_response(
     }
     original_res
 }
-

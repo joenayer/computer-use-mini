@@ -275,12 +275,19 @@ fn steps_validation_reports_precise_index_offending_value_and_supported_actions(
         .unwrap_err()
         .to_string();
     assert!(err_missing.contains("steps[0]"), "got: {err_missing}");
-    assert!(err_missing.contains("missing 'action'"), "got: {err_missing}");
+    assert!(
+        err_missing.contains("missing 'action'"),
+        "got: {err_missing}"
+    );
     assert!(err_missing.contains("wait_ms"), "got: {err_missing}");
 
     let err_non_obj = normalize_and_validate_steps(
         &json!({}),
-        &[json!({"action": "click"}), json!({"action": "click"}), json!("oops")],
+        &[
+            json!({"action": "click"}),
+            json!({"action": "click"}),
+            json!("oops"),
+        ],
     )
     .unwrap_err()
     .to_string();
@@ -339,7 +346,13 @@ async fn steps_batch_accepts_action_aliases_and_inherits_top_level_context() {
 
     let client = CuaClient::with_url(format!("http://{addr}/mcp"));
 
-    for top_action in [None, Some(""), Some("batch"), Some("steps"), Some("sequence")] {
+    for top_action in [
+        None,
+        Some(""),
+        Some("batch"),
+        Some("steps"),
+        Some("sequence"),
+    ] {
         let mut payload = json!({
             "pid": 4321,
             "hwnd": 99999,
@@ -360,9 +373,18 @@ async fn steps_batch_accepts_action_aliases_and_inherits_top_level_context() {
     let calls = captured.lock().await;
     assert_eq!(calls.len(), 5);
     for call in calls.iter() {
-        assert!(call.get("action").is_none(), "top-level action must be stripped");
-        assert!(call.get("hwnd").is_none(), "top-level hwnd must be normalized");
-        assert!(call.get("window").is_none(), "top-level window must be stripped");
+        assert!(
+            call.get("action").is_none(),
+            "top-level action must be stripped"
+        );
+        assert!(
+            call.get("hwnd").is_none(),
+            "top-level hwnd must be normalized"
+        );
+        assert!(
+            call.get("window").is_none(),
+            "top-level window must be stripped"
+        );
         assert_eq!(call["window_id"], json!(99999));
         let s0 = &call["steps"][0];
         assert_eq!(s0["action"], json!("click"));
@@ -479,7 +501,9 @@ fn win_dialog_ps_uses_wm_command_bm_click_postmessage_without_focus_steal() {
 
 #[test]
 fn win_dialog_request_extraction_and_fallback_trigger() {
-    assert!(is_explicit_win32_dialog_target(&json!({"window_class": "#32770"})));
+    assert!(is_explicit_win32_dialog_target(
+        &json!({"window_class": "#32770"})
+    ));
     assert!(is_explicit_win32_dialog_target(&json!({"dialog": true})));
     assert!(!is_explicit_win32_dialog_target(&json!({"pid": 1234})));
 
@@ -492,11 +516,8 @@ fn win_dialog_request_extraction_and_fallback_trigger() {
     assert_eq!(click_req.button_name.as_deref(), Some("Yes"));
     assert_eq!(click_req.key, None);
 
-    let key_req = extract_win_dialog_request(
-        "press_key",
-        &json!({"pid": 4242, "key": "Enter"}),
-    )
-    .unwrap();
+    let key_req =
+        extract_win_dialog_request("press_key", &json!({"pid": 4242, "key": "Enter"})).unwrap();
     assert_eq!(key_req.key.as_deref(), Some("return"));
 
     assert!(should_try_win_dialog_fallback(
@@ -684,14 +705,30 @@ fn annotate_windows_result_marks_frontmost_and_multi_instance_hint_in_plain_text
     let text = annotated["content"][0]["text"].as_str().unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert!(!lines[0].contains("[FRONTMOST]"));
-    assert!(lines[1].contains("[FRONTMOST]"), "active line must have [FRONTMOST]: {}", lines[1]);
+    assert!(
+        lines[1].contains("[FRONTMOST]"),
+        "active line must have [FRONTMOST]: {}",
+        lines[1]
+    );
     assert!(!lines[2].contains("[FRONTMOST]"));
     let hint_line = lines.last().unwrap();
-    assert!(hint_line.starts_with("multi_instance_hint:"), "got: {hint_line}");
+    assert!(
+        hint_line.starts_with("multi_instance_hint:"),
+        "got: {hint_line}"
+    );
     assert!(hint_line.contains("MiniLedger.exe"), "got: {hint_line}");
-    assert!(hint_line.contains("4100") && hint_line.contains("4200"), "got: {hint_line}");
-    assert!(hint_line.contains("pid") && hint_line.contains("title"), "got: {hint_line}");
-    assert!(!text.contains("calc.exe' (pids:"), "single-instance app must not trigger hint");
+    assert!(
+        hint_line.contains("4100") && hint_line.contains("4200"),
+        "got: {hint_line}"
+    );
+    assert!(
+        hint_line.contains("pid") && hint_line.contains("title"),
+        "got: {hint_line}"
+    );
+    assert!(
+        !text.contains("calc.exe' (pids:"),
+        "single-instance app must not trigger hint"
+    );
 
     // Pipe/bullet plain-text format assisted by structuredContent
     let raw_pipe = json!({

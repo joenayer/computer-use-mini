@@ -17,15 +17,15 @@ mod window_select;
 pub(super) const TRANSIENT_RETRY_DELAYS_MS: &[u64] = &[150, 350];
 
 #[cfg(test)]
+use observe::{
+    annotate_windows_result, clamp_timeout_ms, effective_max_image_dimension, filter_apps_result,
+    MAX_OBSERVE_TIMEOUT_MS, MIN_OBSERVE_TIMEOUT_MS,
+};
+#[cfg(test)]
 use steps::{
     clamp_step_wait_ms, enrich_set_value_response, extract_observed_element_value,
     is_unverified_set_value_response, normalize_and_validate_steps, normalize_step,
     MAX_SINGLE_WAIT_MS, MAX_TOTAL_STEPS_WAIT_MS,
-};
-#[cfg(test)]
-use observe::{
-    annotate_windows_result, clamp_timeout_ms, effective_max_image_dimension, filter_apps_result,
-    MAX_OBSERVE_TIMEOUT_MS, MIN_OBSERVE_TIMEOUT_MS,
 };
 #[cfg(test)]
 use win_dialog::{

@@ -29,7 +29,8 @@ impl UiBundle {
             let _ = write!(&mut hex, "{b:02x}");
         }
         let etag_str = format!("\"{hex}\"");
-        let etag = HeaderValue::from_str(&etag_str).unwrap_or_else(|_| HeaderValue::from_static("\"0\""));
+        let etag =
+            HeaderValue::from_str(&etag_str).unwrap_or_else(|_| HeaderValue::from_static("\"0\""));
         let gzip = gzip_compress(html.as_bytes());
         let csp_str = build_ui_csp(&html);
         let csp = HeaderValue::from_str(&csp_str).unwrap_or_else(|_| {
@@ -77,7 +78,14 @@ fn build_ui_csp(html: &str) -> String {
     // Verify zero inline on*= event handler attributes outside the script tag
     let before_script = html.split("<script").next().unwrap_or("");
     let lower_markup = before_script.to_ascii_lowercase();
-    for attr in ["onclick=", "onchange=", "oninput=", "onsubmit=", "onload=", "onerror="] {
+    for attr in [
+        "onclick=",
+        "onchange=",
+        "oninput=",
+        "onsubmit=",
+        "onload=",
+        "onerror=",
+    ] {
         if lower_markup.contains(attr) {
             return fallback_csp();
         }
@@ -239,7 +247,8 @@ impl AdminResponse {
                 } else {
                     Body::from(bundle.html.as_bytes())
                 };
-                let mut resp = with_admin_security_headers((StatusCode::OK, body).into_response(), true);
+                let mut resp =
+                    with_admin_security_headers((StatusCode::OK, body).into_response(), true);
                 let h = resp.headers_mut();
                 h.insert(
                     "content-type",
@@ -667,7 +676,8 @@ pub(super) fn gzip_compress(data: &[u8]) -> Vec<u8> {
 
     let mut bw = BitWriter::new(data.len() / 2 + 32);
     // RFC 1952 gzip header
-    bw.out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff]);
+    bw.out
+        .extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff]);
     // RFC 1951 BFINAL=1, BTYPE=01 (fixed Huffman)
     bw.write_bits(0b011, 3);
 
@@ -718,7 +728,9 @@ pub(super) fn gzip_compress(data: &[u8]) -> Vec<u8> {
         }
         if best_len >= 3 {
             let len_u16 = best_len as u16;
-            let l_idx = LEN_BASES.partition_point(|&b| b <= len_u16).saturating_sub(1);
+            let l_idx = LEN_BASES
+                .partition_point(|&b| b <= len_u16)
+                .saturating_sub(1);
             bw.write_fixed_lit(257 + l_idx as u16);
             if LEN_EXTRA[l_idx] > 0 {
                 bw.write_bits(u32::from(len_u16 - LEN_BASES[l_idx]), LEN_EXTRA[l_idx]);

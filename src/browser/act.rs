@@ -532,9 +532,8 @@ impl BrowserEngine {
                     match dlg_res {
                         Ok(_) => {
                             sess.clear_pending_dialog();
-                            step_results.push(
-                                json!({"action": "dialog", "accept": accept, "ok": true}),
-                            );
+                            step_results
+                                .push(json!({"action": "dialog", "accept": accept, "ok": true}));
                         }
                         Err(e) => {
                             if e.to_string().contains("No dialog is showing") {

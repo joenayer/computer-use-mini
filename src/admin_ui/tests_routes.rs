@@ -304,7 +304,10 @@ async fn admin_uniform_json_errors_and_security_headers_across_routes() {
             ("x-content-type-options", "nosniff"),
             ("x-frame-options", "DENY"),
             ("referrer-policy", "no-referrer"),
-            ("cache-control", if csp { "private, no-cache" } else { "no-store" }),
+            (
+                "cache-control",
+                if csp { "private, no-cache" } else { "no-store" },
+            ),
         ] {
             assert_eq!(h.get(k).unwrap(), v);
         }
@@ -819,7 +822,10 @@ async fn admin_presenter_strips_internal_jargon_and_humanizes_doctor_and_errors(
         "shell_exec",
         "os error",
     ] {
-        assert!(!err_msg.contains(banned), "error leaked '{banned}': {err_msg}");
+        assert!(
+            !err_msg.contains(banned),
+            "error leaked '{banned}': {err_msg}"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -896,7 +902,10 @@ async fn admin_ui_supports_etag_304_gzip_and_sha256_csp() {
     assert_eq!(resp.headers()["cache-control"], "private, no-cache");
     assert_eq!(resp.headers()["vary"], "Accept-Encoding");
     let csp = resp.headers()["content-security-policy"].to_str().unwrap();
-    assert!(csp.contains("script-src 'sha256-"), "expected sha256 CSP, got {csp}");
+    assert!(
+        csp.contains("script-src 'sha256-"),
+        "expected sha256 CSP, got {csp}"
+    );
     assert!(!csp.contains("script-src 'unsafe-inline'"));
     let plain_bytes = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024)
         .await
@@ -906,7 +915,9 @@ async fn admin_ui_supports_etag_304_gzip_and_sha256_csp() {
     let not_mod = send_ui(Some(("if-none-match", &etag))).await;
     assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(not_mod.headers()["etag"], etag.as_str());
-    let empty = axum::body::to_bytes(not_mod.into_body(), 1024).await.unwrap();
+    let empty = axum::body::to_bytes(not_mod.into_body(), 1024)
+        .await
+        .unwrap();
     assert!(empty.is_empty());
 
     // Accept-Encoding: gzip -> Content-Encoding: gzip, valid gzip magic, smaller than plain HTML
@@ -944,53 +955,40 @@ async fn admin_ui_supports_etag_304_gzip_and_sha256_csp() {
 
 #[test]
 fn admin_audit_server_side_filters_apply_before_limit() {
-    let dir = std::env::temp_dir().join(format!(
-        "mini_mcp_audit_filter_{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    use super::present::{read_audit_entries_filtered, AuditFilter, MAX_AUDIT_TAIL_BYTES};
+    let dir = std::env::temp_dir().join(format!("mini_mcp_af_{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
     let audit_file = dir.join("audit.jsonl");
-    std::fs::write(
-        &audit_file,
-        "{\"ts\":\"1\",\"agent_id\":\"bot-a\",\"action\":\"shell_exec_blocked\",\"details\":{\"cmd\":\"rm -rf /\"}}\n\
-         {\"ts\":\"2\",\"agent_id\":\"bot-b\",\"action\":\"fs_delete\",\"details\":{\"path\":\"/tmp/x\"}}\n\
-         {\"ts\":\"3\",\"agent_id\":\"primary\",\"action\":\"agent_updated\",\"details\":{\"id\":\"primary\"}}\n\
-         {\"ts\":\"4\",\"agent_id\":\"bot-a\",\"action\":\"fs_edit\",\"ok\":false,\"details\":{\"error\":\"boom\"}}\n",
-    )
-    .unwrap();
-
-    // Even with limit=1, filtering by agent+category+status finds ts="1" (oldest) before applying limit
-    let f = super::present::AuditFilter {
+    let lines = [
+        r#"{"ts":"1","agent_id":"bot-a","action":"shell_exec_blocked","details":{"cmd":"rm -rf /"}}"#,
+        r#"{"ts":"2","agent_id":"bot-b","action":"fs_delete","details":{"path":"/tmp/x"}}"#,
+        r#"{"ts":"3","agent_id":"primary","action":"agent_updated","details":{"id":"primary"}}"#,
+        r#"{"ts":"4","agent_id":"bot-a","action":"fs_edit","ok":false,"details":{"error":"boom"}}"#,
+    ];
+    std::fs::write(&audit_file, lines.join("\n") + "\n").unwrap();
+    let mk = |agent: &str, cat: &str, status: &str| AuditFilter {
         q: String::new(),
-        agent: "bot-a".into(),
-        category: "Terminal".into(),
-        status: "blocked".into(),
+        agent: agent.into(),
+        category: cat.into(),
+        status: status.into(),
     };
-    let rows = super::present::read_audit_entries_filtered(
+    let rows = read_audit_entries_filtered(
         &audit_file,
         1,
-        &f,
-        super::present::MAX_AUDIT_TAIL_BYTES,
+        &mk("bot-a", "Terminal", "blocked"),
+        MAX_AUDIT_TAIL_BYTES,
     );
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["ts"], json!("1"));
-
-    // status="issues" matches both error and blocked for bot-a
-    let f_issues = super::present::AuditFilter {
-        q: String::new(),
-        agent: "bot-a".into(),
-        category: String::new(),
-        status: "issues".into(),
-    };
-    let issues = super::present::read_audit_entries_filtered(
+    let issues = read_audit_entries_filtered(
         &audit_file,
         10,
-        &f_issues,
-        super::present::MAX_AUDIT_TAIL_BYTES,
+        &mk("bot-a", "", "issues"),
+        MAX_AUDIT_TAIL_BYTES,
     );
-    assert_eq!(issues.len(), 2);
-    assert_eq!(issues[0]["ts"], json!("4"));
-    assert_eq!(issues[1]["ts"], json!("1"));
-
+    assert_eq!(
+        (issues.len(), &issues[0]["ts"], &issues[1]["ts"]),
+        (2, &json!("4"), &json!("1"))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

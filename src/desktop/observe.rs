@@ -302,14 +302,20 @@ fn extract_pid_from_line(line: &str) -> Option<u64> {
         if is_word_boundary_before(&lower, abs) {
             let rest = &line[after..];
             let trimmed = rest.trim_start();
-            let digits_src = if let Some(r) = trimmed.strip_prefix('=').or_else(|| trimmed.strip_prefix(':')) {
+            let digits_src = if let Some(r) = trimmed
+                .strip_prefix('=')
+                .or_else(|| trimmed.strip_prefix(':'))
+            {
                 r.trim_start()
             } else if rest.starts_with(char::is_whitespace) {
                 trimmed
             } else {
                 ""
             };
-            let digits: String = digits_src.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let digits: String = digits_src
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             if !digits.is_empty() {
                 if let Ok(pid) = digits.parse::<u64>() {
                     return Some(pid);
@@ -360,7 +366,14 @@ fn parse_kv_value(rest: &str) -> Option<String> {
 
 fn extract_app_from_line(line: &str) -> Option<String> {
     let lower = line.to_ascii_lowercase();
-    for key in ["app_name", "app", "process_name", "process", "executable", "exe"] {
+    for key in [
+        "app_name",
+        "app",
+        "process_name",
+        "process",
+        "executable",
+        "exe",
+    ] {
         let mut offset = 0usize;
         while let Some(pos) = lower[offset..].find(key) {
             let abs = offset + pos;
@@ -395,10 +408,7 @@ fn extract_app_from_line(line: &str) -> Option<String> {
     let cols: Vec<&str> = line.split('|').map(str::trim).collect();
     if cols.len() >= 3 {
         let cand = cols[1].trim_matches(|c: char| matches!(c, '"' | '\''));
-        if !cand.is_empty()
-            && !cand.chars().all(|c| c.is_ascii_digit())
-            && !cand.contains('=')
-        {
+        if !cand.is_empty() && !cand.chars().all(|c| c.is_ascii_digit()) && !cand.contains('=') {
             return Some(cand.to_string());
         }
     }
@@ -445,7 +455,10 @@ fn line_looks_active(line: &str) -> bool {
         return true;
     }
     for seg in lower.split('|') {
-        if matches!(seg.trim(), "active" | "focused" | "frontmost" | "foreground") {
+        if matches!(
+            seg.trim(),
+            "active" | "focused" | "frontmost" | "foreground"
+        ) {
             return true;
         }
     }
@@ -504,10 +517,9 @@ fn annotate_plain_text_windows(text: &str, structured: Option<&Value>) -> String
         }
 
         let pid = extract_pid_from_line(line);
-        let app = extract_app_from_line(line)
-            .or_else(|| pid.and_then(|p| pid_to_app.get(&p).cloned()));
-        let is_active =
-            line_looks_active(line) || pid.is_some_and(|p| active_pids.contains(&p));
+        let app =
+            extract_app_from_line(line).or_else(|| pid.and_then(|p| pid_to_app.get(&p).cloned()));
+        let is_active = line_looks_active(line) || pid.is_some_and(|p| active_pids.contains(&p));
 
         if let Some(app_name) = app {
             let entry = app_instances

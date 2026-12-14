@@ -3,14 +3,13 @@ use super::win_dialog::{
     should_try_win_dialog_fallback,
 };
 use super::win_tab::{parse_select_tab_request, select_tab_windows};
-use super::window_select::is_mcp_tool_error;
 #[cfg(windows)]
 use super::window_select::extract_mcp_error_text;
+use super::window_select::is_mcp_tool_error;
 use super::CuaClient;
 use crate::guard;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-
 
 use super::steps::*;
 

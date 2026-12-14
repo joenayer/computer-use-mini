@@ -346,7 +346,8 @@ impl PtyManager {
                                         initial_bytes += take;
                                         if initial_bytes == QUERY.len() {
                                             if let Some(input) = initial_writer.upgrade() {
-                                                let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
+                                                let mut input =
+                                                    input.lock().unwrap_or_else(|e| e.into_inner());
                                                 let _ = input.write_all(b"\x1b[1;1R");
                                                 let _ = input.flush();
                                             }

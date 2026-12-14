@@ -155,10 +155,7 @@ pub(super) fn managed_cloudflared_install_dir_with_override(
 pub(super) fn managed_cloudflared_install_dir() -> Option<PathBuf> {
     let install_dir = std::env::var_os("MINI_MCP_INSTALL_DIR").map(PathBuf::from);
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    managed_cloudflared_install_dir_with_override(
-        install_dir.as_deref(),
-        local_app_data.as_deref(),
-    )
+    managed_cloudflared_install_dir_with_override(install_dir.as_deref(), local_app_data.as_deref())
 }
 
 #[cfg(windows)]
@@ -476,7 +473,10 @@ mod tests {
             None
         );
         assert_eq!(
-            managed_cloudflared_install_dir_with_override(None, Some(Path::new("relative/appdata"))),
+            managed_cloudflared_install_dir_with_override(
+                None,
+                Some(Path::new("relative/appdata"))
+            ),
             None
         );
     }

@@ -782,10 +782,10 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# 16. Chrome extension JS syntax & manifest.json referenced asset integrity
+# 16. Chrome extension JS syntax, manifest asset integrity & zero bare catch (_) {}
 # -----------------------------------------------------------------------------
 if EXT_ASSET_OUT="$(python3 - <<'PY'
-import json, pathlib, shutil, subprocess, sys
+import json, pathlib, re, shutil, subprocess, sys
 
 ext_dir = pathlib.Path("extension")
 manifest_path = ext_dir / "manifest.json"
@@ -844,31 +844,43 @@ if node_bin:
 else:
     js_note = "node not installed (JS syntax check skipped)"
 
+bg_path = ext_dir / "background.js"
+if bg_path.is_file():
+    bg_txt = bg_path.read_text(encoding="utf-8")
+    for m in re.finditer(r"\bcatch\s*\(\s*_\s*\)\s*\{\s*\}", bg_txt):
+        lineno = bg_txt.count("\n", 0, m.start()) + 1
+        errors.append(f"extension/background.js:{lineno}: bare catch (_) {{}} block is forbidden")
+
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
 
-print(f"{len(referenced)} manifest asset(s) verified, {js_note}")
+print(f"{len(referenced)} manifest asset(s) verified, {js_note}, 0 bare catch (_) {{}} in background.js")
 PY
 )"; then
-  pass "16/18: Chrome extension JS syntax & manifest assets valid ($EXT_ASSET_OUT)"
+  pass "16/18: Chrome extension JS syntax, manifest assets & catch hygiene valid ($EXT_ASSET_OUT)"
 else
-  fail "16/18: Chrome extension JS syntax or manifest asset check failed"
+  fail "16/18: Chrome extension JS syntax, manifest asset, or bare catch check failed"
 fi
 
 # -----------------------------------------------------------------------------
-# 17. Zero DOM HTML injection sinks in Chrome extension JS
+# 17. Zero raw DOM HTML injection sinks in Chrome extension & Admin UI JS
 # -----------------------------------------------------------------------------
 if DOM_SINK_OUT="$(python3 - <<'PY'
 import pathlib, re, sys
 
-sink_re = re.compile(r"\.(?:innerHTML|outerHTML)\b|\bdocument\.write\s*\(")
+sink_re = re.compile(r"\.(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\bdocument\.write\s*\(")
 violations = []
+audited_hits = 0
 
-for path in sorted(pathlib.Path("extension").glob("*.js")):
+scan_files = sorted(pathlib.Path("extension").glob("*.js")) + sorted(pathlib.Path("src/admin_ui").glob("*.js"))
+
+for path in scan_files:
+    rel = path.as_posix()
     text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
     in_block = False
-    for idx, raw in enumerate(text.splitlines(), 1):
+    for idx, raw in enumerate(lines, 1):
         code = raw
         if in_block:
             if "*/" in code:
@@ -887,18 +899,32 @@ for path in sorted(pathlib.Path("extension").glob("*.js")):
         # Strip single-line comments only when not inside http:// / https://
         code = re.sub(r"(?<!:)//.*", "", code)
         if sink_re.search(code):
-            violations.append(f"{path}:{idx}: {raw.strip()}")
+            # Allow ONLY the single audited `el.innerHTML = markup;` inside setHtml() in src/admin_ui/portal.js
+            ctx = "\n".join(lines[max(0, idx - 4) : idx])
+            if (
+                rel == "src/admin_ui/portal.js"
+                and code.strip() == "el.innerHTML = markup;"
+                and "function setHtml(el, markup)" in ctx
+            ):
+                audited_hits += 1
+                continue
+            violations.append(f"{rel}:{idx}: {raw.strip()}")
+
+if audited_hits != 1:
+    violations.append(
+        f"src/admin_ui/portal.js: expected exactly 1 audited setHtml innerHTML sink, found {audited_hits}"
+    )
 
 if violations:
     print("\n".join(violations), file=sys.stderr)
     sys.exit(1)
 
-print("0 innerHTML/outerHTML/document.write sinks across extension/*.js")
+print("0 raw innerHTML/outerHTML/insertAdjacentHTML/document.write sinks across extension/*.js & src/admin_ui/*.js (1 audited setHtml helper)")
 PY
 )"; then
-  pass "17/18: Zero DOM HTML injection sinks in Chrome extension JS ($DOM_SINK_OUT)"
+  pass "17/18: Zero raw DOM HTML injection sinks in extension & Admin UI JS ($DOM_SINK_OUT)"
 else
-  fail "17/18: DOM HTML injection sink detected in extension/*.js"
+  fail "17/18: Raw DOM HTML injection sink detected in extension/*.js or src/admin_ui/*.js"
 fi
 
 # -----------------------------------------------------------------------------

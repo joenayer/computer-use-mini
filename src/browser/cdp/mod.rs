@@ -114,7 +114,10 @@ impl BrowserEngine {
         timeout: Option<Duration>,
     ) -> Result<Value> {
         let first = match (dialog_aware, timeout) {
-            (true, Some(t)) => sess.call_dialog_aware_timeout(method, params.clone(), t).await,
+            (true, Some(t)) => {
+                sess.call_dialog_aware_timeout(method, params.clone(), t)
+                    .await
+            }
             (true, None) => sess.call_dialog_aware(method, params.clone()).await,
             (false, Some(t)) => sess.call_with_timeout(method, params.clone(), t).await,
             (false, None) => sess.call(method, params.clone()).await,

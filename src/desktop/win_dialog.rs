@@ -17,7 +17,14 @@ pub(super) fn is_explicit_win32_dialog_target(args: &Value) -> bool {
     if args.get("dialog").and_then(|v| v.as_bool()) == Some(true) {
         return true;
     }
-    for k in ["window_class", "class", "class_name", "window_title", "title", "window"] {
+    for k in [
+        "window_class",
+        "class",
+        "class_name",
+        "window_title",
+        "title",
+        "window",
+    ] {
         if let Some(s) = args.get(k).and_then(|v| v.as_str()) {
             if s.contains("#32770") {
                 return true;
@@ -99,11 +106,7 @@ pub(super) fn extract_win_dialog_request(action: &str, args: &Value) -> Option<W
 
 /// Decides whether a failed/timed-out `click` or `press_key` should fall back to the
 /// zero-focus-steal Win32 `#32770` modal dialog helper.
-pub(super) fn should_try_win_dialog_fallback(
-    action: &str,
-    args: &Value,
-    err_text: &str,
-) -> bool {
+pub(super) fn should_try_win_dialog_fallback(action: &str, args: &Value, err_text: &str) -> bool {
     if !matches!(action, "click" | "press_key") {
         return false;
     }

@@ -231,8 +231,7 @@ fn audit_entry_status(entry: &Value) -> &'static str {
 }
 
 fn audit_matches_filter(entry: &Value, filter: &AuditFilter) -> bool {
-    if !filter.agent.is_empty()
-        && !audit_entry_agent_id(entry).eq_ignore_ascii_case(&filter.agent)
+    if !filter.agent.is_empty() && !audit_entry_agent_id(entry).eq_ignore_ascii_case(&filter.agent)
     {
         return false;
     }

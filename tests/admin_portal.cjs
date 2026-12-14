@@ -18,15 +18,87 @@ const state = {
   pending_handoffs:[], recent_activity:[],
 };
 function stub() {}
-const elements = new Map();
-const getElementById = id => {
-  if (!elements.has(id)) elements.set(id,{addEventListener:stub, close(){this.open=false;}, showModal(){this.open=true;},
-    dataset:{}, focus:stub, replaceChildren:stub, contains:()=>false});
-  return elements.get(id);
-};
+function makeHarness() {
+  const elements = new Map();
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const rootClasses = new Set();
+  const storage = new Map();
+  const consoleErrors = [];
+  const rafQueue = [];
+  const locationObj = { hash: '', reload: stub };
+  const historyObj = { replaceState(_s, _t, url) { if (typeof url === 'string' && url.startsWith('#')) locationObj.hash = url; } };
+  const addListener = (map) => (type, fn) => {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(fn);
+  };
+  const emit = (map, type, event = {}) => {
+    for (const fn of map.get(type) || []) fn(event);
+  };
+  const getElementById = id => {
+    if (!elements.has(id)) {
+      const classes = new Set();
+      elements.set(id, {
+        id, value: '', textContent: '', innerHTML: '', open: false,
+        addEventListener: stub, close() { this.open = false; }, showModal() { this.open = true; },
+        dataset: {}, focus: stub, replaceChildren: stub, contains: () => false,
+        querySelector: () => null, querySelectorAll: () => [],
+        classList: {
+          add: (...c) => c.forEach(x => classes.add(x)),
+          remove: (...c) => c.forEach(x => classes.delete(x)),
+          toggle: (c, force) => { const on = force === undefined ? !classes.has(c) : Boolean(force); on ? classes.add(c) : classes.delete(c); return on; },
+          contains: c => classes.has(c),
+        },
+      });
+    }
+    return elements.get(id);
+  };
+  const document = {
+    hidden: false,
+    getElementById,
+    addEventListener: addListener(docListeners),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    documentElement: {
+      offsetWidth: 0,
+      classList: {
+        add: (...c) => c.forEach(x => rootClasses.add(x)),
+        remove: (...c) => c.forEach(x => rootClasses.delete(x)),
+        toggle: (c, force) => { const on = force === undefined ? !rootClasses.has(c) : Boolean(force); on ? rootClasses.add(c) : rootClasses.delete(c); return on; },
+        contains: c => rootClasses.has(c),
+      },
+    },
+  };
+  const window = {
+    scrollTo: stub,
+    addEventListener: addListener(winListeners),
+    location: locationObj,
+    history: historyObj,
+  };
+  const localStorage = {
+    getItem: k => storage.has(k) ? storage.get(k) : null,
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: k => storage.delete(k),
+  };
+  const requestAnimationFrame = fn => { rafQueue.push(fn); return rafQueue.length; };
+  const flushRaf = () => { while (rafQueue.length) rafQueue.shift()(); };
+  const consoleMock = {
+    log: stub, warn: stub, info: stub, debug: stub,
+    error: (...args) => consoleErrors.push(args.map(String).join(' ')),
+  };
+  return {
+    document, window, location: locationObj, history: historyObj, localStorage,
+    requestAnimationFrame, flushRaf, console: consoleMock, consoleErrors,
+    emitDoc: (type, ev) => emit(docListeners, type, ev),
+    emitWin: (type, ev) => emit(winListeners, type, ev),
+  };
+}
+const harness = makeHarness();
 const context = vm.createContext({
-  document:{getElementById, addEventListener:stub, documentElement:{classList:{contains:()=>false}}},
-  window:{scrollTo:stub}, setInterval:stub, AbortSignal, structuredClone, URL,
+  document: harness.document, window: harness.window, location: harness.location,
+  history: harness.history, localStorage: harness.localStorage,
+  requestAnimationFrame: harness.requestAnimationFrame, console: harness.console,
+  setInterval: stub, AbortSignal, structuredClone, URL,
   async fetch(url) {
     assert.ok(['/api/admin/state','/api/admin/preset'].includes(url));
     return {ok:true,json:async()=>structuredClone(url.endsWith('/state')?state:screen)};
@@ -37,8 +109,12 @@ async function checkDemo() {
   const html = buildDemo();
   assert.ok(!source.includes('data-demo=') && html.includes('data-demo='));
   assert.doesNotMatch(html,/\/api\/admin|navigator\.clipboard/);
+  const demoHarness = makeHarness();
   const sandbox = vm.createContext({
-    document:context.document,window:context.window,setInterval:stub,queueMicrotask,setTimeout:stub,clearTimeout:stub,
+    document:demoHarness.document, window:demoHarness.window, location:demoHarness.location,
+    history:demoHarness.history, localStorage:demoHarness.localStorage,
+    requestAnimationFrame:demoHarness.requestAnimationFrame, console:demoHarness.console,
+    setInterval:stub,queueMicrotask,setTimeout:stub,clearTimeout:stub,
     URL,URLSearchParams,structuredClone,
   });
   const demo = expr=>vm.runInContext(expr,sandbox);
@@ -135,11 +211,75 @@ async function checkDemo() {
   assert.equal(demo('review.open'),false);
   assert.match(demo("byId('toast').textContent"),/expired or was answered elsewhere/);
   assert.equal(demo("byId('requests').innerHTML"),'');
+
+  // 1. Hash routing (#activity/audit, #settings/access)
+  demoHarness.location.hash = '#activity/audit';
+  demoHarness.emitWin('hashchange');
+  assert.equal(demo('page'), 'activity');
+  assert.equal(demo('utilityActivitySection'), 'audit');
+  demoHarness.location.hash = '#settings/access';
+  demoHarness.emitWin('hashchange');
+  assert.equal(demo('page'), 'settings');
+  assert.equal(demo('utilitySettingsSection'), 'access');
+
+  // 2. Edit access preset preservation & sync to 'custom' when toggling a tool
+  demo("openPermissions(agentById('app-1'))");
+  assert.equal(demo('edit.preset'), 'browser');
+  assert.match(demo('modal.innerHTML'), /value="browser" selected/);
+  demo("byId('preset').value = 'browser'");
+  demoHarness.emitDoc('input', {
+    target: {
+      id: 'tool-shell_exec',
+      closest: sel => sel === '#permission-fields' ? { querySelectorAll: () => [] } : null,
+    },
+  });
+  assert.equal(demo('edit.preset'), 'custom');
+  assert.equal(demo("byId('preset').value"), 'custom');
+  assert.equal(demo("byId('preset-note').textContent"), demo('customPresetNote'));
+  demo('closeDialog()');
+
+  // 3. Primary link Pause/Resume + Rotate link UI controls & no duplicate primary limits form in Settings -> Access rules
+  demo("S.primary_enabled = true");
+  const deskPrimaryOn = demo('deskView()');
+  assert.match(deskPrimaryOn, /data-action="toggle"[^>]*data-id="primary"[^>]*>.*Pause/s);
+  assert.match(deskPrimaryOn, /data-action="rotate"[^>]*data-id="primary"[^>]*>Replace link/);
+  demo("S.primary_enabled = false");
+  const deskPrimaryOff = demo('deskView()');
+  assert.match(deskPrimaryOff, /data-action="toggle"[^>]*data-id="primary"[^>]*>.*Resume/s);
+  demo("S.primary_enabled = true");
+  const accessSettings = demo('utilityAccess()');
+  assert.match(accessSettings, /data-action="primary-access"/);
+  assert.doesNotMatch(accessSettings, /data-util-settings-form="access"|name="max_fs_depth"|name="allowed_paths"|name="denied_paths"/);
+
+  // 4. Activity Details renders nested objects cleanly (never [object Object])
+  demo(`openActivityEvent(0, [{
+    ts: new Date().toISOString(), action: 'agent_updated', ok: true,
+    details: { nested: { a: 1, b: ['x', { c: 2 }] }, list: [{ k: 'v' }] }
+  }])`);
+  assert.doesNotMatch(demo('modal.innerHTML'), /\[object Object\]/);
+  assert.match(demo('modal.innerHTML'), /&quot;a&quot;: 1/);
+  assert.match(demo('modal.innerHTML'), /&quot;k&quot;:&quot;v&quot;/);
+  demo('closeDialog()');
+
+  // 5. Dark-mode toggle applies cleanly with zero console errors
+  assert.equal(demoHarness.document.documentElement.classList.contains('dark'), false);
+  await demo("dispatch('theme', {})");
+  assert.equal(demoHarness.document.documentElement.classList.contains('dark'), true);
+  demoHarness.flushRaf();
+  assert.equal(demoHarness.document.documentElement.classList.contains('theme-switching'), false);
+  assert.match(demo("byId('system').innerHTML"), /Use light appearance/);
+  await demo("dispatch('theme', {})");
+  assert.equal(demoHarness.document.documentElement.classList.contains('dark'), false);
+  demoHarness.flushRaf();
+  assert.match(demo("byId('system').innerHTML"), /Use dark appearance/);
+  assert.deepEqual(demoHarness.consoleErrors, []);
 }
 async function verify() {
   run(source);
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(run('deskView()'),/class="desk-computer"/);
+  // Desk | Console toggle must be hidden when 0 agents exist
+  assert.doesNotMatch(run('deskView()'), /data-action="density"/);
   assert.doesNotMatch(run('compact=true;deskView()'),/class="desk-computer"/);
   assert.match(run('compact=false;startGuide();guideView()'),/class="guide-cable"/);
   assert.equal(run("customOrigin('mini.example.com')"), 'https://mini.example.com');
@@ -152,6 +292,9 @@ async function verify() {
   const apps = run('APPS');
   assert.equal(apps.length,36);
   assert.equal(new Set(apps.map(a=>a.id)).size,apps.length);
+  // Catalog 36/36 setup_mode + zero 'remote link' / 'connection link' drift
+  assert.equal(apps.filter(a => ['url', 'json', 'cli'].includes(a.setup_mode)).length, 36);
+  assert.doesNotMatch(source, /\b(?:remote link|connection link)\b/i);
   assert.deepEqual(Array.from(apps.slice(0,4),a=>a.name),['Gemini','Grok Bot','Muse','Instinct']);
   assert.ok(apps.slice(0,16).every(a=>a.group===0 && a.remote));
   for (const app of apps) {
@@ -177,7 +320,9 @@ async function verify() {
     assert.ok(!link.includes(agent.secret_path) && !link.includes('<renamed>'));
     assert.ok(link.includes('data-action="test"'));
     assert.equal(run("linkView(true).includes('data-action=\"swap-link\"')"),!app.remote);
-    assert.ok(link.includes('See an example setup form') && link.includes('View activity'));
+    assert.ok(link.includes('View activity'));
+    assert.equal(link.includes('See an example setup form'), app.setup_mode === 'url');
+    assert.equal(link.includes('Copy configuration'), app.setup_mode === 'json');
   }
   run('S.is_public_https=false');
   assert.match(run('connections(true)'),/data-action="install"/);
@@ -190,7 +335,8 @@ async function verify() {
   assert.doesNotMatch(run('connections(true)'),/data-action="start-tunnel"/);
   assert.equal(run("utilityUpdateBusy='apply';utilityUpdateLabel({last_error:'Failed'})"),'Failed');
   assert.equal(run("activityText('/mcp-'+'a'.repeat(48))"),'/••••••••');
+  assert.deepEqual(harness.consoleErrors, []);
   await checkDemo();
-  console.log('Portal checks passed for 36 apps, setup, private links, 21 tool descriptions and all six Activity views.');
+  console.log('Portal checks passed for 36 apps, setup, private links, 21 tool descriptions, hash routing, presets, primary controls, dark mode and all six Activity views.');
 }
 verify().catch(err=>{console.error(err);process.exitCode=1;});

@@ -854,11 +854,11 @@ pub(super) async fn handle_primary_patch(
     body: Body,
     primary_url: &str,
 ) -> AdminResponse {
-    let body: UpdatePrimaryReq = match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await
-    {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
+    let body: UpdatePrimaryReq =
+        match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
     let policy = state.policy.clone();
     match tokio::task::spawn_blocking(move || {
         policy.update_primary_agent(body.name, body.color, body.enabled)
