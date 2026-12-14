@@ -72,18 +72,16 @@ pub(super) fn linuxbrew_bin() -> PathBuf {
 #[cfg(not(windows))]
 fn package_manager() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
-    let candidates = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+    let candidates = [
+        PathBuf::from("/opt/homebrew/bin/brew"),
+        PathBuf::from("/usr/local/bin/brew"),
+    ];
     #[cfg(target_os = "linux")]
-    let brew = linuxbrew_bin().join("brew");
-    #[cfg(target_os = "linux")]
-    let candidates = [brew.as_path()];
+    let candidates = [linuxbrew_bin().join("brew")];
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let candidates: [&str; 0] = [];
+    let candidates: [PathBuf; 0] = [];
 
-    candidates
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|path| path.is_file())
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 fn install_command(program: &Path) -> Command {
@@ -113,8 +111,7 @@ fn install_command(program: &Path) -> Command {
             "--disable-interactivity",
             "--no-upgrade",
         ]);
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            let install_dir = managed_cloudflared_install_dir(Path::new(&local_app_data));
+        if let Some(install_dir) = managed_cloudflared_install_dir() {
             cmd.arg("--location").arg(install_dir);
         }
     }
@@ -196,10 +193,7 @@ mod tests {
                 "--no-upgrade",
             ];
             assert_eq!(&args[..required_args.len()], required_args);
-            if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-                let install_dir = Path::new(&local_app_data)
-                    .join("computer-use-mini")
-                    .join("cloudflared");
+            if let Some(install_dir) = super::tunnel::managed_cloudflared_install_dir() {
                 assert_eq!(args[required_args.len()], "--location");
                 assert_eq!(args[required_args.len() + 1], install_dir.as_os_str());
             }

@@ -427,12 +427,12 @@
   color: var(--preview-color);
   font-size: 23px;
   line-height: 1;
-  transition: top .22s ease, left .22s ease;
+  transform: translate3d(0, 0, 0);
+  transition: transform .22s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .utility-preview-page.cursor-moved .utility-preview-pointer {
-  top: 57%;
-  left: 63%;
+  transform: translate3d(84px, 20px, 0);
 }
 
 .utility-settings-form {

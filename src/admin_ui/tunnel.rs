@@ -122,15 +122,32 @@ fn find_on_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
-#[cfg(windows)]
-pub(super) fn managed_cloudflared_install_dir(local_app_data: &Path) -> PathBuf {
-    local_app_data.join("computer-use-mini").join("cloudflared")
+#[cfg(any(windows, test))]
+pub(super) fn managed_cloudflared_install_dir_with_override(
+    install_dir_override: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = install_dir_override.filter(|p| p.is_absolute()) {
+        return Some(dir.join("cloudflared"));
+    }
+    local_app_data
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("computer-use-mini").join("cloudflared"))
 }
 
 #[cfg(windows)]
-fn find_managed_cloudflared(local_app_data: &Path) -> Option<PathBuf> {
+pub(super) fn managed_cloudflared_install_dir() -> Option<PathBuf> {
+    let install_dir = std::env::var_os("MINI_MCP_INSTALL_DIR").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    managed_cloudflared_install_dir_with_override(
+        install_dir.as_deref(),
+        local_app_data.as_deref(),
+    )
+}
+
+#[cfg(windows)]
+fn find_managed_cloudflared_in(managed_dir: &Path) -> Option<PathBuf> {
     // Portable WinGet installs can omit the Links alias on some Windows setups.
-    let managed_dir = managed_cloudflared_install_dir(local_app_data);
     [
         "cloudflared.exe",
         "cloudflared-windows-amd64.exe",
@@ -159,6 +176,11 @@ pub(super) fn find_cloudflared_path() -> Option<PathBuf> {
     let home = guard::user_home_dir();
     #[cfg(windows)]
     {
+        if let Some(managed_dir) = managed_cloudflared_install_dir() {
+            if let Some(path) = find_managed_cloudflared_in(&managed_dir) {
+                return Some(path);
+            }
+        }
         if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
             let local_app = Path::new(&local_app);
             let winget = local_app
@@ -169,8 +191,12 @@ pub(super) fn find_cloudflared_path() -> Option<PathBuf> {
             if winget.is_file() {
                 return Some(winget);
             }
-            if let Some(path) = find_managed_cloudflared(local_app) {
-                return Some(path);
+            if let Some(fallback_dir) =
+                managed_cloudflared_install_dir_with_override(None, Some(local_app))
+            {
+                if let Some(path) = find_managed_cloudflared_in(&fallback_dir) {
+                    return Some(path);
+                }
             }
         }
         for p in [
@@ -386,6 +412,44 @@ pub fn stop_quick_tunnel() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn managed_cloudflared_install_dir_respects_install_dir_override() {
+        let base = std::env::temp_dir();
+        let override_dir = base.join("mini-mcp-custom-install");
+        let local_app = base.join("local-app-data");
+
+        // Absolute MINI_MCP_INSTALL_DIR takes precedence over LOCALAPPDATA.
+        assert_eq!(
+            managed_cloudflared_install_dir_with_override(Some(&override_dir), Some(&local_app)),
+            Some(override_dir.join("cloudflared"))
+        );
+
+        // Relative override is ignored and falls back to LOCALAPPDATA.
+        assert_eq!(
+            managed_cloudflared_install_dir_with_override(
+                Some(Path::new("relative/install")),
+                Some(&local_app)
+            ),
+            Some(local_app.join("computer-use-mini").join("cloudflared"))
+        );
+
+        // Unset override defaults to LOCALAPPDATA\computer-use-mini\cloudflared.
+        assert_eq!(
+            managed_cloudflared_install_dir_with_override(None, Some(&local_app)),
+            Some(local_app.join("computer-use-mini").join("cloudflared"))
+        );
+
+        // Unset override and unset/relative LOCALAPPDATA returns None.
+        assert_eq!(
+            managed_cloudflared_install_dir_with_override(None, None),
+            None
+        );
+        assert_eq!(
+            managed_cloudflared_install_dir_with_override(None, Some(Path::new("relative/appdata"))),
+            None
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn detects_portable_winget_install_without_an_alias() {
@@ -393,13 +457,17 @@ mod tests {
             "mini-mcpd-cloudflared-test-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let install_dir = managed_cloudflared_install_dir(&app_data);
+        let install_dir =
+            managed_cloudflared_install_dir_with_override(None, Some(&app_data)).unwrap();
         fs::create_dir_all(&install_dir).unwrap();
-        assert_eq!(find_managed_cloudflared(&app_data), None);
+        assert_eq!(find_managed_cloudflared_in(&install_dir), None);
 
         let binary = install_dir.join("cloudflared-windows-amd64.exe");
         fs::write(&binary, b"test placeholder").unwrap();
-        assert_eq!(find_managed_cloudflared(&app_data), Some(binary.clone()));
+        assert_eq!(
+            find_managed_cloudflared_in(&install_dir),
+            Some(binary.clone())
+        );
 
         fs::remove_file(binary).unwrap();
         fs::remove_dir(install_dir).unwrap();

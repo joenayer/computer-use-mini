@@ -580,32 +580,64 @@ async function utilitySaveSettings(form) {
   }
 }
 
-function utilityRuleResult(values,data) {
+function utilityRuleResultParts(values, data) {
   const path = values.mode === 'path';
   const paused = agentById(values.target)?.enabled === false;
   const label = !data.allowed ? 'Blocked' : path ? 'Path rules allow this location' : 'Command passes these checks';
-  const reason = data.allowed && path ? 'The agent also needs access to the file tool it wants to use.' : data.reason;
-  return `${utilityStatus(label, data.allowed && !paused ? 'good' : 'warn')}
-    <span>${paused?'This agent is paused. ':''}${esc(reason ?? '')}${data.resolved_path ? ` <code>${esc(data.resolved_path)}</code>` : ''}</span>`;
+  const tone = data.allowed && !paused ? 'good' : 'warn';
+  const reason = data.allowed && path ? 'The agent also needs access to the file tool it wants to use.' : (data.reason ?? '');
+  return { label, tone, paused, reason, resolvedPath: data.resolved_path || '' };
+}
+
+function utilityRuleResult(values,data) {
+  const { label, tone, paused, reason, resolvedPath } = utilityRuleResultParts(values, data);
+  return `${utilityStatus(label, tone)}
+    <span>${paused?'This agent is paused. ':''}${esc(reason)}${resolvedPath ? ` <code>${esc(resolvedPath)}</code>` : ''}</span>`;
+}
+
+function utilityRenderGuardResult(container, parts, errorMessage) {
+  container.replaceChildren();
+  if (errorMessage) {
+    const span = document.createElement('span');
+    span.textContent = errorMessage;
+    container.append(span);
+    return;
+  }
+  const badge = document.createElement('span');
+  badge.className = `utility-status ${parts.tone}`;
+  badge.textContent = parts.label;
+  const detail = document.createElement('span');
+  detail.append(document.createTextNode(`${parts.paused ? 'This agent is paused. ' : ''}${parts.reason}`));
+  if (parts.resolvedPath) {
+    detail.append(document.createTextNode(' '));
+    const code = document.createElement('code');
+    code.textContent = parts.resolvedPath;
+    detail.append(code);
+  }
+  container.append(badge, document.createTextNode(' '), detail);
 }
 
 async function utilityRunGuard(form) {
   const values = Object.fromEntries(new FormData(form));
   if (utilityGuard.pending || !values.value.trim()) return;
   const check = { ...values, result: '', pending: true };
+  let parts = null;
+  let errorMessage = '';
   utilityGuard = check;
   form.querySelector('button').disabled = true;
   form.querySelector('[data-util-guard-result]').textContent = 'Checking…';
   try {
     const data = await api('/guard-test', 'POST', { ...values, value: values.value.trim() });
-    check.result = utilityRuleResult(values,data);
+    parts = utilityRuleResultParts(values, data);
+    check.result = utilityRuleResult(values, data);
   } catch (error) {
-    check.result = `<span>${esc(error.message || 'Could not check these rules.')}</span>`;
+    errorMessage = error.message || 'Could not check these rules.';
+    check.result = `<span>${esc(errorMessage)}</span>`;
   } finally {
     check.pending = false;
     const currentForm = document.querySelector('[data-util-guard-form]');
     if (utilityGuard === check && currentForm) {
-      currentForm.querySelector('[data-util-guard-result]').innerHTML = check.result;
+      utilityRenderGuardResult(currentForm.querySelector('[data-util-guard-result]'), parts, errorMessage);
       currentForm.querySelector('button').disabled = false;
     }
   }
