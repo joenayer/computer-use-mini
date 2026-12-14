@@ -78,6 +78,26 @@ async function rpcInspect(params = {}) {
           "TR",
           "UL",
         ]);
+        const INLINE = new Set([
+          "SPAN",
+          "A",
+          "B",
+          "I",
+          "EM",
+          "STRONG",
+          "SMALL",
+          "CODE",
+          "LABEL",
+          "TIME",
+          "ABBR",
+          "SUP",
+          "SUB",
+          "MARK",
+        ]);
+        const hasCheckVis =
+          typeof Element !== "undefined" &&
+          typeof Element.prototype.checkVisibility === "function";
+        const VIS_OPTS = { checkOpacity: false, checkVisibilityCSS: true };
         const visited = new Set();
         const chunks = [];
         let approxLen = 0;
@@ -129,6 +149,12 @@ async function rpcInspect(params = {}) {
           const tag = (node.tagName || "").toUpperCase();
           if (SKIP.has(tag)) return;
           if (
+            node.hidden === true ||
+            (node.getAttribute && node.getAttribute("aria-hidden") === "true")
+          ) {
+            return;
+          }
+          if (
             node.id === "__mcp_som_overlay__" ||
             node.id === "__mini_mcp_ind__" ||
             (node.hasAttribute && node.hasAttribute("data-mcp-som"))
@@ -136,31 +162,56 @@ async function rpcInspect(params = {}) {
             return;
           }
 
-          const view = (node.ownerDocument && node.ownerDocument.defaultView) || window;
           let style = null;
-          try {
-            style = view.getComputedStyle(node);
-          } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.walkText.getComputedStyle", err); }
-          if (style && style.display === "none") return;
-          const isHidden = style
-            ? style.visibility === "hidden" || style.visibility === "collapse"
-            : hidden;
+          let isHidden = hidden;
+          const canCheckVis =
+            hasCheckVis && tag !== "SLOT" && typeof node.checkVisibility === "function";
+          if (canCheckVis) {
+            let visible = true;
+            try {
+              visible = node.checkVisibility(VIS_OPTS);
+            } catch (err) {
+              if (typeof logIgnored === "function") logIgnored("injected.walkText.checkVisibility", err);
+            }
+            if (!visible) return;
+            isHidden = false;
+          } else {
+            const view = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+            try {
+              style = view.getComputedStyle(node);
+            } catch (err) {
+              if (typeof logIgnored === "function") logIgnored("injected.walkText.getComputedStyle", err);
+            }
+            if (style && style.display === "none") return;
+            isHidden = style
+              ? style.visibility === "hidden" || style.visibility === "collapse"
+              : hidden;
+          }
 
           if (tag === "BR" || tag === "HR") {
             pushSep("\n");
             return;
           }
 
-          const disp = style ? style.display : "";
-          const isBlock =
-            BLOCK.has(tag) ||
-            tag.includes("-") ||
-            disp === "block" ||
-            disp === "flex" ||
-            disp === "grid" ||
-            disp === "list-item" ||
-            disp === "table" ||
-            disp === "table-row";
+          let isBlock = BLOCK.has(tag) || tag.includes("-");
+          if (!isBlock && !INLINE.has(tag) && tag !== "TD" && tag !== "TH" && tag !== "SLOT") {
+            if (!style) {
+              const view = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+              try {
+                style = view.getComputedStyle(node);
+              } catch (err) {
+                if (typeof logIgnored === "function") logIgnored("injected.walkText.getComputedStyle", err);
+              }
+            }
+            const disp = style ? style.display : "";
+            isBlock =
+              disp === "block" ||
+              disp === "flex" ||
+              disp === "grid" ||
+              disp === "list-item" ||
+              disp === "table" ||
+              disp === "table-row";
+          }
           if (isBlock) pushSep("\n");
 
           if (node.shadowRoot) {

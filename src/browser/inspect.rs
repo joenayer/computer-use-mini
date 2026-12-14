@@ -455,12 +455,23 @@ impl BrowserEngine {
                 if url_list.is_empty() {
                     return Err(anyhow!("'urls' array is empty for mode='fast_fetch'"));
                 }
+                let batch_start = Instant::now();
                 let futs = url_list.into_iter().map(|u| async move {
+                    let started = Instant::now();
                     match fetch::fast_fetch_one(&self.fetch_http, &u, max_chars).await {
-                        Ok(v) => v,
+                        Ok(mut v) => {
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.insert(
+                                    "elapsed_ms".to_string(),
+                                    json!(started.elapsed().as_millis() as u64),
+                                );
+                            }
+                            v
+                        }
                         Err(e) => json!({
                             "url": u,
-                            "error": e.to_string()
+                            "error": e.to_string(),
+                            "elapsed_ms": started.elapsed().as_millis() as u64
                         }),
                     }
                 });
@@ -469,6 +480,7 @@ impl BrowserEngine {
                     "mode": "fast_fetch",
                     "browser_launched": false,
                     "count": results.len(),
+                    "elapsed_ms": batch_start.elapsed().as_millis() as u64,
                     "results": results
                 }));
             }
@@ -476,7 +488,15 @@ impl BrowserEngine {
                 .get("url")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("missing 'url' or 'urls' for mode='fast_fetch'"))?;
-            return fetch::fast_fetch_one(&self.fetch_http, url, max_chars).await;
+            let started = Instant::now();
+            let mut res = fetch::fast_fetch_one(&self.fetch_http, url, max_chars).await?;
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert(
+                    "elapsed_ms".to_string(),
+                    json!(started.elapsed().as_millis() as u64),
+                );
+            }
+            return Ok(res);
         }
 
         let is_ext_fast_path = matches!(mode, "youtube_transcript" | "workspace_export" | "webmcp");

@@ -102,6 +102,74 @@ fn decode_response_bytes(bytes: &[u8], content_type: Option<&str>) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let first_upper = first.to_ascii_uppercase();
+    let limit = h.len() - n.len();
+    let mut i = 0;
+    while i <= limit {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub(super) fn is_non_html_text_content_type(content_type: Option<&str>) -> bool {
+    let Some(ct) = content_type else {
+        return false;
+    };
+    let mime = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if mime == "application/xhtml+xml" {
+        return false;
+    }
+    matches!(
+        mime.as_str(),
+        "application/json"
+            | "text/plain"
+            | "text/markdown"
+            | "text/csv"
+            | "application/xml"
+            | "text/xml"
+    ) || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+}
+
+fn truncate_utf8(s: &str, max_chars: usize) -> String {
+    let mut end = s.len().min(max_chars);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+#[cfg(test)]
+fn extract_fast_fetch_content(
+    body: &str,
+    content_type: Option<&str>,
+    max_chars: usize,
+) -> (String, String, bool) {
+    if is_non_html_text_content_type(content_type) {
+        return (String::new(), truncate_utf8(body, max_chars), false);
+    }
+    clean_html_for_fast_fetch(body, max_chars)
+}
+
 pub(super) fn clean_html_for_fast_fetch(html: &str, max_chars: usize) -> (String, String, bool) {
     static TITLE_RE: OnceLock<Regex> = OnceLock::new();
     static SCRIPT_RE: OnceLock<Regex> = OnceLock::new();
@@ -113,37 +181,64 @@ pub(super) fn clean_html_for_fast_fetch(html: &str, max_chars: usize) -> (String
     static WS_RE: OnceLock<Regex> = OnceLock::new();
     static NL_RE: OnceLock<Regex> = OnceLock::new();
 
-    let title_re = TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
-    let script_re =
-        SCRIPT_RE.get_or_init(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap());
-    let style_re = STYLE_RE.get_or_init(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>").unwrap());
-    let svg_re = SVG_RE.get_or_init(|| Regex::new(r"(?is)<svg\b[^>]*>.*?</svg>").unwrap());
-    let noscript_re =
-        NOSCRIPT_RE.get_or_init(|| Regex::new(r"(?is)<noscript\b[^>]*>.*?</noscript>").unwrap());
-    let comment_re = COMMENT_RE.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
     let tag_re = TAG_RE.get_or_init(|| Regex::new(r"(?s)<[^>]+>").unwrap());
     let ws_re = WS_RE.get_or_init(|| Regex::new(r"[ \t]+").unwrap());
     let nl_re = NL_RE.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
 
-    let raw_title = title_re
-        .captures(html)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().trim())
-        .unwrap_or("");
-    let title = ws_re
-        .replace_all(
-            &decode_html_entities(&tag_re.replace_all(raw_title, " ")),
-            " ",
-        )
-        .trim()
-        .to_string();
+    let title = if contains_ascii_case_insensitive(html, "<title") {
+        let title_re =
+            TITLE_RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+        let raw_title = title_re
+            .captures(html)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().trim())
+            .unwrap_or("");
+        ws_re
+            .replace_all(
+                &decode_html_entities(&tag_re.replace_all(raw_title, " ")),
+                " ",
+            )
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
 
-    let s1 = script_re.replace_all(html, " ");
-    let s2 = style_re.replace_all(&s1, " ");
-    let s3 = svg_re.replace_all(&s2, " ");
-    let s4 = noscript_re.replace_all(&s3, " ");
-    let s5 = comment_re.replace_all(&s4, " ");
-    let plain = tag_re.replace_all(&s5, "\n");
+    let mut cur = std::borrow::Cow::Borrowed(html);
+    if contains_ascii_case_insensitive(&cur, "<script") {
+        let script_re =
+            SCRIPT_RE.get_or_init(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap());
+        if let std::borrow::Cow::Owned(next) = script_re.replace_all(&cur, " ") {
+            cur = std::borrow::Cow::Owned(next);
+        }
+    }
+    if contains_ascii_case_insensitive(&cur, "<style") {
+        let style_re =
+            STYLE_RE.get_or_init(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style>").unwrap());
+        if let std::borrow::Cow::Owned(next) = style_re.replace_all(&cur, " ") {
+            cur = std::borrow::Cow::Owned(next);
+        }
+    }
+    if contains_ascii_case_insensitive(&cur, "<svg") {
+        let svg_re = SVG_RE.get_or_init(|| Regex::new(r"(?is)<svg\b[^>]*>.*?</svg>").unwrap());
+        if let std::borrow::Cow::Owned(next) = svg_re.replace_all(&cur, " ") {
+            cur = std::borrow::Cow::Owned(next);
+        }
+    }
+    if contains_ascii_case_insensitive(&cur, "<noscript") {
+        let noscript_re = NOSCRIPT_RE
+            .get_or_init(|| Regex::new(r"(?is)<noscript\b[^>]*>.*?</noscript>").unwrap());
+        if let std::borrow::Cow::Owned(next) = noscript_re.replace_all(&cur, " ") {
+            cur = std::borrow::Cow::Owned(next);
+        }
+    }
+    if cur.contains("<!--") {
+        let comment_re = COMMENT_RE.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
+        if let std::borrow::Cow::Owned(next) = comment_re.replace_all(&cur, " ") {
+            cur = std::borrow::Cow::Owned(next);
+        }
+    }
+    let plain = tag_re.replace_all(&cur, "\n");
     let decoded = decode_html_entities(&plain);
     let collapsed = nl_re
         .replace_all(&ws_re.replace_all(&decoded, " "), "\n\n")
@@ -153,11 +248,7 @@ pub(super) fn clean_html_for_fast_fetch(html: &str, max_chars: usize) -> (String
         && (html.contains("__NEXT_DATA__")
             || html.contains("id=\"root\"")
             || html.contains("id=\"app\""));
-    let mut end = collapsed.len().min(max_chars);
-    while end > 0 && !collapsed.is_char_boundary(end) {
-        end -= 1;
-    }
-    (title, collapsed[..end].to_string(), spa_hint)
+    (title, truncate_utf8(&collapsed, max_chars), spa_hint)
 }
 
 pub(super) fn filter_cookies_by_domain(cookies: Vec<Value>, domain: Option<&str>) -> Vec<Value> {
@@ -250,15 +341,19 @@ pub(super) async fn fast_fetch_one(
         buf.extend_from_slice(&chunk);
     }
 
-    let html = decode_response_bytes(&buf, content_type.as_deref());
-    let (title, clean_text, spa_hint) =
-        tokio::task::spawn_blocking(move || clean_html_for_fast_fetch(&html, max_chars)).await?;
+    let body = decode_response_bytes(&buf, content_type.as_deref());
+    let (title, clean_text, spa_hint) = if is_non_html_text_content_type(content_type.as_deref()) {
+        (String::new(), truncate_utf8(&body, max_chars), false)
+    } else {
+        tokio::task::spawn_blocking(move || clean_html_for_fast_fetch(&body, max_chars)).await?
+    };
 
     Ok(json!({
         "mode": "fast_fetch",
         "browser_launched": false,
         "status": status,
         "url": final_url,
+        "content_type": content_type,
         "title": title,
         "likely_spa_needs_browser": spa_hint,
         "truncated_bytes": truncated_bytes,
@@ -454,5 +549,87 @@ mod tests {
         assert!(is_redirect_status(reqwest::StatusCode::PERMANENT_REDIRECT));
         assert!(!is_redirect_status(reqwest::StatusCode::NOT_MODIFIED));
         assert!(!is_redirect_status(reqwest::StatusCode::MULTIPLE_CHOICES));
+    }
+
+    #[test]
+    fn fast_fetch_non_html_fast_path_preserves_angle_brackets_and_utf8() {
+        for ct in [
+            "application/json",
+            "application/json; charset=utf-8",
+            "application/vnd.api+json",
+            "text/plain; charset=utf-8",
+            "text/markdown",
+            "text/csv",
+            "application/xml",
+            "text/xml",
+            "application/atom+xml",
+        ] {
+            assert!(
+                is_non_html_text_content_type(Some(ct)),
+                "expected {ct} to use non-HTML fast path"
+            );
+        }
+        for ct in [
+            None,
+            Some("text/html; charset=utf-8"),
+            Some("application/xhtml+xml"),
+        ] {
+            assert!(
+                !is_non_html_text_content_type(ct),
+                "expected {ct:?} to use HTML path"
+            );
+        }
+
+        let json_payload =
+            r#"{"expr":"a < b && c > d","tag":"<div>raw</div>","root":"id=\"root\""}"#;
+        let (title, text, spa_hint) =
+            extract_fast_fetch_content(json_payload, Some("application/json; charset=utf-8"), 500);
+        assert!(title.is_empty());
+        assert!(!spa_hint);
+        assert_eq!(text, json_payload);
+
+        let md_payload = "# Heading\nUse `Vec<T>` -> Option<T> 🚀 end";
+        let (title_md, text_md, spa_md) =
+            extract_fast_fetch_content(md_payload, Some("text/markdown"), 35);
+        assert!(title_md.is_empty());
+        assert!(!spa_md);
+        assert!(text_md.len() <= 35);
+        assert!(text_md.contains("Vec<T>"));
+        assert!(text_md.contains("Option<T>"));
+        assert!(!text_md.contains('🚀'));
+    }
+
+    #[test]
+    fn guarded_html_cleaning_handles_clean_and_heavy_html() {
+        // Clean HTML with no script/style/svg/noscript/comments/title
+        let clean_html = "<main><h1>Clean Page</h1><p>Alpha &amp; Beta &lt;3&gt;</p></main>";
+        let (title, text, spa_hint) = clean_html_for_fast_fetch(clean_html, 500);
+        assert!(title.is_empty());
+        assert!(!spa_hint);
+        assert_eq!(text, "Clean Page\n\nAlpha & Beta <3>");
+
+        // Mixed-case heavy HTML exercising all 5 guarded regex passes
+        let heavy_html = r#"
+            <html>
+                <HEAD><TITLE>Heavy &amp; Mixed</TITLE></HEAD>
+                <body>
+                    <SCRIPT type="module">console.log("drop-script");</SCRIPT>
+                    <STYLE>.x { display: none; }</STYLE>
+                    <SVG viewBox="0 0 10 10"><rect width="10" height="10"/></SVG>
+                    <NOSCRIPT>drop-noscript</NOSCRIPT>
+                    <!-- drop-comment <p>nope</p> -->
+                    <article><p>Keep visible content</p></article>
+                </body>
+            </html>
+        "#;
+        let (title2, text2, spa_hint2) = clean_html_for_fast_fetch(heavy_html, 500);
+        assert_eq!(title2, "Heavy & Mixed");
+        assert!(!spa_hint2);
+        assert!(!text2.contains("drop-script"));
+        assert!(!text2.contains("display: none"));
+        assert!(!text2.contains("rect"));
+        assert!(!text2.contains("drop-noscript"));
+        assert!(!text2.contains("drop-comment"));
+        assert!(text2.contains("Keep visible content"));
     }
 }
