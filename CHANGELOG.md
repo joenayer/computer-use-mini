@@ -3,6 +3,11 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.18] - 2026-12-14
+
+### Fixed
+- **MCP tool schema token budget (`< 5,000` tokens)**: Tightened verbose parameter descriptions in `src/mcp/tool_defs.rs` with zero capability loss so `tools/list` stays comfortably under the 5,000-token budget (`43/43` E2E).
+
 ## [0.10.17] - 2026-12-14
 
 ### Added

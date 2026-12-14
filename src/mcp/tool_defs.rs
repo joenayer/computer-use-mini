@@ -245,7 +245,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_snapshot",
-            "description": "Semantic ARIA+DOM snapshot (Shadow DOM & same-origin iframes) with [N] refs, since='latest' diff, and Set-of-Mark hybrid mode. Supports mode='semantic'|'hybrid'|'visual', transport='auto'|'extension'|'cdp', and JPEG quality (default 55).",
+            "description": "Semantic ARIA+DOM snapshot (Shadow DOM, iframes, [N]/[f<id>:<N>] refs), since='latest' diff, and hybrid SoM mode.",
             "annotations": ann(true, false, true, true),
             "inputSchema": {
                 "type": "object",
@@ -266,7 +266,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_act",
-            "description": "Interact with a browser tab (click, double_click, right_click, drag, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_ms, wait_for, emulate, block_urls, ask_user). Use action='ask_user' with 'message' when hitting 2FA, CAPTCHA, or human approval checkpoints so the user can approve/reply in /ui and resume seamlessly. Prefer passing a 'steps' array to batch multiple actions in 1 call (with optional observe=true|'diff'|'semantic'|'hybrid') to minimize agent turns.",
+            "description": "Interact with a browser tab (click, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_for, emulate, block_urls, ask_user). Prefer steps[] with observe to batch actions in 1 call.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
@@ -303,13 +303,13 @@ fn build_tool_definitions() -> Value {
                     "delta_x": {"type": "integer"},
                     "delta_y": {"type": "integer"},
                     "ms": {"type": "integer"},
-                    "url_not_contains": {"type": "string", "description": "For wait_for: resolve once URL no longer contains substring (handoff resume)"},
-                    "blocker_cleared": {"type": "boolean", "description": "For wait_for: resolve once CAPTCHA/login/modal blockers clear"},
-                    "force": {"type": "boolean", "description": "Bypass click occlusion guard when intentionally clicking through overlays"},
-                    "timeout_ms": {"type": "integer", "description": "Timeout in ms for wait_for (default 5000) or CSS selector auto-wait (default 1500, max 10000)"},
+                    "url_not_contains": {"type": "string", "description": "wait_for: URL no longer contains substring"},
+                    "blocker_cleared": {"type": "boolean", "description": "wait_for: resolve when blockers clear"},
+                    "force": {"type": "boolean", "description": "Bypass click occlusion guard"},
+                    "timeout_ms": {"type": "integer", "description": "Timeout ms for wait_for (5000) or selector auto-wait (1500)"},
                     "steps": {
                         "type": "array",
-                        "description": "Batch multiple sequential actions (e.g. fill, select, click, wait_for) in a single call to minimize round-trips",
+                        "description": "Batch sequential actions in one call",
                         "items": {
                             "type": "object",
                             "properties": {"action": {"type": "string"}},
@@ -323,7 +323,7 @@ fn build_tool_definitions() -> Value {
                             {"type": "string", "enum": ["diff", "semantic", "hybrid"]}
                         ],
                         "default": false,
-                        "description": "Post-action observation: false (none), true or 'diff' (semantic +/- diff), 'semantic' (full semantic map), or 'hybrid' (Set-of-Mark screenshot + semantic map)"
+                        "description": "Post-action observe: false, true|'diff', 'semantic', or 'hybrid'"
                     }
                 }
             }
@@ -367,16 +367,16 @@ fn build_tool_definitions() -> Value {
                     "clear": {"type": "boolean", "default": false},
                     "max_chars": {"type": "integer", "default": 24000},
                     "output_path": {"type": "string"},
-                    "dir": {"type": "string", "description": "Optional directory override for downloads/wait_download"},
-                    "filename_contains": {"type": "string", "description": "Optional substring filter for downloads/wait_download"},
-                    "timeout_ms": {"type": "integer", "description": "Wait timeout in ms for wait_download (max 30000)"},
+                    "dir": {"type": "string", "description": "Downloads dir override"},
+                    "filename_contains": {"type": "string", "description": "Download name filter"},
+                    "timeout_ms": {"type": "integer", "description": "Wait timeout ms (max 30000)"},
                     "confirm_destructive": {"type": "boolean", "default": false}
                 }
             }
         },
         {
             "name": "desktop_observe",
-            "description": "Inspect desktop apps/windows via background accessibility driver (Windows UIA / Linux AT-SPI2 / macOS AX): windows, apps, window tree, hybrid (tree + 1024px screenshot), desktop, zoom, screen, cursor, or health.",
+            "description": "Inspect desktop apps/windows via background accessibility driver (windows, apps, window, hybrid, desktop, zoom, screen, cursor, health).",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
@@ -399,7 +399,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_act",
-            "description": "Act on desktop apps in background (never steals focus): single action or 'steps' batch with observe. Use action='select_tab' (pid/window_id/window_title + tab/index) for background WinForms/WPF tabs.",
+            "description": "Background desktop actions (single or steps[] with observe; never steals focus). Use select_tab for WinForms/WPF tabs.",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -466,7 +466,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "batch",
-            "description": "Execute a mixed sequence (or parallel fan-out) of any tools in ONE round-trip. Supports step 'id', '${{steps.<id>.<field>}}' template interpolation, per-step 'retries' (0..3), parallel=true, and return_mode='all'|'last'|'errors_only'.",
+            "description": "Run a sequence or parallel fan-out of tools in 1 call with ${{steps.<id>.<field>}} interpolation and retries (0..3).",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
