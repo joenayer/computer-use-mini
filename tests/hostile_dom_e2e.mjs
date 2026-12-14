@@ -33,6 +33,18 @@ function loadInjectedSource(relPath) {
 const DOM_WALKER_SRC = loadInjectedSource('extension/lib/dom_walker.js');
 const ACTIONS_INJECTED_SRC = loadInjectedSource('extension/lib/actions_injected.js');
 
+function loadExtractTextJs(maxChars = 24000) {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'src/browser/dom_js.rs'), 'utf8');
+  const m = src.match(
+    /pub\(super\)\s+fn\s+extract_text_js\([^)]*\)\s*->\s*String\s*\{\s*format!\(\s*r#"([\s\S]*?)"#\s*\)\s*\}/,
+  );
+  assert.ok(m, 'Could not extract extract_text_js template from src/browser/dom_js.rs');
+  return m[1]
+    .replace(/\{max_chars\}/g, String(maxChars))
+    .replace(/\{\{/g, '{')
+    .replace(/\}\}/g, '}');
+}
+
 const FIXTURES = {
   '/sensitive': `<!doctype html><html><head><title>Sensitive Fields</title></head><body>
     <form>
@@ -246,6 +258,24 @@ const FIXTURES = {
       });
       document.getElementById('submit-disabled').addEventListener('click', () => { window.__disabledClicked = true; });
       document.getElementById('aria-disabled-btn').addEventListener('click', () => { window.__disabledClicked = true; });
+    </script>
+  </body></html>`,
+
+  '/text-walk-visibility': `<!doctype html><html><head><title>Text Walk Visibility</title></head><body>
+    <main>
+      <h1>Visible Heading</h1>
+      <p>Visible body copy <span>with inline span</span>.</p>
+      <div id="shadow-host"></div>
+      <div aria-hidden="true">DECOY_ARIA_HIDDEN</div>
+      <div hidden>DECOY_ATTR_HIDDEN</div>
+      <div style="display:none">DECOY_DISPLAY_NONE</div>
+      <div style="visibility:hidden">DECOY_VISIBILITY_HIDDEN</div>
+      <svg><text>DECOY_SVG_TEXT</text></svg>
+    </main>
+    <script>
+      const host = document.getElementById('shadow-host');
+      const sr = host.attachShadow({ mode: 'open' });
+      sr.innerHTML = '<p>Shadow Visible Text</p><span hidden>DECOY_SHADOW_HIDDEN</span>';
     </script>
   </body></html>`,
 };
@@ -487,6 +517,10 @@ class CdpClient {
   async runSteps(steps, contextId = undefined) {
     const stepsJson = JSON.stringify(steps);
     return this.evalValue(`(() => { ${ACTIONS_INJECTED_SRC}\n return injectedExecuteSteps(${stepsJson}); })()`, contextId);
+  }
+
+  async runExtractText(maxChars = 24000, contextId = undefined) {
+    return this.evalValue(loadExtractTextJs(maxChars), contextId);
   }
 
   close() {
@@ -917,6 +951,28 @@ async function runSuite() {
         assert.equal(ariaDisClick.steps[0]?.disabled, true);
         assert.ok(String(ariaDisClick.steps[0]?.hint || '').includes('force:true'));
         assert.equal(await client.evalValue('window.__disabledClicked'), false);
+      },
+    },
+    {
+      name: '15. CDP extract_text_js fast-path visibility excludes hidden decoys while preserving Shadow DOM text',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/text-walk-visibility`);
+        const res = await client.runExtractText(24000);
+        assert.equal(res.title, 'Text Walk Visibility');
+        const text = String(res.text || '');
+        assert.ok(text.includes('Visible Heading'), `missing visible heading in: ${text}`);
+        assert.ok(text.includes('Visible body copy with inline span'), `missing visible body copy in: ${text}`);
+        assert.ok(text.includes('Shadow Visible Text'), `missing Shadow DOM visible text in: ${text}`);
+        for (const decoy of [
+          'DECOY_ARIA_HIDDEN',
+          'DECOY_ATTR_HIDDEN',
+          'DECOY_DISPLAY_NONE',
+          'DECOY_VISIBILITY_HIDDEN',
+          'DECOY_SVG_TEXT',
+          'DECOY_SHADOW_HIDDEN',
+        ]) {
+          assert.ok(!text.includes(decoy), `hidden decoy "${decoy}" leaked into extracted text: ${text}`);
+        }
       },
     },
   ];
