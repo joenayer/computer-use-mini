@@ -106,7 +106,7 @@ Measured on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_W
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms (**7.7x faster**) |
-| **Verification Gate** | **43/43 E2E · 249/249 Rust tests · 18/18 guardrails · 0 CVEs** | — |
+| **Verification Gate** | **43/43 E2E · 8/8 hostile-DOM E2E · 14/14 ext unit · 276/276 Rust tests · 27/27 guardrails · 0 CVEs** | — |
 
 ### Same-Host Competing MCP Servers
 
@@ -140,8 +140,8 @@ Full benchmark methodology and results: **[benchmarks/RESULTS.md](benchmarks/RES
 | **System (2)** | `about_this_machine`, `system_info` | Live CPU, RAM, disks, listening ports, systemd/Windows services, Docker containers, Tailscale IP |
 | **Shell & PTY (4)** | `shell_exec`, `pty_start`, `pty_io`, `pty_manage` | Audited `sudo --preserve-env`, child env scrubbing, process-group reaping, 512 KB ring buffer, `wait_for`, `wait_idle_ms`, signals |
 | **Filesystem (5)** | `fs_list`, `fs_read`, `fs_search`, `fs_write`, `fs_edit` | `mode="outline"` symbol extractor, UTF-8 pagination, PDF/DOCX/XLSX/Image native blocks, ripgrep search, atomic multi-file `replace_all` + `dry_run` + 64 MB rollback |
-| **Browser (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | MV3 extension bridge + dual-profile CDP fallback, per-agent tab groups & cursors, `action="ask_user"` 2FA handoff, Shadow DOM + iframe coords, `since="latest"` diff (`~65 tok`), `mode="hybrid"` Set-of-Mark JPEG, `set_cookies`/`sync_cookies`, `mode="perf"`, SSRF-safe `fast_fetch` |
-| **Desktop GUI (4)** | `desktop_observe`, `desktop_act`, `desktop_clipboard`, `desktop_advanced` | Non-focus-stealing X11/AT-SPI2 & Windows UIA (`CREATE_NO_WINDOW`), `wait_ms` steps, zoom crops, system clipboard |
+| **Browser (5)** | `browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect` | MV3 extension bridge + dual-profile CDP fallback, cross-origin `<iframe>` piercing (`[f<id>:<N>]` refs in both MV3 and CDP), stale-ref structural fingerprint auto-recovery, click hit-test occlusion guard (`occluded_by` / `force`), `wait_for` (`url_not_contains`, `blocker_cleared`), `downloads`/`wait_download` watcher, per-agent tab groups & cursors, `action="ask_user"` 2FA handoff, Shadow DOM, `since="latest"` diff (`~65 tok`), `mode="hybrid"` Set-of-Mark JPEG, `set_cookies`/`sync_cookies`, `mode="perf"`, SSRF-safe `fast_fetch` |
+| **Desktop GUI (4)** | `desktop_observe`, `desktop_act`, `desktop_clipboard`, `desktop_advanced` | Non-focus-stealing X11/AT-SPI2 & Windows UIA (`CREATE_NO_WINDOW`), fail-closed `expected_title` window verification on `desktop_act`, `wait_ms` steps, zoom crops, system clipboard |
 | **Orchestration (1)** | `batch` | Sequential or parallel fan-out, per-step `retries`/`retry_delay_ms`, `${{steps.<id>.<field>}}` chaining, native image block hoisting |
 
 </details>
@@ -150,7 +150,10 @@ Full benchmark methodology and results: **[benchmarks/RESULTS.md](benchmarks/RES
 
 ```bash
 cargo build --release --locked
+bash scripts/check_guardrails.sh   # 27/27 codified guardrails
 make verify && make verify-win
+make test-ext                      # tests/ext_unit_tests.mjs (extension JS unit tests)
+make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome hostile-DOM E2E)
 ./target/release/mini-mcpd --check
 ```
 
