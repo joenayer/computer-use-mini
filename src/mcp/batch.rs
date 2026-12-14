@@ -169,30 +169,91 @@ pub(super) fn hoist_batch_images(results: &mut [Value]) -> Vec<Value> {
     hoisted
 }
 
-async fn dispatch_with_retries(
-    state: &AppState,
-    perms: &PermissionSet,
-    agent_id: Option<&str>,
-    tool: &str,
-    args: &Value,
+pub(super) fn is_deterministic_error_msg(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "unknown tool",
+        "missing required",
+        "invalid",
+        "permission denied",
+        "forbidden",
+        "blocked by policy",
+        "not allowed",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat))
+}
+
+fn is_deterministic_result_error(v: &Value) -> bool {
+    if result_is_blocked(v) {
+        return true;
+    }
+    if let Some(err_str) = v.get("error").and_then(|e| e.as_str()) {
+        if is_deterministic_error_msg(err_str) {
+            return true;
+        }
+    }
+    if let Some(reason) = v.get("reason").and_then(|r| r.as_str()) {
+        if is_deterministic_error_msg(reason) {
+            return true;
+        }
+    }
+    if let Some(content) = v.get("content").and_then(|c| c.as_array()) {
+        for block in content {
+            if let Some(txt) = block.get("text").and_then(|t| t.as_str()) {
+                if is_deterministic_error_msg(txt) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn retry_backoff_ms(base_delay_ms: u64, attempt: u64) -> u64 {
+    let base = base_delay_ms.clamp(50, 3_000);
+    let shift = attempt.saturating_sub(1).min(10) as u32;
+    base.saturating_mul(1u64 << shift).min(3_000)
+}
+
+async fn run_with_retries<F, Fut>(
     retries: u64,
     retry_delay_ms: u64,
-) -> (anyhow::Result<Value>, u64) {
+    mut f: F,
+) -> (anyhow::Result<Value>, u64)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
     let max_attempts = retries.min(3) + 1;
-    let delay = std::time::Duration::from_millis(retry_delay_ms.clamp(50, 3_000));
     let mut attempt = 0u64;
     loop {
         attempt += 1;
-        let res = dispatch_single(state, perms, agent_id, tool, args).await;
+        let res = f().await;
         let should_retry = match &res {
-            Ok(v) => result_is_error(v) && !result_is_blocked(v),
-            Err(_) => true,
+            Ok(v) => result_is_error(v) && !is_deterministic_result_error(v),
+            Err(e) => !is_deterministic_error_msg(&e.to_string()),
         };
         if !should_retry || attempt >= max_attempts {
             return (res, attempt);
         }
+        let delay = std::time::Duration::from_millis(retry_backoff_ms(retry_delay_ms, attempt));
         tokio::time::sleep(delay).await;
     }
+}
+
+async fn dispatch_with_retries<F, Fut>(
+    dispatch: &F,
+    tool: &str,
+    args: &Value,
+    retries: u64,
+    retry_delay_ms: u64,
+) -> (anyhow::Result<Value>, u64)
+where
+    F: Fn(&str, &Value) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
+    run_with_retries(retries, retry_delay_ms, || dispatch(tool, args)).await
 }
 
 pub(super) fn batch_validation_err(msg: impl Into<String>) -> (Value, Vec<Value>, bool, bool) {
@@ -215,6 +276,20 @@ pub(super) async fn handle_batch(
     agent_id: Option<&str>,
     args: &Value,
 ) -> (Value, Vec<Value>, bool, bool) {
+    handle_batch_with(args, |t, a| {
+        let t = t.to_string();
+        let a = a.clone();
+        async move { dispatch_single(state, perms, agent_id, &t, &a).await }
+    })
+    .await
+}
+
+async fn handle_batch_with<F, Fut>(args: &Value, dispatch: F) -> (Value, Vec<Value>, bool, bool)
+where
+    F: Fn(&str, &Value) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
+    let batch_t0 = std::time::Instant::now();
     let Some(calls) = args.get("calls").and_then(|v| v.as_array()).cloned() else {
         return batch_validation_err("missing or invalid 'calls' array");
     };
@@ -266,14 +341,16 @@ pub(super) async fn handle_batch(
 
     let mut had_error = false;
     let mut had_blocked = false;
+    let dispatch_ref = &dispatch;
     let results: Vec<Value> = if parallel {
         let futs = calls.iter().enumerate().map(|(i, c)| async move {
+            let step_t0 = std::time::Instant::now();
             let t = c.get("tool").and_then(|v| v.as_str()).unwrap_or("");
             let a = c.get("args").cloned().unwrap_or_else(|| json!({}));
             let step_id = c.get("id").and_then(|v| v.as_str());
             if t == "batch" {
                 return (
-                    json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": "nested batch not allowed"}),
+                    json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": 0, "error": "nested batch not allowed"}),
                     true,
                     false,
                 );
@@ -283,21 +360,20 @@ pub(super) async fn handle_batch(
                 .get("retry_delay_ms")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(250);
-            match dispatch_with_retries(state, perms, agent_id, t, &a, retries, retry_delay_ms)
-                .await
-            {
+            let res = dispatch_with_retries(dispatch_ref, t, &a, retries, retry_delay_ms).await;
+            let duration_ms = step_t0.elapsed().as_millis() as u64;
+            match res {
                 (Ok(v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
-                    let mut entry =
-                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v});
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "duration_ms": duration_ms, "result": v});
                     if attempts > 1 {
                         entry["attempts"] = json!(attempts);
                     }
                     (entry, is_err, is_blocked)
                 }
                 (Err(e), attempts) => {
-                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()});
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": duration_ms, "error": e.to_string()});
                     if attempts > 1 {
                         entry["attempts"] = json!(attempts);
                     }
@@ -321,6 +397,7 @@ pub(super) async fn handle_batch(
         let mut out = Vec::new();
         let mut ctx: HashMap<String, Value> = HashMap::new();
         for (i, c) in calls.iter().enumerate() {
+            let step_t0 = std::time::Instant::now();
             let t = c.get("tool").and_then(|v| v.as_str()).unwrap_or("");
             let raw_args = c.get("args").cloned().unwrap_or_else(|| json!({}));
             let a = interpolate_value(&raw_args, &ctx);
@@ -328,7 +405,7 @@ pub(super) async fn handle_batch(
 
             if t == "batch" {
                 had_error = true;
-                out.push(json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": "nested batch not allowed"}));
+                out.push(json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": 0, "error": "nested batch not allowed"}));
                 if !cont {
                     break;
                 }
@@ -339,9 +416,9 @@ pub(super) async fn handle_batch(
                 .get("retry_delay_ms")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(250);
-            match dispatch_with_retries(state, perms, agent_id, t, &a, retries, retry_delay_ms)
-                .await
-            {
+            let res = dispatch_with_retries(dispatch_ref, t, &a, retries, retry_delay_ms).await;
+            let duration_ms = step_t0.elapsed().as_millis() as u64;
+            match res {
                 (Ok(v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
@@ -370,8 +447,7 @@ pub(super) async fn handle_batch(
                             ctx.insert(sid.clone(), ctx_val);
                         }
                     }
-                    let mut entry =
-                        json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "result": v});
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "duration_ms": duration_ms, "result": v});
                     if attempts > 1 {
                         entry["attempts"] = json!(attempts);
                     }
@@ -382,7 +458,7 @@ pub(super) async fn handle_batch(
                 }
                 (Err(e), attempts) => {
                     had_error = true;
-                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "error": e.to_string()});
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": duration_ms, "error": e.to_string()});
                     if attempts > 1 {
                         entry["attempts"] = json!(attempts);
                     }
@@ -396,6 +472,7 @@ pub(super) async fn handle_batch(
         out
     };
 
+    let completed = results.len();
     let mut filtered = match return_mode {
         "last" => results.last().cloned().map(|x| vec![x]).unwrap_or_default(),
         "errors_only" => results
@@ -407,11 +484,136 @@ pub(super) async fn handle_batch(
 
     let hoisted_images = hoist_batch_images(&mut filtered);
     let is_err = batch_should_set_is_error(had_error, had_blocked, cont);
+    let elapsed_ms = batch_t0.elapsed().as_millis() as u64;
 
     (
-        json!({"batch_results": filtered, "had_error": had_error, "had_blocked": had_blocked}),
+        json!({
+            "batch_results": filtered,
+            "had_error": had_error,
+            "had_blocked": had_blocked,
+            "completed": completed,
+            "elapsed_ms": elapsed_ms
+        }),
         hoisted_images,
         is_err,
         had_blocked,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn retry_backoff_scales_exponentially_and_caps() {
+        assert_eq!(retry_backoff_ms(50, 1), 50);
+        assert_eq!(retry_backoff_ms(50, 2), 100);
+        assert_eq!(retry_backoff_ms(50, 3), 200);
+        assert_eq!(retry_backoff_ms(1_000, 1), 1_000);
+        assert_eq!(retry_backoff_ms(1_000, 2), 2_000);
+        assert_eq!(retry_backoff_ms(1_000, 3), 3_000);
+        assert_eq!(retry_backoff_ms(10, 1), 50);
+    }
+
+    #[tokio::test]
+    async fn deterministic_error_skips_retry_immediately() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let t0 = std::time::Instant::now();
+        let c = calls.clone();
+        let (res, attempts) = run_with_retries(3, 500, || {
+            let c = c.clone();
+            async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                Err(anyhow::anyhow!("unknown tool 'bogus_tool'"))
+            }
+        })
+        .await;
+        assert!(res.is_err());
+        assert_eq!(attempts, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(t0.elapsed().as_millis() < 200);
+
+        // Also skip retry on Ok(isError: true) deterministic payload
+        let c2 = calls.clone();
+        let (res2, attempts2) = run_with_retries(3, 500, || {
+            let c2 = c2.clone();
+            async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({
+                    "isError": true,
+                    "content": [{"type": "text", "text": "permission denied for path"}]
+                }))
+            }
+        })
+        .await;
+        assert!(res2.is_ok());
+        assert_eq!(attempts2, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn transient_error_retries_with_backoff() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let t0 = std::time::Instant::now();
+        let c = calls.clone();
+        let (res, attempts) = run_with_retries(3, 50, || {
+            let c = c.clone();
+            async move {
+                let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                if n < 3 {
+                    Err(anyhow::anyhow!("temporary connection reset"))
+                } else {
+                    Ok(json!({"ok": true, "attempt": n}))
+                }
+            }
+        })
+        .await;
+        assert_eq!(attempts, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(res.unwrap()["attempt"], json!(3));
+        // Backoff: 50ms + 100ms = 150ms (allow slight timer jitter)
+        assert!(t0.elapsed().as_millis() >= 120);
+    }
+
+    #[tokio::test]
+    async fn batch_output_includes_duration_ms_elapsed_ms_and_completed() {
+        let args = json!({
+            "calls": [
+                {"id": "s1", "tool": "ok_tool", "args": {"v": 1}},
+                {"id": "s2", "tool": "ok_tool", "args": {"v": 2}}
+            ],
+            "return_mode": "last"
+        });
+        let (body, _, is_err, had_blocked) = handle_batch_with(&args, |_t, a| {
+            let a = a.clone();
+            async move { Ok(json!({"echo": a["v"]})) }
+        })
+        .await;
+        assert!(!is_err);
+        assert!(!had_blocked);
+        assert_eq!(body["completed"], json!(2));
+        assert!(body["elapsed_ms"].is_u64());
+        let rows = body["batch_results"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], json!("s2"));
+        assert!(rows[0]["duration_ms"].is_u64());
+
+        // Parallel mode also populates duration_ms, elapsed_ms, and completed
+        let par_args = json!({
+            "parallel": true,
+            "calls": [
+                {"id": "p1", "tool": "ok_tool", "args": {}},
+                {"id": "p2", "tool": "ok_tool", "args": {}}
+            ]
+        });
+        let (par_body, _, _, _) =
+            handle_batch_with(&par_args, |_t, _a| async { Ok(json!({"ok": true})) }).await;
+        assert_eq!(par_body["completed"], json!(2));
+        assert!(par_body["elapsed_ms"].is_u64());
+        for row in par_body["batch_results"].as_array().unwrap() {
+            assert!(row["duration_ms"].is_u64());
+        }
+    }
 }

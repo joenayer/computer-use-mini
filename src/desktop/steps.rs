@@ -57,7 +57,41 @@ pub(super) fn canonicalize_action_name(act: &str) -> Option<&'static str> {
         "press" => Some("press_key"),
         "kill" => Some("kill_app"),
         "tab" => Some("select_tab"),
+        "dblclick" | "doubleclick" => Some("double_click"),
+        "rightclick" | "context_click" => Some("right_click"),
+        "focus" | "activate" | "focus_window" => Some("bring_to_front"),
+        "shortcut" => Some("hotkey"),
         _ => None,
+    }
+}
+
+pub(super) fn unsupported_action_hint(action: &str) -> Option<&'static str> {
+    match action.trim().to_ascii_lowercase().as_str() {
+        "screenshot" | "observe" | "snapshot" | "capture" | "inspect" | "list_windows"
+        | "windows" | "apps" | "list_apps" | "read_screen" => Some(
+            "hint: use desktop_observe (mode='hybrid'|'window'|'desktop'|'windows'|'apps') to inspect or screenshot the desktop",
+        ),
+        "copy" | "paste" | "clipboard" | "read_clipboard" | "write_clipboard" => Some(
+            "hint: use desktop_clipboard (action='read'|'write') or hotkey ['ctrl', 'c']/['ctrl', 'v']",
+        ),
+        "run_script" | "script" | "record" | "start_recording" | "stop_recording" => Some(
+            "hint: use desktop_advanced for run_script, recording, or session operations",
+        ),
+        _ => None,
+    }
+}
+
+fn normalize_key_alias(key: &str) -> String {
+    let trimmed = key.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "control" => "ctrl".to_string(),
+        "esc" => "Escape".to_string(),
+        "return" => "Enter".to_string(),
+        "del" => "Delete".to_string(),
+        "spacebar" => "Space".to_string(),
+        "cmd" | "command" | "meta" | "win" | "windows" => "super".to_string(),
+        "opt" | "option" => "alt".to_string(),
+        _ => trimmed.to_string(),
     }
 }
 
@@ -136,28 +170,41 @@ pub(super) fn normalize_common_fields(out: &mut serde_json::Map<String, Value>) 
             if let Some(keys_val) = out.get("keys").cloned() {
                 if let Some(s) = keys_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     out.remove("keys");
-                    out.insert("key".into(), Value::String(s.to_string()));
+                    out.insert("key".into(), Value::String(normalize_key_alias(s)));
                 } else if let Some(arr) = keys_val.as_array() {
                     if arr.len() == 1 {
                         if let Some(s) = arr[0].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                             out.remove("keys");
-                            out.insert("key".into(), Value::String(s.to_string()));
+                            out.insert("key".into(), Value::String(normalize_key_alias(s)));
                         }
                     }
                 }
+            }
+        } else if let Some(s) = out.get("key").and_then(|v| v.as_str()).map(str::to_string) {
+            let norm = normalize_key_alias(&s);
+            if norm != s {
+                out.insert("key".into(), Value::String(norm));
             }
         }
     } else if act == "hotkey" {
         if !out.contains_key("keys") || out.get("keys").is_some_and(Value::is_null) {
             if let Some(key_val) = out.remove("key") {
-                if key_val.is_array() {
-                    out.insert("keys".into(), key_val);
+                if let Some(arr) = key_val.as_array() {
+                    let norm: Vec<Value> = arr
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .map(|s| Value::String(normalize_key_alias(s)))
+                                .unwrap_or_else(|| v.clone())
+                        })
+                        .collect();
+                    out.insert("keys".into(), Value::Array(norm));
                 } else if let Some(s) = key_val.as_str() {
                     let parts: Vec<Value> = s
                         .split('+')
                         .map(str::trim)
                         .filter(|p| !p.is_empty())
-                        .map(|p| Value::String(p.to_string()))
+                        .map(|p| Value::String(normalize_key_alias(p)))
                         .collect();
                     if !parts.is_empty() {
                         out.insert("keys".into(), Value::Array(parts));
@@ -169,11 +216,21 @@ pub(super) fn normalize_common_fields(out: &mut serde_json::Map<String, Value>) 
                 .split('+')
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
-                .map(|p| Value::String(p.to_string()))
+                .map(|p| Value::String(normalize_key_alias(p)))
                 .collect();
             if !parts.is_empty() {
                 out.insert("keys".into(), Value::Array(parts));
             }
+        } else if let Some(arr) = out.get("keys").and_then(|v| v.as_array()).cloned() {
+            let norm: Vec<Value> = arr
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(|s| Value::String(normalize_key_alias(s)))
+                        .unwrap_or_else(|| v.clone())
+                })
+                .collect();
+            out.insert("keys".into(), Value::Array(norm));
         }
     }
 }
@@ -328,8 +385,11 @@ pub(super) fn normalize_and_validate_steps(
             }
             Some(Value::String(act)) => {
                 if !is_supported_step_action(act) {
+                    let hint = unsupported_action_hint(act)
+                        .map(|h| format!(" ({h})"))
+                        .unwrap_or_default();
                     return Err(anyhow!(
-                        "steps[{idx}] has invalid action '{act}'; supported actions: {SUPPORTED_DESKTOP_ACTIONS}"
+                        "steps[{idx}] has invalid action '{act}'{hint}; supported actions: {SUPPORTED_DESKTOP_ACTIONS}"
                     ));
                 }
             }
