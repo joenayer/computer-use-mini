@@ -1,10 +1,8 @@
+use super::http::is_allowed_test_link;
 use super::present::{
-    humanize_admin_text, humanize_guard_reason, read_audit_entries_filtered, AuditFilter,
-    MAX_AUDIT_TAIL_BYTES,
+    humanize_guard_reason, read_audit_entries_filtered, AuditFilter, MAX_AUDIT_TAIL_BYTES,
 };
-use super::{
-    active_tunnel_url, ext_token_configured, read_body_with_limit, read_json_body, AdminResponse,
-};
+use super::{read_json_body, AdminResponse};
 use crate::cli::McpClient;
 use crate::guard;
 use crate::mcp::AppState;
@@ -17,7 +15,7 @@ use std::collections::HashMap;
 #[cfg(test)]
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 struct GuardTestReq {
@@ -47,6 +45,29 @@ struct UpdatePrimaryReq {
     color: Option<String>,
     #[serde(default)]
     enabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct PresetReq {
+    preset: String,
+}
+
+#[derive(Deserialize)]
+struct TestLinkReq {
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct HandoffResolveReq {
+    id: String,
+    #[serde(default = "default_true")]
+    approved: bool,
+    #[serde(default)]
+    reply: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn parse_query_params(query: Option<&str>) -> HashMap<String, String> {
@@ -92,51 +113,6 @@ pub(super) fn read_audit_entries_with_cap(
         ..AuditFilter::default()
     };
     read_audit_entries_filtered(path, limit, &filter, max_tail_bytes)
-}
-
-fn extract_ua_major<'a>(ua: &'a str, token: &str) -> Option<&'a str> {
-    let idx = ua.find(token)?;
-    let rest = &ua[idx + token.len()..];
-    let major_end = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
-    let major = &rest[..major_end];
-    if major.is_empty() {
-        None
-    } else {
-        Some(major)
-    }
-}
-
-pub(super) fn summarize_browser_ua(ua: &str) -> String {
-    let trimmed = ua.trim();
-    if trimmed.is_empty() {
-        return "Browser".to_string();
-    }
-    for (token, label) in [
-        ("Edg/", "Edge"),
-        ("Edge/", "Edge"),
-        ("OPR/", "Opera"),
-        ("Chromium/", "Chromium"),
-        ("Chrome/", "Chrome"),
-        ("Firefox/", "Firefox"),
-    ] {
-        if let Some(major) = extract_ua_major(trimmed, token) {
-            return format!("{label} {major}");
-        }
-    }
-    if trimmed.contains("Safari/") {
-        if let Some(major) = extract_ua_major(trimmed, "Version/") {
-            return format!("Safari {major}");
-        }
-        return "Safari".to_string();
-    }
-    trimmed
-        .chars()
-        .take(32)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
 }
 
 fn evaluate_guard_test(
@@ -202,275 +178,6 @@ fn evaluate_guard_test(
         }
         _ => Err("mode must be 'command' or 'path'"),
     }
-}
-
-fn run_admin_doctor(state: &AppState, base_url: &str, port: u16) -> Vec<Value> {
-    let policy_path = state.policy.path();
-    let policy_check = match std::fs::metadata(policy_path) {
-        Ok(meta) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = meta.permissions().mode() & 0o777;
-                if mode == 0o600 {
-                    json!({
-                        "name": "policy",
-                        "ok": true,
-                        "detail": format!("{} (mode 0600)", policy_path.display())
-                    })
-                } else {
-                    json!({
-                        "name": "policy",
-                        "ok": false,
-                        "detail": format!("{} (mode {:04o}, expected 0600)", policy_path.display(), mode)
-                    })
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = meta;
-                json!({
-                    "name": "policy",
-                    "ok": true,
-                    "detail": format!("{} (exists)", policy_path.display())
-                })
-            }
-        }
-        Err(_) => json!({
-            "name": "policy",
-            "ok": false,
-            "detail": format!("{} not found (using built-in defaults)", policy_path.display())
-        }),
-    };
-
-    let ext = state.ext_bridge.status();
-    let ext_connected = ext
-        .get("connected")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let ext_check = if ext_connected {
-        let browser = summarize_browser_ua(
-            ext.get("browser")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Chrome"),
-        );
-        let version = ext
-            .get("version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        let wins = ext
-            .get("agent_windows")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        let server_version = env!("CARGO_PKG_VERSION");
-        let version_ok = version == server_version;
-        let detail = if version_ok {
-            format!("Connected ({browser} v{version}, {wins} agent window(s))")
-        } else {
-            format!(
-                "Extension version mismatch ({browser} v{version}, server v{server_version}; reload extension)"
-            )
-        };
-        json!({
-            "name": "extension",
-            "ok": version_ok,
-            "detail": humanize_admin_text(&detail)
-        })
-    } else {
-        json!({
-            "name": "extension",
-            "ok": false,
-            "detail": "Extension disconnected (using built-in browser control)"
-        })
-    };
-
-    let browser_check = match crate::cli::detect_browser_binary() {
-        Some(bin) => json!({
-            "name": "browser",
-            "ok": true,
-            "detail": bin
-        }),
-        None => json!({
-            "name": "browser",
-            "ok": false,
-            "detail": "No Chromium-based browser found on this computer"
-        }),
-    };
-
-    let oauth_check = match state.oauth_upstream.as_deref() {
-        Some(_) => json!({
-            "name": "oauth",
-            "ok": true,
-            "detail": "Sign-in provider configured"
-        }),
-        None => json!({
-            "name": "oauth",
-            "ok": true,
-            "detail": "Using private agent links (default)"
-        }),
-    };
-
-    let ext_tok = ext_token_configured();
-    let ext_token_check = json!({
-        "name": "ext_token",
-        "ok": true,
-        "detail": if ext_tok {
-            "Extension token configured"
-        } else {
-            "Local connections only (default)"
-        }
-    });
-
-    let tunnel_url = active_tunnel_url();
-    let tunnel_check = if let Some(u) = tunnel_url {
-        json!({
-            "name": "tunnel",
-            "ok": true,
-            "detail": format!("active ({u})")
-        })
-    } else if base_url.starts_with("https://") {
-        json!({
-            "name": "tunnel",
-            "ok": true,
-            "detail": format!("public HTTPS configured ({base_url})")
-        })
-    } else if let Some(err) = super::tunnel::last_tunnel_error() {
-        json!({
-            "name": "tunnel",
-            "ok": false,
-            "detail": humanize_admin_text(&err)
-        })
-    } else {
-        json!({
-            "name": "tunnel",
-            "ok": false,
-            "detail": "inactive (localhost only)"
-        })
-    };
-
-    let upd = state.updater.status_json();
-    let upd_state = upd.get("state").and_then(|v| v.as_str()).unwrap_or("idle");
-    let upd_ok = upd_state != "error";
-    let upd_detail = if upd_ok {
-        let current = upd
-            .get("current_version")
-            .and_then(|v| v.as_str())
-            .unwrap_or(env!("CARGO_PKG_VERSION"));
-        if upd
-            .get("update_available")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            let latest = upd
-                .get("latest_version")
-                .and_then(|v| v.as_str())
-                .unwrap_or("newer");
-            format!("v{current} (update available: v{latest})")
-        } else {
-            format!("v{current} ({upd_state})")
-        }
-    } else {
-        let err = upd
-            .get("last_error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("update check failed");
-        humanize_admin_text(&format!("Update error: {err}"))
-    };
-    let updater_check = json!({
-        "name": "updater",
-        "ok": upd_ok,
-        "detail": upd_detail
-    });
-
-    let port_check = json!({
-        "name": "port",
-        "ok": true,
-        "detail": format!("listening on port {port} ({base_url})")
-    });
-
-    vec![
-        policy_check,
-        ext_check,
-        browser_check,
-        oauth_check,
-        ext_token_check,
-        tunnel_check,
-        updater_check,
-        port_check,
-    ]
-}
-
-async fn fetch_admin_browser_tabs(
-    state: &AppState,
-) -> (&'static str, Option<&'static str>, Vec<Value>) {
-    if state.ext_bridge.is_connected() {
-        if let Ok(Ok(val)) = tokio::time::timeout(
-            Duration::from_secs(2),
-            state
-                .ext_bridge
-                .call("tabs", json!({"action": "list"}), 2000),
-        )
-        .await
-        {
-            let tabs = val
-                .get("tabs")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            return ("extension", Some("user"), tabs);
-        }
-    }
-
-    if let Ok(Ok(val)) = tokio::time::timeout(
-        Duration::from_secs(2),
-        state.browser.tabs(&json!({
-            "action": "list",
-            "transport": "cdp",
-            "profile": "user"
-        })),
-    )
-    .await
-    {
-        let tabs = val
-            .get("tabs")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        return ("cdp", Some("user"), tabs);
-    }
-
-    let agent_cdp_port: u16 = std::env::var("MINI_MCP_AGENT_CDP_PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(9223);
-    if let Ok(Ok(resp)) = tokio::time::timeout(
-        Duration::from_millis(800),
-        state
-            .http_client
-            .get(format!("http://127.0.0.1:{agent_cdp_port}/json/list"))
-            .send(),
-    )
-    .await
-    {
-        if resp.status().is_success() {
-            if let Ok(raw) = resp.json::<Vec<Value>>().await {
-                let tabs: Vec<Value> = raw
-                    .into_iter()
-                    .filter(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
-                    .map(|t| {
-                        json!({
-                            "tab_id": t["id"],
-                            "title": t["title"],
-                            "url": t["url"]
-                        })
-                    })
-                    .collect();
-                return ("cdp", Some("agent"), tabs);
-            }
-        }
-    }
-
-    ("none", None, Vec::new())
 }
 
 pub(super) async fn handle_audit(query_str: Option<&str>) -> AdminResponse {
@@ -590,141 +297,133 @@ pub(super) async fn handle_rollback_restore(state: &Arc<AppState>, rb_id: &str) 
     }
 }
 
-pub(super) async fn handle_browser_tabs(state: &Arc<AppState>) -> AdminResponse {
-    let (transport, profile, tabs) = fetch_admin_browser_tabs(state).await;
+pub(super) async fn handle_handoff_resolve(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    body: Body,
+) -> AdminResponse {
+    let req: HandoffResolveReq =
+        match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+    let id = req.id.trim();
+    if id.is_empty() {
+        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "missing 'id'");
+    }
+    let resolved = state.handoffs.resolve(id, req.approved, req.reply);
+    if !resolved {
+        return AdminResponse::json_err(StatusCode::NOT_FOUND, "not found");
+    }
     AdminResponse::json_ok(json!({
-        "transport": transport,
-        "profile": profile,
-        "tabs": tabs
+        "ok": true,
+        "resolved": true,
+        "id": id,
+        "approved": req.approved
     }))
 }
 
-pub(super) async fn handle_reload_extension(state: &Arc<AppState>) -> AdminResponse {
-    if !state.ext_bridge.is_connected() {
-        return AdminResponse::json_err(StatusCode::SERVICE_UNAVAILABLE, "extension not connected");
+pub(super) async fn handle_test_link(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    body: Body,
+    base_url: &str,
+    primary_url: &str,
+) -> AdminResponse {
+    let body: TestLinkReq = match read_json_body(headers, body, 16 * 1024, "Invalid JSON").await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let target = body.url.trim().to_string();
+    let port = crate::configured_port();
+    let cfg = state.policy.snapshot();
+    if !is_allowed_test_link(&target, primary_url, base_url, port, &cfg) {
+        return AdminResponse::json_err(
+            StatusCode::FORBIDDEN,
+            "Link target does not match this server",
+        );
     }
-    match tokio::time::timeout(
-        Duration::from_secs(3),
-        state.ext_bridge.call("reload_extension", json!({}), 3000),
-    )
-    .await
-    {
-        Ok(Ok(_)) => AdminResponse::json_ok(json!({ "ok": true, "reloading": true })),
-        Ok(Err(e)) => {
-            let msg = e.to_string();
-            let status = if msg.to_ascii_lowercase().contains("not connected") {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            AdminResponse::json_err(status, msg)
+    let t0 = Instant::now();
+    let rpc = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "control-center",
+                "version": env!("CARGO_PKG_VERSION")
+            }
         }
-        Err(_) => {
-            AdminResponse::json_err(StatusCode::GATEWAY_TIMEOUT, "extension reload timed out")
-        }
-    }
-}
-
-pub(super) fn spawn_detached_and_reap(mut cmd: tokio::process::Command) -> std::io::Result<()> {
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn()?;
-    tokio::spawn(async move {
-        let _ = child.wait().await;
     });
-    Ok(())
-}
-
-pub(super) async fn handle_open_chrome_extensions() -> AdminResponse {
-    let bin = match tokio::task::spawn_blocking(crate::cli::detect_browser_binary).await {
-        Ok(Some(b)) => b,
-        Ok(None) => {
-            return AdminResponse::json_err(
-                StatusCode::NOT_FOUND,
-                "No Chromium-based browser found — open chrome://extensions manually",
-            );
-        }
-        Err(e) => {
-            return AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-        }
-    };
-    let mut cmd = tokio::process::Command::new(&bin);
-    cmd.arg("chrome://extensions");
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    match spawn_detached_and_reap(cmd) {
-        Ok(()) => AdminResponse::json_ok(json!({
-            "ok": true,
-            "opened": "chrome://extensions",
-            "browser": bin
-        })),
-        Err(e) => AdminResponse::json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to launch browser: {e}"),
-        ),
-    }
-}
-
-pub(super) async fn handle_open_extension_dir(state: &Arc<AppState>) -> AdminResponse {
-    let configured = state.policy.snapshot().auto_update.extension_dir;
-    let dir = match tokio::task::spawn_blocking(move || {
-        let dir = crate::updater::apply::resolve_extension_dir(configured.as_deref())?;
-        let has_manifest = dir.is_dir() && dir.join("manifest.json").is_file();
-        Some((dir, has_manifest))
-    })
-    .await
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(6))
+        .build()
+        .unwrap_or_else(|_| state.http_client.clone());
+    match client
+        .post(&target)
+        .timeout(Duration::from_secs(6))
+        .json(&rpc)
+        .send()
+        .await
     {
-        Ok(Some((dir, true))) => dir,
-        Ok(Some((_, false))) => {
-            return AdminResponse::json_err(
-                StatusCode::NOT_FOUND,
-                "Extension folder is missing manifest.json",
-            );
+        Ok(mut resp) => {
+            let status = resp.status().as_u16();
+            let latency_ms = t0.elapsed().as_millis() as u64;
+            let ok = if status == 200 {
+                const MAX_TEST_LINK_BODY: usize = 64 * 1024;
+                let mut buf = Vec::new();
+                let mut read_ok = true;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if buf.len().saturating_add(chunk.len()) > MAX_TEST_LINK_BODY {
+                                read_ok = false;
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk);
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            read_ok = false;
+                            break;
+                        }
+                    }
+                }
+                read_ok
+                    && serde_json::from_slice::<Value>(&buf)
+                        .ok()
+                        .and_then(|j| j.get("result").cloned())
+                        .is_some()
+            } else {
+                false
+            };
+            AdminResponse::json_ok(json!({
+                "ok": ok,
+                "status": status,
+                "latency_ms": latency_ms
+            }))
         }
-        Ok(None) => {
-            return AdminResponse::json_err(
-                StatusCode::NOT_FOUND,
-                "Extension folder not found on this host",
-            );
-        }
-        Err(e) => {
-            return AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-        }
-    };
-    #[cfg(target_os = "macos")]
-    let cmd = {
-        let mut c = tokio::process::Command::new("open");
-        c.arg(&dir);
-        c
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let cmd = {
-        let mut c = tokio::process::Command::new("xdg-open");
-        c.arg(&dir);
-        c
-    };
-    #[cfg(windows)]
-    let cmd = {
-        let mut c = tokio::process::Command::new("explorer.exe");
-        c.arg(&dir);
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        c
-    };
-    match spawn_detached_and_reap(cmd) {
-        Ok(()) => AdminResponse::json_ok(json!({
-            "ok": true,
-            "path": dir.to_string_lossy()
-        })),
-        Err(e) => AdminResponse::json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to open extension folder: {e}"),
+        Err(_) => AdminResponse::json_ok(
+            json!({ "ok": false, "error": "Could not reach this address. Check the connection and try again." }),
         ),
     }
+}
+
+pub(super) async fn handle_preset(headers: &HeaderMap, body: Body) -> AdminResponse {
+    let body: PresetReq = match read_json_body(headers, body, 64 * 1024, "Invalid JSON").await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    if !matches!(
+        body.preset.as_str(),
+        "full" | "coder" | "browser" | "readonly" | "screen"
+    ) {
+        return AdminResponse::json_err(StatusCode::BAD_REQUEST, "unknown preset");
+    }
+    AdminResponse::json_ok(crate::policy::PermissionSet::from_preset(&body.preset))
 }
 
 pub(super) fn handle_mcp_config(
@@ -800,16 +499,6 @@ pub(super) fn handle_mcp_config(
     }))
 }
 
-pub(super) async fn handle_doctor(state: &Arc<AppState>, base_url: &str) -> AdminResponse {
-    let port = crate::configured_port();
-    let state = state.clone();
-    let base_url = base_url.to_string();
-    match tokio::task::spawn_blocking(move || run_admin_doctor(&state, &base_url, port)).await {
-        Ok(checks) => AdminResponse::json_ok(json!({ "checks": checks })),
-        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    }
-}
-
 pub(super) async fn handle_agent_rotate(
     state: &Arc<AppState>,
     agent_id: &str,
@@ -826,76 +515,6 @@ pub(super) async fn handle_agent_rotate(
         Ok(Err(e)) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
-}
-
-#[derive(Deserialize, Default)]
-struct UpdateApplyReq {
-    #[serde(default)]
-    version: Option<String>,
-    #[serde(default)]
-    no_restart: bool,
-}
-
-pub(super) async fn handle_update_check(state: &Arc<AppState>) -> AdminResponse {
-    match state.updater.check_now().await {
-        Ok(status) => AdminResponse::json_ok(status),
-        Err(e) => AdminResponse::json_err(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
-}
-
-pub(super) async fn handle_update_apply(
-    state: &Arc<AppState>,
-    headers: &HeaderMap,
-    body: Body,
-) -> AdminResponse {
-    let bytes = match read_body_with_limit(headers, body, 16 * 1024).await {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
-    let req: UpdateApplyReq = if bytes.is_empty() {
-        UpdateApplyReq::default()
-    } else {
-        match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(_) => {
-                return AdminResponse::json_err(StatusCode::BAD_REQUEST, "Invalid JSON");
-            }
-        }
-    };
-    let version = req
-        .version
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if let Some(ref v) = version {
-        if !crate::updater::github::is_valid_release_tag(v) {
-            return AdminResponse::json_err(StatusCode::BAD_REQUEST, "invalid release version tag");
-        }
-    }
-    if state.updater.is_busy() {
-        return AdminResponse::json_err(StatusCode::CONFLICT, "update already in progress");
-    }
-    if req.no_restart {
-        return match state.updater.apply_now(version, true).await {
-            Ok(status) => AdminResponse::json_ok(status),
-            Err(e) => AdminResponse::json_err(StatusCode::BAD_GATEWAY, e.to_string()),
-        };
-    }
-    let updater = state.updater.clone();
-    let version_for_task = version.clone();
-    tokio::spawn(async move {
-        if let Err(e) = updater.apply_now(version_for_task, false).await {
-            tracing::warn!(error = %e, "Admin update apply failed");
-        }
-    });
-    AdminResponse::json_status(
-        StatusCode::ACCEPTED,
-        json!({
-            "ok": true,
-            "status": "applying",
-            "version": version,
-            "no_restart": false
-        }),
-    )
 }
 
 pub(super) async fn handle_primary_patch(
