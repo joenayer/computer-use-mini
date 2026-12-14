@@ -52,12 +52,14 @@ function utilityStatus(label, tone = '') {
   return `<span class="utility-status ${tone}">${esc(label)}</span>`;
 }
 
+const UTILITY_DATETIME_FMT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+
 function utilityTime(value) {
   if (value == null || value === '' || value === 0 || value === '0') return '—';
   const date = new Date(value);
   const ms = date.valueOf();
   if (Number.isNaN(ms) || ms <= 0) return '—';
-  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+  return UTILITY_DATETIME_FMT.format(date);
 }
 
 function utilityBytes(value) {

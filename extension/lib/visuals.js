@@ -538,40 +538,54 @@ async function applyVisualIndicator(tab, visual, point = null) {
   if (!tab || !tab.id || !visual) return;
   if (disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) return;
   const epoch = tabVisualEpoch.get(tab.id) || 0;
-  let assignedGroupId = tabVisualMeta.get(tab.id)?.groupId ?? null;
+  const prevMeta = tabVisualMeta.get(tab.id);
+  let assignedGroupId = prevMeta?.groupId ?? null;
   try {
     if (visual.enabled && visual.show_tab_groups && chrome.tabs && chrome.tabs.group && chrome.tabGroups) {
       const key = `${visual.id || "primary"}:${tab.windowId}`;
       const existingGroupId = agentTabGroups.get(key);
-      let groupId = null;
-      if (typeof existingGroupId === "number") {
-        try {
-          groupId = await chrome.tabs.group({ groupId: existingGroupId, tabIds: [tab.id] });
-        } catch (_) {
-          agentTabGroups.delete(key);
+      const alreadyInGroup =
+        typeof existingGroupId === "number" &&
+        (tab.groupId === existingGroupId || (tab.groupId === undefined && prevMeta?.groupId === existingGroupId));
+      const sameGroupMeta =
+        alreadyInGroup &&
+        prevMeta?.groupId === existingGroupId &&
+        prevMeta?.visual?.name === visual.name &&
+        prevMeta?.visual?.color === visual.color;
+
+      if (sameGroupMeta) {
+        assignedGroupId = existingGroupId;
+      } else {
+        let groupId = alreadyInGroup ? existingGroupId : null;
+        if (groupId === null && typeof existingGroupId === "number") {
+          try {
+            groupId = await chrome.tabs.group({ groupId: existingGroupId, tabIds: [tab.id] });
+          } catch (_) {
+            agentTabGroups.delete(key);
+          }
         }
-      }
-      if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
-        if (typeof groupId === "number") {
+        if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
+          if (typeof groupId === "number") {
+            try { await chrome.tabs.ungroup(tab.id); } catch (err) { logIgnored("applyVisualIndicator.ungroup", err); }
+            await pruneEmptyTabGroup(groupId);
+          }
+          return;
+        }
+        if (groupId === null) {
+          groupId = await chrome.tabs.group({ tabIds: [tab.id] });
+          agentTabGroups.set(key, groupId);
+        }
+        if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
           try { await chrome.tabs.ungroup(tab.id); } catch (err) { logIgnored("applyVisualIndicator.ungroup", err); }
           await pruneEmptyTabGroup(groupId);
+          return;
         }
-        return;
+        assignedGroupId = groupId;
+        await chrome.tabGroups.update(groupId, {
+          title: String(visual.name || "Agent").slice(0, 22),
+          color: hexToChromeGroupColor(visual.color),
+        });
       }
-      if (groupId === null) {
-        groupId = await chrome.tabs.group({ tabIds: [tab.id] });
-        agentTabGroups.set(key, groupId);
-      }
-      if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
-        try { await chrome.tabs.ungroup(tab.id); } catch (err) { logIgnored("applyVisualIndicator.ungroup", err); }
-        await pruneEmptyTabGroup(groupId);
-        return;
-      }
-      assignedGroupId = groupId;
-      await chrome.tabGroups.update(groupId, {
-        title: String(visual.name || "Agent").slice(0, 22),
-        color: hexToChromeGroupColor(visual.color),
-      });
     }
   } catch (err) { logIgnored("applyVisualIndicator.tabGroup", err); }
   if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) {
@@ -581,15 +595,41 @@ async function applyVisualIndicator(tab, visual, point = null) {
     }
     return;
   }
-  tabVisualMeta.set(tab.id, { visual, groupId: assignedGroupId });
-  persistSessionControlState();
+  const u = String(tab.url || "");
+  const control = buildControlState(tab.id);
+  const controlKey = `${control.mode}:${control.handoffId || ""}:${control.agentName || ""}`;
+  const visualKey = `${Boolean(visual.enabled)}:${visual.show_border !== false}:${visual.name || ""}:${visual.color || ""}`;
+  const stateChanged =
+    !prevMeta ||
+    prevMeta.groupId !== assignedGroupId ||
+    prevMeta.visual?.id !== visual.id ||
+    prevMeta.visual?.name !== visual.name ||
+    prevMeta.visual?.color !== visual.color ||
+    prevMeta.visual?.enabled !== visual.enabled;
+  const overlayUnchanged =
+    point === null &&
+    prevMeta &&
+    prevMeta.lastUrl === u &&
+    prevMeta.lastControlKey === controlKey &&
+    prevMeta.lastVisualKey === visualKey;
+
+  tabVisualMeta.set(tab.id, {
+    visual,
+    groupId: assignedGroupId,
+    lastUrl: u,
+    lastControlKey: controlKey,
+    lastVisualKey: visualKey,
+  });
+  if (stateChanged) {
+    persistSessionControlState();
+  }
+  if (overlayUnchanged) return;
   try {
-    const u = String(tab.url || "");
     if (u.startsWith("http://") || u.startsWith("https://")) {
       await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedUpdateVisualIndicator,
-        args: [visual, point, buildControlState(tab.id)],
+        args: [visual, point, control],
       });
       if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) {
         try {
@@ -689,7 +729,6 @@ export function registerVisualListeners() {
 }
 
 export {
-  buildControlState,
   pauseTabForHuman,
   resumeTabForAgent,
   releaseAllOverlaysOnDisconnect,
@@ -698,7 +737,6 @@ export {
   disconnectAgentFromTab,
   waitIfTabPaused,
   refreshTabOverlay,
-  injectedUpdateVisualIndicator,
   applyVisualIndicator,
   getControlledTabsSnapshot,
 };

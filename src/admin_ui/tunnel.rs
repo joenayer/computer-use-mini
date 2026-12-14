@@ -29,6 +29,7 @@ struct ManagedTunnel {
     child: Option<Child>,
     url: Option<String>,
     config_path: Option<PathBuf>,
+    last_error: Option<String>,
 }
 
 fn tunnel_state() -> &'static Mutex<ManagedTunnel> {
@@ -38,6 +39,7 @@ fn tunnel_state() -> &'static Mutex<ManagedTunnel> {
             child: None,
             url: None,
             config_path: None,
+            last_error: None,
         })
     })
 }
@@ -85,15 +87,26 @@ fn cleanup_tunnel_config(path: Option<PathBuf>) {
 pub fn active_tunnel_url() -> Option<String> {
     let mut guard = tunnel_state().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut child) = guard.child {
-        if let Ok(Some(_)) = child.try_wait() {
+        if let Ok(Some(status)) = child.try_wait() {
+            let msg = format!("Quick tunnel exited unexpectedly ({status})");
+            tracing::warn!(%status, "Quick tunnel process exited unexpectedly");
             guard.child = None;
             guard.url = None;
+            guard.last_error = Some(msg);
             let cfg = guard.config_path.take();
             cleanup_tunnel_config(cfg);
             return None;
         }
     }
     guard.url.clone()
+}
+
+pub(super) fn last_tunnel_error() -> Option<String> {
+    tunnel_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .last_error
+        .clone()
 }
 
 fn extract_trycloudflare_url(line: &str) -> Option<String> {
@@ -412,6 +425,7 @@ pub(super) fn start_quick_tunnel(port: u16) -> Result<String, String> {
             guard.child = Some(child);
             guard.url = Some(url.clone());
             guard.config_path = Some(empty_cfg);
+            guard.last_error = None;
             Ok(url)
         }
         Err(_) => {
@@ -432,6 +446,7 @@ pub fn stop_quick_tunnel() {
         let _ = child.wait();
     }
     guard.url = None;
+    guard.last_error = None;
     let cfg = guard.config_path.take();
     cleanup_tunnel_config(cfg);
 }

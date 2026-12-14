@@ -73,26 +73,37 @@ function activityPerson(entry) {
   return { id, agent, name, badge:`<span class="activity-person" style="--agent:${safeColor(agent?.color)}">${badge}<strong dir="auto" title="${esc(name)}">${esc(name)}</strong></span>` };
 }
 
+const ACTIVITY_DATE_FMT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const ACTIVITY_TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+function activityDayBounds() {
+  const today = new Date();
+  const todayStr = today.toDateString();
+  today.setDate(today.getDate() - 1);
+  return [todayStr, today.toDateString()];
+}
+
 function activityDate(raw) {
   if (raw == null || raw === '' || raw === 0 || raw === '0') return new Date(NaN);
   const date = new Date(raw);
   return date.valueOf() <= 0 ? new Date(NaN) : date;
 }
 
-function activityDay(date) {
+function activityDay(date, todayStr, yesterdayStr) {
   const ms = date?.valueOf?.();
   if (ms == null || Number.isNaN(ms) || ms <= 0) return 'Date unavailable';
-  const today = new Date();
-  if (date.toDateString() === today.toDateString()) return 'Today';
-  today.setDate(today.getDate()-1);
-  return date.toDateString() === today.toDateString() ? 'Yesterday' : date.toLocaleDateString(undefined,{dateStyle:'medium'});
+  const [tStr, yStr] = todayStr !== undefined ? [todayStr, yesterdayStr] : activityDayBounds();
+  const ds = date.toDateString();
+  if (ds === tStr) return 'Today';
+  return ds === yStr ? 'Yesterday' : ACTIVITY_DATE_FMT.format(date);
 }
 
 function lastActivityButton(entry, agent) {
   if (!entry) return 'No activity yet';
   const [,label,tone] = utilityLogStatus(entry);
   const date = activityDate(entry.ts);
-  const when = activityDay(date)==='Today' ? date.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}) : activityDay(date);
+  const day = activityDay(date);
+  const when = day === 'Today' ? ACTIVITY_TIME_FMT.format(date) : day;
   const text = `${activityText(activityTitle(entry))}<small><span class="${tone}">${label}</span> · ${esc(when)}</small>`;
   return btn('history',text,'plain recent-action',`data-id="${esc(agent.id)}" aria-label="View activity for ${esc(agent.name)}. ${label}, ${esc(when)}"`);
 }
@@ -122,7 +133,8 @@ function deskRecentItem(entry,index) {
   const [result,label,tone] = utilityLogStatus(entry);
   const name = activityPerson(entry).name;
   const time = activityDate(entry.ts);
-  const when = activityDay(time)==='Today' ? time.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}) : activityDay(time);
+  const day = activityDay(time);
+  const when = day === 'Today' ? ACTIVITY_TIME_FMT.format(time) : day;
   return `<button class="desk-event" data-action="desk-event" data-time="${esc(entry.ts)}" data-index="${index}" aria-haspopup="dialog">
     ${activityStamp(entry,result)}
     <span><strong>${activityText(activityTitle(entry))}</strong><small>${esc(name)} · <span class="${tone}">${label}</span></small></span>
@@ -157,6 +169,7 @@ function utilityLogRows(entries, isAudit) {
   const query = utilityFilters.query.trim().toLowerCase();
   const status = utilityFilters.status;
   const filtered = query || utilityFilters.agent || status || utilityFilters.category;
+  const [todayStr, yesterdayStr] = activityDayBounds();
   const rows = [];
   let previousDay;
   entries.forEach((entry,index) => {
@@ -170,8 +183,8 @@ function utilityLogRows(entries, isAudit) {
     const title = activityTitle(entry);
     if (!isAudit && query && ![name,title,label,category,entry.tool,entry.summary].join(' ').toLowerCase().includes(query)) return;
     const date = activityDate(entry.ts ?? entry.timestamp);
-    const day = activityDay(date);
-    const time = Number.isNaN(date.valueOf()) ? '—' : date.toLocaleTimeString(undefined,{hour:'numeric', minute:'2-digit'});
+    const day = activityDay(date, todayStr, yesterdayStr);
+    const time = Number.isNaN(date.valueOf()) ? '—' : ACTIVITY_TIME_FMT.format(date);
     const heading = previousDay === day ? '' : `<h2 class="activity-day">${esc(day)}</h2>`;
     previousDay = day;
     rows.push(`${heading}<button type="button" class="activity-row" data-action="util-event" data-index="${index}" aria-haspopup="dialog">

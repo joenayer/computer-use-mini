@@ -42,6 +42,7 @@ async function rpcAct(params = {}) {
   let failed = false;
   let lastUrl = tab.url || "";
   let lastTitle = tab.title || "";
+  let coalescedDomSteps = 0;
 
   const refreshTabState = async () => {
     try {
@@ -495,6 +496,11 @@ async function rpcAct(params = {}) {
         }
       }
 
+      const batchPopulatedMeta =
+        Boolean(execRes.result?.url) && execRes.result?.title !== undefined;
+      let batchUsedAutoWait = false;
+      let batchRecordedCount = 0;
+
       if (execRes.result?.url) lastUrl = execRes.result.url;
       if (execRes.result?.title !== undefined) lastTitle = execRes.result.title;
       const batchResults = Array.isArray(execRes.result?.steps) ? execRes.result.steps : [];
@@ -513,6 +519,7 @@ async function rpcAct(params = {}) {
             ok: false,
             error: `${item.action} returned no result`,
           });
+          batchRecordedCount += 1;
           failed = true;
           lastProcessedIndex = item.index;
           if (item.step.stop_on_error !== false) {
@@ -525,6 +532,7 @@ async function rpcAct(params = {}) {
         if (stepRes.ok === false && isTargetNotFoundError(stepRes.error)) {
           const autoWaitMs = resolveAutoWaitMs(item.step, params);
           if (autoWaitMs > 0) {
+            batchUsedAutoWait = true;
             const polled = await pollSingleStepAutoWait(
               item.step,
               item.action,
@@ -535,6 +543,7 @@ async function rpcAct(params = {}) {
             stepRes = polled.stepRes;
             if (stepRes.ok !== false && k + 1 < batch.length && batchResults.length <= k + 1) {
               allStepResults.push({ ...stepRes, index: item.index });
+              batchRecordedCount += 1;
               lastProcessedIndex = item.index;
               break;
             }
@@ -543,6 +552,7 @@ async function rpcAct(params = {}) {
 
         const recorded = { ...stepRes, index: item.index };
         allStepResults.push(recorded);
+        batchRecordedCount += 1;
         lastProcessedIndex = item.index;
 
         if (recorded.ok === false) {
@@ -552,6 +562,10 @@ async function rpcAct(params = {}) {
             break;
           }
         }
+      }
+
+      if (batchPopulatedMeta && !batchUsedAutoWait) {
+        coalescedDomSteps += batchRecordedCount;
       }
 
       i = lastProcessedIndex;
@@ -630,7 +644,9 @@ async function rpcAct(params = {}) {
     }
   }
 
-  await refreshTabState();
+  if (coalescedDomSteps === 0 || coalescedDomSteps !== allStepResults.length) {
+    await refreshTabState();
+  }
 
   const mergedResult = {
     ok: !failed && allStepResults.every((r) => r.ok),

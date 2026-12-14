@@ -349,12 +349,13 @@ async function rpcTabs(params = {}) {
             }
           }
 
+          try {
+            await chrome.tabs.remove(tabId);
+          } catch (err) { logIgnored("tabsClose.removeTab", err); }
+
           if (trackedAgentIds) {
-            // Preserve multi-agent concurrency safety: wait for tab removal and
-            // eagerly prune agentWindows if removing the last tab closed the window.
-            try {
-              await chrome.tabs.remove(tabId);
-            } catch (err) { logIgnored("tabsClose.removeTab", err); }
+            // Preserve multi-agent concurrency safety: eagerly prune agentWindows
+            // if removing the last tab closed the window.
             let pruned = false;
             try {
               await chrome.windows.get(winId);
@@ -369,10 +370,6 @@ async function rpcTabs(params = {}) {
             if (pruned) {
               await persistAgentWindows();
             }
-          } else {
-            try {
-              await chrome.tabs.remove(tabId);
-            } catch (err) { logIgnored("tabsClose.removeTab", err); }
           }
           await pruneEmptyTabGroup(prevGroupId);
         } finally {
@@ -448,10 +445,7 @@ async function rpcTabs(params = {}) {
 }
 
 export {
-  getValidAgentWindowId,
-  ensureAgentWindow,
   resolveTab,
   waitForTabComplete,
-  serializeTab,
   rpcTabs,
 };
