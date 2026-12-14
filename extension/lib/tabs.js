@@ -72,7 +72,14 @@ async function ensureAgentWindow(agentId, initialUrl) {
   }
 }
 
+const DEFAULT_TAB_LIST_LIMIT = 50;
+const TAB_CLAIM_MISMATCH_HINT =
+  'Hint: Call browser_tabs(action="list", filter="...") to locate the right tab, pass force=true to reclaim anyway, or use browser_tabs(action="open") to open an isolated tab.';
+
 function verifyTabClaim(tab, params = {}) {
+  if (params.force === true) {
+    return false;
+  }
   const expectedUrl =
     typeof params.expected_url === "string" ? params.expected_url.trim() : "";
   const expectedTitle =
@@ -81,15 +88,68 @@ function verifyTabClaim(tab, params = {}) {
   const actualTitle = tab.title || "";
   if (expectedUrl && !actualUrl.toLowerCase().includes(expectedUrl.toLowerCase())) {
     throw new Error(
-      `Tab claim mismatch (tab_id=${tab.id}): expected_url "${expectedUrl}" did not match actual url "${actualUrl}"`
+      `Tab claim mismatch (tab_id=${tab.id}): expected_url "${expectedUrl}" did not match actual url "${actualUrl}". ${TAB_CLAIM_MISMATCH_HINT}`
     );
   }
   if (expectedTitle && !actualTitle.toLowerCase().includes(expectedTitle.toLowerCase())) {
     throw new Error(
-      `Tab claim mismatch (tab_id=${tab.id}): expected_title "${expectedTitle}" did not match actual title "${actualTitle}"`
+      `Tab claim mismatch (tab_id=${tab.id}): expected_title "${expectedTitle}" did not match actual title "${actualTitle}". ${TAB_CLAIM_MISMATCH_HINT}`
     );
   }
   return Boolean(expectedUrl || expectedTitle);
+}
+
+function resolveTabListFilter(params = {}) {
+  const rawFilter = typeof params.filter === "string" ? params.filter.trim() : "";
+  if (rawFilter) return rawFilter;
+  const rawQuery = typeof params.query === "string" ? params.query.trim() : "";
+  return rawQuery;
+}
+
+function resolveTabListLimit(params = {}) {
+  if (params.limit === undefined || params.limit === null || params.limit === "") {
+    return DEFAULT_TAB_LIST_LIMIT;
+  }
+  const n = Number(params.limit);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_TAB_LIST_LIMIT;
+  return Math.floor(n);
+}
+
+function applyTabListFilterAndLimit(serializedTabs, params = {}) {
+  const totalTabs = serializedTabs.length;
+  const needle = resolveTabListFilter(params);
+  const filtered = needle.length > 0;
+  const limit = resolveTabListLimit(params);
+
+  let matched = serializedTabs;
+  if (filtered) {
+    const lower = needle.toLowerCase();
+    matched = serializedTabs.filter(
+      (t) =>
+        (t.title || "").toLowerCase().includes(lower) ||
+        (t.url || "").toLowerCase().includes(lower)
+    );
+  }
+
+  const matchingCount = matched.length;
+  const truncated = limit > 0 && matchingCount > limit;
+  const returned = truncated ? matched.slice(0, limit) : matched;
+
+  const result = {
+    count: returned.length,
+    tabs: returned,
+  };
+  if (filtered || truncated) {
+    result.total_tabs = totalTabs;
+    result.returned_tabs = returned.length;
+    result.filtered = filtered;
+    result.truncated = truncated;
+    if (truncated) {
+      const noun = filtered ? "matching tabs" : "tabs";
+      result.hint = `Showing ${returned.length} of ${matchingCount} ${noun}. Pass filter/query to narrow or limit=0 for all.`;
+    }
+  }
+  return result;
 }
 
 async function resolveTab(params = {}) {
@@ -228,8 +288,7 @@ async function rpcTabs(params = {}) {
             action: "list",
             agent_id: agentId,
             window_id: null,
-            count: 0,
-            tabs: [],
+            ...applyTabListFilterAndLimit([], params),
           };
         }
         query.windowId = scopedWindowId;
@@ -242,8 +301,7 @@ async function rpcTabs(params = {}) {
         action: "list",
         agent_id: agentId,
         window_id: scopedWindowId,
-        count: tabs.length,
-        tabs: tabs.map(serializeTab),
+        ...applyTabListFilterAndLimit(tabs.map(serializeTab), params),
       };
     }
 
@@ -493,6 +551,7 @@ async function rpcTabs(params = {}) {
 }
 
 export {
+  applyTabListFilterAndLimit,
   verifyTabClaim,
   resolveTab,
   waitForTabComplete,

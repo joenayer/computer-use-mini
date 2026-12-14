@@ -7,6 +7,7 @@ import {
 } from "../extension/lib/frame_routing.js";
 import { injectedExecuteSteps } from "../extension/lib/actions_injected.js";
 import { injectedProbeBlockersCleared } from "../extension/lib/actions_cdp.js";
+import { applyTabListFilterAndLimit, verifyTabClaim } from "../extension/lib/tabs.js";
 
 let passed = 0;
 let failed = 0;
@@ -905,6 +906,108 @@ test("injectedProbeBlockersCleared: targeted modal selector and shadow-host trav
     globalThis.document = prevDoc;
     globalThis.location = prevLoc;
   }
+});
+
+// ---------------------------------------------------------------------------
+// tabs.js: list filtering, limiting, and claim-mismatch DX
+// ---------------------------------------------------------------------------
+test("applyTabListFilterAndLimit: unfiltered within limit is zero-bloat passthrough", () => {
+  const sample = [
+    { tab_id: "1", title: "GitHub Issues", url: "https://github.com/org/repo/issues" },
+    { tab_id: "2", title: "Q4 Plan - Google Docs", url: "https://docs.google.com/document/d/abc" },
+    { tab_id: "3", title: "Billing", url: "https://console.example.com/billing" },
+  ];
+  const res = applyTabListFilterAndLimit(sample, {});
+  assert.equal(res.count, 3);
+  assert.equal(res.tabs.length, 3);
+  assert.equal("filtered" in res, false);
+  assert.equal("truncated" in res, false);
+  assert.equal("hint" in res, false);
+
+  const blank = applyTabListFilterAndLimit(sample, { filter: "   " });
+  assert.equal(blank.count, 3);
+  assert.equal("filtered" in blank, false);
+});
+
+test("applyTabListFilterAndLimit: filter and query alias match title/url case-insensitively", () => {
+  const sample = [
+    { tab_id: "1", title: "GitHub Issues", url: "https://github.com/org/repo/issues" },
+    { tab_id: "2", title: "Q4 Plan - Google Docs", url: "https://docs.google.com/document/d/abc" },
+    { tab_id: "3", title: "Billing Dashboard", url: "https://console.example.com/billing" },
+    { tab_id: "4", title: "Pull Requests", url: "https://github.com/org/repo/pulls" },
+  ];
+
+  const byFilter = applyTabListFilterAndLimit(sample, { filter: "GITHUB.COM" });
+  assert.equal(byFilter.count, 2);
+  assert.equal(byFilter.total_tabs, 4);
+  assert.equal(byFilter.returned_tabs, 2);
+  assert.equal(byFilter.filtered, true);
+  assert.equal(byFilter.truncated, false);
+  assert.equal("hint" in byFilter, false);
+
+  const byQuery = applyTabListFilterAndLimit(sample, { query: "  billing  " });
+  assert.equal(byQuery.count, 1);
+  assert.equal(byQuery.tabs[0].tab_id, "3");
+  assert.equal(byQuery.total_tabs, 4);
+  assert.equal(byQuery.returned_tabs, 1);
+  assert.equal(byQuery.filtered, true);
+  assert.equal(byQuery.truncated, false);
+});
+
+test("applyTabListFilterAndLimit: limit truncation, combined filter+limit, and limit=0 unlimited", () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({
+    tab_id: String(i + 1),
+    title: i % 2 === 0 ? `Docs Page ${i + 1}` : `Other Page ${i + 1}`,
+    url: `https://example.com/p/${i + 1}`,
+  }));
+
+  // Default limit=50 truncates 60 -> 50
+  const def = applyTabListFilterAndLimit(many, {});
+  assert.equal(def.count, 50);
+  assert.equal(def.total_tabs, 60);
+  assert.equal(def.returned_tabs, 50);
+  assert.equal(def.filtered, false);
+  assert.equal(def.truncated, true);
+  assert.ok(def.hint.includes("Showing 50 of 60"));
+  assert.ok(def.hint.includes("limit=0"));
+
+  // limit=0 means unlimited
+  const unlim = applyTabListFilterAndLimit(many, { limit: 0 });
+  assert.equal(unlim.count, 60);
+  assert.equal("truncated" in unlim, false);
+
+  // filter + limit=2 truncates 30 matching -> 2
+  const both = applyTabListFilterAndLimit(many, { filter: "docs", limit: 2 });
+  assert.equal(both.count, 2);
+  assert.equal(both.total_tabs, 60);
+  assert.equal(both.returned_tabs, 2);
+  assert.equal(both.filtered, true);
+  assert.equal(both.truncated, true);
+  assert.ok(both.hint.includes("Showing 2 of 30 matching tabs"));
+});
+
+test("verifyTabClaim: mismatch errors include actionable recovery hint and force=true bypasses", () => {
+  const tab = { id: 42, url: "https://other.example.com/home", title: "Other Home" };
+
+  assert.throws(
+    () => verifyTabClaim(tab, { expected_url: "docs.google.com" }),
+    (err) =>
+      err.message.includes("Tab claim mismatch") &&
+      err.message.includes("Hint:") &&
+      err.message.includes("force=true") &&
+      err.message.includes('browser_tabs(action="open")')
+  );
+
+  assert.throws(
+    () => verifyTabClaim(tab, { expected_title: "Q4 Plan" }),
+    (err) =>
+      err.message.includes("Tab claim mismatch") &&
+      err.message.includes("Hint:") &&
+      err.message.includes('browser_tabs(action="list"')
+  );
+
+  assert.equal(verifyTabClaim(tab, { expected_url: "docs.google.com", force: true }), false);
+  assert.equal(verifyTabClaim(tab, { expected_url: "other.example.com" }), true);
 });
 
 if (failed > 0) {
