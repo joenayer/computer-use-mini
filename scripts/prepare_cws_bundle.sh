@@ -36,9 +36,11 @@ command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required" >&2; e
 command -v node >/dev/null 2>&1 || { echo "error: node is required for JS syntax validation" >&2; exit 1; }
 
 echo "=== [1/5] Validating Chrome Web Store readiness of extension/ ==="
-node --check "${EXT_DIR}/background.js"
-node --check "${EXT_DIR}/popup.js"
-echo "  [OK] node --check passed for extension/background.js and extension/popup.js"
+for jsf in "${EXT_DIR}"/*.js "${EXT_DIR}"/lib/*.js; do
+  [[ -f "$jsf" ]] || continue
+  node --check "$jsf"
+done
+echo "  [OK] node --check passed for all extension/**/*.js files"
 
 python3 - "$EXT_DIR" <<'PY'
 import json
@@ -88,13 +90,13 @@ for size in ("16", "32", "48", "128"):
 
 sink_re = re.compile(r"\.(?:innerHTML|outerHTML)\b|\bdocument\.write\s*\(")
 violations = []
-for js_file in sorted(ext_dir.glob("*.js")):
+for js_file in sorted(ext_dir.rglob("*.js")):
     for lineno, line in enumerate(js_file.read_text(encoding="utf-8").splitlines(), start=1):
         if sink_re.search(line):
-            violations.append(f"{js_file.name}:{lineno}: {line.strip()}")
+            violations.append(f"{js_file.relative_to(ext_dir).as_posix()}:{lineno}: {line.strip()}")
 
 if violations:
-    sys.exit("error: DOM HTML injection sinks found in extension/*.js:\n  " + "\n  ".join(violations))
+    sys.exit("error: DOM HTML injection sinks found in extension/**/*.js:\n  " + "\n  ".join(violations))
 
 print(
     f"  [OK] manifest.json valid (MV3, v{manifest['version']}, "
@@ -132,6 +134,11 @@ allowed_files = [
     "icons/icon48.png",
     "icons/icon128.png",
 ]
+lib_dir = ext_dir / "lib"
+if lib_dir.is_dir():
+    allowed_files.extend(
+        sorted(p.relative_to(ext_dir).as_posix() for p in lib_dir.glob("*.js"))
+    )
 
 with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
     for rel in allowed_files:

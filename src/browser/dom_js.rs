@@ -64,6 +64,10 @@ pub(super) const PERF_METRICS_JS: &str = r#"(() => {
     };
 })()"#;
 
+/// DOM Walker Parity Note: Keep interactive selector, composed Shadow DOM + `<slot>` +
+/// same-origin `<iframe>` traversal, `window.__mcpRefMap`, `data-mcp-ref` tagging, and
+/// overlay skip IDs aligned with `injectedSnapshotPass` in `extension/lib/snapshot.js`.
+/// Verified by `dom_walker_parity_between_cdp_and_mv3` in `src/mcp_tests.rs`.
 pub(super) fn snapshot_walk_js(
     query: &str,
     max_elements: u64,

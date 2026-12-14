@@ -339,7 +339,14 @@ fn browser_act_schema_actions_have_cdp_and_mv3_parity() {
         .as_array()
         .expect("browser_act action enum present");
     let cdp_src = include_str!("browser/act.rs");
-    let mv3_src = include_str!("../extension/background.js");
+    let mv3_src = [
+        include_str!("../extension/background.js"),
+        include_str!("../extension/lib/actions.js"),
+        include_str!("../extension/lib/actions_injected.js"),
+        include_str!("../extension/lib/inspect.js"),
+        include_str!("../extension/lib/snapshot.js"),
+    ]
+    .join("\n");
 
     for val in actions {
         let act = val.as_str().expect("action string");
@@ -355,19 +362,44 @@ fn browser_act_schema_actions_have_cdp_and_mv3_parity() {
         let mv3_needle = format!("action === \"{act}\"");
         assert!(
             mv3_src.contains(&mv3_needle),
-            "browser_act action '{act}' missing from MV3 handler extension/background.js"
+            "browser_act action '{act}' missing from MV3 handler extension/lib/"
         );
     }
     assert!(
         mv3_src.contains("params.fetch_url"),
-        "browser_eval fetch_url missing from MV3 handler extension/background.js"
+        "browser_eval fetch_url missing from MV3 handler extension/lib/inspect.js"
     );
     assert!(
         mv3_src.contains("step.modifiers"),
-        "browser_act press_key modifiers missing from MV3 handler extension/background.js"
+        "browser_act press_key modifiers missing from MV3 handler extension/lib/actions_injected.js"
     );
     assert!(
         mv3_src.contains("params.screenshot_quality"),
-        "browser_snapshot screenshot_quality fallback missing from MV3 handler extension/background.js"
+        "browser_snapshot screenshot_quality fallback missing from MV3 handler extension/lib/snapshot.js"
     );
+}
+
+#[test]
+fn dom_walker_parity_between_cdp_and_mv3() {
+    let cdp_dom = include_str!("browser/dom_js.rs");
+    let mv3_snap = include_str!("../extension/lib/snapshot.js");
+    for token in [
+        "a,button,input,textarea,select,[role=\"button\"],[role=\"link\"],[role=\"textbox\"],",
+        "[role=\"checkbox\"],[role=\"radio\"],[role=\"tab\"],[role=\"menuitem\"],",
+        "[contenteditable=\"true\"],[onclick]",
+        "window.__mcpRefMap",
+        "data-mcp-ref",
+        "__mcp_som_overlay__",
+        "__mini_mcp_ind__",
+        "data-mcp-som",
+    ] {
+        assert!(
+            cdp_dom.contains(token),
+            "CDP snapshot walker src/browser/dom_js.rs missing parity token: {token}"
+        );
+        assert!(
+            mv3_snap.contains(token),
+            "MV3 snapshot walker extension/lib/snapshot.js missing parity token: {token}"
+        );
+    }
 }

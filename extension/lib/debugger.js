@@ -1,0 +1,207 @@
+// Chrome DevTools Protocol (chrome.debugger) lease management, dialog guard, and CSP eval fallback.
+
+import {
+  DIALOG_BLOCKED_HINT,
+  DIALOG_PROBE_TIMEOUT_MS,
+  SCRIPT_TIMEOUT_SENTINEL,
+  activeDialogs,
+  debuggerAttachedTabs,
+  debuggerLeases,
+  logIgnored,
+  pendingDebuggerAttaches,
+} from "./state.js";
+
+export function registerDebuggerListeners() {
+  if (typeof chrome !== "undefined" && chrome.debugger && chrome.debugger.onDetach) {
+    chrome.debugger.onDetach.addListener((source) => {
+      if (source && typeof source.tabId === "number") {
+        debuggerAttachedTabs.delete(source.tabId);
+        debuggerLeases.delete(source.tabId);
+        pendingDebuggerAttaches.delete(source.tabId);
+      }
+    });
+  }
+
+  if (typeof chrome !== "undefined" && chrome.debugger && chrome.debugger.onEvent) {
+    chrome.debugger.onEvent.addListener((source, method, params) => {
+      if (!source || typeof source.tabId !== "number") return;
+      if (method === "Page.javascriptDialogOpening") {
+        activeDialogs.set(source.tabId, {
+          type: String(params?.type || "unknown"),
+          message: String(params?.message || ""),
+          default_prompt: typeof params?.defaultPrompt === "string" ? params.defaultPrompt : "",
+          url: typeof params?.url === "string" ? params.url : "",
+        });
+      } else if (method === "Page.javascriptDialogClosed") {
+        activeDialogs.delete(source.tabId);
+      }
+    });
+  }
+}
+
+function buildDialogBlockedResponse(tab, dlg, extra = {}) {
+  const dialogType = String(dlg?.type || "unknown");
+  const dialogMessage = String(dlg?.message || "");
+  return {
+    tab_id: String(tab.id),
+    window_id: tab.windowId,
+    blocked_by_dialog: true,
+    dialog_type: dialogType,
+    dialog_message: dialogMessage,
+    hint: DIALOG_BLOCKED_HINT,
+    pending_dialog: {
+      type: dialogType,
+      message: dialogMessage,
+      default_prompt: typeof dlg?.default_prompt === "string" ? dlg.default_prompt : "",
+      url: typeof dlg?.url === "string" ? dlg.url : tab.url || "",
+    },
+    ...extra,
+  };
+}
+
+async function probeDialogViaDebugger(tabId, probeMs = 600) {
+  const known = activeDialogs.get(tabId);
+  if (known) return known;
+  if (typeof chrome === "undefined" || !chrome.debugger) return null;
+  const target = { tabId };
+  const keepAttached = debuggerAttachedTabs.has(tabId);
+  let attachedNow = false;
+  try {
+    if (!keepAttached) {
+      try {
+        await chrome.debugger.attach(target, "1.3");
+        attachedNow = true;
+      } catch (err) {
+        if (!String(err?.message || err).includes("Already attached")) {
+          return activeDialogs.get(tabId) || null;
+        }
+      }
+    }
+    await Promise.race([
+      chrome.debugger.sendCommand(target, "Page.enable", {}),
+      new Promise((resolve) => setTimeout(resolve, probeMs)),
+    ]);
+    // Give Chrome a brief tick to deliver Page.javascriptDialogOpening if queued
+    if (!activeDialogs.has(tabId)) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+  } catch (_) {
+    // Ignore probe errors (e.g. restricted chrome:// tab or detached target)
+  } finally {
+    if (attachedNow && !debuggerAttachedTabs.has(tabId)) {
+      try {
+        await chrome.debugger.detach(target);
+      } catch (err) { logIgnored("probeDialogViaDebugger.detach", err); }
+    }
+  }
+  return activeDialogs.get(tabId) || null;
+}
+
+async function executeScriptWithDialogGuard(
+  tabId,
+  injection,
+  timeoutMs = DIALOG_PROBE_TIMEOUT_MS
+) {
+  let timerId = null;
+  try {
+    const raceResult = await Promise.race([
+      chrome.scripting.executeScript({ target: { tabId }, ...injection }),
+      new Promise((resolve) => {
+        timerId = setTimeout(() => resolve(SCRIPT_TIMEOUT_SENTINEL), timeoutMs);
+      }),
+    ]);
+    if (raceResult === SCRIPT_TIMEOUT_SENTINEL) {
+      const dlg = activeDialogs.get(tabId) || (await probeDialogViaDebugger(tabId, 600));
+      return { blocked: true, dialog: dlg };
+    }
+    return { blocked: false, results: raceResult };
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
+async function ensureDebuggerAttached(tabId) {
+  if (debuggerAttachedTabs.has(tabId)) return;
+  try {
+    await chrome.debugger.attach({ tabId }, "1.3");
+  } catch (err) {
+    if (!String(err?.message || err).includes("Already attached")) {
+      throw err;
+    }
+  }
+  debuggerAttachedTabs.add(tabId);
+}
+
+async function withDebugger(tabId, fn) {
+  const target = { tabId };
+  const prev = debuggerLeases.get(tabId) || 0;
+  debuggerLeases.set(tabId, prev + 1);
+  let attachedOrPinned = debuggerAttachedTabs.has(tabId) || prev > 0;
+  try {
+    if (prev === 0 && !debuggerAttachedTabs.has(tabId)) {
+      const attachPromise = (async () => {
+        try {
+          await chrome.debugger.attach(target, "1.3");
+        } catch (err) {
+          if (!String(err?.message || err).includes("Already attached")) {
+            throw err;
+          }
+        }
+      })();
+      pendingDebuggerAttaches.set(tabId, attachPromise);
+      try {
+        await attachPromise;
+        attachedOrPinned = true;
+      } finally {
+        if (pendingDebuggerAttaches.get(tabId) === attachPromise) {
+          pendingDebuggerAttaches.delete(tabId);
+        }
+      }
+    } else if (pendingDebuggerAttaches.has(tabId)) {
+      await pendingDebuggerAttaches.get(tabId);
+    }
+    return await fn(target);
+  } finally {
+    const current = debuggerLeases.get(tabId) || 0;
+    const next = Math.max(0, current - 1);
+    if (next === 0) {
+      debuggerLeases.delete(tabId);
+      if (attachedOrPinned && !debuggerAttachedTabs.has(tabId)) {
+        try {
+          await chrome.debugger.detach(target);
+        } catch (err) {
+          logIgnored("withDebugger.detach", err);
+        }
+      }
+    } else {
+      debuggerLeases.set(tabId, next);
+    }
+  }
+}
+
+async function evalViaDebugger(tabId, expression) {
+  return withDebugger(tabId, async (target) => {
+    const resp = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+      expression: `(async () => { return (${expression}); })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (resp.exceptionDetails) {
+      throw new Error(
+        resp.exceptionDetails.exception?.description ||
+          resp.exceptionDetails.text ||
+          "Exception during eval"
+      );
+    }
+    return resp.result ? resp.result.value : undefined;
+  });
+}
+
+export {
+  buildDialogBlockedResponse,
+  probeDialogViaDebugger,
+  executeScriptWithDialogGuard,
+  ensureDebuggerAttached,
+  withDebugger,
+  evalViaDebugger,
+};

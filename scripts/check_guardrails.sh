@@ -552,9 +552,10 @@ bg_path = pathlib.Path("extension/background.js")
 if not bg_path.is_file():
     errors.append("extension/background.js is missing")
 else:
-    bg_txt = bg_path.read_text(encoding="utf-8")
-    if '"0.6.0"' in bg_txt or "'0.6.0'" in bg_txt:
-        errors.append('extension/background.js contains hardcoded fallback version "0.6.0"')
+    for jsf in sorted(pathlib.Path("extension").rglob("*.js")):
+        js_txt = jsf.read_text(encoding="utf-8")
+        if '"0.6.0"' in js_txt or "'0.6.0'" in js_txt:
+            errors.append(f'{jsf.as_posix()} contains hardcoded fallback version "0.6.0"')
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
@@ -833,7 +834,7 @@ for key, rel in referenced:
     if not target.is_file():
         errors.append(f"manifest.json {key} references missing file: extension/{rel}")
 
-js_files = sorted(ext_dir.glob("*.js"))
+js_files = sorted(ext_dir.rglob("*.js"))
 node_bin = shutil.which("node")
 if node_bin:
     for jsf in js_files:
@@ -844,18 +845,17 @@ if node_bin:
 else:
     js_note = "node not installed (JS syntax check skipped)"
 
-bg_path = ext_dir / "background.js"
-if bg_path.is_file():
-    bg_txt = bg_path.read_text(encoding="utf-8")
-    for m in re.finditer(r"\bcatch\s*\(\s*_\s*\)\s*\{\s*\}", bg_txt):
-        lineno = bg_txt.count("\n", 0, m.start()) + 1
-        errors.append(f"extension/background.js:{lineno}: bare catch (_) {{}} block is forbidden")
+for jsf in js_files:
+    js_txt = jsf.read_text(encoding="utf-8")
+    for m in re.finditer(r"\bcatch\s*\(\s*_\s*\)\s*\{\s*\}", js_txt):
+        lineno = js_txt.count("\n", 0, m.start()) + 1
+        errors.append(f"{jsf.as_posix()}:{lineno}: bare catch (_) {{}} block is forbidden")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
 
-print(f"{len(referenced)} manifest asset(s) verified, {js_note}, 0 bare catch (_) {{}} in background.js")
+print(f"{len(referenced)} manifest asset(s) verified, {js_note}, 0 bare catch (_) {{}} across extension/**/*.js")
 PY
 )"; then
   pass "16/18: Chrome extension JS syntax, manifest assets & catch hygiene valid ($EXT_ASSET_OUT)"
@@ -873,7 +873,7 @@ sink_re = re.compile(r"\.(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\bdocument
 violations = []
 audited_hits = 0
 
-scan_files = sorted(pathlib.Path("extension").glob("*.js")) + sorted(pathlib.Path("src/admin_ui").glob("*.js"))
+scan_files = sorted(pathlib.Path("extension").rglob("*.js")) + sorted(pathlib.Path("src/admin_ui").glob("*.js"))
 
 for path in scan_files:
     rel = path.as_posix()
@@ -919,7 +919,7 @@ if violations:
     print("\n".join(violations), file=sys.stderr)
     sys.exit(1)
 
-print("0 raw innerHTML/outerHTML/insertAdjacentHTML/document.write sinks across extension/*.js & src/admin_ui/*.js (1 audited setHtml helper)")
+print("0 raw innerHTML/outerHTML/insertAdjacentHTML/document.write sinks across extension/**/*.js & src/admin_ui/*.js (1 audited setHtml helper)")
 PY
 )"; then
   pass "17/18: Zero raw DOM HTML injection sinks in extension & Admin UI JS ($DOM_SINK_OUT)"

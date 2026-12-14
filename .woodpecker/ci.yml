@@ -26,7 +26,7 @@ steps:
   - name: extension-check
     image: node:22-alpine
     commands:
-      - for f in extension/*.js; do node --check "$f"; done
+      - for f in extension/*.js extension/lib/*.js; do node --check "$f"; done
       - test -f extension/popup.html
       - node tests/admin_portal.cjs
 
