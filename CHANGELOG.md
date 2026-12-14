@@ -3,6 +3,28 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.15] - 2026-12-13
+
+### Security & Hardening
+- Threaded per-agent `PermissionSet` through `fs_search` and `fs_list` to enforce `denied_paths` and protected control-plane files (including `mcp-url.txt` / `url_file_path()`).
+- Locked `/metrics` to loopback + local admin headers, gated `proxy_to_oauth` on an explicit OAuth path allowlist, added `MINI_MCP_GITHUB_TOKEN` to `SENSITIVE_ENV_VARS`, and stopped logging raw interactive `pty_io` input to `audit.jsonl`.
+- Hardened Chrome MV3 `extension/background.js` messaging (`sender.id === chrome.runtime.id`, popup-only action allowlist, and `sender.tab.id` binding for `mini_control`).
+- Removed duplicate SHA-256 implementation and unused `'unsafe-inline'` CSP branch from `src/admin_ui/http.rs`.
+
+### Performance, API & Observability
+- Replaced subprocess-based self-metrics on Linux with direct `/proc/self/statm` and `/proc/self/stat` reads, added 8 KB NUL-byte + whole-file regex pre-checks in `fs_search`, cached `Intl.DateTimeFormat` in Admin UI activity views, and skipped non-visible tags in DOM snapshot walkers (`extension/lib/snapshot.js`, `src/browser/dom_js.rs`).
+- Unified 4-field `batch` validation error envelopes, synced `tool_defs.rs` schemas (`browser_snapshot`, `browser_inspect`, `desktop_advanced`, `transport`), honored `screenshot_format` in `mode="visual"`, guarded `DELETE /api/admin/agents/primary` (`400`), removed dead `GET /api/admin/policy`, and narrowed 43 `pub(crate)` items in `src/browser/transport.rs` to `pub(super)`.
+- Added structured `/ws/ext` rejection reason logs, graceful-exit trigger logging, `tool_policy_blocked` audit events, `AUDIT_DROPPED_EVENTS` tracking, `extension` health checks in `--doctor` / admin doctor, and Unix updater rollback error checks.
+
+### UI Accessibility, Zero-CLS & Motion
+- Added WCAG 2.2 AA focus restoration across `#modal` updates and Control Center re-renders, `role="img"`/`role="note"`/`aria-hidden` landmarks, WCAG 1.4.11 `--edge` control borders, and `extension/popup.html` `role="status"` live region + AA badge/border contrast.
+- Eliminated layout shift with `scrollbar-gutter: stable`, reserved mobile nav/main heights, out-of-flow `.dirty-dot`, `tabular-nums`, and stale-while-revalidate audit loading.
+- Added mobile-native touch/safe-area/no-zoom ergonomics and removed non-composite `box-shadow`/`border-radius` transitions in `extension/lib/visuals.js` with `prefers-reduced-motion` support.
+
+### Repo Redesign, CI & Cleanup
+- Redesigned `README.md`, `docs/BRAND.md`, `docs/assets/logo.svg`, and added GitHub light/dark adaptive `<picture>` SVGs (`hero.svg`/`hero-dark.svg`, `architecture.svg`/`architecture-dark.svg`) aligned to the live Control Center Operate-mode design tokens.
+- Added `src/admin_ui/*.js` syntax checks to `.woodpecker/ci.yml` and `Makefile`, synced `ARCHITECTURE.md`, `AGENTS.md`, and `llms.txt`, and deleted obsolete `tests/benchmark_vs_legacy.py`, `scripts/prepare_public_beta.sh`, and `docs/LAUNCH_VIDEO_SCRIPT.md`.
+
 ## [0.10.14] - 2026-12-13
 
 ### Changed
