@@ -43,6 +43,19 @@ function clearArmedTakeover() {
   }
 }
 
+function armTakeoverButton(tabId, btn, durationMs = 3500) {
+  clearArmedTakeover();
+  const ms = Math.max(50, durationMs);
+  btn.setAttribute("data-armed", "1");
+  btn.className = "confirm-armed";
+  btn.textContent = "Confirm takeover?";
+  btn.setAttribute("aria-label", "Confirm taking control of this tab");
+  const timer = setTimeout(() => {
+    if (armedTakeover?.btn === btn) clearArmedTakeover();
+  }, ms);
+  armedTakeover = { tabId, btn, timer, until: Date.now() + ms };
+}
+
 async function copyButtonText(btn, text, origLabel, restoreClass = "") {
   try {
     await navigator.clipboard.writeText(text);
@@ -65,6 +78,10 @@ function formatCleanUrl(rawUrl) {
   if (!rawUrl) return "";
   try {
     const u = new URL(rawUrl);
+    if (!u.origin || u.origin === "null") {
+      const trimmed = String(rawUrl).trim();
+      return trimmed.length > 96 ? `${trimmed.slice(0, 93)}...` : trimmed;
+    }
     return `${u.origin}${u.pathname}`.replace(/\/$/, "") || rawUrl;
   } catch (_) {
     return rawUrl;
@@ -164,6 +181,8 @@ function renderControlledTabs(tabs) {
   const sig = JSON.stringify(list.map((t) => [t.tabId, t.title, t.mode, t.handoffId || ""]));
   if (sig === lastControlledSig) return;
   lastControlledSig = sig;
+  const prevArmedTabId = armedTakeover ? armedTakeover.tabId : null;
+  const prevArmedUntil = armedTakeover ? armedTakeover.until : 0;
   clearArmedTakeover();
   controlledCountEl.textContent = String(list.length);
   controlledListEl.textContent = "";
@@ -233,19 +252,14 @@ function renderControlledTabs(tabs) {
           sendControlMessage({ type: "mini_control", tabId: t.tabId, action: "take_control" });
           return;
         }
-        clearArmedTakeover();
-        toggleBtn.setAttribute("data-armed", "1");
-        toggleBtn.className = "confirm-armed";
-        toggleBtn.textContent = "Confirm takeover?";
-        toggleBtn.setAttribute("aria-label", "Confirm taking control of this tab");
-        const timer = setTimeout(() => {
-          if (armedTakeover?.btn === toggleBtn) clearArmedTakeover();
-        }, 3500);
-        armedTakeover = { tabId: t.tabId, btn: toggleBtn, timer };
+        armTakeoverButton(t.tabId, toggleBtn, 3500);
       });
       toggleBtn.addEventListener("blur", () => {
         if (armedTakeover?.btn === toggleBtn) clearArmedTakeover();
       });
+      if (prevArmedTabId !== null && t.tabId === prevArmedTabId && prevArmedUntil > Date.now()) {
+        armTakeoverButton(t.tabId, toggleBtn, prevArmedUntil - Date.now());
+      }
     }
 
     const copyIdBtn = document.createElement("button");
@@ -376,7 +390,11 @@ copyAgentPromptBtn?.addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") clearArmedTakeover();
+  if (e.key === "Escape" && armedTakeover) {
+    e.preventDefault();
+    e.stopPropagation();
+    clearArmedTakeover();
+  }
 });
 
 copyUrlBtn.addEventListener("click", async () => {

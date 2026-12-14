@@ -223,6 +223,8 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     let lastEscAt = 0;
     const onDoubleEscape = (e) => {
       if (!e.isTrusted || e.repeat || e.key !== "Escape") return;
+      const h = document.getElementById(ID);
+      if (!h || h.getAttribute("data-shield-active") !== "1") return;
       const now = Date.now();
       if (now - lastEscAt <= 450) {
         lastEscAt = 0;
