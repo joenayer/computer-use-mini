@@ -281,6 +281,202 @@ test("mergeChildFrameSnapshots: handles missing/empty frameEntries gracefully", 
   });
 });
 
+// ---------------------------------------------------------------------------
+// Extended edge-case coverage
+// ---------------------------------------------------------------------------
+test("parseFrameRef: whitespace, bracketed, zero, negative, and alphanumeric refs", () => {
+  assert.deepEqual(parseFrameRef("[ f3:9 ]"), { frameId: 3, localRef: "9" });
+  assert.deepEqual(parseFrameRef("  [  F3 : 9  ]  "), { frameId: null, localRef: "F3 : 9" });
+  assert.deepEqual(parseFrameRef("\t[ f3:9 ]\n"), { frameId: 3, localRef: "9" });
+  assert.deepEqual(parseFrameRef("f0:5"), { frameId: null, localRef: "5" });
+  assert.deepEqual(parseFrameRef("[f00:5]"), { frameId: null, localRef: "5" });
+  assert.deepEqual(parseFrameRef("f-1:2"), { frameId: null, localRef: "f-1:2" });
+  assert.deepEqual(parseFrameRef("[f-1:2]"), { frameId: null, localRef: "f-1:2" });
+  assert.deepEqual(parseFrameRef("f7:abc"), { frameId: 7, localRef: "abc" });
+  assert.deepEqual(parseFrameRef("[f7:abc]"), { frameId: 7, localRef: "abc" });
+  assert.deepEqual(parseFrameRef("f7:   "), { frameId: null, localRef: "f7:" });
+  assert.deepEqual(parseFrameRef("f7:12:34"), { frameId: 7, localRef: "12:34" });
+  assert.deepEqual(parseFrameRef("[unclosed"), { frameId: null, localRef: "[unclosed" });
+});
+
+test("parseFrameRef: non-string inputs (numbers, booleans, arrays, objects)", () => {
+  assert.deepEqual(parseFrameRef(0), { frameId: null, localRef: "0" });
+  assert.deepEqual(parseFrameRef(false), { frameId: null, localRef: "false" });
+  assert.deepEqual(parseFrameRef(true), { frameId: null, localRef: "true" });
+  assert.deepEqual(parseFrameRef(["f3:9"]), { frameId: 3, localRef: "9" });
+  assert.deepEqual(parseFrameRef({}), { frameId: null, localRef: "object Object" });
+});
+
+test("isCrossOriginFrameUrl: loopback ports, default ports, non-string, and non-http schemes", () => {
+  assert.equal(
+    isCrossOriginFrameUrl("http://127.0.0.1:4100/parent", "http://127.0.0.1:4101/frame"),
+    true
+  );
+  assert.equal(
+    isCrossOriginFrameUrl("http://127.0.0.1:4100/parent", "http://127.0.0.1:4100/frame"),
+    false
+  );
+  assert.equal(
+    isCrossOriginFrameUrl("https://example.com/a", "https://example.com:443/b"),
+    false
+  );
+  assert.equal(
+    isCrossOriginFrameUrl("http://example.com/a", "http://example.com:80/b"),
+    false
+  );
+  assert.equal(isCrossOriginFrameUrl("https://example.com", "file:///etc/hosts"), false);
+  assert.equal(isCrossOriginFrameUrl("https://example.com", "ftp://files.example.org/a"), false);
+  assert.equal(isCrossOriginFrameUrl("https://example.com", 12345), false);
+  assert.equal(isCrossOriginFrameUrl(12345, "https://other.example.org/"), false);
+  assert.equal(isCrossOriginFrameUrl("https://example.com", {}), false);
+});
+
+test("mergeChildFrameSnapshots: strips query and hash from # frame header while keeping raw url metadata", () => {
+  const mainResult = { url: "https://shop.example.com/cart", rows: [], blockers: [] };
+  const frameEntries = [
+    {
+      frameId: 2,
+      result: {
+        url: "https://checkout.stripe.com/v3/elements?pk=pk_live_123&mode=card#section-2",
+        rows: ['[1] textbox "Card"', '[2] button "Submit"'],
+      },
+    },
+    {
+      frameId: 4,
+      result: {
+        url: "http://127.0.0.1:54321/frame?session=abc#top",
+        rows: ['[1] input "Email"'],
+      },
+    },
+  ];
+
+  const merged = mergeChildFrameSnapshots(mainResult, frameEntries, mainResult.url);
+  assert.deepEqual(merged.rows, [
+    "# frame f2 (https://checkout.stripe.com/v3/elements)",
+    '[f2:1] textbox "Card"',
+    '[f2:2] button "Submit"',
+    "# frame f4 (http://127.0.0.1:54321/frame)",
+    '[f4:1] input "Email"',
+  ]);
+  assert.equal(
+    merged.frames[0].url,
+    "https://checkout.stripe.com/v3/elements?pk=pk_live_123&mode=card#section-2"
+  );
+  assert.equal(merged.frames[1].url, "http://127.0.0.1:54321/frame?session=abc#top");
+});
+
+test("mergeChildFrameSnapshots: deduplicates blockers across frames and ignores skipped-frame blockers", () => {
+  const mainResult = {
+    url: "https://host.example.com/page",
+    rows: ['[1] button "Main"'],
+    blockers: ["modal_backdrop", "captcha"],
+  };
+  const frameEntries = [
+    {
+      frameId: 1,
+      result: {
+        url: "https://host.example.com/same-origin",
+        rows: ['[1] button "Same"'],
+        blockers: ["same_origin_should_ignore"],
+      },
+    },
+    {
+      frameId: -2,
+      result: {
+        url: "https://neg.example.org/frame",
+        rows: ['[1] button "Neg"'],
+        blockers: ["negative_frame_should_ignore"],
+      },
+    },
+    {
+      frameId: 3,
+      result: {
+        url: "https://a.example.org/frame",
+        rows: ['[1] button "A"'],
+        blockers: ["captcha", "login_wall", "", 42],
+      },
+    },
+    {
+      frameId: 4,
+      result: {
+        url: "https://b.example.org/frame",
+        rows: [],
+        blockers: ["paywall", "login_wall"],
+      },
+    },
+    {
+      frameId: 5,
+      result: {
+        url: "https://c.example.org/frame",
+        rows: ['[1] button "C"'],
+        blockers: ["paywall", "modal_backdrop", "age_gate"],
+      },
+    },
+  ];
+
+  const merged = mergeChildFrameSnapshots(mainResult, frameEntries, mainResult.url);
+  assert.deepEqual(merged.blockers, [
+    "modal_backdrop",
+    "captcha",
+    "login_wall",
+    "paywall",
+    "age_gate",
+  ]);
+  assert.deepEqual(
+    merged.frames.map((f) => f.frame_id),
+    [3, 5]
+  );
+});
+
+test("mergeChildFrameSnapshots: enforces maxTotalChildRows across frames and skips malformed entries", () => {
+  const mainResult = { url: "https://host.example.com/", rows: [], blockers: [] };
+  const frameEntries = [
+    null,
+    { frameId: "2", result: { url: "https://bad.example.org/", rows: ['[1] button "Bad"'] } },
+    { frameId: 2, result: null },
+    {
+      frameId: 3,
+      result: {
+        url: "https://one.example.org/a",
+        rows: ['[1] button "A1"', null, "", '[2] button "A2"'],
+      },
+    },
+    {
+      frameId: 4,
+      result: {
+        url: "https://two.example.org/b",
+        rows: ['[1] button "B1"', '[2] button "B2"'],
+      },
+    },
+    {
+      frameId: 5,
+      result: {
+        url: "https://three.example.org/c",
+        rows: ['[1] button "C1"'],
+      },
+    },
+  ];
+
+  const merged = mergeChildFrameSnapshots(mainResult, frameEntries, mainResult.url, {
+    maxTotalChildRows: 3,
+  });
+  assert.deepEqual(merged.rows, [
+    "# frame f3 (https://one.example.org/a)",
+    '[f3:1] button "A1"',
+    '[f3:2] button "A2"',
+    "# frame f4 (https://two.example.org/b)",
+    '[f4:1] button "B1"',
+    "[truncated: frame_cap]",
+  ]);
+  assert.deepEqual(
+    merged.frames.map((f) => ({ id: f.frame_id, count: f.count })),
+    [
+      { id: 3, count: 2 },
+      { id: 4, count: 1 },
+    ]
+  );
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

@@ -12,6 +12,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  isCrossOriginFrameUrl,
+  mergeChildFrameSnapshots,
+  parseFrameRef,
+} from '../extension/lib/frame_routing.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -162,11 +167,50 @@ const FIXTURES = {
   </body></html>`,
 };
 
-function startFixtureServer() {
+function startCrossOriginServer() {
+  return new Promise((resolve, reject) => {
+    const childHtml = `<!doctype html><html><head><title>Cross-Origin Payment Frame</title></head><body>
+      <label for="iframe-email">Billing Email</label>
+      <input id="iframe-email" type="email" aria-label="Billing Email" placeholder="you@example.com" />
+      <button id="iframe-pay" type="button">Pay Now</button>
+      <div id="iframe-status">READY</div>
+      <script>
+        document.getElementById('iframe-pay').addEventListener('click', () => {
+          const val = document.getElementById('iframe-email').value;
+          document.getElementById('iframe-status').textContent = 'PAID:' + val;
+        });
+      </script>
+    </body></html>`;
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      if (urlPath !== '/frame') {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(childHtml);
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+function startFixtureServer(crossOriginBaseUrl = '') {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const urlPath = (req.url || '/').split('?')[0];
-      const html = FIXTURES[urlPath];
+      let html = FIXTURES[urlPath];
+      if (!html && urlPath === '/xorigin-parent') {
+        html = `<!doctype html><html><head><title>Cross-Origin Parent</title></head><body>
+          <h1>Checkout Host</h1>
+          <button id="host-cancel" type="button">Cancel Order</button>
+          <iframe id="pay-frame" src="${crossOriginBaseUrl}/frame" style="width:480px;height:220px;border:1px solid #ccc"></iframe>
+        </body></html>`;
+      }
       if (!html) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('Not found');
@@ -196,6 +240,8 @@ function launchChrome(userDataDir) {
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-extensions',
+        '--no-proxy-server',
+        '--password-store=basic',
         '--window-size=1280,800',
         `--user-data-dir=${userDataDir}`,
         'about:blank',
@@ -335,12 +381,14 @@ class CdpClient {
     await loaded;
   }
 
-  async evalValue(expression) {
-    const res = await this.send('Runtime.evaluate', {
+  async evalValue(expression, contextId = undefined) {
+    const params = {
       expression,
       returnByValue: true,
       awaitPromise: true,
-    });
+    };
+    if (contextId !== undefined) params.contextId = contextId;
+    const res = await this.send('Runtime.evaluate', params);
     if (res.exceptionDetails) {
       const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'JS exception';
       throw new Error(`Runtime.evaluate exception: ${msg}`);
@@ -348,14 +396,14 @@ class CdpClient {
     return res.result ? res.result.value : undefined;
   }
 
-  async runSnapshot(queryStr = '', maxElements = 120, viewportOnly = false, renderSom = false) {
+  async runSnapshot(queryStr = '', maxElements = 120, viewportOnly = false, renderSom = false, contextId = undefined) {
     const argsJson = JSON.stringify([queryStr, maxElements, viewportOnly, renderSom]);
-    return this.evalValue(`(() => { ${DOM_WALKER_SRC}\n return injectedSnapshotPass(...${argsJson}); })()`);
+    return this.evalValue(`(() => { ${DOM_WALKER_SRC}\n return injectedSnapshotPass(...${argsJson}); })()`, contextId);
   }
 
-  async runSteps(steps) {
+  async runSteps(steps, contextId = undefined) {
     const stepsJson = JSON.stringify(steps);
-    return this.evalValue(`(() => { ${ACTIONS_INJECTED_SRC}\n return injectedExecuteSteps(${stepsJson}); })()`);
+    return this.evalValue(`(() => { ${ACTIONS_INJECTED_SRC}\n return injectedExecuteSteps(${stepsJson}); })()`, contextId);
   }
 
   close() {
@@ -371,9 +419,25 @@ function extractRef(rows, predicate) {
   return Number(m[1]);
 }
 
+function collectCrossOriginChildFrames(frameTree, mainUrl) {
+  const out = [];
+  function walk(node) {
+    for (const child of node?.childFrames || []) {
+      const f = child?.frame;
+      if (f?.id && isCrossOriginFrameUrl(mainUrl, f.url)) {
+        out.push({ cdpFrameId: f.id, url: f.url });
+      }
+      walk(child);
+    }
+  }
+  walk(frameTree);
+  return out;
+}
+
 async function runSuite() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cum-hostile-dom-'));
   let server = null;
+  let crossOriginServer = null;
   let chromeProc = null;
   let cdp = null;
 
@@ -514,13 +578,105 @@ async function runSuite() {
         assert.equal(occLog, 'COVERED_CLICKED');
       },
     },
+    {
+      name: '9. Cross-origin <iframe> CDP piercing (isolated world + merged [f<id>:<N>] refs)',
+      async fn(client, baseUrl, crossOriginBaseUrl) {
+        await client.navigate(`${baseUrl}/xorigin-parent`);
+        const mainSnap = await client.runSnapshot();
+        const { frameTree } = await client.send('Page.getFrameTree');
+        const childFrames = collectCrossOriginChildFrames(frameTree, mainSnap.url);
+        assert.equal(
+          childFrames.length,
+          1,
+          `expected 1 cross-origin child frame, got ${JSON.stringify(childFrames)}`,
+        );
+        assert.equal(childFrames[0].url, `${crossOriginBaseUrl}/frame`);
+
+        const frameEntries = [];
+        for (let i = 0; i < childFrames.length; i += 1) {
+          const { executionContextId } = await client.send('Page.createIsolatedWorld', {
+            frameId: childFrames[i].cdpFrameId,
+            worldName: 'mini_mcp_snap',
+          });
+          assert.ok(
+            Number.isInteger(executionContextId) && executionContextId > 0,
+            `expected positive executionContextId, got ${executionContextId}`,
+          );
+          const childSnap = await client.runSnapshot('', 120, false, false, executionContextId);
+          frameEntries.push({ frameId: i + 1, result: childSnap });
+        }
+
+        const merged = mergeChildFrameSnapshots(mainSnap, frameEntries, mainSnap.url);
+        const joined = merged.rows.join('\n');
+        assert.ok(
+          merged.rows.some((r) => r === `# frame f1 (${crossOriginBaseUrl}/frame)`),
+          `expected # frame f1 header, got:\n${joined}`,
+        );
+        const emailRow = merged.rows.find((r) => /^\[f1:\d+\]/.test(r) && r.includes('Billing Email'));
+        const payRow = merged.rows.find((r) => /^\[f1:\d+\]/.test(r) && r.includes('Pay Now'));
+        assert.ok(emailRow, `expected rewritten [f1:<N>] Billing Email row, got:\n${joined}`);
+        assert.ok(payRow, `expected rewritten [f1:<N>] Pay Now row, got:\n${joined}`);
+        assert.equal(merged.frames.length, 1);
+        assert.equal(merged.frames[0].frame_id, 1);
+        assert.ok(merged.frames[0].count >= 2, `expected at least 2 child refs, got ${merged.frames[0].count}`);
+      },
+    },
+    {
+      name: '10. Cross-origin <iframe> targeted action (fill + click via isolated world contextId)',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/xorigin-parent`);
+        const mainSnap = await client.runSnapshot();
+        const { frameTree } = await client.send('Page.getFrameTree');
+        const childFrames = collectCrossOriginChildFrames(frameTree, mainSnap.url);
+        assert.equal(childFrames.length, 1, 'expected 1 cross-origin child frame');
+
+        const { executionContextId: contextId } = await client.send('Page.createIsolatedWorld', {
+          frameId: childFrames[0].cdpFrameId,
+          worldName: 'mini_mcp_snap',
+        });
+        const childSnap = await client.runSnapshot('', 120, false, false, contextId);
+        const merged = mergeChildFrameSnapshots(
+          mainSnap,
+          [{ frameId: 1, result: childSnap }],
+          mainSnap.url,
+        );
+
+        const emailRow = merged.rows.find((r) => /^\[f1:\d+\]/.test(r) && r.includes('Billing Email'));
+        const payRow = merged.rows.find((r) => /^\[f1:\d+\]/.test(r) && r.includes('Pay Now'));
+        assert.ok(emailRow && payRow, `expected both cross-origin rows in:\n${merged.rows.join('\n')}`);
+
+        const emailParsed = parseFrameRef(emailRow.match(/^(\[f\d+:\d+\])/)[1]);
+        const payParsed = parseFrameRef(payRow.match(/^(\[f\d+:\d+\])/)[1]);
+        assert.equal(emailParsed.frameId, 1);
+        assert.equal(payParsed.frameId, 1);
+
+        const act = await client.runSteps(
+          [
+            { action: 'fill', ref: Number(emailParsed.localRef), value: 'alice@example.com' },
+            { action: 'click', ref: Number(payParsed.localRef) },
+          ],
+          contextId,
+        );
+        assert.equal(act.ok, true, `cross-origin iframe steps failed: ${JSON.stringify(act)}`);
+        assert.equal(act.steps?.[0]?.ok, true, `cross-origin fill failed: ${JSON.stringify(act.steps?.[0])}`);
+        assert.equal(act.steps?.[1]?.ok, true, `cross-origin click failed: ${JSON.stringify(act.steps?.[1])}`);
+
+        const status = await client.evalValue(
+          "document.getElementById('iframe-status').textContent",
+          contextId,
+        );
+        assert.equal(status, 'PAID:alice@example.com');
+      },
+    },
   ];
 
   let passed = 0;
   let failed = 0;
 
   try {
-    const srv = await startFixtureServer();
+    const crossOriginSrv = await startCrossOriginServer();
+    crossOriginServer = crossOriginSrv.server;
+    const srv = await startFixtureServer(crossOriginSrv.baseUrl);
     server = srv.server;
     const { proc, port } = await launchChrome(tmpDir);
     chromeProc = proc;
@@ -532,7 +688,7 @@ async function runSuite() {
     for (const sc of scenarios) {
       const t0 = performance.now();
       try {
-        await sc.fn(cdp, srv.baseUrl);
+        await sc.fn(cdp, srv.baseUrl, crossOriginSrv.baseUrl);
         const ms = (performance.now() - t0).toFixed(1);
         console.log(`[PASS] ${sc.name} (${ms}ms)`);
         passed++;
@@ -553,6 +709,9 @@ async function runSuite() {
     }
     if (server) {
       await new Promise((r) => server.close(() => r()));
+    }
+    if (crossOriginServer) {
+      await new Promise((r) => crossOriginServer.close(() => r()));
     }
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (err) { void err; }
   }
