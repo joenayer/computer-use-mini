@@ -786,3 +786,52 @@ fn admin_portal_ux_shortcuts_visibility_polling_and_csp_integrity() {
     assert!(popup_js.contains("\"Saved\""));
     assert!(popup_js.contains("\"Reconnecting...\""));
 }
+
+#[test]
+fn admin_console_and_activity_ux_shortcuts_copy_wiring_and_csp_integrity() {
+    let html = render_admin_html();
+
+    // Console 1-click Copy Result button + clipboard fallback + instant "Copied" feedback
+    assert!(html.contains("data-console-copy"));
+    assert!(html.contains("Copy Result"));
+    assert!(html.contains("function copyTextWithFeedback("));
+    assert!(html.contains("navigator.clipboard?.writeText"));
+    assert!(html.contains("labelEl.textContent = 'Copied'"));
+
+    // Console & dialog Ctrl/Cmd+Enter run/submit shortcut
+    assert!(html.contains("!(event.ctrlKey || event.metaKey) || event.key !== 'Enter'"));
+    assert!(html.contains("target?.tagName === 'TEXTAREA'"));
+    assert!(html.contains(".console-row:not(.console-head)"));
+
+    // Activity 1-click Copy details, Escape clear-filters, and crisp filtered empty-state guidance
+    assert!(html.contains("data-activity-copy"));
+    assert!(html.contains("Copy details"));
+    assert!(html.contains("function activityFilterSummary()"));
+    assert!(html.contains("Clear filters or press Escape to view all"));
+    assert!(html.contains("event.key !== 'Escape' || page !== 'activity'"));
+
+    // CSP hash integrity & zero inline event handlers across assembled Admin UI HTML
+    let ui_resp = AdminResponse::ui_bundle(&HeaderMap::new(), false).into_http_response();
+    let ui_csp = ui_resp
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(ui_csp.contains("script-src 'sha256-"));
+    assert!(ui_csp.contains("frame-ancestors 'none'"));
+    let lower = html.to_ascii_lowercase();
+    for forbidden in [
+        "onclick=",
+        "onchange=",
+        "oninput=",
+        "onsubmit=",
+        "onload=",
+        "onerror=",
+    ] {
+        assert!(
+            !lower.contains(forbidden),
+            "admin UI HTML must not contain inline handler {forbidden}"
+        );
+    }
+}

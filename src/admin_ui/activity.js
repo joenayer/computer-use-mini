@@ -43,10 +43,14 @@ function utilityLogStatus(entry) {
   return entry.ok === true ? ['ok', 'Done', 'good'] : ['recorded', 'Recorded', ''];
 }
 
-function activityText(value) {
-  return esc(String(value).replace(/\/mcp-[a-f0-9]{8,48}\b/gi,'/••••••••')
+function redactActivityText(value) {
+  return String(value).replace(/\/mcp-[a-f0-9]{8,48}\b/gi,'/••••••••')
     .replace(/(https?:\/\/)(?:[^/\s]*@)?([^/?#\s]+(?:\/[^?#\s]*)?)[?#][^\s]*/gi,'$1$2')
-    .replace(/(https?:\/\/)[^/\s]*@/gi,'$1'));
+    .replace(/(https?:\/\/)[^/\s]*@/gi,'$1');
+}
+
+function activityText(value) {
+  return esc(redactActivityText(value));
 }
 
 function activityTitle(entry) {
@@ -165,6 +169,25 @@ function deskOverview() {
   </div>`;
 }
 
+function activityFilterSummary() {
+  const parts = [];
+  const q = utilityFilters.query.trim();
+  if (q) parts.push(`search “${q}”`);
+  if (utilityFilters.agent) {
+    const agent = agentById(utilityFilters.agent);
+    parts.push(`agent ${agent?.name || 'Former agent'}`);
+  }
+  if (utilityFilters.category) parts.push(`action ${utilityFilters.category}`);
+  if (utilityFilters.status) {
+    const labels = {
+      ok: 'Done', recorded: 'Recorded', declined: 'Declined', timeout: 'Timed out',
+      issues: 'Failed or blocked', blocked: 'Blocked', error: 'Failed',
+    };
+    parts.push(`status ${labels[utilityFilters.status] || utilityFilters.status}`);
+  }
+  return parts.join(', ');
+}
+
 function utilityLogRows(entries, isAudit) {
   const query = utilityFilters.query.trim().toLowerCase();
   const status = utilityFilters.status;
@@ -195,7 +218,12 @@ function utilityLogRows(entries, isAudit) {
     ? 'No saved events yet. Adding an agent or replacing a link creates a record here.'
     : 'No requests yet. Ask a connected app to use a tool you allowed, then check back here.');
   const count = rows.length === 1 ? '1 result' : `${formatCount(rows.length)} results`;
-  const reset = filtered ? `<div class="split activity-match"><span role="status">${rows.length ? count : 'No matches. Try a different search or filter.'}</span>${utilityButton('util-clear-filters','Clear filters',{variant:'plain'})}</div>` : '';
+  const summary = filtered ? activityFilterSummary() : '';
+  const reset = filtered ? `<div class="split activity-match"><span role="status">${rows.length ? count : 'No matching activity.'}</span>${utilityButton('util-clear-filters','Clear filters',{variant:'plain'})}</div>` : '';
+  if (!rows.length) {
+    const noun = isAudit ? 'saved events' : 'recent requests';
+    return reset + utilityEmpty(`No ${noun} match ${summary || 'your active filters'}. Clear filters or press Escape to view all ${noun}.`);
+  }
   return reset + rows.join('');
 }
 
@@ -233,10 +261,12 @@ function serializeDetailValue(value) {
   return value;
 }
 
+let lastActivityDetailsCopyText = '';
+
 function openActivityEvent(index, entries = activityEntries()) {
   const entry = entries[index];
   if (!entry) return;
-  const {agent, id, badge} = activityPerson(entry);
+  const {agent, id, name, badge} = activityPerson(entry);
   const [result,label,tone] = utilityLogStatus(entry);
   const duration = entry.latency_ms ?? entry.duration_ms;
   const time = utilityTime(entry.ts ?? entry.timestamp);
@@ -250,12 +280,44 @@ function openActivityEvent(index, entries = activityEntries()) {
     if (/secret|token|password|cookie|authorization/i.test(key)) continue;
     technical.push([key.replaceAll('_',' '), serializeDetailValue(value)]);
   }
+  const copyPayload = {
+    title: redactActivityText(activityTitle(entry)),
+    status: label,
+    agent: name,
+    when: time,
+    ...(duration != null ? { duration: formatDuration(duration) } : {}),
+    details: Object.fromEntries(technical.map(([k, v]) => [k, redactActivityText(v ?? '—')])),
+  };
+  lastActivityDetailsCopyText = JSON.stringify(copyPayload, null, 2);
   showDialog('Activity details',`<div class="stack">
     <div class="split">${badge}${utilityStatus(label,tone)}</div>
     <div class="event-explanation"><h2>${activityText(activityTitle(entry))}</h2><p>${esc(activityExplanation(entry,result))}</p></div>
     ${utilityPairs(fields)}
     <details class="event-detail" ${result==='error'?'open':''}><summary>Technical details</summary>
     <dl class="utility-pairs">${technical.map(([key,value])=>`<div><dt>${esc(key)}</dt><dd>${activityText(value ?? '—')}</dd></div>`).join('')}</dl></details>
-    <div class="row end">${agent ? btn('access','Review access','',`data-id="${esc(id)}"`) : ''}${btn('close','Done','primary')}</div>
+    <div class="row end"><button type="button" class="btn" data-activity-copy aria-label="Copy activity details">${icon('copy')}<span data-copy-label>Copy details</span></button>${agent ? btn('access','Review access','',`data-id="${esc(id)}"`) : ''}${btn('close','Done','primary')}</div>
   </div>`);
 }
+
+document.addEventListener('click', event => {
+  const copyBtn = event.target.closest('button[data-activity-copy]');
+  if (!copyBtn || copyBtn.disabled || !lastActivityDetailsCopyText) return;
+  copyTextWithFeedback(lastActivityDetailsCopyText, copyBtn, 'Copy details', 'Activity details copied.');
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || page !== 'activity') return;
+  if (modal.open || review.open || promptBox.open || document.querySelector('dialog[open]')) return;
+  const hasActiveFilter = Boolean(
+    utilityFilters.query.trim() || utilityFilters.agent || utilityFilters.status || utilityFilters.category
+  );
+  if (!hasActiveFilter) return;
+  const target = event.target;
+  if (target?.matches?.('input[type="search"]') && target.value) return;
+  if (target && !target.closest?.('.utility-activity') && target !== document.body && target !== main) return;
+  event.preventDefault();
+  clearTimeout(utilitySearchTimer);
+  utilityFilters = { query: '', agent: '', status: '', category: '' };
+  render();
+  document.querySelector('[data-util-filter="query"]')?.focus();
+});

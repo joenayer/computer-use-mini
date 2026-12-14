@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Automated CI & local engineering guardrails for computer-use-mini (mini-mcpd).
-# Enforces all 27 non-negotiable repository invariants.
+# Enforces all 28 non-negotiable repository invariants.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,20 +14,20 @@ fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 # 1. Woodpecker CI only (no .github/workflows/)
 # -----------------------------------------------------------------------------
 if [ -d .github/workflows ]; then
-  fail "1/27: .github/workflows/ directory must not exist (Woodpecker CI only)"
+  fail "1/28: .github/workflows/ directory must not exist (Woodpecker CI only)"
 elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && [ -n "$(git ls-files .github/workflows)" ]; then
-  fail "1/27: tracked files found under .github/workflows/"
+  fail "1/28: tracked files found under .github/workflows/"
 elif [ ! -f .woodpecker/ci.yml ]; then
-  fail "1/27: .woodpecker/ci.yml is missing"
+  fail "1/28: .woodpecker/ci.yml is missing"
 else
-  pass "1/27: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
+  pass "1/28: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
 fi
 
 # -----------------------------------------------------------------------------
 # 2. Zero unsafe Rust
 # -----------------------------------------------------------------------------
 if ! grep -Eq '^[[:space:]]*unsafe_code[[:space:]]*=[[:space:]]*"forbid"' Cargo.toml; then
-  fail "2/27: Cargo.toml must declare unsafe_code = \"forbid\""
+  fail "2/28: Cargo.toml must declare unsafe_code = \"forbid\""
 else
   UNSAFE_HITS="$(python3 - <<'PY'
 import pathlib, re
@@ -61,9 +61,9 @@ print("\n".join(hits))
 PY
 )"
   if [ -n "$UNSAFE_HITS" ]; then
-    fail "2/27: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
+    fail "2/28: raw unsafe blocks/items detected in src/:\n$UNSAFE_HITS"
   else
-    pass "2/27: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
+    pass "2/28: unsafe_code = \"forbid\" in Cargo.toml and zero raw unsafe in src/"
   fi
 fi
 
@@ -71,9 +71,9 @@ fi
 # 3. Full version parity (via scripts/bump_version.sh --check) + compile-time UI version
 # -----------------------------------------------------------------------------
 if [ ! -x scripts/bump_version.sh ]; then
-  fail "3/27: scripts/bump_version.sh is missing or not executable"
+  fail "3/28: scripts/bump_version.sh is missing or not executable"
 elif ! bash scripts/bump_version.sh --check >/dev/null; then
-  fail "3/27: version parity check failed (run 'bash scripts/bump_version.sh --check' for diff table)"
+  fail "3/28: version parity check failed (run 'bash scripts/bump_version.sh --check' for diff table)"
 elif PARITY_OUT="$(python3 - <<'PY'
 import pathlib, re, sys
 
@@ -101,9 +101,9 @@ if not any('env!("CARGO_PKG_VERSION")' in p.read_text(encoding="utf-8") for p in
 print(f"v{cargo_ver}")
 PY
 )"; then
-  pass "3/27: 11-file version parity ($PARITY_OUT via scripts/bump_version.sh --check) and compile-time admin_ui version"
+  pass "3/28: 11-file version parity ($PARITY_OUT via scripts/bump_version.sh --check) and compile-time admin_ui version"
 else
-  fail "3/27: manifest version parity / admin_ui version check failed"
+  fail "3/28: manifest version parity / admin_ui version check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -176,9 +176,9 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "4/27: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
+  pass "4/28: All Windows-reachable Command::new() calls enforce CREATE_NO_WINDOW"
 else
-  fail "4/27: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
+  fail "4/28: Windows-reachable Command::new() missing CREATE_NO_WINDOW (0x0800_0000)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -187,12 +187,12 @@ fi
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   CLUTTER="$(git ls-files | grep -E '^(dist|logs|target|secrets)/|\.(pyc|zip|tar\.gz|exe)$|(^|/)policy\.json$' || true)"
   if [ -n "$CLUTTER" ]; then
-    fail "5/27: tracked build/log/secret clutter detected:\n$CLUTTER"
+    fail "5/28: tracked build/log/secret clutter detected:\n$CLUTTER"
   else
-    pass "5/27: Zero tracked build/log/secret clutter"
+    pass "5/28: Zero tracked build/log/secret clutter"
   fi
 else
-  pass "5/27: Skipped git tracked clutter check (not a git work tree)"
+  pass "5/28: Skipped git tracked clutter check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -239,12 +239,12 @@ if hits:
 PY
 )"
   if [ -n "$PERSONAL_HITS" ]; then
-    fail "6/27: personal paths or private context references found in tracked files:\n$PERSONAL_HITS"
+    fail "6/28: personal paths or private context references found in tracked files:\n$PERSONAL_HITS"
   else
-    pass "6/27: Zero personal paths or private context leakage in tracked files"
+    pass "6/28: Zero personal paths or private context leakage in tracked files"
   fi
 else
-  pass "6/27: Skipped git tracked privacy check (not a git work tree)"
+  pass "6/28: Skipped git tracked privacy check (not a git work tree)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -253,20 +253,20 @@ fi
 SYNTAX_OK=1
 for shf in scripts/*.sh; do
   if ! bash -n "$shf"; then
-    fail "7/27: bash -n failed on $shf"
+    fail "7/28: bash -n failed on $shf"
     SYNTAX_OK=0
   fi
 done
 if [ ! -x scripts/install.sh ]; then
-  fail "7/27: scripts/install.sh is not executable"
+  fail "7/28: scripts/install.sh is not executable"
   SYNTAX_OK=0
 fi
 if ! python3 -m py_compile benchmarks/*.py tests/*.py; then
-  fail "7/27: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
+  fail "7/28: python3 -m py_compile failed on benchmarks/*.py or tests/*.py"
   SYNTAX_OK=0
 fi
 if [ "$SYNTAX_OK" -eq 1 ]; then
-  pass "7/27: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
+  pass "7/28: scripts/*.sh syntax OK, scripts/install.sh executable, benchmarks/*.py & tests/*.py compile"
 fi
 
 # -----------------------------------------------------------------------------
@@ -294,9 +294,9 @@ if violations:
     sys.exit(1)
 PY
 )"; then
-  pass "8/27: All src/**/*.rs files within file-size ratchet ceilings"
+  pass "8/28: All src/**/*.rs files within file-size ratchet ceilings"
 else
-  fail "8/27: src/ file-size ratchet exceeded"
+  fail "8/28: src/ file-size ratchet exceeded"
 fi
 
 # -----------------------------------------------------------------------------
@@ -381,9 +381,9 @@ if errors:
 print(f"{size} bytes, zero external CDNs, {js_note}")
 PY
 )"; then
-  pass "9/27: src/admin_ui/ui.html valid ($UI_OUT)"
+  pass "9/28: src/admin_ui/ui.html valid ($UI_OUT)"
 else
-  fail "9/27: src/admin_ui/ui.html guardrail failed"
+  fail "9/28: src/admin_ui/ui.html guardrail failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -446,9 +446,9 @@ pin_summary = f"{len(pins)} README pin(s) match v{cargo_ver}" if pins else f"0 R
 print(f"{pin_summary}, ui.html favicon link & src/main.rs /favicon.ico route present")
 PY
 )"; then
-  pass "10/27: README version pin parity and ui.html favicon link ($DOCS_UI_OUT)"
+  pass "10/28: README version pin parity and ui.html favicon link ($DOCS_UI_OUT)"
 else
-  fail "10/27: README version pin parity / ui.html favicon check failed"
+  fail "10/28: README version pin parity / ui.html favicon check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -524,9 +524,9 @@ if errors:
 print("install.sh, install.ps1, package_release.sh, Makefile, and .woodpecker/ci.yml match canonical release assets")
 PY
 )"; then
-  pass "11/27: Canonical release-asset filename parity ($ASSET_OUT)"
+  pass "11/28: Canonical release-asset filename parity ($ASSET_OUT)"
 else
-  fail "11/27: Canonical release-asset filename parity check failed"
+  fail "11/28: Canonical release-asset filename parity check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -564,9 +564,9 @@ if errors:
 print('extension/popup.html has no hardcoded vX.Y.Z literal and extension/background.js has no "0.6.0" fallback')
 PY
 )"; then
-  pass "12/27: Extension version hygiene ($EXT_VER_OUT)"
+  pass "12/28: Extension version hygiene ($EXT_VER_OUT)"
 else
-  fail "12/27: Extension version hygiene check failed"
+  fail "12/28: Extension version hygiene check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -627,9 +627,9 @@ if errors:
 print("all 15 OSS/AI-SEO docs present, dual MIT/Apache-2.0 license verified, zero private legacy scripts, extension homepage_url set")
 PY
 )"; then
-  pass "13/27: Public OSS community & hygiene checks ($OSS_OUT)"
+  pass "13/28: Public OSS community & hygiene checks ($OSS_OUT)"
 else
-  fail "13/27: Public OSS community & hygiene check failed"
+  fail "13/28: Public OSS community & hygiene check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -703,9 +703,9 @@ if violations:
 print("0 non-regex prod .unwrap()/.expect() across all src/**/*.rs")
 PY
 )"; then
-  pass "14/27: Panic-free production Rust ($UNWRAP_OUT)"
+  pass "14/28: Panic-free production Rust ($UNWRAP_OUT)"
 else
-  fail "14/27: Non-regex prod .unwrap()/.expect() detected in src/"
+  fail "14/28: Non-regex prod .unwrap()/.expect() detected in src/"
 fi
 
 # -----------------------------------------------------------------------------
@@ -777,9 +777,9 @@ if violations:
 print("0 prod panic!/todo!/unimplemented!/dbg! across all src/**/*.rs")
 PY
 )"; then
-  pass "15/27: Zero panic!/todo!/unimplemented!/dbg! in production Rust ($PANIC_MACRO_OUT)"
+  pass "15/28: Zero panic!/todo!/unimplemented!/dbg! in production Rust ($PANIC_MACRO_OUT)"
 else
-  fail "15/27: Forbidden panic!/todo!/unimplemented!/dbg! macro detected in production src/"
+  fail "15/28: Forbidden panic!/todo!/unimplemented!/dbg! macro detected in production src/"
 fi
 
 # -----------------------------------------------------------------------------
@@ -858,9 +858,9 @@ if errors:
 print(f"{len(referenced)} manifest asset(s) verified, {js_note}, 0 bare catch (_) {{}} across extension/**/*.js")
 PY
 )"; then
-  pass "16/27: Chrome extension JS syntax, manifest assets & catch hygiene valid ($EXT_ASSET_OUT)"
+  pass "16/28: Chrome extension JS syntax, manifest assets & catch hygiene valid ($EXT_ASSET_OUT)"
 else
-  fail "16/27: Chrome extension JS syntax, manifest asset, or bare catch check failed"
+  fail "16/28: Chrome extension JS syntax, manifest asset, or bare catch check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -922,9 +922,9 @@ if violations:
 print("0 raw innerHTML/outerHTML/insertAdjacentHTML/document.write sinks across extension/**/*.js & src/admin_ui/*.js (1 audited setHtml helper)")
 PY
 )"; then
-  pass "17/27: Zero raw DOM HTML injection sinks in extension & Admin UI JS ($DOM_SINK_OUT)"
+  pass "17/28: Zero raw DOM HTML injection sinks in extension & Admin UI JS ($DOM_SINK_OUT)"
 else
-  fail "17/27: Raw DOM HTML injection sink detected in extension/*.js or src/admin_ui/*.js"
+  fail "17/28: Raw DOM HTML injection sink detected in extension/*.js or src/admin_ui/*.js"
 fi
 
 # -----------------------------------------------------------------------------
@@ -966,9 +966,9 @@ if errors:
 print(f"is_blocked_ip single-sourced in src/net_guard.rs, {len(entries)} PROTECTED_SERVICES all lowercase")
 PY
 )"; then
-  pass "18/27: Single-source SSRF guard & lowercase PROTECTED_SERVICES ($SSRF_GUARD_OUT)"
+  pass "18/28: Single-source SSRF guard & lowercase PROTECTED_SERVICES ($SSRF_GUARD_OUT)"
 else
-  fail "18/27: SSRF single-source or PROTECTED_SERVICES casing check failed"
+  fail "18/28: SSRF single-source or PROTECTED_SERVICES casing check failed"
 fi
 
 # -----------------------------------------------------------------------------
@@ -994,9 +994,9 @@ if len(perms) > 8:
 print(f"{len(perms)}/8 permissions ({', '.join(perms)})")
 PY
 )"; then
-  pass "19/27: Extension manifest permission budget <= 8 ($EXT_PERM_OUT)"
+  pass "19/28: Extension manifest permission budget <= 8 ($EXT_PERM_OUT)"
 else
-  fail "19/27: Extension manifest exceeds 8-permission budget"
+  fail "19/28: Extension manifest exceeds 8-permission budget"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1016,9 +1016,9 @@ if lines > 550:
 print(f"{lines}/550 LOC")
 PY
 )"; then
-  pass "20/27: extension/lib/visuals.js within 550 LOC ceiling ($VISUALS_LOC_OUT)"
+  pass "20/28: extension/lib/visuals.js within 550 LOC ceiling ($VISUALS_LOC_OUT)"
 else
-  fail "20/27: extension/lib/visuals.js exceeds 550 LOC ceiling"
+  fail "20/28: extension/lib/visuals.js exceeds 550 LOC ceiling"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1064,22 +1064,22 @@ if errors:
 print("extension/lib/dom_walker.js embedded via include_str! in src/browser/dom_js.rs with redaction, WeakMap refs, and time/node budgets")
 PY
 )"; then
-  pass "21/27: Single-source DOM walker invariant ($DOM_WALKER_OUT)"
+  pass "21/28: Single-source DOM walker invariant ($DOM_WALKER_OUT)"
 else
-  fail "21/27: Single-source DOM walker invariant check failed"
+  fail "21/28: Single-source DOM walker invariant check failed"
 fi
 
 # -----------------------------------------------------------------------------
 # 22. Hostile-DOM headless Chrome E2E suite syntax check
 # -----------------------------------------------------------------------------
 if [ ! -f tests/hostile_dom_e2e.mjs ]; then
-  fail "22/27: tests/hostile_dom_e2e.mjs is missing"
+  fail "22/28: tests/hostile_dom_e2e.mjs is missing"
 elif ! command -v node >/dev/null 2>&1; then
-  fail "22/27: node binary not found to verify tests/hostile_dom_e2e.mjs"
+  fail "22/28: node binary not found to verify tests/hostile_dom_e2e.mjs"
 elif node --check tests/hostile_dom_e2e.mjs 2>&1; then
-  pass "22/27: tests/hostile_dom_e2e.mjs present and passes node --check"
+  pass "22/28: tests/hostile_dom_e2e.mjs present and passes node --check"
 else
-  fail "22/27: tests/hostile_dom_e2e.mjs failed node --check"
+  fail "22/28: tests/hostile_dom_e2e.mjs failed node --check"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1125,9 +1125,9 @@ if violations:
 print(f"{checked} extension JS files checked: 0 bare catch (_) {{}} and 0 eval(")
 PY
 )"; then
-  pass "23/27: Extension JS hygiene ($EXT_HYGIENE_OUT)"
+  pass "23/28: Extension JS hygiene ($EXT_HYGIENE_OUT)"
 else
-  fail "23/27: Extension JS hygiene check failed (bare catch (_) {} or eval( detected)"
+  fail "23/28: Extension JS hygiene check failed (bare catch (_) {} or eval( detected)"
 fi
 
 # 24. Extension JS module size ceiling (<= 850 LOC per file in extension/lib/*.js)
@@ -1139,22 +1139,22 @@ for f in extension/lib/*.js; do
   fi
 done
 if [ -z "$EXT_LOC_BAD" ]; then
-  pass "24/27: All extension/lib/*.js modules <= 850 LOC"
+  pass "24/28: All extension/lib/*.js modules <= 850 LOC"
 else
-  fail "24/27: Extension JS module(s) exceed 850 LOC:${EXT_LOC_BAD}"
+  fail "24/28: Extension JS module(s) exceed 850 LOC:${EXT_LOC_BAD}"
 fi
 
 # -----------------------------------------------------------------------------
 # 25. Chrome extension JS unit tests (tests/ext_unit_tests.mjs)
 # -----------------------------------------------------------------------------
 if [ ! -f tests/ext_unit_tests.mjs ]; then
-  fail "25/27: tests/ext_unit_tests.mjs is missing"
+  fail "25/28: tests/ext_unit_tests.mjs is missing"
 elif ! command -v node >/dev/null 2>&1; then
-  fail "25/27: node binary not found to run tests/ext_unit_tests.mjs"
+  fail "25/28: node binary not found to run tests/ext_unit_tests.mjs"
 elif EXT_UNIT_OUT="$(node tests/ext_unit_tests.mjs 2>&1)"; then
-  pass "25/27: Extension JS unit tests passed ($EXT_UNIT_OUT)"
+  pass "25/28: Extension JS unit tests passed ($EXT_UNIT_OUT)"
 else
-  fail "25/27: tests/ext_unit_tests.mjs failed:\n$EXT_UNIT_OUT"
+  fail "25/28: tests/ext_unit_tests.mjs failed:\n$EXT_UNIT_OUT"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1215,9 +1215,9 @@ if est_tokens >= 5000.0:
 print(f"{len(tools)} tools, {serialized_len} chars, {est_tokens:.0f}/5000 est. tokens")
 PY
 )"; then
-  pass "26/27: MCP tool schema token budget < 5,000 ($SCHEMA_BUDGET_OUT)"
+  pass "26/28: MCP tool schema token budget < 5,000 ($SCHEMA_BUDGET_OUT)"
 else
-  fail "26/27: MCP tool schema token budget check failed (>= 5,000 est. tokens)"
+  fail "26/28: MCP tool schema token budget check failed (>= 5,000 est. tokens)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1278,13 +1278,76 @@ if errors:
 print(f"{len(js_targets)} JS/MJS files passed node --check, 0 stray dbg!( across {len(rs_files)} src/**/*.rs files")
 PY
 )"; then
-  pass "27/27: JS/MJS syntax cleanliness & zero stray dbg!( in src/ ($JS_DBG_OUT)"
+  pass "27/28: JS/MJS syntax cleanliness & zero stray dbg!( in src/ ($JS_DBG_OUT)"
 else
-  fail "27/27: JS/MJS syntax or stray dbg!( check failed"
+  fail "27/28: JS/MJS syntax or stray dbg!( check failed"
+fi
+
+# -----------------------------------------------------------------------------
+# 28. Zero dom_walker innerText layout thrashing & zero inline on*= HTML handlers
+# -----------------------------------------------------------------------------
+if SPEED_CSP_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+# (a) extension/lib/dom_walker.js must not regress to forced synchronous layout via .innerText
+walker_path = pathlib.Path("extension/lib/dom_walker.js")
+if not walker_path.is_file():
+    errors.append("extension/lib/dom_walker.js is missing")
+else:
+    inner_text_re = re.compile(r"\.\s*innerText\b")
+    in_block = False
+    for idx, raw in enumerate(walker_path.read_text(encoding="utf-8").splitlines(), 1):
+        code = raw
+        if in_block:
+            if "*/" in code:
+                code = code.split("*/", 1)[1]
+                in_block = False
+            else:
+                continue
+        while "/*" in code:
+            before, after = code.split("/*", 1)
+            if "*/" in after:
+                code = before + after.split("*/", 1)[1]
+            else:
+                code = before
+                in_block = True
+                break
+        code = re.sub(r"(?<!:)//.*", "", code)
+        if inner_text_re.search(code):
+            errors.append(f"extension/lib/dom_walker.js:{idx}: forbidden .innerText layout thrashing: {raw.strip()}")
+
+# (b) extension/popup.html and src/admin_ui/ui.html must contain zero inline on*= event handlers
+inline_handler_re = re.compile(r"\bon(?:click|change|input|submit|load|error)\s*=", re.IGNORECASE)
+html_targets = [
+    pathlib.Path("extension/popup.html"),
+    pathlib.Path("src/admin_ui/ui.html"),
+]
+for html_path in html_targets:
+    if not html_path.is_file():
+        errors.append(f"{html_path.as_posix()} is missing")
+        continue
+    text = html_path.read_text(encoding="utf-8")
+    for idx, line in enumerate(text.splitlines(), 1):
+        m = inline_handler_re.search(line)
+        if m:
+            errors.append(f"{html_path.as_posix()}:{idx}: forbidden inline handler '{m.group(0)}'")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("0 .innerText calls in extension/lib/dom_walker.js, 0 inline on*= handlers in extension/popup.html & src/admin_ui/ui.html")
+PY
+)"; then
+  pass "28/28: Speed & CSP hygiene ($SPEED_CSP_OUT)"
+else
+  fail "28/28: Speed & CSP hygiene check failed (dom_walker .innerText or inline on*= handler detected)"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 27 guardrails PASSED."
+echo "All 28 guardrails PASSED."

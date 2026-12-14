@@ -51,6 +51,62 @@ function consoleAgentRow(agent, groups) {
   </div>`;
 }
 
+function consoleBuildSummary() {
+  const agents = filterAgents(P?.agents ?? []);
+  return JSON.stringify({
+    view: 'console',
+    agent_count: agents.length,
+    agents: agents.map(agent => {
+      const groups = {};
+      for (const [label] of consoleGroups) {
+        const names = consoleTools(label);
+        const enabled = names.filter(name => effectiveLevel(name, agent.permissions.tools[name]) !== 'off').length;
+        groups[label] = `${enabled}/${names.length}`;
+      }
+      return {
+        id: agent.id,
+        name: agent.name,
+        enabled: Boolean(agent.enabled),
+        groups,
+      };
+    }),
+  }, null, 2);
+}
+
+async function copyTextWithFeedback(text, button, fallbackLabel, toastMessage) {
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {}
+  }
+  if (!copied) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    try { copied = document.execCommand('copy'); } catch {}
+    area.remove();
+  }
+  if (!copied) {
+    toast('Could not copy to clipboard.', true);
+    return false;
+  }
+  const labelEl = button?.querySelector('[data-copy-label]') || button;
+  if (labelEl) {
+    const restore = fallbackLabel || labelEl.textContent;
+    labelEl.textContent = 'Copied';
+    clearTimeout(button._copyTimer);
+    button._copyTimer = setTimeout(() => { labelEl.textContent = restore; }, 1800);
+  }
+  if (toastMessage) toast(toastMessage);
+  return true;
+}
+
 function consoleView(agents) {
   const groups = consoleGroups.map(([label,,symbol]) => [label,consoleTools(label),symbol]);
   return `<div class="compact console-matrix">
@@ -63,6 +119,32 @@ function consoleView(agents) {
       ${agents.map(agent => consoleAgentRow(agent,groups)).join('')}
     </div>
     <div class="console-legend" role="note" aria-label="Tool access levels"><span>Select a count to review those tools.</span>${toolLevels.map(([id,label]) =>
-      `<span class="console-key"><i data-console-level="${id}" aria-hidden="true"></i>${label}</span>`).join('')}</div>
+      `<span class="console-key"><i data-console-level="${id}" aria-hidden="true"></i>${label}</span>`).join('')}<button type="button" class="btn small plain" data-console-copy aria-label="Copy access matrix summary">${icon('copy')}<span data-copy-label>Copy Result</span></button></div>
   </div>`;
 }
+
+document.addEventListener('click', event => {
+  const copyBtn = event.target.closest('button[data-console-copy]');
+  if (!copyBtn || copyBtn.disabled) return;
+  copyTextWithFeedback(consoleBuildSummary(), copyBtn, 'Copy Result', 'Console matrix copied.');
+});
+
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
+  const target = event.target;
+  if (target?.tagName === 'TEXTAREA') {
+    const dialog = target.closest('dialog[open]');
+    const primary = dialog?.querySelector('.btn.primary:not(:disabled), button[type="submit"]:not(:disabled)');
+    if (primary) {
+      event.preventDefault();
+      primary.click();
+    }
+    return;
+  }
+  const row = target?.closest?.('.console-row:not(.console-head)');
+  const accessBtn = row?.querySelector('button[data-action="access"]');
+  if (accessBtn && !accessBtn.disabled) {
+    event.preventDefault();
+    accessBtn.click();
+  }
+});
