@@ -5,6 +5,110 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+const MAX_CDP_CROSS_ORIGIN_FRAMES: usize = 8;
+
+fn url_origin(raw: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        return None;
+    }
+    Some(origin)
+}
+
+fn format_frame_header_url(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(u) => {
+            let origin = u.origin().ascii_serialization();
+            if !origin.is_empty() && origin != "null" {
+                format!("{origin}{}", u.path())
+            } else {
+                raw.to_string()
+            }
+        }
+        Err(_) => raw.to_string(),
+    }
+}
+
+fn collect_cross_origin_frames(node: &Value, main_origin: &str, out: &mut Vec<(String, String)>) {
+    let Some(children) = node.get("childFrames").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for child in children {
+        if out.len() >= MAX_CDP_CROSS_ORIGIN_FRAMES {
+            return;
+        }
+        if let Some(frame) = child.get("frame") {
+            let id = frame.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let url = frame.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let unreachable = frame
+                .get("unreachableUrl")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !id.is_empty() && unreachable.is_empty() {
+                if let Some(origin) = url_origin(url) {
+                    if origin != main_origin && !out.iter().any(|(eid, _)| eid == id) {
+                        out.push((id.to_string(), url.to_string()));
+                    }
+                }
+            }
+        }
+        if out.len() < MAX_CDP_CROSS_ORIGIN_FRAMES {
+            collect_cross_origin_frames(child, main_origin, out);
+        }
+    }
+}
+
+pub(super) fn extract_cross_origin_cdp_frames(
+    frame_tree: &Value,
+    main_url: &str,
+) -> Vec<(String, String)> {
+    let root = frame_tree.get("frameTree").unwrap_or(frame_tree);
+    let resolved_main = if main_url.is_empty() {
+        root.pointer("/frame/url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    } else {
+        main_url
+    };
+    let Some(main_origin) = url_origin(resolved_main) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_cross_origin_frames(root, &main_origin, &mut out);
+    out
+}
+
+pub(super) fn rewrite_frame_snapshot_rows(frame_idx: usize, rows: &[String]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            if let Some(rest) = row.strip_prefix('[') {
+                if let Some(close) = rest.find(']') {
+                    let num = &rest[..close];
+                    if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+                        return format!("[f{frame_idx}:{num}]{}", &rest[close + 1..]);
+                    }
+                }
+            }
+            row.clone()
+        })
+        .collect()
+}
+
+fn extract_non_empty_strings(val: &Value, key: &str) -> Vec<String> {
+    val.get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn forward_optional_snapshot_meta(meta: &mut Value, val: &Value) {
     if let Some(blockers) = val
         .get("blockers")
@@ -250,15 +354,87 @@ impl BrowserEngine {
             .cloned()
             .unwrap_or_else(|| json!({}));
 
-        let rows: Vec<String> = val
-            .get("rows")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut rows = extract_non_empty_strings(&val, "rows");
+        let include_frames = args
+            .get("include_frames")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let main_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let mut blockers = extract_non_empty_strings(&val, "blockers");
+        let mut cross_origin_frames: Vec<Value> = Vec::new();
+        let mut child_interactive: u64 = 0;
+
+        if include_frames {
+            if let Ok(frame_tree) = self
+                .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
+                .await
+            {
+                for (pos, (cdp_frame_id, frame_url)) in
+                    extract_cross_origin_cdp_frames(&frame_tree, main_url)
+                        .into_iter()
+                        .enumerate()
+                {
+                    let frame_idx = pos + 1;
+                    let Ok(world) = self
+                        .call_tab_cdp(
+                            profile,
+                            tab_id,
+                            sess,
+                            "Page.createIsolatedWorld",
+                            json!({"frameId": &cdp_frame_id, "worldName": "mini_mcp_snap"}),
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    let Some(context_id) = world.get("executionContextId").and_then(|v| v.as_i64())
+                    else {
+                        continue;
+                    };
+                    let Ok(child_eval) = self
+                        .call_tab_cdp_dialog_aware_timeout(
+                            profile,
+                            tab_id,
+                            sess,
+                            "Runtime.evaluate",
+                            json!({"expression": &js, "contextId": context_id, "returnByValue": true}),
+                            DIALOG_PROBE_TIMEOUT,
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    if child_eval.get("dialog_opened").is_some() {
+                        continue;
+                    }
+                    let Some(child_val) = child_eval.pointer("/result/value") else {
+                        continue;
+                    };
+                    for b in extract_non_empty_strings(child_val, "blockers") {
+                        if !blockers.iter().any(|existing| existing == &b) {
+                            blockers.push(b);
+                        }
+                    }
+                    let child_rows = extract_non_empty_strings(child_val, "rows");
+                    if !child_rows.is_empty() {
+                        let rewritten = rewrite_frame_snapshot_rows(frame_idx, &child_rows);
+                        let count = rewritten.len();
+                        rows.push(format!(
+                            "# frame f{frame_idx} ({})",
+                            format_frame_header_url(&frame_url)
+                        ));
+                        rows.extend(rewritten);
+                        child_interactive = child_interactive.saturating_add(count as u64);
+                        cross_origin_frames.push(json!({
+                            "frame_id": frame_idx,
+                            "cdp_frame_id": cdp_frame_id,
+                            "url": frame_url,
+                            "count": count
+                        }));
+                    }
+                }
+            }
+        }
 
         let should_cache = query.is_empty() && !viewport_only;
         let cache_key = format!("{}:{tab_id}", profile.kind);
@@ -306,17 +482,32 @@ impl BrowserEngine {
             meta["pending_dialog"] = dlg;
         }
         forward_optional_snapshot_meta(&mut meta, &val);
+        if child_interactive > 0 {
+            let main_total = val
+                .get("total_interactive")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            meta["total_interactive"] = json!(main_total.saturating_add(child_interactive));
+        }
+        if !blockers.is_empty() {
+            meta["blockers"] = json!(blockers);
+        }
+        if !cross_origin_frames.is_empty() {
+            meta["cross_origin_frames"] = json!(cross_origin_frames);
+        }
 
-        if use_som_hybrid {
-            let _ = self
-                .call_tab_cdp(
-                    profile,
-                    tab_id,
-                    sess,
-                    "Runtime.evaluate",
-                    json!({"expression": dom_js::SOM_OVERLAY_INJECT_JS, "returnByValue": true}),
-                )
-                .await;
+        if use_som_hybrid || include_screenshot {
+            if use_som_hybrid {
+                let _ = self
+                    .call_tab_cdp(
+                        profile,
+                        tab_id,
+                        sess,
+                        "Runtime.evaluate",
+                        json!({"expression": dom_js::SOM_OVERLAY_INJECT_JS, "returnByValue": true}),
+                    )
+                    .await;
+            }
             let shot_res = self
                 .call_tab_cdp(
                     profile,
@@ -326,37 +517,20 @@ impl BrowserEngine {
                     json!({"format": screenshot_format, "quality": quality}),
                 )
                 .await;
-            let _ = self
-                .call_tab_cdp(
-                    profile,
-                    tab_id,
-                    sess,
-                    "Runtime.evaluate",
-                    json!({"expression": dom_js::SOM_OVERLAY_CLEANUP_JS, "returnByValue": true}),
-                )
-                .await;
-            let shot = shot_res?;
-            meta["annotated"] = json!(true);
-            meta["quality"] = json!(quality);
-            if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
-                return Ok(json!({
-                    "content": [
-                        {"type": "text", "text": meta.to_string()},
-                        {"type": "image", "data": b64, "mimeType": screenshot_mime}
-                    ],
-                    "isError": false
-                }));
+            if use_som_hybrid {
+                let _ = self
+                    .call_tab_cdp(
+                        profile,
+                        tab_id,
+                        sess,
+                        "Runtime.evaluate",
+                        json!({"expression": dom_js::SOM_OVERLAY_CLEANUP_JS, "returnByValue": true}),
+                    )
+                    .await;
+                meta["annotated"] = json!(true);
+                meta["quality"] = json!(quality);
             }
-        } else if include_screenshot {
-            let shot = self
-                .call_tab_cdp(
-                    profile,
-                    tab_id,
-                    sess,
-                    "Page.captureScreenshot",
-                    json!({"format": screenshot_format, "quality": quality}),
-                )
-                .await?;
+            let shot = shot_res?;
             if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
                 return Ok(json!({
                     "content": [
@@ -475,43 +649,18 @@ mod tests {
         assert_eq!(err_blocks[1]["data"], "T1VUSU1H");
     }
 
-    fn parse_frame_ref_contract(raw: &str) -> (Option<u64>, String) {
-        let trimmed = raw.trim();
-        let inner = trimmed
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(trimmed)
-            .trim();
-        if let Some(rest) = inner.strip_prefix('f').or_else(|| inner.strip_prefix('F')) {
-            if let Some((fid_str, local)) = rest.split_once(':') {
-                if !fid_str.is_empty() && fid_str.bytes().all(|b| b.is_ascii_digit()) {
-                    if let Ok(fid) = fid_str.parse::<u64>() {
-                        let frame_id = if fid > 0 { Some(fid) } else { None };
-                        return (frame_id, local.trim().to_string());
-                    }
-                }
-            }
-        }
-        (None, inner.to_string())
-    }
-
     #[test]
     fn frame_ref_parsing_handles_standard_and_frame_scoped_refs() {
-        assert_eq!(parse_frame_ref_contract("12"), (None, "12".to_string()));
-        assert_eq!(parse_frame_ref_contract("[12]"), (None, "12".to_string()));
+        use super::super::act_steps::parse_cdp_frame_ref;
+        assert_eq!(parse_cdp_frame_ref("12"), (None, "12".to_string()));
+        assert_eq!(parse_cdp_frame_ref("[12]"), (None, "12".to_string()));
+        assert_eq!(parse_cdp_frame_ref("f7:12"), (Some(7), "12".to_string()));
+        assert_eq!(parse_cdp_frame_ref("[f7:12]"), (Some(7), "12".to_string()));
         assert_eq!(
-            parse_frame_ref_contract("f7:12"),
-            (Some(7), "12".to_string())
-        );
-        assert_eq!(
-            parse_frame_ref_contract("[f7:12]"),
-            (Some(7), "12".to_string())
-        );
-        assert_eq!(
-            parse_frame_ref_contract(" [F42:9] "),
+            parse_cdp_frame_ref(" [F42:9] "),
             (Some(42), "9".to_string())
         );
-        assert_eq!(parse_frame_ref_contract("f0:12"), (None, "12".to_string()));
+        assert_eq!(parse_cdp_frame_ref("f0:12"), (None, "12".to_string()));
     }
 
     #[test]
@@ -571,5 +720,68 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("[f7:2] button \"Pay\""));
+    }
+
+    #[test]
+    fn extract_cross_origin_cdp_frames_filters_nested_and_caps_at_eight() {
+        let mut children = vec![
+            json!({"frame": {"id": "same", "url": "https://app.example.com/inner"}}),
+            json!({"frame": {"id": "ext", "url": "chrome-extension://abcdef/panel.html"}}),
+            json!({"frame": {"id": "blank", "url": "about:blank"}}),
+            json!({"frame": {"id": "js", "url": "javascript:void(0)"}}),
+            json!({"frame": {"id": "dead", "url": "https://dead.example.net/", "unreachableUrl": "https://dead.example.net/"}}),
+            json!({
+                "frame": {"id": "same_parent", "url": "https://app.example.com/wrap"},
+                "childFrames": [
+                    {"frame": {"id": "nested_x", "url": "https://pay.stripe.com/embed?k=1"}}
+                ]
+            }),
+        ];
+        for i in 1..=10 {
+            children.push(json!({"frame": {"id": format!("cf{i}"), "url": format!("https://f{i}.other.test/p")}}));
+        }
+        let tree = json!({
+            "frameTree": {
+                "frame": {"id": "root", "url": "https://app.example.com/checkout"},
+                "childFrames": children
+            }
+        });
+        let frames = extract_cross_origin_cdp_frames(&tree, "https://app.example.com/checkout");
+        assert_eq!(frames.len(), 8);
+        assert_eq!(
+            frames[0],
+            (
+                "nested_x".to_string(),
+                "https://pay.stripe.com/embed?k=1".to_string()
+            )
+        );
+        assert_eq!(frames[1].0, "cf1");
+        assert_eq!(frames[7].0, "cf7");
+        // Empty main_url falls back to frameTree.frame.url
+        assert_eq!(extract_cross_origin_cdp_frames(&tree, "").len(), 8);
+        assert!(extract_cross_origin_cdp_frames(&tree, "about:blank").is_empty());
+    }
+
+    #[test]
+    fn rewrite_frame_snapshot_rows_prefixes_numeric_refs_only() {
+        let rows = vec![
+            "[1] button \"Pay\"".to_string(),
+            "[12](shadow) textbox \"Card\"".to_string(),
+            "[truncated: max_elements]".to_string(),
+            "plain text".to_string(),
+        ];
+        assert_eq!(
+            rewrite_frame_snapshot_rows(3, &rows),
+            vec![
+                "[f3:1] button \"Pay\"".to_string(),
+                "[f3:12](shadow) textbox \"Card\"".to_string(),
+                "[truncated: max_elements]".to_string(),
+                "plain text".to_string(),
+            ]
+        );
+        assert_eq!(
+            format_frame_header_url("https://pay.stripe.com/embed?k=1#x"),
+            "https://pay.stripe.com/embed"
+        );
     }
 }
