@@ -51,7 +51,7 @@ function activityText(value) {
 
 function activityTitle(entry) {
   const key = String(entry.tool || entry.action || entry.method || '').replace(/_blocked$/, '');
-  const summary = entry.summary;
+  const summary = typeof entry.summary === 'string' ? entry.summary : '';
   if (key === 'desktop_observe' && summary === 'windows') return 'List open windows';
   if (key === 'desktop_observe' && summary === 'apps') return 'List apps';
   if (key === 'fs_edit' && summary?.startsWith('rollback ')) return 'Restore a file';
@@ -172,7 +172,7 @@ function utilityLogRows(entries, isAudit) {
     const date = activityDate(entry.ts ?? entry.timestamp);
     const day = activityDay(date);
     const time = Number.isNaN(date.valueOf()) ? '—' : date.toLocaleTimeString(undefined,{hour:'numeric', minute:'2-digit'});
-    const heading = previousDay === day ? '' : `<h3 class="activity-day">${esc(day)}</h3>`;
+    const heading = previousDay === day ? '' : `<h2 class="activity-day">${esc(day)}</h2>`;
     previousDay = day;
     rows.push(`${heading}<button type="button" class="activity-row" data-action="util-event" data-index="${index}" aria-haspopup="dialog">
       ${badge}<span class="event-title">${activityStamp(entry,result)}${activityText(title)}</span>${utilityStatus(label,tone)}

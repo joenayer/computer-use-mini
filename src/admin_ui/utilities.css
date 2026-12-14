@@ -133,7 +133,7 @@
 .event-detail summary { padding:0 0 8px }
 .activity-match { color:var(--muted); font-size:.8667rem }
 .activity-match .btn { color:var(--accent) }
-.utility-view h3.activity-day { color:var(--muted); font-size:.8667rem; font-weight:570; margin:20px 0 0; padding-bottom:7px; border-bottom:1px solid var(--line) }
+.utility-view h2.activity-day { color:var(--muted); font-size:.8667rem; font-weight:570; margin:20px 0 0; padding-bottom:7px; border-bottom:1px solid var(--line) }
 .recent .recent-action { display:block; text-align:left; font-size:.8667rem; padding:6px 0; color:var(--ink) }
 .recent-action small { font-size:.8rem }
 .recent-action .warn { color:var(--amber) }
@@ -610,5 +610,19 @@
 
   .utility-toolbar input[type="search"] {
     width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-row,
+  .utility-check input {
+    transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+  }
+  .activity-row:active {
+    transform: none;
+  }
+  .utility-check input::before,
+  .utility-preview-pointer {
+    transition: none;
   }
 }
