@@ -20,6 +20,7 @@ let utilityFilters = { query: '', agent: '', status: '', category: '' };
 let utilitySearchTimer;
 let utilityCurrentPage;
 let utilityUpdateBusy = '';
+let updating = false;
 let utilityUpdateNote = '';
 let utilityGuard = { mode: 'command', target: 'primary', value: '', result: '', pending: false };
 
@@ -52,14 +53,20 @@ function utilityStatus(label, tone = '') {
 }
 
 function utilityTime(value) {
-  if (!value) return '—';
+  if (value == null || value === '' || value === 0 || value === '0') return '—';
   const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? String(value) : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+  const ms = date.valueOf();
+  if (Number.isNaN(ms) || ms <= 0) return '—';
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 }
 
 function utilityBytes(value) {
-  if (value == null) return '—';
-  return value < 1024 ? `${value} B` : `${(value / 1024).toFixed(1)} KB`;
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return '—';
+  const n = Number(value);
+  if (n < 1024) return `${formatCount(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function utilityPolicy() {
@@ -79,9 +86,27 @@ function utilityOptions(options, value) {
 }
 
 function utilitySections(sections, current, action, label) {
-  return `<nav class="utility-nav" aria-label="${label}">${sections.map(([id, name, mark]) =>
-    btn(action,(mark?icon(mark):'')+esc(name),'small',`data-section="${id}"${id === current ? ' aria-current="true"' : ''}`)
-  ).join('')}</nav>`;
+  return `<nav class="utility-nav" aria-label="${label}">${sections.map(([id, name, mark]) => {
+    const dirty = action === 'util-settings-section' && utilityDrafts.has(id)
+      ? '<span class="dirty-dot" aria-label="Unsaved edits"></span>' : '';
+    return btn(action,(mark?icon(mark):'')+esc(name)+dirty,'small',`data-section="${id}"${id === current ? ' aria-current="true"' : ''}`);
+  }).join('')}</nav>`;
+}
+
+function utilitySyncDirty() {
+  if (S) renderBar();
+  document.querySelectorAll('.utility-settings [data-action="util-settings-section"]').forEach(button => {
+    const isDirty = utilityDrafts.has(button.dataset.section);
+    const existing = button.querySelector('.dirty-dot');
+    if (isDirty && !existing) {
+      const dot = document.createElement('span');
+      dot.className = 'dirty-dot';
+      dot.setAttribute('aria-label', 'Unsaved edits');
+      button.append(dot);
+    } else if (!isDirty && existing) {
+      existing.remove();
+    }
+  });
 }
 
 function utilityActivityControls() {
@@ -124,16 +149,24 @@ function utilityBrowserTabs(data) {
   const tabs = data.tabs ?? [];
   return `<p class="utility-source muted">${source}</p>${tabs.length ? utilityTable(
     ['Tab', 'Address', 'Window', 'Status'],
-    tabs.map(tab => [esc(tab.title || 'Untitled tab'), activityText(tab.url || '—'),
+    tabs.map(tab => [`<span dir="auto">${esc(tab.title || 'Untitled tab')}</span>`, activityText(tab.url || '—'),
       esc(tab.window_id ?? '—'), tab.active ? utilityStatus('Active', 'good') : esc(tab.status || '—')])
   ) : utilityEmpty('No tabs returned.')}`;
 }
 
 function utilityElapsed(seconds) {
-  if (seconds == null) return '—';
-  if (seconds < 60) return `${seconds} sec`;
-  if (seconds < 3600) return `${Math.floor(seconds/60)} min`;
-  return `${Math.floor(seconds/3600)} hr ${Math.floor(seconds/60)%60} min`;
+  if (seconds == null || !Number.isFinite(Number(seconds)) || Number(seconds) < 0) return '—';
+  const s = Math.floor(Number(seconds));
+  if (s < 60) return `${formatCount(s)} sec`;
+  if (s < 3600) return `${formatCount(Math.floor(s / 60))} min`;
+  if (s < 86400) {
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    return mins ? `${formatCount(hrs)} hr ${mins} min` : `${formatCount(hrs)} hr`;
+  }
+  const days = Math.floor(s / 86400);
+  const hrs = Math.floor((s % 86400) / 3600);
+  return hrs ? `${formatCount(days)} ${days === 1 ? 'day' : 'days'} ${hrs} hr` : `${formatCount(days)} ${days === 1 ? 'day' : 'days'}`;
 }
 
 function utilityTerminals(sessions) {
@@ -208,7 +241,8 @@ function utilityComputer() {
 }
 
 function utilityActivityKey(section) {
-  return section === 'audit' ? `audit:${utilityFilters.query.trim()}` : section;
+  if (section !== 'audit') return section;
+  return `audit:${utilityFilters.query.trim()}|${utilityFilters.agent}|${utilityFilters.category}|${utilityFilters.status}`;
 }
 
 function utilityActivityResults() {
@@ -228,7 +262,7 @@ function utilityActivityResults() {
 
 function utilityPaintActivity() {
   const element = document.getElementById('utility-activity-results');
-  if (element) element.innerHTML = utilityActivityResults();
+  if (element) setHtml(element, utilityActivityResults());
 }
 
 async function utilityLoadActivity(section, force = false) {
@@ -246,7 +280,15 @@ async function utilityLoadActivity(section, force = false) {
   utilityActivityData.set(key, item);
   if (section === utilityActivitySection) utilityPaintActivity();
   try {
-    const query = section === 'audit' ? `?limit=100&q=${encodeURIComponent(utilityFilters.query.trim())}` : '';
+    let query = '';
+    if (section === 'audit') {
+      const params = new URLSearchParams({ limit: '100' });
+      if (utilityFilters.query.trim()) params.set('q', utilityFilters.query.trim());
+      if (utilityFilters.agent) params.set('agent', utilityFilters.agent);
+      if (utilityFilters.category) params.set('category', utilityFilters.category);
+      if (utilityFilters.status) params.set('status', utilityFilters.status);
+      query = '?' + params.toString();
+    }
     item.data = await api(path + query);
     if (!item.data) throw new Error('Empty response');
   } catch {
@@ -385,13 +427,13 @@ function utilityIndicatorPreview(values) {
   return `<figure class="utility-preview" style="--preview-color:${color};--preview-ink:${ink}">
     <figcaption>Preview</figcaption>
     <div class="utility-preview-tabs" aria-label="Browser tab">
-      ${group ? `<span class="utility-preview-chip">${esc(name)}</span>` : ''}
+      ${group ? `<span class="utility-preview-chip" dir="auto" title="${esc(name)}">${esc(name)}</span>` : ''}
       <span class="utility-preview-tab">Agent tab</span><span class="preview-personal-tab">Your tab</span>
     </div>
     <div class="preview-url">example.com/workspace</div>
     <button type="button" class="utility-preview-page${border ? ' framed' : ''}" data-action="util-preview-cursor"
       aria-label="Move the preview cursor"${cursor ? '' : ' disabled'}>
-      ${border ? `<span class="utility-preview-chip">${esc(name)}</span>` : ''}
+      ${border ? `<span class="utility-preview-chip" dir="auto" title="${esc(name)}">${esc(name)}</span>` : ''}
       <span class="preview-lines" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       ${cursor ? `<span class="utility-preview-pointer" aria-hidden="true">${icon('mouse')}</span>` : ''}
     </button>
@@ -412,9 +454,9 @@ function utilityIndicators() {
     </fieldset>
     ${utilityField('When an agent finishes with a tab', utilitySelect('on_finish', [['release', 'Leave the tab open'], ['close', 'Close the tab']], values.on_finish ?? 'release'))}
     <div class="utility-fields primary-color">
-      ${utilityField('Primary agent name', `<input class="utility-input" name="primary_name" value="${esc(values.primary_name ?? '')}">`)}
+      ${utilityField('Primary agent name', `<input class="utility-input" name="primary_name" maxlength="128" value="${esc(values.primary_name ?? '')}">`)}
       ${utilityField('Color', `<input class="utility-input utility-color" type="color" name="primary_color" value="${values.primary_color}">`)}
-    </div>`)}
+    </div>`) }
     <div class="setting-sheet indicator-sample">
       ${utilityField('Preview as',`<select class="utility-input" id="preview-agent">${utilityOptions(utilityAgents(),previewAgentId)}</select>`)}
       <div class="utility-preview-target">${utilityIndicatorPreview(values)}</div>
@@ -438,13 +480,13 @@ function utilityUpdateLabel(update) {
 
 function utilityUpdateStatus() {
   const update = S?.update ?? {};
-  const busy = Boolean(utilityUpdateBusy) || ['checking', 'downloading', 'applying', 'restarting'].includes(update.state);
+  const isUpdating = updating || Boolean(utilityUpdateBusy) || ['checking', 'downloading', 'applying', 'restarting'].includes(update.state);
   return `<div>
       <strong>${esc(utilityUpdateLabel(update))}</strong>
       ${update.last_checked_at ? `<div class="muted">Last checked ${esc(utilityTime(update.last_checked_at))}</div>` : ''}
     </div><div class="utility-controls">
-      ${utilityButton('util-update-check', 'Check for updates', { disabled: busy })}
-      ${update.update_available ? utilityButton('util-update-apply', 'Install update', { disabled: busy, variant: 'primary' }) : ''}
+      ${utilityButton('util-update-check', 'Check for updates', { disabled: isUpdating })}
+      ${update.update_available ? utilityButton('util-update-apply', 'Install update', { disabled: isUpdating, variant: 'primary' }) : ''}
     </div>`;
 }
 function utilityUpdates() {
@@ -461,11 +503,6 @@ function utilityUpdates() {
         ${utilityField('Check every (hours)', `<input class="utility-input" name="check_interval_hours" type="number" min="1" max="168" required value="${esc(values.check_interval_hours ?? 24)}">`)}
         ${utilityField('Release channel', utilitySelect('channel', [['stable', 'Stable'], ['prerelease', 'Prerelease']], values.channel ?? 'stable'))}
       </div>`)}`;
-}
-
-function utilityPathField(name, label, value) {
-  const lines = Array.isArray(value) ? value.join('\n') : value ?? '';
-  return utilityField(label, `<textarea class="utility-input" name="${name}" rows="4">\n${esc(lines)}</textarea>`);
 }
 
 function utilityProtected() {
@@ -495,23 +532,9 @@ function utilityGuardTest() {
 }
 
 function utilityAccess() {
-  const values = { ...utilityPolicy()?.global, ...utilityDrafts.get('access') };
   return `<h2>Access rules</h2>
-    ${utilityInfo('Primary link permissions', 'These settings apply to the primary link. To change another agent’s access, select its tool count on Desk.',
-      utilityButton('primary-access', 'Edit tool permissions', { disabled: !utilityPolicy() }))}
-    <h3>Limits for the primary link</h3>
-    ${utilitySettingsForm('access', `
-      <div class="utility-fields">
-        ${utilityField('Folder listing depth (1–6)', `<input class="utility-input" name="max_fs_depth" type="number" min="1" max="6" required value="${esc(utilityDrafts.get('access')?.max_fs_depth ?? folderDepth(values.max_fs_depth))}">`)}
-        ${utilityField('Default browser profile', utilitySelect('default_browser_profile', [['auto', 'Automatic'], ['user', 'My browser'], ['agent', 'Separate browser']], values.default_browser_profile ?? 'auto'))}
-      </div>
-      ${S?.host?.os !== 'windows' ? utilityCheck('allow_sudo', 'Allow audited administrator commands (sudo)', values.allow_sudo ?? true) : ''}
-      ${utilityCheck('allow_destructive', 'Allow protected-action overrides', values.allow_destructive ?? true, 'Lets an agent confirm certain actions that can delete or replace data.')}
-      ${utilityCheck('allow_network_fetch', 'Allow direct URL downloads', values.allow_network_fetch ?? true)}
-      <small>Leave the allowed list empty to allow all folders except blocked locations. These limits apply to file tools. Commands have separate rules.</small>
-      ${utilityPathField('allowed_paths', 'Allowed file and folder paths, one per line', values.allowed_paths)}
-      ${utilityPathField('denied_paths', 'Denied file and folder paths, one per line', values.denied_paths)}
-    `)}
+    ${utilityInfo('Primary link access', 'Tools, folder limits, browser profile, and safeguards for the primary link are managed in one place. To change another agent’s access, select its tool count on Desk.',
+      utilityButton('primary-access', 'Edit access', { variant: 'primary', disabled: !utilityPolicy() }))}
     ${utilityGuardTest()}${utilityProtected()}
     ${utilityInfo('Reload saved rules', 'Use this after editing the settings file outside the app.',
       utilityButton('util-policy-reload', 'Reload from disk', { disabled: !utilityPolicy() }))}`;
@@ -561,6 +584,7 @@ async function utilitySaveSettings(form) {
     const saved = await savePolicy(next);
     if (saved === false) throw new Error('Save failed');
     utilityDrafts.delete(section);
+    utilitySyncDirty();
     message = 'Saved';
   } catch (error) {
     message = 'Could not save. Your edits are still here.';
@@ -645,16 +669,10 @@ async function utilityRunGuard(form) {
 
 function utilityUpdatePanel() {
   const section = document.querySelector('.utility-settings-content');
-  if (section && utilitySettingsSection === 'updates') section.innerHTML = utilityUpdates();
+  if (section && utilitySettingsSection === 'updates') setHtml(section, utilityUpdates());
 }
 
-async function utilityApplyUpdate() {
-  const current = utilityVersion(S?.update?.current_version || S?.version);
-  const latest = utilityVersion(S?.update?.latest_version);
-  if (!await confirmAction('Install update?', 'The app will restart. Active terminal sessions and agent requests may be interrupted.', 'Install and restart')) return;
-  utilityUpdateBusy = 'apply';
-  utilityUpdateNote = 'Waiting for the app to restart.';
-  utilityUpdatePanel();
+async function utilityRunUpdatePoll(current, latest) {
   try {
     await api('/update/apply', 'POST');
     for (let attempt = 0; attempt < 45; attempt++) {
@@ -692,9 +710,22 @@ async function utilityApplyUpdate() {
     utilityUpdateNote = error.message;
     toast(utilityUpdateNote, true);
   } finally {
+    updating = false;
     utilityUpdateBusy = '';
     utilityUpdatePanel();
   }
+}
+
+async function utilityApplyUpdate() {
+  const current = utilityVersion(S?.update?.current_version || S?.version);
+  const latest = utilityVersion(S?.update?.latest_version);
+  if (!await confirmAction('Install update?', 'The app will restart. Active terminal sessions and agent requests may be interrupted.', 'Install and restart')) return;
+  updating = true;
+  utilityUpdateBusy = 'apply';
+  utilityUpdateNote = 'Waiting for the app to restart.';
+  utilityUpdatePanel();
+  // Run the restart poll in the background so global click lock (busy) is released immediately.
+  void utilityRunUpdatePoll(current, latest);
 }
 
 async function utilitiesAction(action, button) {
@@ -717,6 +748,7 @@ async function utilitiesAction(action, button) {
       utilityFilters.category = '';
       utilityActivitySection = section;
       utilityActivityData.delete(utilityActivityKey(section));
+      syncHash();
       render();
       document.querySelector('.utility-activity [aria-current="true"]')?.focus();
       return;
@@ -732,6 +764,7 @@ async function utilitiesAction(action, button) {
     case 'util-settings-section':
       if (utilitySettingsSection === section) return;
       utilitySettingsSection = section;
+      syncHash();
       render();
       document.querySelector('.utility-settings [aria-current="true"]')?.focus();
       return;
@@ -740,17 +773,21 @@ async function utilitiesAction(action, button) {
       return;
     case 'util-discard':
       utilityDrafts.delete(section);
+      utilitySyncDirty();
       render();
       return;
     case 'util-preview-cursor':
       button.classList.toggle('cursor-moved');
       return;
-    case 'util-terminal-stop':
-      if (!await confirmAction('Stop terminal?', `This ends terminal session ${id} and stops the command running in it.`, 'Stop terminal')) return;
+    case 'util-terminal-stop': {
+      const session = utilityActivityData.get('ptys')?.data?.sessions?.find(item => item.session_id === id);
+      const cmd = session?.command ? ` (${session.command})` : '';
+      if (!await confirmAction('Stop terminal?', `This stops the running terminal command${cmd} and closes its session.`, 'Stop terminal')) return;
       await api(`/ptys/${encodeURIComponent(id)}`, 'DELETE');
       toast('Terminal stopped.');
       await utilityLoadActivity('ptys', true);
       return;
+    }
     case 'util-restore': {
       const entry = utilityActivityData.get('rollbacks')?.data?.rollbacks?.find(item => item.id === id);
       if (!entry) return;
@@ -792,7 +829,7 @@ async function utilitiesAction(action, button) {
       return;
     }
     case 'util-update-check':
-      if (utilityUpdateBusy) return;
+      if (updating || utilityUpdateBusy) return;
       utilityUpdateBusy = 'check';
       utilityUpdateNote = '';
       utilityUpdatePanel();
@@ -808,7 +845,7 @@ async function utilitiesAction(action, button) {
       }
       return;
     case 'util-update-apply':
-      if (!utilityUpdateBusy) await utilityApplyUpdate();
+      if (!updating && !utilityUpdateBusy) await utilityApplyUpdate();
       return;
   }
 }
@@ -817,15 +854,20 @@ function utilityHandleInput(event) {
   const input = event.target;
   if (input.id === 'preview-agent') {
     previewAgentId = input.value;
-    document.querySelector('.utility-preview-target').innerHTML = utilityIndicatorPreview(utilityIndicatorValues());
+    setHtml(document.querySelector('.utility-preview-target'), utilityIndicatorPreview(utilityIndicatorValues()));
     return;
   }
   if (input.dataset?.utilFilter) {
-    utilityFilters[input.dataset.utilFilter] = input.value;
+    const filterKey = input.dataset.utilFilter;
+    utilityFilters[filterKey] = input.value;
     utilityPaintActivity();
-    if (input.dataset.utilFilter === 'query' && utilityActivitySection === 'audit') {
+    if (utilityActivitySection === 'audit') {
       clearTimeout(utilitySearchTimer);
-      utilitySearchTimer = setTimeout(() => utilityLoadActivity('audit'), 220);
+      if (filterKey === 'query') {
+        utilitySearchTimer = setTimeout(() => utilityLoadActivity('audit'), 220);
+      } else {
+        utilityLoadActivity('audit');
+      }
     }
   }
   const section = input.form?.dataset.utilSettingsForm;
@@ -836,6 +878,7 @@ function utilityHandleInput(event) {
   }
   if (!section) return;
   utilityDrafts.set(section, { ...utilityDrafts.get(section), [input.name]: input.type === 'checkbox' ? input.checked : input.value });
+  utilitySyncDirty();
   const status = input.form.querySelector('[data-util-save-status]');
   status.textContent = 'Unsaved edits';
   input.form.querySelector('[type="submit"]').disabled = false;
@@ -847,7 +890,7 @@ function utilityHandleInput(event) {
       byId('preview-agent').value = previewAgentId;
     }
     const preview = document.querySelector('.utility-preview-target');
-    if (preview) preview.innerHTML = utilityIndicatorPreview(utilityIndicatorValues());
+    if (preview) setHtml(preview, utilityIndicatorPreview(utilityIndicatorValues()));
   }
 }
 

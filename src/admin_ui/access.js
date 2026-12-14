@@ -127,8 +127,8 @@ function linuxFields() {
     <small id="linux-input-help">On supported Linux desktops (X11), you can give the app a separate keyboard and pointer or add a virtual display.</small>
     <label class="check"><input type="checkbox" id="seat" aria-describedby="linux-input-help">Create a separate keyboard and pointer</label>
     <label class="check"><input type="checkbox" id="monitor" aria-describedby="linux-input-help">Create a virtual display</label>
-    <div class="row"><label>Width in pixels<input id="width" type="number" value="1920" min="320" max="8192" required></label>
-    <label>Height in pixels<input id="height" type="number" value="1080" min="240" max="8192" required></label></div></div></details>`;
+    <div class="row"><label>Width in pixels<input id="width" type="number" value="1920" min="800" max="7680" required></label>
+    <label>Height in pixels<input id="height" type="number" value="1080" min="600" max="4320" required></label></div></div></details>`;
 }
 function readPermissions() {
   const p = structuredClone(edit.permissions);
@@ -147,13 +147,16 @@ function readPermissions() {
   return p;
 }
 function openPermissions(a,group) {
-  edit = {id:a.id, permissions:a.permissions, preset:a.preset||'readonly', revision:S.revision};
-  showDialog(a.name + ' · Edit access', `<div class="stack"><div id="permission-fields">${permissionFields(edit.permissions,'custom')}</div>
+  const savedPreset = a.preset && presets.some(([id]) => id === a.preset) ? a.preset : 'custom';
+  edit = {id:a.id, permissions:a.permissions, preset:savedPreset, revision:S.revision};
+  showDialog(a.name + ' · Edit access', `<div class="stack"><div id="permission-fields">${permissionFields(edit.permissions,savedPreset)}</div>
       <div class="row end">${btn('close','Cancel')}${btn('save-access','Save access','primary')}</div></div>`);
   if (group) {
+    const details = byId('tool-details');
+    if (details) details.open = true;
     const input=byId('tool-filter');
     const names=consoleTools(group);
-    input.insertAdjacentHTML('beforebegin',`<div class="split tool-group"><strong>${esc(group)} tools</strong>
+    insertHtmlBefore(input,`<div class="split tool-group"><strong>${esc(group)} tools</strong>
       ${btn('show-tools','Show all tools','plain small')}</div>`);
     for (const row of modal.querySelectorAll('[data-tool-row]')) row.hidden = !names.includes(row.dataset.toolRow);
     input.placeholder='Search all tools…';
@@ -162,8 +165,17 @@ function openPermissions(a,group) {
 async function saveAccess() {
   const permissions = readPermissions();
   const next = structuredClone(P);
-  if (edit.id === 'primary') next.global = permissions;
-  else Object.assign(next.agents.find(a=>a.id===edit.id), {permissions,preset:edit.preset});
+  if (edit.id === 'primary') {
+    next.global = permissions;
+  } else {
+    const target = next.agents.find(a=>a.id===edit.id);
+    if (!target) {
+      closeDialog();
+      toast('This agent was removed.', true);
+      return;
+    }
+    Object.assign(target, {permissions,preset:edit.preset});
+  }
   await savePolicy(next,edit.revision);
   closeDialog();
   toast('Access saved.');
@@ -182,6 +194,7 @@ document.addEventListener('input',e=>{
     byId('empty-tools').hidden = rows.some(row=>!row.hidden);
   }
   if (el.closest('#permission-fields') && !['preset','tool-filter'].includes(el.id)) {
+    if (edit) edit.preset = 'custom';
     if (byId('preset').value !== 'custom') {
       byId('preset').value = 'custom';
       byId('preset-note').textContent = customPresetNote;
@@ -195,6 +208,7 @@ document.addEventListener('change',async e=>{
   const preset = e.target.value;
   const root = byId('permission-fields');
   if (preset === 'custom') {
+    if (edit) edit.preset = 'custom';
     byId('preset-note').textContent = customPresetNote;
     byId('tool-details').open = true;
     return;
@@ -206,9 +220,10 @@ document.addEventListener('change',async e=>{
     const permissions = await api('/preset','POST',{preset});
     if (!root.isConnected) return;
     Object.assign(edit,{permissions,preset});
-    root.innerHTML = permissionFields(permissions,preset);
+    setHtml(root, permissionFields(permissions,preset));
     byId('preset').focus();
   } catch (err) {
+    if (edit) edit.preset = 'custom';
     e.target.value = 'custom';
     if (root.isConnected) byId('preset-note').textContent = customPresetNote;
     handleError(err);

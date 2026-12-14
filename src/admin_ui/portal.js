@@ -5,11 +5,40 @@ const review = byId('review');
 const promptBox = byId('confirm');
 let S, P, page = 'desk', offline = false, busy = false, reading = 0, toastTimer;
 let compact = false, initial = true, renderedKey;
+let navKey = '', sysKey = '';
+let agentQuery = '', agentPage = 0;
+const AGENT_PAGE_SIZE = 50;
+let toastRemaining = 0, toastStarted = 0, toastHovering = false;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({
     '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
   })[c]);
+}
+
+// Single audited HTML rendering sink — all dynamic values must be escaped via esc().
+function setHtml(el, markup) {
+  if (!el) return;
+  el.innerHTML = markup;
+}
+function insertHtmlBefore(target, markup) {
+  if (!target) return;
+  const tpl = document.createElement('template');
+  setHtml(tpl, markup);
+  target.before(tpl.content);
+}
+function formatCount(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return String(n ?? '—');
+  if (!formatCount._fmt) formatCount._fmt = new Intl.NumberFormat();
+  return formatCount._fmt.format(num);
+}
+function formatDuration(ms) {
+  if (ms == null || !Number.isFinite(Number(ms))) return '—';
+  const n = Number(ms);
+  if (n <= 0) return 'Under 1 ms';
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 1 : 2)} s`;
+  return `${formatCount(Math.round(n))} ms`;
 }
 
 const paths = {
@@ -46,6 +75,23 @@ function appFor(a) {
 function logo(app) {
   return `<span class="logo">${app?.logo ? `<img alt="" width="26" height="26" src="${app.logo}">` : icon('link')}</span>`;
 }
+function hideToast() {
+  const note = byId('toast');
+  note.hidePopover?.();
+  note.classList.remove('shown');
+  toastRemaining = 0;
+}
+function pauseToast() {
+  if (!toastTimer) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  toastRemaining = Math.max(0, toastRemaining - (Date.now() - toastStarted));
+}
+function resumeToast() {
+  if (toastTimer || toastRemaining <= 0 || document.hidden || toastHovering) return;
+  toastStarted = Date.now();
+  toastTimer = setTimeout(() => { toastTimer = null; hideToast(); }, toastRemaining);
+}
 function toast(message, isError = false) {
   const note = byId('toast');
   note.textContent = message;
@@ -53,26 +99,28 @@ function toast(message, isError = false) {
   if (note.showPopover) note.showPopover();
   else note.classList.add('shown');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { note.hidePopover?.(); note.classList.remove('shown'); }, isError ? 7500 : 3200);
+  toastTimer = null;
+  toastRemaining = isError ? 7500 : 3200;
+  resumeToast();
 }
 function showDialog(title, bodyHtml) {
-  modal.innerHTML = `<div class="dialog-head"><h2 id="modal-title">${esc(title)}</h2>
+  setHtml(modal, `<div class="dialog-head"><h2 id="modal-title">${esc(title)}</h2>
     ${btn('close',icon('close'),'plain','aria-label="Close"')}
-    <div class="requests" role="status" id="modal-requests">${requestNotice()}</div></div><div class="dialog-content">${bodyHtml}</div>`;
+    <div class="requests" role="status" id="modal-requests">${requestNotice()}</div></div><div class="dialog-content">${bodyHtml}</div>`);
   if (!modal.open) modal.showModal();
 }
 function requestNotice() {
   const pending = S.pending_handoffs;
   if (!pending.length) return '';
   const first = pending[0];
-  const label = pending.length > 1 ? `${pending.length} requests need your input` :
+  const label = pending.length > 1 ? `${formatCount(pending.length)} requests need your input` :
     `${agentById(first.agent_id)?.name || 'An agent'} needs your input`;
   return `<div class="split"><strong>${esc(label)}</strong>${btn('request','Review request','small primary',`data-id="${esc(first.id)}"`)}</div>`;
 }
 function renderRequests() {
   const notice = requestNotice();
-  byId('requests').innerHTML = page==='desk' ? '' : notice;
-  if (modal.open) byId('modal-requests').innerHTML = notice;
+  setHtml(byId('requests'), page==='desk' ? '' : notice);
+  if (modal.open) setHtml(byId('modal-requests'), notice);
 }
 function closeDialog() {
   modal.close();
@@ -82,13 +130,17 @@ for (const dialog of [modal,review]) {
     if (!dialog.open) dialog.replaceChildren();
   });
 }
-function confirmAction(title, message, label) {
-  promptBox.innerHTML = `<form method="dialog" class="stack"><h2 id="confirm-title">${esc(title)}</h2>
-    <p>${esc(message)}</p><div class="row end"><button value="cancel" autofocus class="btn">Cancel</button>
-    <button value="yes" class="btn primary">${esc(label)}</button></div></form>`;
+function confirmAction(title, message, label, extraHtml = '', onClose = null) {
+  setHtml(promptBox, `<form method="dialog" class="stack"><h2 id="confirm-title">${esc(title)}</h2>
+    <p>${esc(message)}</p>${extraHtml}<div class="row end"><button value="cancel" autofocus class="btn">Cancel</button>
+    <button value="yes" class="btn primary">${esc(label)}</button></div></form>`);
   promptBox.returnValue = '';
   promptBox.showModal();
-  return new Promise(resolve => promptBox.addEventListener('close', () => resolve(promptBox.returnValue === 'yes'), { once:true }));
+  return new Promise(resolve => promptBox.addEventListener('close', () => {
+    const ok = promptBox.returnValue === 'yes';
+    if (onClose) onClose(ok);
+    resolve(ok);
+  }, { once:true }));
 }
 async function api(path, method = 'GET', body, extra = {}) {
   if (offline && method !== 'GET') throw Error('Reconnect to this computer first.');
@@ -108,7 +160,7 @@ async function api(path, method = 'GET', body, extra = {}) {
 }
 function handleError(err) {
   if (err.status === 412) {
-    byId('notice').innerHTML = 'Settings changed in another window. Reload before saving. ' + btn('reload','Reload','small');
+    setHtml(byId('notice'), 'Settings changed in another window. Reload before saving. ' + btn('reload','Reload','small'));
   }
   toast(err instanceof TypeError ? 'Could not reach this computer. Try again.' : err.message, true);
 }
@@ -124,20 +176,80 @@ function connectionLabel() {
 }
 function renderBar() {
   const dark = document.documentElement.classList.contains('dark');
-  byId('navigation').innerHTML = ['desk','activity','settings'].map((name,i) =>
-    btn(name,icon(name)+['Desk','Activity','Settings'][i],'plain',page === name ? 'aria-current="page"' : '')).join('');
-  byId('system').innerHTML = btn('connection',icon(S.is_public_https ? 'cloud' : 'desk') + `<span>${connectionLabel()}</span>`,'plain small','aria-label="Connection settings"')
+  const navHtml = ['desk','activity','settings'].map((name,i) => {
+    const dot = name === 'settings' && utilityDrafts.size > 0
+      ? '<span class="dirty-dot" aria-label="Unsaved edits"></span>' : '';
+    return btn(name, icon(name) + ['Desk','Activity','Settings'][i] + dot, 'plain', page === name ? 'aria-current="page"' : '');
+  }).join('');
+  if (navHtml !== navKey) {
+    navKey = navHtml;
+    setHtml(byId('navigation'), navHtml);
+  }
+  const sysHtml = btn('connection',icon(S.is_public_https ? 'cloud' : 'desk') + `<span>${connectionLabel()}</span>`,'plain small','aria-label="Connection settings"')
     + btn('theme',icon(dark?'sun':'moon'),'plain small',`aria-label="Use ${dark ? 'light' : 'dark'} appearance"`);
+  if (sysHtml !== sysKey) {
+    sysKey = sysHtml;
+    setHtml(byId('system'), sysHtml);
+  }
   byId('footer-status').textContent = offline ? 'Offline' : 'Running on this computer';
+}
+function routeHash() {
+  if (page === 'activity') return `#activity/${utilityActivitySection}`;
+  if (page === 'settings') return `#settings/${utilitySettingsSection}`;
+  if (page === 'guide') return '#guide';
+  return '#desk';
+}
+function parseHash(raw = location.hash) {
+  const clean = String(raw || '').replace(/^#\/?/, '').trim();
+  if (!clean) return null;
+  const [head, sub] = clean.split('/');
+  if (head === 'desk') return { page: 'desk' };
+  if (head === 'guide') return { page: 'guide' };
+  if (head === 'activity') {
+    const section = utilityActivitySections.some(([id]) => id === sub) ? sub : 'recent';
+    return { page: 'activity', section };
+  }
+  if (head === 'settings') {
+    const section = utilitySettingsSections.some(([id]) => id === sub) ? sub : 'connections';
+    return { page: 'settings', section };
+  }
+  return null;
+}
+function syncHash(replace = false) {
+  const next = routeHash();
+  if (location.hash === next) return;
+  try {
+    if (replace) history.replaceState(null, '', next);
+    else location.hash = next;
+  } catch {}
+}
+function applyHash() {
+  const parsed = parseHash();
+  if (!parsed) return false;
+  const same = parsed.page === page
+    && (parsed.page !== 'activity' || parsed.section === utilityActivitySection)
+    && (parsed.page !== 'settings' || parsed.section === utilitySettingsSection);
+  if (same) return false;
+  closeDialog();
+  if (parsed.page === 'activity') utilitiesOpenActivity(parsed.section);
+  else if (parsed.page === 'settings') utilitySettingsSection = parsed.section;
+  else if (parsed.page === 'guide' && !guide) startGuide();
+  page = parsed.page;
+  if (S) {
+    render();
+    main.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+  return true;
 }
 function render() {
   if (!S) return;
   renderedKey = deskKey(S);
   renderRequests();
   renderBar();
-  if (page === 'guide') main.innerHTML = guideView();
-  else if (page === 'desk') main.innerHTML = deskView();
-  else main.innerHTML = `<h1>${page === 'activity' ? 'Activity' : 'Settings'}</h1>${renderUtilities(page)}`;
+  if (page === 'guide') setHtml(main, guideView());
+  else if (page === 'desk') setHtml(main, deskView());
+  else setHtml(main, `<h1>${page === 'activity' ? 'Activity' : 'Settings'}</h1>${renderUtilities(page)}`);
 }
 function go(next) {
   closeDialog();
@@ -145,14 +257,15 @@ function go(next) {
   if (next === 'desk') {
     try { localStorage.setItem('mini.desk','yes'); } catch {}
   }
+  syncHash();
   render();
   main.focus({preventScroll:true});
   window.scrollTo(0,0);
 }
 function deskKey(snapshot) {
-  return JSON.stringify([snapshot.revision, snapshot.base_url, snapshot.extension?.connected,
-    snapshot.metrics?.active_ptys, snapshot.tunnel_active, snapshot.pending_handoffs.map(h=>h.id),
-    snapshot.recent_activity.map(entry=>entry.ts)]);
+  return JSON.stringify([snapshot.revision, snapshot.base_url, snapshot.primary_enabled, snapshot.primary_url,
+    snapshot.extension?.connected, snapshot.metrics?.active_ptys, snapshot.tunnel_active,
+    snapshot.pending_handoffs.map(h=>h.id), snapshot.recent_activity.map(entry=>entry.ts)]);
 }
 // Keep status changes independent of open forms and their saved policy revision.
 function syncStatus(next) {
@@ -168,7 +281,7 @@ function syncStatus(next) {
   if (JSON.stringify(S.update) !== JSON.stringify(next.update)) {
     S.update = next.update;
     const status = byId('update-status');
-    if (status) status.innerHTML = utilityUpdateStatus();
+    if (status) setHtml(status, utilityUpdateStatus());
   }
   if (JSON.stringify(S.extension) !== JSON.stringify(next.extension)) {
     S.extension = next.extension;
@@ -176,7 +289,7 @@ function syncStatus(next) {
     if (panel) {
       const setup = panel.querySelector('.setup-chrome')?.open;
       const details = panel.querySelector('details:not(.setup-chrome)')?.open;
-      panel.innerHTML = utilityChromePanel();
+      setHtml(panel, utilityChromePanel());
       if (setup) panel.querySelector('.setup-chrome').open = true;
       const info = panel.querySelector('details:not(.setup-chrome)');
       if (info && details) info.open = true;
@@ -193,11 +306,20 @@ async function refresh(poll = false, afterReply = false) {
     offline = false;
     if (wasOffline) byId('notice').replaceChildren();
     if (initial) {
-      let seen = false;
-      try { seen = localStorage.getItem('mini.desk') === 'yes'; } catch {}
-      if (!seen && !next.policy.agents.length && !next.is_public_https && !next.recent_activity.length && !next.pending_handoffs.length) {
-        page = 'guide';
-        startGuide();
+      const hashed = parseHash();
+      if (hashed) {
+        if (hashed.page === 'activity') utilitiesOpenActivity(hashed.section);
+        else if (hashed.page === 'settings') utilitySettingsSection = hashed.section;
+        else if (hashed.page === 'guide') startGuide();
+        page = hashed.page;
+      } else {
+        let seen = false;
+        try { seen = localStorage.getItem('mini.desk') === 'yes'; } catch {}
+        if (!seen && !next.policy.agents.length && !next.is_public_https && !next.recent_activity.length && !next.pending_handoffs.length) {
+          page = 'guide';
+          startGuide();
+        }
+        syncHash(true);
       }
       initial = false;
     }
@@ -238,14 +360,14 @@ async function refresh(poll = false, afterReply = false) {
     if (seq !== reading) return;
     offline = true;
     if (S) renderBar();
-    else main.innerHTML = '<p>Waiting for computer-use-mini…</p>';
-    byId('notice').innerHTML = 'Lost contact with this computer. ' + btn('retry','Try again','small');
+    else setHtml(main, '<p>Waiting for computer-use-mini…</p>');
+    setHtml(byId('notice'), 'Lost contact with this computer. ' + btn('retry','Try again','small'));
     if (!poll && S) throw err;
   }
 }
 
 function agentById(id) {
-  if (id === 'primary') return {id, enabled:true, name:P.visual_indicators.primary_name, color:P.visual_indicators.primary_color, permissions:P.global};
+  if (id === 'primary') return {id, enabled:S.primary_enabled !== false, name:P.visual_indicators.primary_name, color:P.visual_indicators.primary_color, permissions:P.global};
   return P.agents.find(a => a.id === id);
 }
 function accessCount(a) {
@@ -259,18 +381,56 @@ function agentRow(a) {
   const waiting = S.pending_handoffs.some(h=>h.agent_id===a.id);
   const status = !a.enabled ? 'Paused' : waiting ? 'Waiting' : route && !S.is_public_https ? 'Needs address' : 'Enabled';
   return `<li class="agent-row" style="--agent:${safeColor(a.color)}">
-    ${btn('agent',logo(app)+`<span class="agent-name">${esc(a.name)}<small>${route?'Cloud':'This computer'}</small></span>`,'plain identity',attrs)}
+    ${btn('agent',logo(app)+`<span class="agent-name" dir="auto" title="${esc(a.name)}">${esc(a.name)}<small>${route?'Cloud':'This computer'}</small></span>`,'plain identity',attrs)}
     <span class="agent-status ${!a.enabled||waiting?'paused':route && !S.is_public_https?'needs-address':'enabled'}">${status}</span>
-    ${btn('access',`${accessCount(a)} of ${S.tools.length} tools`,'plain small count',attrs)}
+    ${btn('access',`${formatCount(accessCount(a))} of ${formatCount(S.tools.length)} tools`,'plain small count',attrs)}
     <span class="muted recent">${lastActivityButton(result,a)}</span>
     <div class="row commands">${btn('toggle',icon(a.enabled?'pause':'play')+(a.enabled?'Pause':'Resume'),'small',attrs)}
     ${btn('agent-link',icon('link')+'Link','small',attrs)}
     ${btn('agent',icon('next'),'small plain',attrs+` aria-label="Manage ${esc(a.name)}"`)}</div>
   </li>`;
 }
+function filterAgents(agents) {
+  const q = agentQuery.trim().toLowerCase();
+  if (!q) return agents;
+  return agents.filter(a => {
+    const app = appFor(a);
+    return [a.name, app?.name, a.id].filter(Boolean).join(' ').toLowerCase().includes(q);
+  });
+}
+function deskAgentList(agents) {
+  if (!agents.length) {
+    return `<div class="empty"><h2>Connect your first app</h2><p>Choose what it can see and do on this computer.</p>${btn('add','Choose an app '+icon('arrow'))}</div>`;
+  }
+  const filtered = filterAgents(agents);
+  if (!filtered.length) {
+    return `<p class="empty" role="status">No agents match “${esc(agentQuery.trim())}”.</p>`;
+  }
+  const totalPages = Math.max(1, Math.ceil(filtered.length / AGENT_PAGE_SIZE));
+  if (agentPage >= totalPages) agentPage = totalPages - 1;
+  if (agentPage < 0) agentPage = 0;
+  const start = agentPage * AGENT_PAGE_SIZE;
+  const pageAgents = filtered.slice(start, start + AGENT_PAGE_SIZE);
+  const body = compact ? consoleView(pageAgents) :
+    `<div class="desk-sheet"><div class="agent-row head"><span>Agent</span><span>Status</span><span>Access</span><span class="recent">Last activity</span><span></span></div>
+    <ul class="agents">${pageAgents.map(agentRow).join('')}</ul></div>`;
+  const pager = filtered.length > AGENT_PAGE_SIZE ? `<div class="list-pager" role="navigation" aria-label="Agent list pages">
+    <span class="muted">Showing ${formatCount(start + 1)}–${formatCount(Math.min(start + AGENT_PAGE_SIZE, filtered.length))} of ${formatCount(filtered.length)}</span>
+    <div class="row">
+      ${btn('agent-page', icon('back') + 'Previous', 'small plain', `data-page="${agentPage - 1}"${agentPage === 0 ? ' disabled' : ''}`)}
+      <span class="muted">Page ${formatCount(agentPage + 1)} of ${formatCount(totalPages)}</span>
+      ${btn('agent-page', 'Next' + icon('next'), 'small plain', `data-page="${agentPage + 1}"${agentPage >= totalPages - 1 ? ' disabled' : ''}`)}
+    </div>
+  </div>` : '';
+  return body + pager;
+}
 function deskView() {
   const agents = P.agents;
   const active = agents.some(a=>a.enabled);
+  const primaryEnabled = S.primary_enabled !== false;
+  const primaryName = P.visual_indicators.primary_name;
+  const filtered = filterAgents(agents);
+  const showSearch = agents.length >= 6 || Boolean(agentQuery.trim());
   const requests = S.pending_handoffs.map((h,i) => `<section class="connection-summary waiting ${compact||i?'condensed':''}">
     <div class="connection-info">
       <div><h2>${icon('ask')}${esc(agentById(h.agent_id)?.name || 'An agent')} needs your input</h2>
@@ -288,25 +448,38 @@ function deskView() {
       </div>
       ${compact?'':deskComputer}
     </section>`}
-    <div class="split list-heading"><h2>Agents <span class="muted">${agents.length}</span></h2>
-    <div class="segment">${['Desk','Console'].map((v,i)=>btn('density',icon(i?'console':'desk')+v,'plain small',`data-value="${i}" aria-pressed="${Boolean(i)===compact}"`)).join('')}</div></div>
-    ${agents.length ? compact ? consoleView(agents) : `<div class="desk-sheet"><div class="agent-row head"><span>Agent</span><span>Status</span><span>Access</span><span class="recent">Last activity</span><span></span></div>
-    <ul class="agents">${agents.map(agentRow).join('')}</ul></div>` :
-    `<div class="empty"><h2>Connect your first app</h2><p>Choose what it can see and do on this computer.</p>${btn('add','Choose an app '+icon('arrow'))}</div>`}
+    <div class="split list-heading"><h2>Agents <span class="muted">${formatCount(agents.length)}</span></h2>
+    ${agents.length ? `<div class="segment">${['Desk','Console'].map((v,i)=>btn('density',icon(i?'console':'desk')+v,'plain small',`data-value="${i}" aria-pressed="${Boolean(i)===compact}"`)).join('')}</div>` : ''}</div>
+    ${showSearch ? `<div class="list-controls">
+      <label class="search list-search">${icon('search')}<input type="search" id="agent-search" placeholder="Find an agent…" aria-label="Find an agent" value="${esc(agentQuery)}" autocomplete="off"></label>
+      <span class="muted" id="agent-search-count" role="status">${agentQuery.trim() ? `${formatCount(filtered.length)} of ${formatCount(agents.length)}` : ''}</span>
+    </div>` : ''}
+    <div id="desk-agent-list">${deskAgentList(agents)}</div>
     ${deskOverview()}
-    <div class="split primary-link"><div><strong>${esc(P.visual_indicators.primary_name)}</strong> · Primary link
-      <small>Separate from the agents above. Pausing agents leaves this link active.</small></div>
-      <div class="row">${btn('primary-access','Access','small')}${btn('agent-link','Link','small','data-id="primary"')}</div></div>`;
+    <div class="split primary-link"><div><strong dir="auto" title="${esc(primaryName)}">${esc(primaryName)}</strong> · Primary link
+      <span class="agent-status ${primaryEnabled?'enabled':'paused'}">${primaryEnabled?'Enabled':'Paused'}</span>
+      <small>${primaryEnabled?'Separate from the agents above.':'Paused. Resume to allow requests through this link.'}</small></div>
+      <div class="row">${btn('toggle',icon(primaryEnabled?'pause':'play')+(primaryEnabled?'Pause':'Resume'),'small','data-id="primary"')}
+      ${btn('primary-access','Access','small')}
+      ${btn('agent-link','Link','small','data-id="primary"')}
+      ${btn('rotate','Replace link','small plain','data-id="primary"')}</div></div>`;
 }
 function manageAgent(a) {
   const app = appFor(a);
   const attr = `data-id="${esc(a.id)}"`;
+  const supportsBoth = !app || !app.remote;
+  const currentRoute = Boolean(a.use_remote ?? app?.remote ?? S.is_public_https);
+  const linuxLines = S.host.os === 'linux' ? [
+    a.input_seat?.status && a.input_seat.status !== 'disabled' ? `Input seat · ${esc(a.input_seat.status)}` : '',
+    a.virtual_monitor?.status && a.virtual_monitor.status !== 'disabled' ? `Virtual screen · ${esc(a.virtual_monitor.status)}` : ''
+  ].filter(Boolean) : [];
   showDialog('Manage agent', `<div class="stack">
     ${identityFields(a,app)}
+    ${supportsBoth ? `<label>Connection type<select id="agent-route">${utilityOptions([['false','On this computer (local)'],['true','Through the cloud (HTTPS)']],String(currentRoute))}</select></label>` : ''}
     <div class="row">${btn('rename','Save details','primary',attr)}${btn('access','Edit access','',attr)}${btn('history','Activity','',attr)}</div>
     <div class="split ruled"><div><strong>Connection</strong><small>Anyone with this link can use the tools you allow.</small></div>
     ${btn('agent-link','View link','',attr)}</div>
-    ${S.host.os==='linux'?`<p>Input seat · ${esc(a.input_seat.status)}<br>Virtual screen · ${esc(a.virtual_monitor.status)}</p>`:''}
+    ${linuxLines.length ? `<p>${linuxLines.join('<br>')}</p>` : ''}
     <div class="split ruled">${btn('rotate','Replace link','',attr)}${btn('remove','Remove agent','danger',attr)}</div></div>`);
 }
 async function deskAction(action,b) {
@@ -314,7 +487,15 @@ async function deskAction(action,b) {
   const a = agentById(id);
   const path = '/agents/' + encodeURIComponent(id);
   switch (action) {
-    case 'density': compact = b.dataset.value === '1'; render(); break;
+    case 'density':
+      compact = b.dataset.value === '1';
+      try { localStorage.setItem('mini.compact', String(compact)); } catch {}
+      render();
+      break;
+    case 'agent-page':
+      agentPage = Math.max(0, Number(b.dataset.page) || 0);
+      render();
+      break;
     case 'add': startGuide(); go('guide'); break;
     case 'agent': manageAgent(a); break;
     case 'show-tools': {
@@ -329,14 +510,36 @@ async function deskAction(action,b) {
     case 'desk-activity': utilitiesOpenActivity(b.dataset.section); go('activity'); break;
     case 'desk-settings': utilitySettingsSection=b.dataset.section; go('settings'); break;
     case 'history': utilitiesOpenActivity('recent',id); go('activity'); break;
-    case 'rename':
-      await api(path,'PATCH',readIdentity(id)); closeDialog(); await refresh(); toast('Agent details saved.'); break;
+    case 'rename': {
+      const payload = readIdentity(id);
+      const routeEl = byId('agent-route');
+      if (routeEl) payload.use_remote = routeEl.value === 'true';
+      await api(path,'PATCH',payload); closeDialog(); await refresh(); toast('Agent details saved.'); break;
+    }
     case 'toggle':
       await api(path,'PATCH',{enabled:!a.enabled}); await refresh(); break;
     case 'bulk': {
-      const resume = !P.agents.some(a=>a.enabled);
-      if (!await confirmAction(resume?'Resume every agent?':'Pause every agent?', 'The primary link stays active. '+(resume?'This includes agents paused individually.':'Work already in progress may finish.'),resume?'Resume all':'Pause all')) return;
-      await savePolicy({...P,agents:P.agents.map(item=>({...item,enabled:resume}))}); break;
+      const primaryEnabled = S.primary_enabled !== false;
+      const resume = !P.agents.some(item => item.enabled);
+      const showPrimaryOpt = resume ? !primaryEnabled : primaryEnabled;
+      const extra = showPrimaryOpt
+        ? `<label class="check"><input type="checkbox" id="bulk-include-primary"${resume ? ' checked' : ''}>${resume ? 'Also resume the primary link' : 'Also pause the primary link'}</label>`
+        : '';
+      let includePrimary = false;
+      const confirmed = await confirmAction(
+        resume ? 'Resume every agent?' : 'Pause every agent?',
+        (showPrimaryOpt ? 'By default, the primary link stays as it is. ' : '') + (resume ? 'This includes agents paused individually.' : 'Work already in progress may finish.'),
+        resume ? 'Resume all' : 'Pause all',
+        extra,
+        () => { includePrimary = Boolean(byId('bulk-include-primary')?.checked); }
+      );
+      if (!confirmed) return;
+      await savePolicy({...P,agents:P.agents.map(item=>({...item,enabled:resume}))});
+      if (includePrimary) {
+        await api('/agents/primary','PATCH',{enabled:resume});
+        await refresh();
+      }
+      break;
     }
     case 'rotate':
       if (await confirmAction('Replace this link?', 'The old link will stop working. Paste the new link into '+a.name+' to reconnect.', 'Replace link')) {
@@ -352,12 +555,12 @@ async function deskAction(action,b) {
       const item = S.pending_handoffs.find(h=>h.id === id);
       if (!item) { toast('This request expired or was answered elsewhere.'); break; }
       review.dataset.id = id;
-      review.innerHTML = `<div class="dialog-head"><h2 id="review-title">Review request</h2>
+      setHtml(review, `<div class="dialog-head"><h2 id="review-title">Review request</h2>
         ${btn('dismiss-request',icon('close'),'plain','aria-label="Close"')}</div>
         <div class="dialog-content stack"><strong>${esc(agentById(item.agent_id)?.name || 'An agent')}</strong>
         <p>${esc(item.message)}</p><label>Reply (optional)<textarea id="reply" maxlength="1024" rows="3"></textarea></label>
         <small>Keep passwords and sign-in codes out of your reply.</small>
-        <div class="row end">${btn('decline','Decline','',`data-id="${esc(id)}"`)}${btn('approve','Approve','primary',`data-id="${esc(id)}"`)}</div></div>`;
+        <div class="row end">${btn('decline','Decline','',`data-id="${esc(id)}"`)}${btn('approve','Approve','primary',`data-id="${esc(id)}"`)}</div></div>`);
       review.showModal();
       break;
     }
@@ -381,9 +584,14 @@ async function dispatch(action,b) {
   if (action === 'reload') return location.reload();
   if (action === 'retry') return refresh(Boolean(S));
   if (action === 'theme') {
-    const dark = document.documentElement.classList.toggle('dark');
+    const root = document.documentElement;
+    root.classList.add('theme-switching');
+    void root.offsetWidth;
+    const dark = root.classList.toggle('dark');
     try { localStorage.setItem('mini.dark',String(dark)); } catch {}
-    return renderBar();
+    renderBar();
+    requestAnimationFrame(() => root.classList.remove('theme-switching'));
+    return;
   }
   if (['desk','activity','settings'].includes(action)) {
     if (action === 'activity') utilitiesOpenActivity();
@@ -393,6 +601,18 @@ async function dispatch(action,b) {
   }
   return deskAction(action,b);
 }
+document.addEventListener('input', event => {
+  if (event.target.id !== 'agent-search') return;
+  agentQuery = event.target.value;
+  agentPage = 0;
+  const list = byId('desk-agent-list');
+  if (list && P) setHtml(list, deskAgentList(P.agents));
+  const count = byId('agent-search-count');
+  if (count && P) {
+    const q = agentQuery.trim();
+    count.textContent = q ? `${formatCount(filterAgents(P.agents).length)} of ${formatCount(P.agents.length)}` : '';
+  }
+});
 document.addEventListener('click',async event=>{
   const b = event.target.closest('button[data-action]');
   if (!b || b.disabled || busy) return;
@@ -402,6 +622,29 @@ document.addEventListener('click',async event=>{
   catch (err) { handleError(err); }
   finally { busy = false; b.removeAttribute('aria-busy'); }
 });
-try { document.documentElement.classList.toggle('dark',localStorage.getItem('mini.dark')==='true'); } catch {}
+const toastEl = byId('toast');
+if (toastEl) {
+  toastEl.addEventListener('pointerenter', () => { toastHovering = true; pauseToast(); });
+  toastEl.addEventListener('pointerleave', () => { toastHovering = false; resumeToast(); });
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    pauseToast();
+  } else {
+    resumeToast();
+    if (S && !busy) refresh(true);
+  }
+});
+window.addEventListener('hashchange', () => { applyHash(); });
+window.addEventListener('beforeunload', event => {
+  if (utilityDrafts.size > 0) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+});
+try {
+  document.documentElement.classList.toggle('dark',localStorage.getItem('mini.dark')==='true');
+  compact = localStorage.getItem('mini.compact')==='true';
+} catch {}
 refresh();
 setInterval(()=>{ if (!document.hidden && !busy) refresh(true); },5000);
