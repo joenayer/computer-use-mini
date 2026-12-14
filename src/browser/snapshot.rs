@@ -5,6 +5,24 @@ use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+fn forward_optional_snapshot_meta(meta: &mut Value, val: &Value) {
+    if let Some(blockers) = val
+        .get("blockers")
+        .filter(|b| b.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        meta["blockers"] = blockers.clone();
+    }
+    if let Some(cross_origin_frames) = val
+        .get("cross_origin_frames")
+        .filter(|f| f.as_array().is_some_and(|a| !a.is_empty()))
+    {
+        meta["cross_origin_frames"] = cross_origin_frames.clone();
+    }
+    if let Some(truncated) = val.get("truncated").filter(|t| !t.is_null()) {
+        meta["truncated"] = truncated.clone();
+    }
+}
+
 fn strip_redundant_snap_meta(val: &mut Value, has_transport: bool) {
     if let Some(obj) = val.as_object_mut() {
         obj.remove("profile");
@@ -287,15 +305,7 @@ impl BrowserEngine {
         if let Some(dlg) = pending_dialog {
             meta["pending_dialog"] = dlg;
         }
-        if let Some(blockers) = val
-            .get("blockers")
-            .filter(|b| b.as_array().is_some_and(|a| !a.is_empty()))
-        {
-            meta["blockers"] = blockers.clone();
-        }
-        if let Some(truncated) = val.get("truncated").filter(|t| !t.is_null()) {
-            meta["truncated"] = truncated.clone();
-        }
+        forward_optional_snapshot_meta(&mut meta, &val);
 
         if use_som_hybrid {
             let _ = self
@@ -463,5 +473,103 @@ mod tests {
             serde_json::from_str(err_blocks[0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(err_meta["snapshot_error"], "tab closed mid-snapshot");
         assert_eq!(err_blocks[1]["data"], "T1VUSU1H");
+    }
+
+    fn parse_frame_ref_contract(raw: &str) -> (Option<u64>, String) {
+        let trimmed = raw.trim();
+        let inner = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed)
+            .trim();
+        if let Some(rest) = inner.strip_prefix('f').or_else(|| inner.strip_prefix('F')) {
+            if let Some((fid_str, local)) = rest.split_once(':') {
+                if !fid_str.is_empty() && fid_str.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(fid) = fid_str.parse::<u64>() {
+                        let frame_id = if fid > 0 { Some(fid) } else { None };
+                        return (frame_id, local.trim().to_string());
+                    }
+                }
+            }
+        }
+        (None, inner.to_string())
+    }
+
+    #[test]
+    fn frame_ref_parsing_handles_standard_and_frame_scoped_refs() {
+        assert_eq!(parse_frame_ref_contract("12"), (None, "12".to_string()));
+        assert_eq!(parse_frame_ref_contract("[12]"), (None, "12".to_string()));
+        assert_eq!(
+            parse_frame_ref_contract("f7:12"),
+            (Some(7), "12".to_string())
+        );
+        assert_eq!(
+            parse_frame_ref_contract("[f7:12]"),
+            (Some(7), "12".to_string())
+        );
+        assert_eq!(
+            parse_frame_ref_contract(" [F42:9] "),
+            (Some(42), "9".to_string())
+        );
+        assert_eq!(parse_frame_ref_contract("f0:12"), (None, "12".to_string()));
+    }
+
+    #[test]
+    fn forward_optional_snapshot_meta_handles_cross_origin_frames() {
+        let mut meta = json!({"mode": "semantic"});
+        let empty_val = json!({
+            "blockers": [],
+            "cross_origin_frames": [],
+            "truncated": null
+        });
+        forward_optional_snapshot_meta(&mut meta, &empty_val);
+        assert!(meta.get("blockers").is_none());
+        assert!(meta.get("cross_origin_frames").is_none());
+        assert!(meta.get("truncated").is_none());
+
+        let populated_val = json!({
+            "blockers": ["captcha"],
+            "cross_origin_frames": [
+                {"frame_id": 7, "url": "https://checkout.stripe.com/pay", "count": 3}
+            ],
+            "truncated": "node_cap"
+        });
+        forward_optional_snapshot_meta(&mut meta, &populated_val);
+        assert_eq!(meta["blockers"], json!(["captcha"]));
+        assert_eq!(meta["cross_origin_frames"][0]["frame_id"], 7);
+        assert_eq!(
+            meta["cross_origin_frames"][0]["url"],
+            "https://checkout.stripe.com/pay"
+        );
+        assert_eq!(meta["cross_origin_frames"][0]["count"], 3);
+        assert_eq!(meta["truncated"], "node_cap");
+    }
+
+    #[test]
+    fn merge_act_snapshot_preserves_cross_origin_frames_and_scoped_refs() {
+        let out = json!({
+            "transport": "extension",
+            "tab_id": "10",
+            "steps": [{"action": "click", "ref": "f7:2", "ok": true}]
+        });
+        let snap = json!({
+            "transport": "extension",
+            "tab_id": "10",
+            "mode": "semantic",
+            "diff": false,
+            "tree": "[1] button \"Checkout\"\n# frame f7 (https://pay.example.com/form)\n[f7:1] textbox \"Card\"\n[f7:2] button \"Pay\"",
+            "cross_origin_frames": [
+                {"frame_id": 7, "url": "https://pay.example.com/form?k=1", "count": 2}
+            ]
+        });
+        let merged = merge_act_snapshot(out, snap);
+        assert_eq!(
+            merged["snapshot"]["cross_origin_frames"][0]["frame_id"],
+            json!(7)
+        );
+        assert!(merged["snapshot"]["tree"]
+            .as_str()
+            .unwrap()
+            .contains("[f7:2] button \"Pay\""));
     }
 }
