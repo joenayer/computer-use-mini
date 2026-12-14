@@ -364,73 +364,81 @@ impl BrowserEngine {
         let mut cross_origin_frames: Vec<Value> = Vec::new();
         let mut child_interactive: u64 = 0;
 
-        if include_frames {
+        let skip_frame_tree = val.get("has_iframes").and_then(|v| v.as_bool()) == Some(false);
+        if include_frames && !skip_frame_tree {
             if let Ok(frame_tree) = self
                 .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
                 .await
             {
-                for (pos, (cdp_frame_id, frame_url)) in
-                    extract_cross_origin_cdp_frames(&frame_tree, main_url)
-                        .into_iter()
-                        .enumerate()
-                {
-                    let frame_idx = pos + 1;
-                    let Ok(world) = self
-                        .call_tab_cdp(
-                            profile,
-                            tab_id,
-                            sess,
-                            "Page.createIsolatedWorld",
-                            json!({"frameId": &cdp_frame_id, "worldName": "mini_mcp_snap"}),
-                        )
-                        .await
-                    else {
-                        continue;
-                    };
-                    let Some(context_id) = world.get("executionContextId").and_then(|v| v.as_i64())
-                    else {
-                        continue;
-                    };
-                    let Ok(child_eval) = self
-                        .call_tab_cdp_dialog_aware_timeout(
-                            profile,
-                            tab_id,
-                            sess,
-                            "Runtime.evaluate",
-                            json!({"expression": &js, "contextId": context_id, "returnByValue": true}),
-                            DIALOG_PROBE_TIMEOUT,
-                        )
-                        .await
-                    else {
-                        continue;
-                    };
-                    if child_eval.get("dialog_opened").is_some() {
-                        continue;
-                    }
-                    let Some(child_val) = child_eval.pointer("/result/value") else {
-                        continue;
-                    };
-                    for b in extract_non_empty_strings(child_val, "blockers") {
-                        if !blockers.iter().any(|existing| existing == &b) {
-                            blockers.push(b);
+                let frames = extract_cross_origin_cdp_frames(&frame_tree, main_url);
+                if !frames.is_empty() {
+                    let frame_futs = frames.into_iter().enumerate().map(
+                        |(pos, (cdp_frame_id, frame_url))| {
+                            let mut child_sess = Arc::clone(sess);
+                            let js_ref = &js;
+                            async move {
+                                let frame_idx = pos + 1;
+                                let Ok(world) = self
+                                    .call_tab_cdp(
+                                        profile,
+                                        tab_id,
+                                        &mut child_sess,
+                                        "Page.createIsolatedWorld",
+                                        json!({"frameId": &cdp_frame_id, "worldName": "mini_mcp_snap"}),
+                                    )
+                                    .await
+                                else {
+                                    return None;
+                                };
+                                let context_id =
+                                    world.get("executionContextId").and_then(|v| v.as_i64())?;
+                                let Ok(child_eval) = self
+                                    .call_tab_cdp_dialog_aware_timeout(
+                                        profile,
+                                        tab_id,
+                                        &mut child_sess,
+                                        "Runtime.evaluate",
+                                        json!({"expression": js_ref, "contextId": context_id, "returnByValue": true}),
+                                        DIALOG_PROBE_TIMEOUT,
+                                    )
+                                    .await
+                                else {
+                                    return None;
+                                };
+                                if child_eval.get("dialog_opened").is_some() {
+                                    return None;
+                                }
+                                let child_val = child_eval.pointer("/result/value")?.clone();
+                                Some((frame_idx, cdp_frame_id, frame_url, child_val))
+                            }
+                        },
+                    );
+                    let results = futures_util::future::join_all(frame_futs).await;
+                    for (frame_idx, cdp_frame_id, frame_url, child_val) in
+                        results.into_iter().flatten()
+                    {
+                        for b in extract_non_empty_strings(&child_val, "blockers") {
+                            if !blockers.iter().any(|existing| existing == &b) {
+                                blockers.push(b);
+                            }
                         }
-                    }
-                    let child_rows = extract_non_empty_strings(child_val, "rows");
-                    if !child_rows.is_empty() {
-                        let rewritten = rewrite_frame_snapshot_rows(frame_idx, &child_rows);
-                        let count = rewritten.len();
-                        rows.push(format!(
-                            "# frame f{frame_idx} ({})",
-                            format_frame_header_url(&frame_url)
-                        ));
-                        rows.extend(rewritten);
-                        child_interactive = child_interactive.saturating_add(count as u64);
-                        cross_origin_frames.push(json!({
-                            "frame_id": frame_idx,
-                            "cdp_frame_id": cdp_frame_id,
-                            "url": frame_url,
-                            "count": count
-                        }));
+                        let child_rows = extract_non_empty_strings(&child_val, "rows");
+                        if !child_rows.is_empty() {
+                            let rewritten = rewrite_frame_snapshot_rows(frame_idx, &child_rows);
+                            let count = rewritten.len();
+                            rows.push(format!(
+                                "# frame f{frame_idx} ({})",
+                                format_frame_header_url(&frame_url)
+                            ));
+                            rows.extend(rewritten);
+                            child_interactive = child_interactive.saturating_add(count as u64);
+                            cross_origin_frames.push(json!({
+                                "frame_id": frame_idx,
+                                "cdp_frame_id": cdp_frame_id,
+                                "url": frame_url,
+                                "count": count
+                            }));
+                        }
                     }
                 }
             }

@@ -7,9 +7,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub(super) const SPA_SETTLE_QUIET_MS: u64 = 180;
+pub(super) const SPA_SETTLE_QUIET_MS: u64 = 120;
 pub(super) const SPA_SETTLE_MAX_MS: u64 = 1_500;
-pub(super) const SPA_SETTLE_POLL_MS: u64 = 40;
+pub(super) const SPA_SETTLE_POLL_MS: u64 = 25;
 const SPA_SETTLE_HARD_CAP_MS: u64 = 20_000;
 const SPA_SETTLE_PROBE_JS: &str = "(() => ({ ready: document.readyState === 'complete', fp: (((document.body ? (document.body.textContent || '').length : 0) * 131) + document.getElementsByTagName('*').length) >>> 0 }))()";
 
@@ -390,5 +390,30 @@ mod tests {
             json!({"event": "request", "request_id": "6", "type": "Fetch"}),
         ]));
         assert_eq!(count_pending_network_requests(&ring), 2);
+    }
+
+    #[tokio::test]
+    async fn spa_settle_default_config_uses_fast_quiet_window() {
+        let cfg = SettleConfig::default();
+        assert_eq!(cfg.quiet_window_ms, 120);
+        assert_eq!(cfg.poll_interval_ms, 25);
+        assert_eq!(cfg.max_wait_ms, 1_500);
+        let outcome = wait_for_spa_settle(cfg, || async {
+            Ok(SettleSignal {
+                dom_fingerprint: 42,
+                pending_network: 0,
+                navigating: false,
+                dialog_open: false,
+            })
+        })
+        .await;
+        assert!(outcome.settled);
+        assert_eq!(outcome.reason, SettleReason::QuietWindow);
+        assert!(
+            outcome.elapsed_ms >= 115 && outcome.elapsed_ms < 350,
+            "expected ~120ms fast quiet-window settle, got {}ms",
+            outcome.elapsed_ms
+        );
+        assert!(outcome.polls >= 2);
     }
 }

@@ -19,7 +19,9 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
   const sel =
     'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],' +
     '[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],' +
-    '[contenteditable="true"],[onclick]';
+    '[contenteditable="true"],[onclick],' +
+    '[role="combobox"],[role="listbox"],[role="option"],[role="switch"],[role="slider"],[role="spinbutton"]';
+  const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT']);
   const SENSITIVE_AC = new Set([
     'current-password', 'new-password', 'one-time-code',
     'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year',
@@ -48,6 +50,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
   let truncatedReason = '';
   let hasVisiblePassword = false;
   let hasLoginHeading = false;
+  let hasIframes = false;
 
   function isVisible(el) {
     const rect = el.getBoundingClientRect();
@@ -111,7 +114,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
       truncatedReason = 'node_cap';
       return;
     }
-    if (performance.now() - startMs > MAX_MS) {
+    if ((visitedNodes & 63) === 0 && performance.now() - startMs > MAX_MS) {
       truncatedReason = 'time_budget';
       return;
     }
@@ -142,6 +145,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
     if (upperTag === 'IFRAME') {
       const src = (node.getAttribute && node.getAttribute('src')) || node.src || '';
       if (src.startsWith('chrome-extension://')) return;
+      hasIframes = true;
       if (CAPTCHA_RE.test(src) && isVisible(node)) blockerSet.add('captcha');
       try {
         const fdoc = node.contentDocument;
@@ -160,7 +164,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
       vis = isVisible(node);
       if (vis) blockerSet.add('modal_backdrop');
     }
-    if (!blockerSet.has('captcha') && node.matches && node.matches('[class*="captcha"]')) {
+    if (!blockerSet.has('captcha') && typeof node.className === 'string' && node.className.length >= 7 && node.className.toLowerCase().includes('captcha')) {
       vis = vis || isVisible(node);
       if (vis) blockerSet.add('captcha');
     }
@@ -172,7 +176,12 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
       }
     }
 
-    if (node.matches && node.matches(sel)) {
+    const maybeInteractive =
+      INTERACTIVE_TAGS.has(upperTag) ||
+      node.hasAttribute('role') ||
+      node.hasAttribute('onclick') ||
+      node.getAttribute('contenteditable') === 'true';
+    if (maybeInteractive && node.matches && node.matches(sel)) {
       vis = vis || isVisible(node);
       if (vis) {
         const { rect, view, style } = vis;
@@ -198,9 +207,9 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
           const ariaLabel = node.getAttribute('aria-label');
           const rawText = ariaLabel
             ? ''
-            : node.shadowRoot
-              ? composedText(node, new Set())
-              : node.innerText || composedText(node, new Set());
+            : !node.shadowRoot && node.childElementCount === 0 && upperTag !== 'SLOT'
+              ? (node.textContent || '')
+              : composedText(node, new Set());
           const label = (
             ariaLabel ||
             (sensitive && node.isContentEditable ? '' : rawText) ||
@@ -329,6 +338,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
     total_interactive: totalInteractive,
     rows,
     som_rendered: somRendered,
+    has_iframes: hasIframes,
   };
   const blockers = Array.from(blockerSet);
   if (blockers.length > 0) result.blockers = blockers;
