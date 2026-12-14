@@ -3,6 +3,14 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.24] - 2026-12-14
+
+### Fixed & Improved
+- **MCP tool schema parity & tool ergonomics (`src/mcp/tool_defs.rs`, `src/desktop/window_select.rs`, `src/sysinfo_mod.rs`, `src/browser/tabs.rs`, `src/fs_ops/search.rs`)**: Exposed `filter`/`query`/`limit` in `browser_tabs` schema and Windows `PowerShell` guidance in `shell_exec` schema; fixed `desktop_observe(mode="windows", limit=N)` header-line counting so `limit=1` returns 1 actual window with accurate `total_windows`; added `"mcp"` section to `system_info` without spurious unknown-section hints; added local valid-action validation on `browser_tabs`; rejected empty `fs_search(pattern="")` with a clear `fs_list` hint.
+- **Control Center UI, accessibility & MV3 popup polish (`src/admin_ui/{portal.js,portal.css,utilities_settings.js,present.rs,tests.rs}`, `extension/popup.html`, `tests/ext_unit_tests.mjs`)**: Fixed dark-mode toggle contrast flash via post-toggle layout flush + double-`rAF`; added shared `copyWithInlineFeedback` helper (`"Copied"` / `"Select & copy"`) wired to Settings → Connections `Copy folder path`; enforced `36px` desktop / `44px` mobile & coarse-pointer touch targets on `#system .btn`; normalized unrecognized Activity tool strings (e.g. `"no such tool"`) to `"Unknown tool"` while preserving `details.raw_tool`; raised extension popup `.tab-actions button` to `min-height: 26px` (WCAG 2.2 AA 2.5.8) and added `aria-atomic="true"` to the status live region.
+- **Unix updater `/health` rollback watchdog & HTTP security headers (`src/updater/{apply.rs,tests.rs}`, `src/main.rs`, `src/main_tests.rs`)**: Added automatic `/health` probe and binary rollback watchdog for Linux systemd and Unix daemon self-updates; enforced `referrer-policy: no-referrer` and stripped upstream `server`/`x-powered-by` headers.
+- **CI hardening, rollback runbook & Guardrail 29 (`/.woodpecker/ci.yml`, `README.md`, `SECURITY.md`, `AGENTS.md`, `llms.txt`, `scripts/check_guardrails.sh`)**: Enforced `cargo audit --deny warnings` and Windows GNU clippy in Woodpecker CI, documented manual/automatic rollback procedures, synced `AGENTS.md`/`llms.txt`, and codified Guardrail 29 (`29/29` guardrails, `317/317` Rust tests, `32/32` extension JS tests, `15/15` hostile-DOM E2E).
+
 ## [0.10.23] - 2026-12-14
 
 ### Performance
