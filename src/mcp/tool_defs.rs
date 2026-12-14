@@ -303,6 +303,9 @@ fn build_tool_definitions() -> Value {
                     "delta_x": {"type": "integer"},
                     "delta_y": {"type": "integer"},
                     "ms": {"type": "integer"},
+                    "url_not_contains": {"type": "string", "description": "For wait_for: resolve once URL no longer contains substring (handoff resume)"},
+                    "blocker_cleared": {"type": "boolean", "description": "For wait_for: resolve once CAPTCHA/login/modal blockers clear"},
+                    "force": {"type": "boolean", "description": "Bypass click occlusion guard when intentionally clicking through overlays"},
                     "timeout_ms": {"type": "integer", "description": "Timeout in ms for wait_for (default 5000) or CSS selector auto-wait (default 1500, max 10000)"},
                     "steps": {
                         "type": "array",
@@ -352,7 +355,7 @@ fn build_tool_definitions() -> Value {
                     "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf", "youtube_transcript", "workspace_export", "webmcp"], "default": "text"},
+                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf", "youtube_transcript", "workspace_export", "webmcp", "downloads", "wait_download"], "default": "text"},
                     "bypass_sw": {"type": "boolean", "default": false},
                     "url": {"type": "string"},
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs to fetch concurrently in fast_fetch mode"},
@@ -364,6 +367,9 @@ fn build_tool_definitions() -> Value {
                     "clear": {"type": "boolean", "default": false},
                     "max_chars": {"type": "integer", "default": 24000},
                     "output_path": {"type": "string"},
+                    "dir": {"type": "string", "description": "Optional directory override for downloads/wait_download"},
+                    "filename_contains": {"type": "string", "description": "Optional substring filter for downloads/wait_download"},
+                    "timeout_ms": {"type": "integer", "description": "Wait timeout in ms for wait_download (max 30000)"},
                     "confirm_destructive": {"type": "boolean", "default": false}
                 }
             }

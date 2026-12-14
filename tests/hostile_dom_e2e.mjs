@@ -132,6 +132,34 @@ const FIXTURES = {
       });
     </script>
   </body></html>`,
+  '/stale-ref': `<!doctype html><html><body>
+    <div id="mount"><button id="save-btn" data-testid="save-order">Save Order</button></div>
+    <div id="dups"><button class="dup">Delete</button><button class="dup">Delete</button></div>
+    <div id="log"></div>
+    <script>
+      window.__remountUnique = () => {
+        const m = document.getElementById('mount');
+        m.innerHTML = '<button id="save-btn" data-testid="save-order">Save Order</button>';
+        m.querySelector('button').addEventListener('click', () => {
+          document.getElementById('log').textContent = 'REMOUNTED_CLICKED';
+        });
+      };
+      window.__remountAmbiguous = () => {
+        const d = document.getElementById('dups');
+        d.innerHTML = '<button class="dup">Delete</button><button class="dup">Delete</button>';
+      };
+    </script>
+  </body></html>`,
+  '/occluded': `<!doctype html><html><body style="margin:0;height:2000px;">
+    <button id="covered-btn" style="position:fixed;top:20px;left:20px;width:160px;height:40px;z-index:1;">Covered Action</button>
+    <div id="sticky-cover" style="position:fixed;top:0;left:0;width:300px;height:100px;z-index:9999;background:rgba(0,0,0,0.8);color:#fff;">Cookie Banner Overlay</div>
+    <div id="occ-log"></div>
+    <script>
+      document.getElementById('covered-btn').addEventListener('click', () => {
+        document.getElementById('occ-log').textContent = 'COVERED_CLICKED';
+      });
+    </script>
+  </body></html>`,
 };
 
 function startFixtureServer() {
@@ -442,6 +470,48 @@ async function runSuite() {
         assert.equal(state.val, 'hello-react-42', 'DOM input value did not persist');
         assert.ok(state.events.includes('input'), 'input event did not fire');
         assert.ok(state.events.includes('change'), 'change event did not fire');
+      },
+    },
+    {
+      name: '7. Stale-ref fingerprint recovery (unique recovers, ambiguous fails closed)',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/stale-ref`);
+        const snap = await client.runSnapshot();
+        const saveRef = extractRef(snap.rows, (r) => r.includes('Save Order'));
+        const delRef = extractRef(snap.rows, (r) => r.includes('Delete'));
+
+        await client.evalValue('(() => { window.__remountUnique(); window.__remountAmbiguous(); return true; })()');
+
+        const rec = await client.runSteps([{ action: 'click', ref: saveRef }]);
+        const step0 = rec.steps?.[0];
+        assert.ok(step0 && step0.ok === true, `expected stale-ref recovery ok=true, got ${JSON.stringify(step0)}`);
+        assert.equal(step0.re_resolved, true, `expected re_resolved=true, got ${JSON.stringify(step0)}`);
+        const logText = await client.evalValue("document.getElementById('log').textContent");
+        assert.equal(logText, 'REMOUNTED_CLICKED');
+
+        const amb = await client.runSteps([{ action: 'click', ref: delRef }]);
+        const step1 = amb.steps?.[0];
+        assert.ok(step1 && step1.ok === false && step1.stale_ref === true, `expected fail-closed stale_ref, got ${JSON.stringify(step1)}`);
+        assert.equal(step1.candidate_count, 2, `expected candidate_count=2, got ${JSON.stringify(step1)}`);
+      },
+    },
+    {
+      name: '8. Click occlusion guard fails closed on overlay and honors force:true',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/occluded`);
+        const snap = await client.runSnapshot();
+        const btnRef = extractRef(snap.rows, (r) => r.includes('Covered Action'));
+
+        const blocked = await client.runSteps([{ action: 'click', ref: btnRef }]);
+        const step0 = blocked.steps?.[0];
+        assert.ok(step0 && step0.ok === false && step0.occluded === true, `expected occluded fail-closed, got ${JSON.stringify(step0)}`);
+        assert.ok(step0.occluded_by && step0.occluded_by.text.includes('Cookie Banner'), `expected occluded_by Cookie Banner, got ${JSON.stringify(step0)}`);
+
+        const forced = await client.runSteps([{ action: 'click', ref: btnRef, force: true }]);
+        const step1 = forced.steps?.[0];
+        assert.ok(step1 && step1.ok === true, `expected force:true click to succeed, got ${JSON.stringify(step1)}`);
+        const occLog = await client.evalValue("document.getElementById('occ-log').textContent");
+        assert.equal(occLog, 'COVERED_CLICKED');
       },
     },
   ];

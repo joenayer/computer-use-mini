@@ -314,6 +314,148 @@ fn resolve_cua_probe_urls() -> Vec<String> {
     ]
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_xdotool_window_ids(raw: &str) -> usize {
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()))
+        .count()
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn is_interactive_chrome_without_basic_store(cmdline_args: &[&str]) -> bool {
+    let Some(first) = cmdline_args.first() else {
+        return false;
+    };
+    let bin = first.rsplit('/').next().unwrap_or(first);
+    let is_chromium_bin = matches!(
+        bin,
+        "chrome"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "chromium"
+            | "chromium-browser"
+            | "brave"
+            | "brave-browser"
+            | "msedge"
+            | "microsoft-edge"
+    );
+    if !is_chromium_bin {
+        return false;
+    }
+    let mut has_basic_store = false;
+    for arg in &cmdline_args[1..] {
+        if arg.starts_with("--type=")
+            || *arg == "--headless"
+            || arg.starts_with("--headless=")
+            || arg.contains("google-chrome-mcp")
+        {
+            return false;
+        }
+        if *arg == "--password-store=basic" {
+            has_basic_store = true;
+        }
+    }
+    !has_basic_store
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn classify_linux_keyring_state(
+    ext_connected: bool,
+    visible_prompt_windows: usize,
+    kwallet_running: bool,
+    chrome_missing_basic_store: bool,
+) -> DoctorCheck {
+    if visible_prompt_windows > 0 {
+        let detail = if !ext_connected {
+            format!(
+                "KDE Wallet prompt open ({visible_prompt_windows} visible window(s)) — blocking Chrome NetworkService & MV3 extension WebSocket; unlock or dismiss it, or launch Chrome with --password-store=basic"
+            )
+        } else {
+            format!(
+                "KDE Wallet prompt open ({visible_prompt_windows} visible window(s)); unlock or dismiss it so Chrome requests do not stall"
+            )
+        };
+        DoctorCheck::new("keyring", DoctorStatus::Warn, detail)
+    } else if !ext_connected && kwallet_running && chrome_missing_basic_store {
+        DoctorCheck::new(
+            "keyring",
+            DoctorStatus::Warn,
+            "kwalletd is running while interactive Chrome lacks --password-store=basic and the MV3 extension is disconnected; check for a locked KDE Wallet prompt",
+        )
+    } else {
+        DoctorCheck::new(
+            "keyring",
+            DoctorStatus::Pass,
+            "no blocking KDE Wallet/keyring prompt detected",
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_linux_keyring_deadlock(ext_connected: bool) -> DoctorCheck {
+    let display = std::env::var("DISPLAY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ":0".to_string());
+    let visible_prompt_windows = std::process::Command::new("xdotool")
+        .env("DISPLAY", &display)
+        .args(["search", "--onlyvisible", "--name", "KDE Wallet"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_xdotool_window_ids(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(0);
+
+    let mut kwallet_running = false;
+    let mut chrome_missing_basic_store = false;
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(name_str) = fname.to_str() else {
+                continue;
+            };
+            if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let proc_path = entry.path();
+            if !kwallet_running {
+                if let Ok(comm) = fs::read_to_string(proc_path.join("comm")) {
+                    let c = comm.trim();
+                    if c == "kwalletd5" || c == "kwalletd6" {
+                        kwallet_running = true;
+                    }
+                }
+            }
+            if !chrome_missing_basic_store {
+                if let Ok(raw_cmd) = fs::read(proc_path.join("cmdline")) {
+                    if !raw_cmd.is_empty() {
+                        let args: Vec<&str> = raw_cmd
+                            .split(|&b| b == 0)
+                            .filter(|s| !s.is_empty())
+                            .filter_map(|s| std::str::from_utf8(s).ok())
+                            .collect();
+                        if is_interactive_chrome_without_basic_store(&args) {
+                            chrome_missing_basic_store = true;
+                        }
+                    }
+                }
+            }
+            if kwallet_running && chrome_missing_basic_store {
+                break;
+            }
+        }
+    }
+
+    classify_linux_keyring_state(
+        ext_connected,
+        visible_prompt_windows,
+        kwallet_running,
+        chrome_missing_basic_store,
+    )
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn parse_linger_output(raw: &str) -> Option<bool> {
     for line in raw.lines() {
@@ -559,6 +701,13 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
     let daemon_healthy = health_check.status == DoctorStatus::Pass;
 
     let ext_check = check_extension_status(health_body.as_ref(), port);
+    #[cfg(target_os = "linux")]
+    let ext_connected = health_body
+        .as_ref()
+        .and_then(|b| b.get("extension"))
+        .and_then(|e| e.get("connected"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_mut))]
     let mut checks = vec![
@@ -582,7 +731,10 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
     ];
 
     #[cfg(target_os = "linux")]
-    checks.push(check_systemd_service());
+    {
+        checks.push(check_systemd_service());
+        checks.push(check_linux_keyring_deadlock(ext_connected));
+    }
 
     #[cfg(windows)]
     checks.push(check_windows_service(daemon_healthy));

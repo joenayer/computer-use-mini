@@ -5,6 +5,7 @@ import { applyVisualIndicator, waitIfTabPaused } from "./visuals.js";
 import { resolveTab, waitForTabComplete } from "./tabs.js";
 import { rpcSnapshot } from "./snapshot.js";
 import { injectedExecuteSteps } from "./actions_injected.js";
+import { parseFrameRef } from "./frame_routing.js";
 import {
   ACT_NAV_WAIT_TIMEOUT_MS,
   SPA_AUTO_WAIT_POLL_MS,
@@ -32,6 +33,17 @@ const NON_INJECTED_ACTIONS = new Set([
 ]);
 
 const BLOCKER_CLEAR_POLL_MS = 400;
+
+function resolveStepFrame(step) {
+  if (!step || step.ref === undefined || step.ref === null) {
+    return { frameId: null, step };
+  }
+  const parsed = parseFrameRef(step.ref);
+  if (parsed.frameId === null) {
+    return { frameId: null, step };
+  }
+  return { frameId: parsed.frameId, step: { ...step, ref: parsed.localRef } };
+}
 
 function isMutatingAction(action) {
   return MUTATING_ACTIONS.has(String(action || "").toLowerCase());
@@ -154,9 +166,11 @@ async function rpcAct(params = {}) {
       if (tab?.status === "loading") {
         await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
       }
-      const retryExec = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [[stepObj]], {
+      const { frameId: retryFrameId, step: retryStep } = resolveStepFrame(stepObj);
+      const retryExec = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [[retryStep]], {
         prevUrl: lastUrl,
         timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
+        frameId: retryFrameId,
       });
       currentExecRes = retryExec;
       if (retryExec.contextDestroyed) {
@@ -362,12 +376,19 @@ async function rpcAct(params = {}) {
 
     if (!mayNav) {
       const batch = [];
+      let batchFrameId = undefined;
       let j = i;
       while (j < steps.length) {
         const candidate = steps[j] || {};
         const cAction = String(candidate.action || "").toLowerCase();
         if (NON_INJECTED_ACTIONS.has(cAction) || stepMayNavigate(candidate)) break;
-        batch.push({ step: candidate, index: j, action: cAction });
+        const resolved = resolveStepFrame(candidate);
+        if (batchFrameId === undefined) {
+          batchFrameId = resolved.frameId;
+        } else if (resolved.frameId !== batchFrameId) {
+          break;
+        }
+        batch.push({ step: resolved.step, index: j, action: cAction });
         j++;
       }
 
@@ -375,6 +396,7 @@ async function rpcAct(params = {}) {
       let execRes = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [batchSteps], {
         prevUrl: prevStepUrl,
         timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
+        frameId: batchFrameId ?? null,
       });
 
       if (execRes.contextDestroyed) {
@@ -382,6 +404,7 @@ async function rpcAct(params = {}) {
         execRes = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [batchSteps], {
           prevUrl: lastUrl,
           timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
+          frameId: batchFrameId ?? null,
         });
         if (execRes.contextDestroyed) {
           allStepResults.push({
@@ -472,9 +495,11 @@ async function rpcAct(params = {}) {
       continue;
     }
 
-    let execRes = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [[s]], {
+    const { frameId: singleFrameId, step: singleStep } = resolveStepFrame(s);
+    let execRes = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [[singleStep]], {
       prevUrl: prevStepUrl,
       timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
+      frameId: singleFrameId,
     });
 
     if (execRes.contextDestroyed) {

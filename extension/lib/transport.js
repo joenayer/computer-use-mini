@@ -1,8 +1,9 @@
-// Loopback WebSocket transport lifecycle, 25s keepalive, reconnect backoff, and status snapshot.
+// Loopback WebSocket transport lifecycle, 25s keepalive, handshake watchdog, reconnect backoff, and status snapshot.
 
 import {
   DEFAULT_WS_URL,
   EXTENSION_VERSION,
+  HANDSHAKE_TIMEOUT_MS,
   KEEPALIVE_ALARM,
   KEEPALIVE_INTERVAL_MS,
   RECONNECT_BASE_MS,
@@ -15,6 +16,10 @@ import {
 let ws = null;
 let wsUrl = DEFAULT_WS_URL;
 let connecting = false;
+let connectingSince = null;
+let handshakeTimer = null;
+let handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS;
+let handshakeTimeouts = 0;
 let reconnectTimer = null;
 let keepaliveTimer = null;
 let reconnectAttempts = 0;
@@ -35,8 +40,34 @@ export function setWsUrl(next) {
   wsUrl = next;
 }
 
+export function setHandshakeTimeoutMs(ms) {
+  if (Number.isFinite(ms) && ms > 0) {
+    handshakeTimeoutMs = Math.floor(ms);
+  }
+}
+
 export function markPong() {
   lastPongAt = Date.now();
+}
+
+function clearHandshakeTimer() {
+  if (handshakeTimer !== null) {
+    clearTimeout(handshakeTimer);
+    handshakeTimer = null;
+  }
+}
+
+function detachSocket(socket, scope) {
+  if (!socket) return;
+  try {
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    socket.close();
+  } catch (err) {
+    logIgnored(scope, err);
+  }
 }
 
 async function loadConfig() {
@@ -80,15 +111,29 @@ function stopKeepaliveTimer() {
   }
 }
 
+function ensureConnectionAlive() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    sendJson({ type: "ping" });
+    return;
+  }
+  if (connecting && connectingSince !== null) {
+    const elapsedMs = Date.now() - connectingSince;
+    if (elapsedMs >= handshakeTimeoutMs) {
+      handshakeTimeouts += 1;
+      const secs = Math.max(1, Math.round(elapsedMs / 1000));
+      lastError = `WebSocket handshake stalled for ${secs}s (${wsUrl})`;
+      connect(true);
+    }
+    return;
+  }
+  if (!connecting) {
+    connect();
+  }
+}
+
 function startKeepaliveTimer() {
   stopKeepaliveTimer();
-  keepaliveTimer = setInterval(() => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      sendJson({ type: "ping" });
-    } else if (!connecting) {
-      connect();
-    }
-  }, KEEPALIVE_INTERVAL_MS);
+  keepaliveTimer = setInterval(ensureConnectionAlive, KEEPALIVE_INTERVAL_MS);
 }
 
 function ensureKeepaliveAlarm() {
@@ -125,16 +170,34 @@ function scheduleReconnect() {
   }, delay);
 }
 
+let connectEpoch = 0;
+
+function abortStalledHandshake(socket) {
+  if (ws !== socket || socket.readyState === WebSocket.OPEN) return;
+  clearHandshakeTimer();
+  detachSocket(socket, "handshakeTimeout.wsClose");
+  ws = null;
+  connecting = false;
+  connectingSince = null;
+  handshakeTimeouts += 1;
+  const secs = Math.max(1, Math.round(handshakeTimeoutMs / 1000));
+  lastError = `WebSocket handshake timed out after ${secs}s (${wsUrl})`;
+  onDisconnectHandler();
+  updateBadge(false);
+  scheduleReconnect();
+}
+
 async function connect(force = false) {
-  if (force && ws) {
-    try {
-      ws.onclose = null;
-      ws.onerror = null;
-      ws.close();
-    } catch (err) { logIgnored("disconnect.wsClose", err); }
-    ws = null;
+  if (force) {
+    connectEpoch += 1;
+    clearHandshakeTimer();
+    if (ws) {
+      detachSocket(ws, "disconnect.wsClose");
+      ws = null;
+      onDisconnectHandler();
+    }
     connecting = false;
-    onDisconnectHandler();
+    connectingSince = null;
   }
   if (connecting) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -146,18 +209,27 @@ async function connect(force = false) {
     nextRetryAt = null;
   }
 
+  const epoch = ++connectEpoch;
   connecting = true;
-  lastError = null;
+  connectingSince = Date.now();
   await loadConfig();
+  if (epoch !== connectEpoch) return;
 
   try {
     const socket = new WebSocket(wsUrl);
     ws = socket;
+    clearHandshakeTimer();
+    handshakeTimer = setTimeout(() => {
+      abortStalledHandshake(socket);
+    }, handshakeTimeoutMs);
 
     socket.onopen = () => {
       if (ws !== socket) return;
+      clearHandshakeTimer();
       connecting = false;
+      connectingSince = null;
       reconnectAttempts = 0;
+      handshakeTimeouts = 0;
       nextRetryAt = null;
       lastError = null;
       lastConnectedAt = Date.now();
@@ -187,7 +259,9 @@ async function connect(force = false) {
 
     socket.onclose = (ev) => {
       if (ws !== socket) return;
+      clearHandshakeTimer();
       connecting = false;
+      connectingSince = null;
       stopKeepaliveTimer();
       ws = null;
       if (ev) {
@@ -206,7 +280,9 @@ async function connect(force = false) {
       scheduleReconnect();
     };
   } catch (err) {
+    clearHandshakeTimer();
     connecting = false;
+    connectingSince = null;
     ws = null;
     lastError = err?.message || String(err);
     updateBadge(false);
@@ -218,6 +294,8 @@ function getStatusSnapshot() {
   return {
     connected: Boolean(ws && ws.readyState === WebSocket.OPEN),
     connecting,
+    connectingSince,
+    handshakeTimeouts,
     wsUrl,
     version: EXTENSION_VERSION,
     lastError,
@@ -249,11 +327,7 @@ export function registerTransportListeners() {
 
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== KEEPALIVE_ALARM) return;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      sendJson({ type: "ping" });
-    } else if (!connecting) {
-      connect();
-    }
+    ensureConnectionAlive();
   });
 }
 

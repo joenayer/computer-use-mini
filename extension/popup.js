@@ -167,9 +167,18 @@ function renderStatus(s) {
     statusDetail.textContent = s.wsUrl;
   } else if (s.connecting) {
     statusDot.classList.add("connecting");
-    statusText.textContent = "Connecting...";
-    statusDetail.className = "meta";
-    statusDetail.textContent = s.wsUrl;
+    const elapsedSecs = s.connectingSince
+      ? Math.max(0, Math.floor((Date.now() - s.connectingSince) / 1000))
+      : 0;
+    statusText.textContent =
+      elapsedSecs >= 3 ? `Connecting (${elapsedSecs}s)...` : "Connecting...";
+    if (s.handshakeTimeouts > 0 && s.lastError) {
+      statusDetail.className = "meta error";
+      statusDetail.textContent = s.lastError;
+    } else {
+      statusDetail.className = "meta";
+      statusDetail.textContent = s.wsUrl;
+    }
   } else {
     statusText.textContent = "Disconnected";
     statusDetail.className = s.lastError ? "meta error" : "meta";

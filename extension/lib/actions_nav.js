@@ -127,7 +127,7 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
     try {
       chrome.scripting
         .executeScript({
-          target: { tabId },
+          target: Number.isInteger(opts.frameId) ? { tabId, frameIds: [opts.frameId] } : { tabId },
           func,
           args,
         })
