@@ -3,6 +3,16 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.14] - 2026-12-13
+
+### Changed
+- **Chrome MV3 Extension Modularization**: Split `extension/background.js` (4,152 lines) into a 304-line MV3 ES module entrypoint plus 10 cohesive acyclic modules under `extension/lib/` (`state.js`, `debugger.js`, `transport.js`, `visuals.js`, `tabs.js`, `snapshot.js`, `actions_injected.js`, `actions_nav.js`, `actions.js`, `inspect.js`), all ≤ 704 lines.
+- **Rust & Admin UI Deep-Module Seams**: Extracted `execute_cdp_step` and CDP action helpers from `src/browser/act.rs` (802 → 83 lines) into `src/browser/act_steps.rs` (722 lines), and split `src/admin_ui/utilities.js` (907 → 218 lines) into `utilities_activity.js` (241 lines) and `utilities_settings.js` (463 lines).
+- **Guardrails & Packaging**: Extended Guardrails #12, #16, and #17 to scan `extension/**/*.js` recursively, fixed a pre-existing bare `catch (_) {}` in `extension/popup.js`, updated `scripts/prepare_cws_bundle.sh` / `Makefile` / `.woodpecker/ci.yml` for `extension/lib/*.js`, and added automated `dom_walker_parity_between_cdp_and_mv3` Rust parity test.
+
+### Fixed
+- **Step-4 Live Browser Verification**: Fixed CSS cascade order in `src/admin_ui/utilities.css` so `prefers-reduced-motion: reduce` disables movement on `.activity-row`, `.utility-check input::before`, and `.utility-preview-pointer`; changed Activity day headings from `<h3>` to `<h2>` for WCAG heading-order compliance; darkened light-mode `--edge` to `#878c92` (>3.0:1 on `--soft` and `--paper`); guarded `activityTitle()` against non-string summaries.
+
 ## [0.10.13] - 2026-12-13
 
 ### Product-Loop Hardening: Admin & Policy Parity, WCAG/Motion Polish, Safe DOM Sink, Desktop/PTY & MV3 Extension Resilience
