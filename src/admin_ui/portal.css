@@ -73,7 +73,6 @@ details p + p { margin-top:5px }
 .btn.primary { background:var(--action); color:var(--on-action); border-color:var(--action); min-height:41px; padding-inline:17px }
 .btn.danger,.bad { color:var(--bad) }
 .good { color:var(--green) }
-.btn:active:enabled { transform:scale(0.97) }
 .btn:disabled { opacity:.52; cursor:default }
 .btn[aria-busy="true"] { opacity:.65; cursor:progress }
 @media (hover: hover) and (pointer: fine) {
@@ -243,7 +242,6 @@ footer { min-height:62px; border-top:1px solid var(--line); font-size:.8rem; col
 .desk-event:last-child { border-bottom-left-radius:11px; border-bottom-right-radius:11px }
 .desk-event+.desk-event { border-top:1px solid var(--line) }
 .desk-event:focus-visible { background:var(--soft) }
-.desk-event:active { transform:scale(0.99) }
 .desk-event .warn { color:var(--amber) }
 .desk-event small { margin-top:3px }
 .desk-empty { padding:20px; font-size:.9333rem }
@@ -260,6 +258,8 @@ dialog::backdrop { background:#14171a55 }
 #toast.bad { background:color-mix(in srgb,var(--bad) 16%,var(--paper)); color:var(--bad); border:1px solid color-mix(in srgb,var(--bad) 36%,var(--paper)) }
 #toast:empty { display:none }
 @media (prefers-reduced-motion: no-preference) {
+  .btn:active:not(:disabled) { transform:scale(0.98) }
+  .desk-event:active { transform:scale(0.99) }
   dialog {
     opacity:0;
     transform:scale(0.96);
@@ -308,7 +308,7 @@ dialog::backdrop { background:#14171a55 }
   .btn,.desk-event {
     transition:background-color 150ms ease,border-color 150ms ease,opacity 150ms ease;
   }
-  .btn:active:enabled,.desk-event:active { transform:none }
+  .btn:active:not(:disabled),.desk-event:active { transform:none }
   dialog,dialog[open],dialog::backdrop,#toast,#toast:popover-open,#toast.shown {
     transform:none;
     transition:opacity 150ms ease,overlay 150ms allow-discrete,display 150ms allow-discrete;

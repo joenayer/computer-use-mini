@@ -129,6 +129,14 @@
       word-break: break-word;
     }
     .meta.error { color: var(--err-text); }
+    .hint {
+      margin-top: 5px;
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .hint[hidden] { display: none; }
     label, .section-label {
       display: block;
       font-size: 10.5px;
@@ -144,6 +152,7 @@
     }
     input[type="text"] {
       flex: 1;
+      min-width: 0;
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--control-border);
@@ -228,9 +237,14 @@
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease, transform 160ms var(--ease-out);
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
-    button:active { transform: scale(0.97); }
+    @media (prefers-reduced-motion: no-preference) {
+      button {
+        transition: background 0.12s ease, border-color 0.12s ease, transform 140ms var(--ease-out);
+      }
+      button:active:not(:disabled) { transform: scale(0.98); }
+    }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     button.primary {
       background: var(--accent-btn);
@@ -261,7 +275,7 @@
       }
     }
     button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
-    .save-btn { padding: 6px 10px; }
+    .copy-btn, .save-btn { padding: 6px 9px; flex-shrink: 0; }
     .empty-note { font-size: 11.5px; color: var(--muted); }
   </style>
 </head>
@@ -283,6 +297,7 @@
       <span class="version" id="ping-meta"></span>
     </div>
     <div class="meta" id="status-detail"></div>
+    <div class="hint" id="status-hint" hidden></div>
   </div>
 
   <div class="card" id="controlled-card">
@@ -299,7 +314,8 @@
     <label for="ws-url">Local Bridge URL</label>
     <div class="url-row">
       <input type="text" id="ws-url" value="ws://127.0.0.1:8790/ws/ext" spellcheck="false" autocomplete="off">
-      <button class="primary save-btn" id="save-url">Save</button>
+      <button type="button" class="copy-btn" id="copy-url" aria-label="Copy Local Bridge URL">Copy</button>
+      <button type="button" class="primary save-btn" id="save-url">Save</button>
     </div>
   </div>
 
