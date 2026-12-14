@@ -3,6 +3,17 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.19] - 2026-12-14
+
+### Added
+- **CDP cross-origin `<iframe>` piercing & frame-ref routing parity**: `browser_snapshot` (CDP path) enumerates up to 8 cross-origin child frames via `Page.getFrameTree` + `Page.createIsolatedWorld` (`mini_mcp_snap`), prefixes rows with `[f<id>:<N>]`, merges blockers, and emits `cross_origin_frames` metadata; `browser_act` routes `[f<id>:<N>]` refs directly into the target frame's isolated world and applies `DOM.getFrameOwner`/`DOM.getContentQuads` coordinate offsets.
+- **Fail-closed `expected_title` desktop window guard**: Added optional `expected_title` parameter to `desktop_act` (`src/desktop/actions.rs`, `src/mcp/tool_defs.rs`) that verifies the target window title before acting and returns `{ok: false, window_mismatch: true, expected_title, actual_title, hint}` on mismatch or observation failure.
+- **Zero-dependency extension JS unit test suite & CI wiring**: Added `tests/ext_unit_tests.mjs` (14/14 passing) covering `frame_routing.js`, `dom_walker.js`, and `actions_injected.js` helpers, wired into `Makefile` and `.woodpecker/ci.yml`.
+- **Guardrails 25–26**: Enforces passing `tests/ext_unit_tests.mjs` (Guardrail 25) and `< 5,000` estimated tokens for the 21-tool MCP `tools/list` schema (Guardrail 26, currently 4,936/5,000).
+
+### Changed
+- **Core Rust hot-zone modularization**: Split `src/browser/autowait.rs` (924 → 544 LOC) + `src/browser/autowait_settle.rs` (394 LOC) and `src/updater/apply.rs` (967 → 431 LOC) + `src/updater/extract.rs` (556 LOC) with zero behavior change and preserved `CREATE_NO_WINDOW` Windows flags.
+
 ## [0.10.18] - 2026-12-14
 
 ### Fixed

@@ -408,6 +408,7 @@ fn build_tool_definitions() -> Value {
                     "pid": {"type": "integer"},
                     "window_id": {"type": "integer"},
                     "window_title": {"type": "string"},
+                    "expected_title": {"type": "string", "description": "Fail closed if target window title mismatches"},
                     "tab": {"type": "string"},
                     "index": {"type": "integer"},
                     "ms": {"type": "integer"},
