@@ -15,8 +15,9 @@ use std::io::{Read, Write};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-const MAX_PTY_SESSIONS: usize = 32;
+pub(super) const MAX_PTY_SESSIONS: usize = 32;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -31,6 +32,8 @@ pub(super) struct PtySession {
     pub(super) child: Mutex<Box<dyn Child + Send + Sync>>,
     pub(super) ring: Arc<Mutex<PtyRing>>,
     pending_line: Mutex<String>,
+    /// Atomic slot reservation acquired before spawning; released on exit, kill, or Drop.
+    slot_permit: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
 impl PtySession {
@@ -42,6 +45,13 @@ impl PtySession {
                 .try_wait(),
             Ok(None)
         )
+    }
+
+    pub(super) fn release_slot(&self) {
+        self.slot_permit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 }
 
@@ -58,7 +68,19 @@ pub(super) fn terminate_and_reap_session(sess: Arc<PtySession>) {
 }
 
 fn prune_exited_sessions_locked(map: &mut HashMap<String, Arc<PtySession>>) {
-    map.retain(|_, session| session.is_alive());
+    map.retain(|_, session| {
+        if session.is_alive() {
+            true
+        } else {
+            session.release_slot();
+            false
+        }
+    });
+}
+
+fn prune_exited_sessions_now(sessions: &Mutex<HashMap<String, Arc<PtySession>>>) {
+    let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    prune_exited_sessions_locked(&mut map);
 }
 
 pub(super) fn prune_exited_sessions(sessions: &Mutex<HashMap<String, Arc<PtySession>>>) {
@@ -81,14 +103,24 @@ pub(super) fn unknown_pty_session_err(
     )
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PtyManager {
     pub(super) sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    session_slots: Arc<Semaphore>,
+}
+
+impl Default for PtyManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PtyManager {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            session_slots: Arc::new(Semaphore::new(MAX_PTY_SESSIONS)),
+        }
     }
 
     pub fn active_count(&self) -> usize {
@@ -118,25 +150,28 @@ impl PtyManager {
             .collect()
     }
 
+    pub(super) async fn kill_session_detailed(&self, sid: &str) -> Result<Option<u32>> {
+        let removed = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            match map.remove(sid) {
+                Some(sess) => Ok(sess),
+                None => Err(unknown_pty_session_err(sid, &map)),
+            }
+        }?;
+        let pid = removed.pid;
+        let reap_sess = removed.clone();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::task::spawn_blocking(move || terminate_and_reap_session(reap_sess)),
+        )
+        .await;
+        removed.release_slot();
+        guard::log_audit("pty_kill", json!({"session_id": sid, "pid": pid}));
+        Ok(pid)
+    }
+
     pub async fn kill_session(&self, sid: &str) -> bool {
-        let removed = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sid);
-        if let Some(sess) = removed {
-            let pid = sess.pid;
-            let reap_sess = sess.clone();
-            let _ = tokio::time::timeout(
-                Duration::from_secs(3),
-                tokio::task::spawn_blocking(move || terminate_and_reap_session(reap_sess)),
-            )
-            .await;
-            guard::log_audit("pty_kill", json!({"session_id": sid, "pid": pid}));
-            true
-        } else {
-            false
-        }
+        self.kill_session_detailed(sid).await.is_ok()
     }
 
     pub fn shutdown_all(&self) {
@@ -151,14 +186,16 @@ impl PtyManager {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn_blocking(move || {
                 for sess in drained {
-                    terminate_and_reap_session(sess);
+                    terminate_and_reap_session(sess.clone());
+                    sess.release_slot();
                 }
                 let _ = tx.send(());
             });
         } else {
             std::thread::spawn(move || {
                 for sess in drained {
-                    terminate_and_reap_session(sess);
+                    terminate_and_reap_session(sess.clone());
+                    sess.release_slot();
                 }
                 let _ = tx.send(());
             });
@@ -225,22 +262,24 @@ impl PtyManager {
             );
         }
 
+        // Atomically reserve a session slot BEFORE spawning to eliminate the TOCTOU race.
+        // If all permits are currently held, prune naturally exited sessions once and retry.
+        let slot_permit = match self.session_slots.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                prune_exited_sessions_now(&self.sessions);
+                self.session_slots.clone().try_acquire_owned().map_err(|_| {
+                    anyhow!(
+                        "maximum active PTY sessions ({MAX_PTY_SESSIONS}) reached; terminate an existing session via pty_manage(action='kill')"
+                    )
+                })?
+            }
+        };
+
         let sessions = self.sessions.clone();
         let cmd_clone = command.clone();
 
         let (id, pid) = tokio::task::spawn_blocking(move || -> Result<(String, Option<u32>)> {
-            {
-                let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                if map.len() >= MAX_PTY_SESSIONS {
-                    prune_exited_sessions_locked(&mut map);
-                    if map.len() >= MAX_PTY_SESSIONS {
-                        return Err(anyhow!(
-                            "maximum active PTY sessions ({MAX_PTY_SESSIONS}) reached; terminate an existing session via pty_manage(action='kill')"
-                        ));
-                    }
-                }
-            }
-
             let pty_system = native_pty_system();
             let pair = pty_system.openpty(PtySize {
                 rows,
@@ -335,20 +374,11 @@ impl PtyManager {
                 child: Mutex::new(child),
                 ring,
                 pending_line: Mutex::new(String::new()),
+                slot_permit: Mutex::new(Some(slot_permit)),
             });
 
             {
                 let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                if map.len() >= MAX_PTY_SESSIONS {
-                    prune_exited_sessions_locked(&mut map);
-                    if map.len() >= MAX_PTY_SESSIONS {
-                        drop(map);
-                        terminate_and_reap_session(sess);
-                        return Err(anyhow!(
-                            "maximum active PTY sessions ({MAX_PTY_SESSIONS}) reached; terminate an existing session via pty_manage(action='kill')"
-                        ));
-                    }
-                }
                 map.insert(id.clone(), sess);
             }
             Ok((id, pid))

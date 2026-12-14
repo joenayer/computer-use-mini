@@ -29,8 +29,27 @@ const tabVisualEpoch = new Map();
 const pendingSomCleanup = new Map();
 /** @type {Set<number>} tabIds with persistent chrome.debugger attached (emulate/block_urls) */
 const debuggerAttachedTabs = new Set();
+/** @type {Map<number, number>} tabId -> active withDebugger lease refcount */
+const debuggerLeases = new Map();
+/** @type {Map<number, Promise<void>>} tabId -> in-flight chrome.debugger.attach promise */
+const pendingDebuggerAttaches = new Map();
 /** @type {Map<number, { type: string, message: string, default_prompt: string, url: string }>} tabId -> active native JS dialog */
 const activeDialogs = new Map();
+
+const BENIGN_CHROME_ERRORS = [
+  "No tab with id",
+  "Cannot access contents of url",
+  "Receiving end does not exist",
+  "The tab was closed",
+];
+
+function logIgnored(scope, err) {
+  const msg = String(err?.message || err || "");
+  if (BENIGN_CHROME_ERRORS.some((needle) => msg.includes(needle))) {
+    return;
+  }
+  console.debug(`[mini-mcp] ignored (${scope}):`, msg || err);
+}
 
 const DIALOG_BLOCKED_HINT =
   "A native browser dialog is open and blocking page inspection. Dismiss it with browser_act(action='dialog', accept=true|false) and retry.";
@@ -41,6 +60,8 @@ if (typeof chrome !== "undefined" && chrome.debugger && chrome.debugger.onDetach
   chrome.debugger.onDetach.addListener((source) => {
     if (source && typeof source.tabId === "number") {
       debuggerAttachedTabs.delete(source.tabId);
+      debuggerLeases.delete(source.tabId);
+      pendingDebuggerAttaches.delete(source.tabId);
     }
   });
 }
@@ -113,7 +134,7 @@ async function probeDialogViaDebugger(tabId, probeMs = 600) {
     if (attachedNow && !debuggerAttachedTabs.has(tabId)) {
       try {
         await chrome.debugger.detach(target);
-      } catch (_) {}
+      } catch (err) { logIgnored("probeDialogViaDebugger.detach", err); }
     }
   }
   return activeDialogs.get(tabId) || null;
@@ -156,23 +177,47 @@ async function ensureDebuggerAttached(tabId) {
 
 async function withDebugger(tabId, fn) {
   const target = { tabId };
-  const keepAttached = debuggerAttachedTabs.has(tabId);
-  if (!keepAttached) {
-    try {
-      await chrome.debugger.attach(target, "1.3");
-    } catch (err) {
-      if (!String(err?.message || err).includes("Already attached")) {
-        throw err;
-      }
-    }
-  }
+  const prev = debuggerLeases.get(tabId) || 0;
+  debuggerLeases.set(tabId, prev + 1);
+  let attachedOrPinned = debuggerAttachedTabs.has(tabId) || prev > 0;
   try {
+    if (prev === 0 && !debuggerAttachedTabs.has(tabId)) {
+      const attachPromise = (async () => {
+        try {
+          await chrome.debugger.attach(target, "1.3");
+        } catch (err) {
+          if (!String(err?.message || err).includes("Already attached")) {
+            throw err;
+          }
+        }
+      })();
+      pendingDebuggerAttaches.set(tabId, attachPromise);
+      try {
+        await attachPromise;
+        attachedOrPinned = true;
+      } finally {
+        if (pendingDebuggerAttaches.get(tabId) === attachPromise) {
+          pendingDebuggerAttaches.delete(tabId);
+        }
+      }
+    } else if (pendingDebuggerAttaches.has(tabId)) {
+      await pendingDebuggerAttaches.get(tabId);
+    }
     return await fn(target);
   } finally {
-    if (!keepAttached) {
-      try {
-        await chrome.debugger.detach(target);
-      } catch (_) {}
+    const current = debuggerLeases.get(tabId) || 0;
+    const next = Math.max(0, current - 1);
+    if (next === 0) {
+      debuggerLeases.delete(tabId);
+      if (attachedOrPinned && !debuggerAttachedTabs.has(tabId)) {
+        try {
+          await chrome.debugger.detach(target);
+        } catch (err) {
+          logIgnored("withDebugger.detach", err);
+        }
+      }
+    } else {
+      debuggerLeases.set(tabId, next);
     }
   }
 }
@@ -282,7 +327,7 @@ function releaseAllOverlaysOnDisconnect() {
     pausedTabs.delete(tabId);
     try {
       paused.reject(new Error("Daemon disconnected"));
-    } catch (_) {}
+    } catch (err) { logIgnored("disconnect.rejectPaused", err); }
   }
   activeHandoffs.clear();
   tabVisualMeta.clear();
@@ -291,7 +336,7 @@ function releaseAllOverlaysOnDisconnect() {
     debuggerAttachedTabs.delete(dTabId);
     try {
       chrome.debugger.detach({ tabId: dTabId }).catch(() => {});
-    } catch (_) {}
+    } catch (err) { logIgnored("disconnect.debuggerDetach", err); }
   }
   for (const tabId of tabIds) {
     try {
@@ -304,7 +349,7 @@ function releaseAllOverlaysOnDisconnect() {
           },
         })
         .catch(() => {});
-    } catch (_) {}
+    } catch (err) { logIgnored("disconnect.removeOverlay", err); }
   }
 }
 
@@ -367,12 +412,12 @@ async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconn
     debuggerAttachedTabs.delete(tabId);
     try {
       await chrome.debugger.detach({ tabId });
-    } catch (_) {}
+    } catch (err) { logIgnored("releaseTab.debuggerDetach", err); }
   }
   if (ungroup && chrome.tabs && chrome.tabs.ungroup) {
     try {
       await chrome.tabs.ungroup(tabId);
-    } catch (_) {}
+    } catch (err) { logIgnored("releaseTab.ungroup", err); }
     await pruneEmptyTabGroup(prevGroupId);
   }
   try {
@@ -385,7 +430,7 @@ async function cleanupTabVisualsAndDebugger(tabId, { ungroup = true, markDisconn
         if (som) som.remove();
       },
     });
-  } catch (_) {}
+  } catch (err) { logIgnored("releaseTab.removeOverlay", err); }
   return prevGroupId;
 }
 
@@ -425,7 +470,7 @@ async function refreshTabOverlay(tabId) {
       func: injectedUpdateVisualIndicator,
       args: [visual, null, control],
     });
-  } catch (_) {}
+  } catch (err) { logIgnored("refreshTabOverlay", err); }
 }
 
 function injectedUpdateVisualIndicator(visual, point, control) {
@@ -518,7 +563,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       e.stopPropagation();
       try {
         chrome.runtime.sendMessage({ type: "mini_control", action: "take_control" });
-      } catch (_) {}
+      } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.sendControl", err); }
     });
     const frame = document.createElement("div");
     frame.className = "frame";
@@ -553,7 +598,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
         if (e.type === "keydown" && e.key === "Escape") {
           try {
             chrome.runtime.sendMessage({ type: "mini_control", action: "take_control" });
-          } catch (_) {}
+          } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.sendControl", err); }
         }
       };
       window.__miniMcpShieldFn = guardHumanInput;
@@ -594,7 +639,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     const sendControl = (payload) => {
       try {
         chrome.runtime.sendMessage({ type: "mini_control", ...payload });
-      } catch (_) {}
+      } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.sendControl", err); }
     };
 
     if (mode === "working") {
@@ -765,7 +810,7 @@ async function applyVisualIndicator(tab, visual, point = null) {
       }
       if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
         if (typeof groupId === "number") {
-          try { await chrome.tabs.ungroup(tab.id); } catch (_) {}
+          try { await chrome.tabs.ungroup(tab.id); } catch (err) { logIgnored("applyVisualIndicator.ungroup", err); }
           await pruneEmptyTabGroup(groupId);
         }
         return;
@@ -775,7 +820,7 @@ async function applyVisualIndicator(tab, visual, point = null) {
         agentTabGroups.set(key, groupId);
       }
       if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || closingTabIds.has(tab.id)) {
-        try { await chrome.tabs.ungroup(tab.id); } catch (_) {}
+        try { await chrome.tabs.ungroup(tab.id); } catch (err) { logIgnored("applyVisualIndicator.ungroup", err); }
         await pruneEmptyTabGroup(groupId);
         return;
       }
@@ -785,10 +830,10 @@ async function applyVisualIndicator(tab, visual, point = null) {
         color: hexToChromeGroupColor(visual.color),
       });
     }
-  } catch (_) {}
+  } catch (err) { logIgnored("applyVisualIndicator.tabGroup", err); }
   if ((tabVisualEpoch.get(tab.id) || 0) !== epoch || disconnectedTabs.has(tab.id) || closingTabIds.has(tab.id)) {
     if (typeof assignedGroupId === "number") {
-      try { await chrome.tabs.ungroup(tab.id); } catch (_) {}
+      try { await chrome.tabs.ungroup(tab.id); } catch (err) { logIgnored("applyVisualIndicator.ungroup", err); }
       await pruneEmptyTabGroup(assignedGroupId);
     }
     return;
@@ -812,11 +857,11 @@ async function applyVisualIndicator(tab, visual, point = null) {
               if (el) el.remove();
             },
           });
-        } catch (_) {}
+        } catch (err) { logIgnored("applyVisualIndicator.removeStaleOverlay", err); }
         return;
       }
     }
-  } catch (_) {}
+  } catch (err) { logIgnored("applyVisualIndicator.inject", err); }
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -898,7 +943,7 @@ async function loadConfig() {
         wsUrl = candidate;
       }
     }
-  } catch (_) {}
+  } catch (err) { logIgnored("loadConfig.storage", err); }
 }
 
 function persistSessionControlState() {
@@ -911,7 +956,7 @@ function persistSessionControlState() {
         activeHandoffs: Array.from(activeHandoffs.entries()),
       })
       .catch(() => {});
-  } catch (_) {}
+  } catch (err) { logIgnored("persistSessionControlState", err); }
 }
 
 async function restoreAgentWindows() {
@@ -982,7 +1027,7 @@ async function restoreAgentWindows() {
     if (sessionPruned) {
       persistSessionControlState();
     }
-  } catch (_) {}
+  } catch (err) { logIgnored("restoreSessionControlState", err); }
 }
 
 async function persistAgentWindows() {
@@ -992,7 +1037,7 @@ async function persistAgentWindows() {
     await chrome.storage.session.set({
       agentWindows: Array.from(agentWindows.entries()),
     });
-  } catch (_) {}
+  } catch (err) { logIgnored("persistAgentWindows", err); }
 }
 
 chrome.windows.onRemoved.addListener((winId) => {
@@ -1057,7 +1102,7 @@ function updateBadge(isConnected) {
       chrome.action.setBadgeBackgroundColor({ color: "#dc2626" }).catch(() => {});
       chrome.action.setBadgeText({ text: "!" }).catch(() => {});
     }
-  } catch (_) {}
+  } catch (err) { logIgnored("updateBadge", err); }
 }
 
 function scheduleReconnect() {
@@ -1082,7 +1127,7 @@ async function connect(force = false) {
       ws.onclose = null;
       ws.onerror = null;
       ws.close();
-    } catch (_) {}
+    } catch (err) { logIgnored("disconnect.wsClose", err); }
     ws = null;
     connecting = false;
     releaseAllOverlaysOnDisconnect();
@@ -1106,6 +1151,7 @@ async function connect(force = false) {
     ws = socket;
 
     socket.onopen = () => {
+      if (ws !== socket) return;
       connecting = false;
       reconnectAttempts = 0;
       nextRetryAt = null;
@@ -1123,22 +1169,23 @@ async function connect(force = false) {
     };
 
     socket.onmessage = (event) => {
+      if (ws !== socket) return;
       handleSocketMessage(event.data).catch((err) => {
         console.warn("[mini-mcp] handleSocketMessage error:", err);
       });
     };
 
     socket.onerror = () => {
+      if (ws !== socket) return;
       lastError = `WebSocket error connecting to ${wsUrl}`;
       updateBadge(false);
     };
 
     socket.onclose = (ev) => {
+      if (ws !== socket) return;
       connecting = false;
       stopKeepaliveTimer();
-      if (ws === socket) {
-        ws = null;
-      }
+      ws = null;
       if (!lastError && ev && ev.reason) {
         lastError = ev.reason;
       }
@@ -1195,7 +1242,7 @@ async function handleSocketMessage(raw) {
           try {
             const active = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
             if (active && active[0]) targetTabId = active[0].id;
-          } catch (_) {}
+          } catch (err) { logIgnored("notify.activeTabQuery", err); }
         }
         if (Number.isFinite(targetTabId)) {
           disconnectedTabs.delete(targetTabId);
@@ -1614,7 +1661,7 @@ async function rpcTabs(params = {}) {
             // eagerly prune agentWindows if removing the last tab closed the window.
             try {
               await chrome.tabs.remove(tabId);
-            } catch (_) {}
+            } catch (err) { logIgnored("tabsClose.removeTab", err); }
             let pruned = false;
             try {
               await chrome.windows.get(winId);
@@ -1632,7 +1679,7 @@ async function rpcTabs(params = {}) {
           } else {
             try {
               await chrome.tabs.remove(tabId);
-            } catch (_) {}
+            } catch (err) { logIgnored("tabsClose.removeTab", err); }
           }
           await pruneEmptyTabGroup(prevGroupId);
         } finally {
@@ -1896,7 +1943,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
           const fr = node.getBoundingClientRect();
           walkNode(fdoc, ox + fr.left, oy + fr.top, prefix + "(iframe)");
         }
-      } catch (_) {}
+      } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.walkNode.iframe", err); }
       return;
     }
     const kids = node.children || [];
@@ -2242,7 +2289,7 @@ function injectedExecuteSteps(steps) {
             const found = deepQuerySelector(el.contentDocument, selector);
             if (found) return found;
           }
-        } catch (_) {}
+        } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.deepQuerySelector.iframe", err); }
       }
     }
     return null;
@@ -2278,7 +2325,7 @@ function injectedExecuteSteps(steps) {
             doc = el.contentDocument;
             continue;
           }
-        } catch (_) {}
+        } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.deepElementFromPoint.iframe", err); }
       }
       break;
     }
@@ -2299,7 +2346,7 @@ function injectedExecuteSteps(steps) {
       if (el.tagName && el.tagName.toUpperCase() === "IFRAME") {
         try {
           if (el.contentDocument && deepContainsText(el.contentDocument, needleLower)) return true;
-        } catch (_) {}
+        } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.deepContainsText.iframe", err); }
       }
     }
     return false;
@@ -3074,7 +3121,7 @@ async function rpcAct(params = {}) {
         const evalExpr = `(() => {
           const sel = ${JSON.stringify(sel)};
           function findDeep(root) {
-            try { const m = root.querySelector(sel); if (m) return m; } catch (_) {}
+            try { const m = root.querySelector(sel); if (m) return m; } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.findDeep.querySelector", err); }
             const all = root.querySelectorAll("*");
             for (const n of all) {
               if (n.shadowRoot) { const hit = findDeep(n.shadowRoot); if (hit) return hit; }
@@ -3641,7 +3688,7 @@ async function rpcInspect(params = {}) {
           let style = null;
           try {
             style = view.getComputedStyle(node);
-          } catch (_) {}
+          } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.walkText.getComputedStyle", err); }
           if (style && style.display === "none") return;
           const isHidden = style
             ? style.visibility === "hidden" || style.visibility === "collapse"
@@ -4048,7 +4095,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         setTimeout(() => {
           try {
             chrome.runtime.reload();
-          } catch (_) {}
+          } catch (err) { logIgnored("adminReload.runtimeReload", err); }
         }, 100);
         break;
 
@@ -4059,7 +4106,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           try {
             await chrome.windows.remove(winId);
             closed += 1;
-          } catch (_) {}
+          } catch (err) { logIgnored("closeAgentWindows.removeWindow", err); }
         }
         agentWindows.clear();
         await persistAgentWindows();

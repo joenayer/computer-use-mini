@@ -7,16 +7,17 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 mod actions;
-mod steps;
 mod observe;
+mod steps;
 mod win_dialog;
+mod win_ps;
 mod win_tab;
 mod window_select;
 
 pub(super) const TRANSIENT_RETRY_DELAYS_MS: &[u64] = &[150, 350];
 
 #[cfg(test)]
-use actions::{
+use steps::{
     clamp_step_wait_ms, enrich_set_value_response, extract_observed_element_value,
     is_unverified_set_value_response, normalize_and_validate_steps, normalize_step,
     MAX_SINGLE_WAIT_MS, MAX_TOTAL_STEPS_WAIT_MS,

@@ -366,61 +366,29 @@ Emit-Json @{
 
 #[cfg(windows)]
 pub(super) async fn select_tab_windows(req: &SelectTabRequest) -> Result<Value> {
-    use std::process::Stdio;
-    use tokio::io::AsyncWriteExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = tokio::process::Command::new("powershell.exe");
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        "-",
-    ]);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut envs: Vec<(&str, String)> = Vec::new();
     if let Some(pid) = req.pid {
-        cmd.env("MINI_TAB_PID", pid.to_string());
+        envs.push(("MINI_TAB_PID", pid.to_string()));
     }
     if let Some(hwnd) = req.window_id {
-        cmd.env("MINI_TAB_HWND", hwnd.to_string());
+        envs.push(("MINI_TAB_HWND", hwnd.to_string()));
     }
     if let Some(ref title) = req.window_title {
-        cmd.env("MINI_TAB_WINDOW_TITLE", title);
+        envs.push(("MINI_TAB_WINDOW_TITLE", title.clone()));
     }
     if let Some(ref tab) = req.tab_name {
-        cmd.env("MINI_TAB_NAME", tab);
+        envs.push(("MINI_TAB_NAME", tab.clone()));
     }
     if let Some(idx) = req.tab_index {
-        cmd.env("MINI_TAB_INDEX", idx.to_string());
+        envs.push(("MINI_TAB_INDEX", idx.to_string()));
     }
-
-    let mut child = cmd.spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(WIN_SELECT_TAB_PS.as_bytes()).await;
-        let _ = stdin.write_all(b"\n").await;
-        let _ = stdin.shutdown().await;
-    }
-
-    let output = tokio::time::timeout(std::time::Duration::from_secs(15), child.wait_with_output())
-        .await
-        .map_err(|_| anyhow!("select_tab timed out after 15s"))??;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if let Ok(parsed) = serde_json::from_str::<Value>(&stdout) {
-        return Ok(parsed);
-    }
-    Err(anyhow!(
-        "select_tab failed (exit {:?}): stdout='{}' stderr='{}'",
-        output.status.code(),
-        stdout,
-        stderr
-    ))
+    super::win_ps::run_ps_json(
+        WIN_SELECT_TAB_PS,
+        &envs,
+        std::time::Duration::from_secs(15),
+        "select_tab",
+    )
+    .await
 }
 
 #[cfg(not(windows))]
