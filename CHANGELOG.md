@@ -3,6 +3,16 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.23] - 2026-12-14
+
+### Performance
+- **CDP `extract_text_js` fast-path visibility parity (`src/browser/dom_js.rs`, `tests/hostile_dom_e2e.mjs`)**: Brought O(1) `hidden`/`aria-hidden="true"` short-circuits, Chrome's `Element.prototype.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true })` fast path (preserving `<slot>` and `getComputedStyle` fallback), `SVG` skipping, and `INLINE` tag fast-path to CDP text extraction; added Hostile-DOM E2E Scenario 15 (`15/15` passing).
+
+### Added & Improved
+- **Tab list filtering, limits & claim-mismatch recovery (`src/browser/tabs.rs`, `extension/lib/tabs.js`, `tests/ext_unit_tests.mjs`)**: Added case-insensitive `filter`/`query` and bounded `limit` (default `50`, `0` = unlimited) with truncation metadata across both CDP and MV3 extension, plus `force: true` bypass and actionable recovery hints on `Tab claim mismatch` (`31/31` extension JS unit tests).
+- **Actionable `fs_edit` & `fs_search` diagnostics (`src/fs_ops/edit.rs`, `src/fs_ops/search.rs`)**: Added CRLF vs LF normalized-match line reporting, trimmed-line indentation/closest-line hints (clamped to 100 chars), multi-match line-number reporting (up to 10 lines + disambiguation hint), and `fs_search` `elapsed_ms` telemetry + truncation hint.
+- **`shell_exec` & `pty_manage` DX (`src/shell/exec.rs`, `src/shell/pty_manage.rs`, `src/shell/tests.rs`)**: Added fail-fast `cwd` validation, partial `stdout`/`stderr` capture + `elapsed_ms` + hint on command timeouts, `stdout_truncated`/`stderr_truncated` flags with recovery hint, and `pty_manage` unknown-session active list plus `uptime_secs`/`idle_secs`/`buffer_bytes` metadata (`307/307` Rust unit tests, `28/28` guardrails).
+
 ## [0.10.22] - 2026-12-14
 
 ### Performance
