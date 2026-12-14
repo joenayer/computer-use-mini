@@ -64,157 +64,23 @@ pub(super) const PERF_METRICS_JS: &str = r#"(() => {
     };
 })()"#;
 
-/// DOM Walker Parity Note: Keep interactive selector, composed Shadow DOM + `<slot>` +
-/// same-origin `<iframe>` traversal, `window.__mcpRefMap`, `data-mcp-ref` tagging, and
-/// overlay skip IDs aligned with `injectedSnapshotPass` in `extension/lib/snapshot.js`.
+/// Single-source canonical composed-tree DOM walker shared with MV3 `extension/lib/snapshot.js`.
 /// Verified by `dom_walker_parity_between_cdp_and_mv3` in `src/mcp_tests.rs`.
+const DOM_WALKER_JS: &str = include_str!("../../extension/lib/dom_walker.js");
+
 pub(super) fn snapshot_walk_js(
     query: &str,
     max_elements: u64,
     viewport_only: bool,
 ) -> Result<String> {
+    let walker_body = DOM_WALKER_JS
+        .trim_end()
+        .strip_suffix("export { injectedSnapshotPass };")
+        .unwrap_or(DOM_WALKER_JS)
+        .trim_end();
     Ok(format!(
-        r#"(() => {{
-            const q = {q_json};
-            const maxEl = {max_elements};
-            const viewportOnly = {viewport_only};
-            const sel = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],[contenteditable="true"],[onclick]';
-            const refMap = {{}};
-            window.__mcpRefMap = refMap;
-            const rows = [];
-            const staleRefs = [];
-            const toTag = [];
-            const visited = new Set();
-            let refIdx = 0;
-
-            function composedText(node, seen) {{
-                if (!node) return '';
-                if (node.nodeType === 3) return node.nodeValue || '';
-                if (node.nodeType !== 1 && node.nodeType !== 11) return '';
-                if (node.nodeType === 1) {{
-                    if (seen.has(node)) return '';
-                    seen.add(node);
-                    const tag = node.tagName;
-                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return '';
-                }}
-                const parts = [];
-                if (node.shadowRoot) {{
-                    for (const c of node.shadowRoot.childNodes) {{
-                        const t = composedText(c, seen);
-                        if (t) parts.push(t);
-                    }}
-                }} else if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {{
-                    const assigned = node.assignedNodes({{flatten: true}});
-                    const list = assigned.length > 0 ? assigned : node.childNodes;
-                    for (const c of list) {{
-                        const t = composedText(c, seen);
-                        if (t) parts.push(t);
-                    }}
-                }} else {{
-                    for (const c of node.childNodes) {{
-                        const t = composedText(c, seen);
-                        if (t) parts.push(t);
-                    }}
-                }}
-                return parts.join(' ');
-            }}
-
-            // Pure read-only composed-tree pass (open Shadow DOM + <slot> in document order, zero duplication)
-            function walkNode(node, ox, oy, prefix) {{
-                if (!node || (!q && rows.length >= maxEl)) return;
-                if (node.nodeType === 9 || node.nodeType === 11) {{
-                    if (node.querySelectorAll) {{
-                        for (const p of node.querySelectorAll('[data-mcp-ref]')) staleRefs.push(p);
-                    }}
-                    const kids = node.children || [];
-                    for (const child of kids) {{
-                        if (!q && rows.length >= maxEl) break;
-                        walkNode(child, ox, oy, prefix);
-                    }}
-                    return;
-                }}
-                if (node.nodeType !== 1) return;
-                if (visited.has(node)) return;
-                visited.add(node);
-                const nodeTag = (node.tagName || '').toUpperCase();
-                if (nodeTag === 'HEAD' || nodeTag === 'SCRIPT' || nodeTag === 'STYLE' || nodeTag === 'NOSCRIPT' || nodeTag === 'TEMPLATE') return;
-                if (node.id === '__mcp_som_overlay__' || node.id === '__mini_mcp_ind__' || (node.hasAttribute && node.hasAttribute('data-mcp-som'))) return;
-
-                if (node.matches && node.matches(sel)) {{
-                    const rect = node.getBoundingClientRect();
-                    const style = ((node.ownerDocument && node.ownerDocument.defaultView) || window).getComputedStyle(node);
-                    if (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' && rect.width > 0 && rect.height > 0) {{
-                        const r = {{ left: ox + rect.left, right: ox + rect.right, top: oy + rect.top, bottom: oy + rect.bottom }};
-                        const outOfViewport = viewportOnly && (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth);
-                        if (!outOfViewport) {{
-                            refIdx++;
-                            refMap[refIdx] = {{ el: node, ox, oy }};
-                            toTag.push([node, String(refIdx)]);
-                            const tag = node.tagName.toLowerCase();
-                            const role = node.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (node.type || 'input') : tag);
-                            const ariaLabel = node.getAttribute('aria-label');
-                            const rawText = ariaLabel ? '' : (node.shadowRoot ? composedText(node, new Set()) : (node.innerText || composedText(node, new Set())));
-                            const label = (ariaLabel || rawText || node.placeholder || node.title || node.name || node.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-                            const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(node.value || '').slice(0, 60) : '';
-                            const href = tag === 'a' ? (node.getAttribute('href') || '').slice(0, 80) : '';
-                            const line = `[${{refIdx}}]${{prefix}} ${{role}} "${{label}}"${{val ? ' val="' + val + '"' : ''}}${{href ? ' href="' + href + '"' : ''}}`;
-                            if (!q || line.toLowerCase().includes(q)) {{
-                                if (rows.length < maxEl) rows.push(line);
-                            }}
-                        }}
-                    }}
-                }}
-                if (!q && rows.length >= maxEl) return;
-                if (nodeTag === 'SVG') return;
-
-                if (node.shadowRoot) {{
-                    walkNode(node.shadowRoot, ox, oy, prefix + '(shadow)');
-                    return;
-                }}
-                if (node.tagName === 'SLOT' && typeof node.assignedNodes === 'function') {{
-                    const assigned = node.assignedNodes({{flatten: true}});
-                    const list = assigned.length > 0 ? assigned : node.childNodes;
-                    for (const child of list) {{
-                        if (!q && rows.length >= maxEl) break;
-                        if (child && child.nodeType === 1) {{
-                            walkNode(child, ox, oy, prefix);
-                        }}
-                    }}
-                    return;
-                }}
-                if (node.tagName === 'IFRAME') {{
-                    try {{
-                        const fdoc = node.contentDocument;
-                        if (fdoc) {{
-                            const fr = node.getBoundingClientRect();
-                            walkNode(fdoc, ox + fr.left, oy + fr.top, prefix + '(iframe)');
-                        }}
-                    }} catch (_) {{}}
-                    return;
-                }}
-                const kids = node.children || [];
-                for (const child of kids) {{
-                    if (!q && rows.length >= maxEl) break;
-                    walkNode(child, ox, oy, prefix);
-                }}
-            }}
-
-            walkNode(document, 0, 0, '');
-            // Batched DOM write pass after all layout reads complete
-            for (const p of staleRefs) p.removeAttribute('data-mcp-ref');
-            for (const [el, id] of toTag) el.setAttribute('data-mcp-ref', id);
-
-            return {{
-                url: location.href,
-                title: document.title,
-                viewport: {{w: window.innerWidth, h: window.innerHeight, scrollY: Math.round(window.scrollY)}},
-                total_interactive: refIdx,
-                rows
-            }};
-        }})()"#,
+        "(() => {{\n{walker_body}\nreturn injectedSnapshotPass({q_json}, {max_elements}, {viewport_only}, false);\n}})()",
         q_json = serde_json::to_string(query)?,
-        max_elements = max_elements,
-        viewport_only = viewport_only
     ))
 }
 
@@ -619,5 +485,79 @@ mod tests {
         assert!(js.contains("__mcpRefMap[7]"));
         assert!(js.contains("findShadow(document)"));
         assert!(js.contains("[data-mcp-ref=\"7\"]"));
+    }
+
+    #[test]
+    fn snapshot_walk_js_embeds_canonical_dom_walker_without_export() {
+        let js = snapshot_walk_js("checkout", 80, true).unwrap();
+        assert!(!js.contains("export { injectedSnapshotPass }"));
+        assert!(js.contains("injectedSnapshotPass(\"checkout\", 80, true, false)"));
+        for sel_part in [
+            r#"a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],"#,
+            r#"[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],"#,
+            r#"[contenteditable="true"],[onclick]"#,
+        ] {
+            assert!(js.contains(sel_part), "missing selector part: {sel_part}");
+        }
+    }
+
+    #[test]
+    fn snapshot_walk_js_enforces_sensitive_field_redaction() {
+        let js = snapshot_walk_js("", 120, false).unwrap();
+        for tok in [
+            "[value redacted]",
+            "current-password",
+            "new-password",
+            "one-time-code",
+            "cc-number",
+            "cc-csc",
+            "cc-exp",
+            "cc-exp-month",
+            "cc-exp-year",
+            "webkitTextSecurity",
+            "-webkit-text-security",
+        ] {
+            assert!(js.contains(tok), "missing redaction token: {tok}");
+        }
+    }
+
+    #[test]
+    fn snapshot_walk_js_enforces_time_node_depth_budgets_and_weakmap_refs() {
+        let js = snapshot_walk_js("", 120, false).unwrap();
+        for tok in [
+            "MAX_MS = 1500",
+            "MAX_NODES = 15000",
+            "MAX_DEPTH = 15",
+            "performance.now",
+            "visitedNodes > MAX_NODES",
+            "depth > MAX_DEPTH",
+            "window.__mcpRefWeakMap",
+            "new WeakMap()",
+            "window.__mcpRefNextId",
+            "window.__mcpRefMap",
+            "[editable]",
+            "[disabled]",
+            "[checked]",
+            "[expanded]",
+            "[collapsed]",
+            "[selected]",
+        ] {
+            assert!(js.contains(tok), "missing budget/ref/hint token: {tok}");
+        }
+    }
+
+    #[test]
+    fn snapshot_walk_js_skips_extension_iframes_and_detects_blockers() {
+        let js = snapshot_walk_js("", 120, false).unwrap();
+        for tok in [
+            "chrome-extension://",
+            "captcha",
+            "login_wall",
+            "modal_backdrop",
+            "aria-modal",
+            "blockers",
+        ] {
+            assert!(js.contains(tok), "missing iframe/blocker token: {tok}");
+        }
     }
 }
