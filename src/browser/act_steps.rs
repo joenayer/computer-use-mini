@@ -1,6 +1,7 @@
 use super::act_cdp_ops::{build_wait_for_probe_js, BLOCKER_CLEAR_POLL_MS};
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::cdp::{ActiveProfile, TabSession};
+use super::snapshot::extract_cross_origin_cdp_frames;
 use super::{dom_js, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -113,6 +114,45 @@ pub(super) fn compute_micro_delta(
 
 const SUPPORTED_BROWSER_ACTIONS: &str = "click, double_click, right_click, hover, drag, fill, type, press_key, select, upload, dialog, scroll, wait_ms, navigate, wait_for, emulate, block_urls";
 
+pub(super) fn parse_cdp_frame_ref(raw_ref: &str) -> (Option<usize>, String) {
+    let trimmed = raw_ref.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed)
+        .trim();
+    if let Some(rest) = inner.strip_prefix('f').or_else(|| inner.strip_prefix('F')) {
+        if let Some((fid_str, local)) = rest.split_once(':') {
+            let local_trimmed = local.trim();
+            if !fid_str.is_empty()
+                && fid_str.bytes().all(|b| b.is_ascii_digit())
+                && !local_trimmed.is_empty()
+            {
+                if let Ok(fid) = fid_str.parse::<usize>() {
+                    return (
+                        if fid > 0 { Some(fid) } else { None },
+                        local_trimmed.to_string(),
+                    );
+                }
+            }
+        }
+    }
+    (None, inner.to_string())
+}
+
+fn resolve_step_target_js(step: &Value) -> Result<(Option<usize>, String)> {
+    if let Some(raw_ref) = step.get("ref").and_then(|v| v.as_str()) {
+        let (frame_idx, local_ref) = parse_cdp_frame_ref(raw_ref);
+        if let Ok(num) = local_ref.parse::<u64>() {
+            let mut local_step = step.clone();
+            local_step["ref"] = json!(num);
+            return Ok((frame_idx, dom_js::target_entry_js(&local_step)?));
+        }
+        return Ok((frame_idx, dom_js::target_entry_js(step)?));
+    }
+    Ok((None, dom_js::target_entry_js(step)?))
+}
+
 pub(super) struct StepCtx<'a> {
     pub(super) profile: &'a ActiveProfile,
     pub(super) tab_id: &'a str,
@@ -121,6 +161,8 @@ pub(super) struct StepCtx<'a> {
     pub(super) total_steps: usize,
     pub(super) target_entry_js: String,
     pub(super) autowait_ms: Option<u64>,
+    pub(super) frame_context_id: Option<i64>,
+    pub(super) frame_offset: (f64, f64),
 }
 
 impl<'a> StepCtx<'a> {
@@ -165,18 +207,97 @@ impl BrowserEngine {
         }
         let val = res.pointer("/result/value")?;
         Some(MicroState {
-            url: val
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            title: val
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            dom_len: val.get("dom_len").and_then(|v| v.as_u64()),
+            url: val["url"].as_str().unwrap_or("").to_string(),
+            title: val["title"].as_str().unwrap_or("").to_string(),
+            dom_len: val["dom_len"].as_u64(),
         })
+    }
+
+    async fn resolve_cdp_frame_context(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        frame_idx: usize,
+    ) -> Result<(i64, (f64, f64))> {
+        let tree = self
+            .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
+            .await
+            .map_err(|e| {
+                anyhow!("frame_lookup_failed: Page.getFrameTree failed for f{frame_idx}: {e}")
+            })?;
+        let frames = extract_cross_origin_cdp_frames(&tree, "");
+        let Some((fid, _)) = frames.get(frame_idx.saturating_sub(1)) else {
+            return Err(anyhow!(
+                "frame_not_found: cross-origin frame f{frame_idx} is no longer available (active: {})",
+                frames.len()
+            ));
+        };
+        let world = self
+            .call_tab_cdp(
+                profile,
+                tab_id,
+                sess,
+                "Page.createIsolatedWorld",
+                json!({"frameId": fid, "worldName": "mini_mcp_snap"}),
+            )
+            .await
+            .map_err(|e| anyhow!("frame_world_error: frame f{frame_idx} ({fid}): {e}"))?;
+        let cid = world["executionContextId"].as_i64().ok_or_else(|| {
+            anyhow!("frame_world_error: missing executionContextId for f{frame_idx}")
+        })?;
+        let offset = self
+            .resolve_frame_offset(profile, tab_id, sess, fid)
+            .await
+            .unwrap_or((0.0, 0.0));
+        Ok((cid, offset))
+    }
+
+    async fn resolve_frame_offset(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        fid: &str,
+    ) -> Option<(f64, f64)> {
+        let owner = self
+            .call_tab_cdp(
+                profile,
+                tab_id,
+                sess,
+                "DOM.getFrameOwner",
+                json!({"frameId": fid}),
+            )
+            .await
+            .ok()?;
+        let bnid = owner["backendNodeId"].as_i64()?;
+        let quads = self
+            .call_tab_cdp(
+                profile,
+                tab_id,
+                sess,
+                "DOM.getContentQuads",
+                json!({"backendNodeId": bnid}),
+            )
+            .await
+            .ok()?;
+        let q = quads.pointer("/quads/0")?.as_array()?;
+        Some((q.first()?.as_f64()?, q.get(1)?.as_f64()?))
+    }
+
+    async fn eval_in_ctx(
+        &self,
+        ctx: &StepCtx<'_>,
+        sess: &mut Arc<TabSession>,
+        expression: &str,
+    ) -> Result<Value> {
+        if let Some(cid) = ctx.frame_context_id {
+            let p = json!({"expression": expression, "contextId": cid, "returnByValue": true});
+            self.call_tab_cdp_dialog_aware(ctx.profile, ctx.tab_id, sess, "Runtime.evaluate", p)
+                .await
+        } else {
+            self.eval_dialog_aware(ctx, sess, expression, true).await
+        }
     }
 
     pub(super) async fn execute_cdp_step(
@@ -192,14 +313,26 @@ impl BrowserEngine {
             .get("action")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("step missing 'action'"))?;
+        let (frame_idx, target_entry_js) = resolve_step_target_js(step)?;
+        let (frame_context_id, frame_offset) = if let Some(fidx) = frame_idx {
+            let (cid, off) = self
+                .resolve_cdp_frame_context(profile, tab_id, sess, fidx)
+                .await
+                .map_err(|e| format_step_error(step_pos.0, step_pos.1, action, step, e))?;
+            (Some(cid), off)
+        } else {
+            (None, (0.0, 0.0))
+        };
         let ctx = StepCtx {
             profile,
             tab_id,
             step,
             idx: step_pos.0,
             total_steps: step_pos.1,
-            target_entry_js: dom_js::target_entry_js(step)?,
+            target_entry_js,
             autowait_ms: selector_autowait_timeout_ms(action, step, args),
+            frame_context_id,
+            frame_offset,
         };
 
         match action {
@@ -239,7 +372,7 @@ impl BrowserEngine {
             let locate_js = dom_js::locate_element_center_js(&ctx.target_entry_js);
             let deadline = ctx.autowait_deadline();
             loop {
-                let res = self.eval_dialog_aware(ctx, sess, &locate_js, true).await?;
+                let res = self.eval_in_ctx(ctx, sess, &locate_js).await?;
                 if res.get("dialog_opened").is_some() {
                     break None;
                 }
@@ -248,8 +381,8 @@ impl BrowserEngine {
                 }
                 if let Some(pt) = res.pointer("/result/value").filter(|v| !v.is_null()) {
                     break Some((
-                        pt["x"].as_f64().unwrap_or(0.0),
-                        pt["y"].as_f64().unwrap_or(0.0),
+                        pt["x"].as_f64().unwrap_or(0.0) + ctx.frame_offset.0,
+                        pt["y"].as_f64().unwrap_or(0.0) + ctx.frame_offset.1,
                     ));
                 }
                 match deadline {
@@ -314,7 +447,7 @@ impl BrowserEngine {
             let focus_js = dom_js::focus_and_clear_js(&ctx.target_entry_js, action == "fill");
             let deadline = ctx.autowait_deadline();
             loop {
-                let res = self.eval_dialog_aware(ctx, sess, &focus_js, true).await?;
+                let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
                 if res.get("dialog_opened").is_some() {
                     blocked_before_insert = true;
                     break;
@@ -372,7 +505,7 @@ impl BrowserEngine {
         let sel_js = dom_js::select_option_js(&ctx.target_entry_js, value)?;
         let deadline = ctx.autowait_deadline();
         loop {
-            let res = self.eval_dialog_aware(ctx, sess, &sel_js, true).await?;
+            let res = self.eval_in_ctx(ctx, sess, &sel_js).await?;
             if res.get("dialog_opened").is_some() {
                 return Ok(json!({"action": "select", "ok": true}));
             }
@@ -414,7 +547,7 @@ impl BrowserEngine {
             .and_then(|v| v.as_i64())
             .unwrap_or(500);
         let js = dom_js::scroll_by_js(dx, dy);
-        let res = self.eval_dialog_aware(ctx, sess, &js, true).await?;
+        let res = self.eval_in_ctx(ctx, sess, &js).await?;
         Ok(json!({"action": "scroll", "scrollY": res.pointer("/result/value"), "ok": true}))
     }
 
@@ -467,7 +600,7 @@ impl BrowserEngine {
         let mut saw_dialog = false;
         let mut matched_url = String::new();
         while tokio::time::Instant::now() < deadline {
-            if let Ok(r) = self.eval_dialog_aware(ctx, sess, &check_js, true).await {
+            if let Ok(r) = self.eval_in_ctx(ctx, sess, &check_js).await {
                 if r.get("dialog_opened").is_some() {
                     saw_dialog = true;
                     break;
@@ -491,18 +624,11 @@ impl BrowserEngine {
         } else if !found {
             Err(anyhow!("wait_for timed out after {timeout_ms}ms"))
         } else if blocker_cleared {
-            Ok(json!({
-                "action": "wait_for",
-                "ok": true,
-                "blocker_cleared": true,
-                "url": matched_url
-            }))
+            Ok(
+                json!({"action": "wait_for", "ok": true, "blocker_cleared": true, "url": matched_url}),
+            )
         } else if url_not_contains.is_some() {
-            Ok(json!({
-                "action": "wait_for",
-                "ok": true,
-                "url": matched_url
-            }))
+            Ok(json!({"action": "wait_for", "ok": true, "url": matched_url}))
         } else {
             Ok(json!({"action": "wait_for", "ok": true}))
         }
@@ -598,5 +724,21 @@ mod tests {
             delta["summary"],
             "url->https://example.com/step2; title changed; dom +142; dialog(confirm): Submit order?"
         );
+    }
+
+    #[test]
+    fn parse_cdp_frame_ref_and_target_js_route_scoped_and_plain_refs() {
+        assert_eq!(parse_cdp_frame_ref("12"), (None, "12".to_string()));
+        assert_eq!(parse_cdp_frame_ref("[12]"), (None, "12".to_string()));
+        assert_eq!(parse_cdp_frame_ref("f1:7"), (Some(1), "7".to_string()));
+        assert_eq!(parse_cdp_frame_ref("[f2:14]"), (Some(2), "14".to_string()));
+        assert_eq!(parse_cdp_frame_ref(" [F8:3] "), (Some(8), "3".to_string()));
+        assert_eq!(parse_cdp_frame_ref("f0:5"), (None, "5".to_string()));
+        assert_eq!(parse_cdp_frame_ref("f1:"), (None, "f1:".to_string()));
+
+        let (fidx, js) =
+            resolve_step_target_js(&json!({"action": "click", "ref": "f2:9"})).unwrap();
+        assert_eq!(fidx, Some(2));
+        assert!(js.contains("__mcpRefMap[9]"));
     }
 }
