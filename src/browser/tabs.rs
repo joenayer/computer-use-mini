@@ -7,6 +7,49 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Fail-closed verification for `expected_url` / `expected_title` on tab claim/select/focus.
+/// Returns `Ok(true)` if at least one expectation was provided and matched, `Ok(false)` if none
+/// were provided, or an error if the live tab URL/title does not match.
+pub(super) fn verify_tab_claim(
+    tab_id: &str,
+    actual_url: &str,
+    actual_title: &str,
+    args: &Value,
+) -> Result<bool> {
+    let expected_url = args
+        .get("expected_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let expected_title = args
+        .get("expected_title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(exp_url) = expected_url {
+        if !actual_url
+            .to_ascii_lowercase()
+            .contains(&exp_url.to_ascii_lowercase())
+        {
+            return Err(anyhow!(
+                "Tab claim mismatch (tab_id={tab_id}): expected_url \"{exp_url}\" did not match actual url \"{actual_url}\""
+            ));
+        }
+    }
+    if let Some(exp_title) = expected_title {
+        if !actual_title
+            .to_ascii_lowercase()
+            .contains(&exp_title.to_ascii_lowercase())
+        {
+            return Err(anyhow!(
+                "Tab claim mismatch (tab_id={tab_id}): expected_title \"{exp_title}\" did not match actual title \"{actual_title}\""
+            ));
+        }
+    }
+    Ok(expected_url.is_some() || expected_title.is_some())
+}
+
 impl BrowserEngine {
     /// Tool: browser_tabs
     pub async fn tabs(&self, args: &Value) -> Result<Value> {
@@ -266,41 +309,97 @@ impl BrowserEngine {
                     "frame_id": res.get("frameId")
                 }))
             }
-            "focus" => {
+            "focus" | "select" | "claim" => {
                 let tab_id = args
                     .get("tab_id")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("missing 'tab_id'"))?;
-                if let Some(ref base) = profile.http_base {
-                    let resp = match self
-                        .http
-                        .get(format!("{base}/json/activate/{tab_id}"))
-                        .send()
-                        .await
-                    {
-                        Ok(r) => r,
-                        Err(e) => {
+                let needs_verify = args
+                    .get("expected_url")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || args
+                        .get("expected_title")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.trim().is_empty());
+
+                let mut actual_url = String::new();
+                let mut actual_title = String::new();
+                let mut verified = false;
+                if needs_verify {
+                    let targets = self.list_raw_targets(&profile).await?;
+                    let target = targets
+                        .iter()
+                        .find(|t| t["id"].as_str() == Some(tab_id))
+                        .ok_or_else(|| {
+                            anyhow!("Tab claim verification failed: tab_id '{tab_id}' not found")
+                        })?;
+                    actual_url = target["url"].as_str().unwrap_or_default().to_string();
+                    actual_title = target["title"].as_str().unwrap_or_default().to_string();
+                    verified = verify_tab_claim(tab_id, &actual_url, &actual_title, args)?;
+                }
+
+                let should_focus = if action == "claim" {
+                    args.get("focused")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                } else {
+                    args.get("focused")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)
+                };
+
+                if should_focus || action != "claim" {
+                    if let Some(ref base) = profile.http_base {
+                        let resp = match self
+                            .http
+                            .get(format!("{base}/json/activate/{tab_id}"))
+                            .send()
+                            .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => {
+                                self.invalidate_profile_cache().await;
+                                return Err(e.into());
+                            }
+                        };
+                        if !resp.status().is_success() {
                             self.invalidate_profile_cache().await;
-                            return Err(e.into());
+                            return Err(anyhow!("CDP /json/activate HTTP {}", resp.status()));
                         }
-                    };
-                    if !resp.status().is_success() {
-                        self.invalidate_profile_cache().await;
-                        return Err(anyhow!("CDP /json/activate HTTP {}", resp.status()));
+                    }
+                    if should_focus {
+                        if let Ok((_, mut sess)) = self.get_tab_session(&profile, Some(tab_id)).await
+                        {
+                            let _ = self
+                                .call_tab_cdp(
+                                    &profile,
+                                    tab_id,
+                                    &mut sess,
+                                    "Page.bringToFront",
+                                    json!({}),
+                                )
+                                .await;
+                        }
                     }
                 }
-                if let Ok((_, mut sess)) = self.get_tab_session(&profile, Some(tab_id)).await {
-                    let _ = self
-                        .call_tab_cdp(&profile, tab_id, &mut sess, "Page.bringToFront", json!({}))
-                        .await;
-                }
-                Ok(json!({
-                    "focused": true,
+
+                let mut out = json!({
+                    "action": action,
+                    "focused": should_focus,
+                    "verified": verified,
                     "profile": profile.kind,
                     "attach_mode": profile.attach_mode,
                     "cdp_port": profile.cdp_port,
                     "tab_id": tab_id
-                }))
+                });
+                if !actual_url.is_empty() {
+                    out["url"] = json!(actual_url);
+                }
+                if !actual_title.is_empty() {
+                    out["title"] = json!(actual_title);
+                }
+                Ok(out)
             }
             "release" => {
                 let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -462,8 +561,43 @@ impl BrowserEngine {
                 Ok(out)
             }
             other => Err(anyhow!(
-                "unknown action '{other}'; use list, open, navigate, focus, release, close, or finish"
+                "unknown action '{other}'; use list, open, navigate, focus, select, claim, release, close, or finish"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_tab_claim_passes_and_fails_closed() {
+        let ok_none = verify_tab_claim("42", "https://example.com", "Example", &json!({}));
+        assert!(matches!(ok_none, Ok(false)));
+
+        let ok_match = verify_tab_claim(
+            "42",
+            "https://docs.google.com/document/d/abc123/edit",
+            "Q4 Plan - Google Docs",
+            &json!({"expected_url": "docs.google.com/document/d/abc123", "expected_title": "q4 plan"}),
+        );
+        assert!(matches!(ok_match, Ok(true)));
+
+        let err_url = verify_tab_claim(
+            "42",
+            "https://other.example.com",
+            "Q4 Plan",
+            &json!({"expected_url": "docs.google.com"}),
+        );
+        assert!(err_url.is_err());
+
+        let err_title = verify_tab_claim(
+            "42",
+            "https://docs.google.com/document/d/abc123/edit",
+            "Wrong Page",
+            &json!({"expected_title": "Q4 Plan"}),
+        );
+        assert!(err_title.is_err());
     }
 }

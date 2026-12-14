@@ -1,9 +1,10 @@
-// RPC 'inspect' (text, cookies, perf) and 'eval' (MAIN world + CSP debugger fallback).
+// RPC 'inspect' (text, cookies, perf, youtube_transcript, workspace_export, webmcp) and 'eval' (MAIN world + CSP debugger fallback).
 //
 // Parity Note: perf metrics fields align with `PERF_METRICS_JS` in `src/browser/dom_js.rs`.
 
 import { activeDialogs } from "./state.js";
 import {
+  applyBypassServiceWorker,
   buildDialogBlockedResponse,
   evalViaDebugger,
   executeScriptWithDialogGuard,
@@ -14,6 +15,11 @@ import { resolveTab } from "./tabs.js";
 async function rpcInspect(params = {}) {
   const mode = String(params.mode || "text").toLowerCase();
   const tab = await resolveTab(params);
+  const swBypassed = params.bypass_sw === true;
+  if (swBypassed) {
+    await applyBypassServiceWorker(tab.id, true);
+  }
+  const withSw = (payload) => (swBypassed ? { ...payload, bypass_sw: true } : payload);
 
   if (mode === "text") {
     const existingDialog = activeDialogs.get(tab.id);
@@ -200,12 +206,12 @@ async function rpcInspect(params = {}) {
       return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "text" });
     }
     const result = guardRes.results?.[0]?.result;
-    return {
+    return withSw({
       tab_id: String(tab.id),
       window_id: tab.windowId,
       mode: "text",
       ...result,
-    };
+    });
   }
 
   if (mode === "cookies") {
@@ -218,7 +224,7 @@ async function rpcInspect(params = {}) {
       filter.url = tab.url;
     }
     const cookies = await chrome.cookies.getAll(filter);
-    return {
+    return withSw({
       tab_id: String(tab.id),
       window_id: tab.windowId,
       mode: "cookies",
@@ -233,7 +239,7 @@ async function rpcInspect(params = {}) {
         sameSite: c.sameSite,
         expirationDate: c.expirationDate ?? null,
       })),
-    };
+    });
   }
 
   if (mode === "perf") {
@@ -290,12 +296,399 @@ async function rpcInspect(params = {}) {
       return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "perf" });
     }
     const result = guardRes.results?.[0]?.result;
-    return {
+    return withSw({
       tab_id: String(tab.id),
       window_id: tab.windowId,
       mode: "perf",
       ...result,
-    };
+    });
+  }
+
+  if (mode === "youtube_transcript") {
+    const existingDialog = activeDialogs.get(tab.id);
+    if (existingDialog) {
+      return buildDialogBlockedResponse(tab, existingDialog, { mode: "youtube_transcript" });
+    }
+    const maxChars = Number(params.max_chars) || 24_000;
+    const preferredLang =
+      typeof params.filter === "string" && params.filter.trim()
+        ? params.filter.trim().toLowerCase()
+        : "en";
+    const guardRes = await executeScriptWithDialogGuard(tab.id, {
+      world: "MAIN",
+      func: async (limit, langPref) => {
+        const url = location.href;
+        const title = document.title;
+        let videoId = "";
+        try {
+          const u = new URL(url);
+          if (!/(^|\.)youtube\.com$/i.test(u.hostname) && !/(^|\.)youtu\.be$/i.test(u.hostname)) {
+            return {
+              ok: false,
+              url,
+              title,
+              error: "Not a YouTube watch page (expected youtube.com/watch)",
+            };
+          }
+          videoId = u.searchParams.get("v") || "";
+        } catch (err) {
+          return { ok: false, url, title, error: `Invalid URL: ${err?.message || err}` };
+        }
+
+        let playerResp = null;
+        try {
+          const mp = document.getElementById("movie_player");
+          if (mp && typeof mp.getPlayerResponse === "function") {
+            const live = mp.getPlayerResponse();
+            if (live && (!videoId || live?.videoDetails?.videoId === videoId)) {
+              playerResp = live;
+            }
+          }
+        } catch (err) {
+          void err;
+        }
+        if (!playerResp && window.ytInitialPlayerResponse) {
+          playerResp = window.ytInitialPlayerResponse;
+        }
+        if (!videoId && playerResp?.videoDetails?.videoId) {
+          videoId = String(playerResp.videoDetails.videoId);
+        }
+
+        const tracks =
+          playerResp?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+        if (!Array.isArray(tracks) || tracks.length === 0) {
+          return {
+            ok: false,
+            url,
+            title,
+            video_id: videoId || null,
+            error: "No caption tracks found in ytInitialPlayerResponse",
+          };
+        }
+
+        const pickTrack = () => {
+          const norm = (t) => String(t?.languageCode || "").toLowerCase();
+          const manual = tracks.filter((t) => t?.kind !== "asr");
+          const exactManual = manual.find(
+            (t) => norm(t) === langPref || norm(t).startsWith(`${langPref}-`)
+          );
+          if (exactManual) return exactManual;
+          const exactAny = tracks.find(
+            (t) => norm(t) === langPref || norm(t).startsWith(`${langPref}-`)
+          );
+          if (exactAny) return exactAny;
+          return manual[0] || tracks[0];
+        };
+
+        const track = pickTrack();
+        const baseUrl = track?.baseUrl;
+        if (!baseUrl) {
+          return {
+            ok: false,
+            url,
+            title,
+            video_id: videoId || null,
+            error: "Selected caption track has no baseUrl",
+          };
+        }
+
+        const fmtTime = (ms) => {
+          const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+          const hrs = Math.floor(totalSec / 3600);
+          const mins = Math.floor((totalSec % 3600) / 60);
+          const secs = totalSec % 60;
+          const pad = (n) => String(n).padStart(2, "0");
+          return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+        };
+
+        const lines = [];
+        try {
+          const jsonUrl = baseUrl.includes("fmt=") ? baseUrl : `${baseUrl}&fmt=json3`;
+          const resp = await fetch(jsonUrl, { credentials: "include" });
+          if (!resp.ok) {
+            return {
+              ok: false,
+              url,
+              title,
+              video_id: videoId || null,
+              error: `Timedtext fetch failed with HTTP ${resp.status}`,
+            };
+          }
+          const raw = await resp.text();
+          let parsedJson = null;
+          try {
+            parsedJson = JSON.parse(raw);
+          } catch (err) {
+            void err;
+          }
+          if (parsedJson && Array.isArray(parsedJson.events)) {
+            for (const ev of parsedJson.events) {
+              if (!Array.isArray(ev?.segs)) continue;
+              const txt = ev.segs
+                .map((s) => (typeof s?.utf8 === "string" ? s.utf8 : ""))
+                .join("")
+                .replace(/\s+/g, " ")
+                .trim();
+              if (txt) lines.push(`[${fmtTime(ev.tStartMs)}] ${txt}`);
+            }
+          } else {
+            const doc = new DOMParser().parseFromString(raw, "text/xml");
+            const nodes = doc.querySelectorAll("text, p");
+            for (const n of nodes) {
+              const txt = (n.textContent || "").replace(/\s+/g, " ").trim();
+              if (!txt) continue;
+              const startSec = Number(n.getAttribute("start"));
+              const tMs = Number.isFinite(startSec)
+                ? startSec * 1000
+                : Number(n.getAttribute("t")) || 0;
+              lines.push(`[${fmtTime(tMs)}] ${txt}`);
+            }
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            url,
+            title,
+            video_id: videoId || null,
+            error: `Failed to fetch/parse timedtext: ${err?.message || err}`,
+          };
+        }
+
+        if (lines.length === 0) {
+          return {
+            ok: false,
+            url,
+            title,
+            video_id: videoId || null,
+            error: "Caption track returned zero transcript lines",
+          };
+        }
+
+        const full = lines.join("\n");
+        const truncated = full.length > limit;
+        return {
+          ok: true,
+          url,
+          title,
+          video_id: videoId || null,
+          language: track.languageCode || null,
+          track_name:
+            track.name?.simpleText ||
+            track.name?.runs?.map((r) => r.text).join("") ||
+            null,
+          is_auto_generated: track.kind === "asr",
+          available_languages: tracks.map((t) => t.languageCode).filter(Boolean),
+          line_count: lines.length,
+          char_count: full.length,
+          truncated,
+          transcript: truncated ? full.slice(0, limit) : full,
+        };
+      },
+      args: [maxChars, preferredLang],
+    });
+    if (guardRes.blocked) {
+      return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "youtube_transcript" });
+    }
+    const result = guardRes.results?.[0]?.result;
+    return withSw({
+      tab_id: String(tab.id),
+      window_id: tab.windowId,
+      mode: "youtube_transcript",
+      ...result,
+    });
+  }
+
+  if (mode === "workspace_export") {
+    const existingDialog = activeDialogs.get(tab.id);
+    if (existingDialog) {
+      return buildDialogBlockedResponse(tab, existingDialog, { mode: "workspace_export" });
+    }
+    const maxChars = Number(params.max_chars) || 24_000;
+    const guardRes = await executeScriptWithDialogGuard(tab.id, {
+      world: "MAIN",
+      func: async (limit) => {
+        const url = location.href;
+        const title = document.title;
+        const m = url.match(
+          /^https:\/\/docs\.google\.com\/(document|spreadsheets|presentation)(\/u\/\d+)?\/d\/([a-zA-Z0-9_-]+)/
+        );
+        if (!m) {
+          return {
+            ok: false,
+            url,
+            title,
+            error:
+              "Not a Google Docs/Sheets/Slides URL (expected docs.google.com/{document,spreadsheets,presentation}/d/{id})",
+          };
+        }
+        const docType = m[1];
+        const userPrefix = m[2] || "";
+        const docId = m[3];
+        const format = docType === "spreadsheets" ? "csv" : "txt";
+        let exportUrl = `https://docs.google.com/${docType}${userPrefix}/d/${docId}/export?format=${format}`;
+        if (docType === "spreadsheets") {
+          const gidMatch = url.match(/[?#&]gid=(\d+)/);
+          if (gidMatch) exportUrl += `&gid=${gidMatch[1]}`;
+        }
+        try {
+          const resp = await fetch(exportUrl, { credentials: "include" });
+          const contentType = resp.headers.get("content-type") || "";
+          const raw = await resp.text();
+          if (!resp.ok) {
+            return {
+              ok: false,
+              url,
+              title,
+              doc_type: docType,
+              doc_id: docId,
+              format,
+              export_url: exportUrl,
+              status: resp.status,
+              error: `Workspace export failed with HTTP ${resp.status}`,
+            };
+          }
+          if (/text\/html/i.test(contentType)) {
+            return {
+              ok: false,
+              url,
+              title,
+              doc_type: docType,
+              doc_id: docId,
+              format,
+              export_url: exportUrl,
+              status: resp.status,
+              error:
+                "Workspace export returned HTML instead of text/CSV (session may be signed out or lacking export permission)",
+            };
+          }
+          const cleaned = raw.replace(/^\uFEFF/, "");
+          const truncated = cleaned.length > limit;
+          return {
+            ok: true,
+            url,
+            title,
+            doc_type: docType,
+            doc_id: docId,
+            format,
+            export_url: exportUrl,
+            status: resp.status,
+            char_count: cleaned.length,
+            truncated,
+            content: truncated ? cleaned.slice(0, limit) : cleaned,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            url,
+            title,
+            doc_type: docType,
+            doc_id: docId,
+            format,
+            export_url: exportUrl,
+            error: `Workspace export fetch failed: ${err?.message || err}`,
+          };
+        }
+      },
+      args: [maxChars],
+    });
+    if (guardRes.blocked) {
+      return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "workspace_export" });
+    }
+    const result = guardRes.results?.[0]?.result;
+    return withSw({
+      tab_id: String(tab.id),
+      window_id: tab.windowId,
+      mode: "workspace_export",
+      ...result,
+    });
+  }
+
+  if (mode === "webmcp") {
+    const existingDialog = activeDialogs.get(tab.id);
+    if (existingDialog) {
+      return buildDialogBlockedResponse(tab, existingDialog, { mode: "webmcp" });
+    }
+    const guardRes = await executeScriptWithDialogGuard(tab.id, {
+      world: "MAIN",
+      func: async () => {
+        const url = location.href;
+        const title = document.title;
+        const mc = typeof navigator !== "undefined" ? navigator.modelContext : undefined;
+        if (!mc) {
+          return {
+            ok: true,
+            supported: false,
+            url,
+            title,
+            count: 0,
+            tools: [],
+          };
+        }
+        let rawTools = [];
+        let source = "none";
+        try {
+          if (typeof mc.listTools === "function") {
+            const res = await mc.listTools();
+            rawTools = Array.isArray(res) ? res : Array.isArray(res?.tools) ? res.tools : [];
+            source = "listTools";
+          } else if (typeof mc.getTools === "function") {
+            const res = await mc.getTools();
+            rawTools = Array.isArray(res) ? res : Array.isArray(res?.tools) ? res.tools : [];
+            source = "getTools";
+          } else if (Array.isArray(mc.tools)) {
+            rawTools = mc.tools;
+            source = "tools";
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            supported: true,
+            url,
+            title,
+            error: `navigator.modelContext inspection failed: ${err?.message || err}`,
+            count: 0,
+            tools: [],
+          };
+        }
+
+        const safeClone = (val) => {
+          if (val === undefined) return null;
+          try {
+            return JSON.parse(JSON.stringify(val));
+          } catch (err) {
+            void err;
+            return String(val);
+          }
+        };
+
+        const tools = rawTools.map((t) => ({
+          name: typeof t?.name === "string" ? t.name : "",
+          description: typeof t?.description === "string" ? t.description : "",
+          inputSchema: safeClone(t?.inputSchema ?? t?.input_schema ?? t?.parameters ?? null),
+          ...(t?.annotations ? { annotations: safeClone(t.annotations) } : {}),
+        }));
+
+        return {
+          ok: true,
+          supported: true,
+          source,
+          url,
+          title,
+          count: tools.length,
+          tools,
+        };
+      },
+    });
+    if (guardRes.blocked) {
+      return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "webmcp" });
+    }
+    const result = guardRes.results?.[0]?.result;
+    return withSw({
+      tab_id: String(tab.id),
+      window_id: tab.windowId,
+      mode: "webmcp",
+      ...result,
+    });
   }
 
   throw new Error(`Unsupported inspect mode: ${mode}`);

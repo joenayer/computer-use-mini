@@ -120,19 +120,31 @@ async function executeScriptWithDialogGuard(
   }
 }
 
-async function ensureDebuggerAttached(tabId) {
-  if (debuggerAttachedTabs.has(tabId)) return;
-  try {
-    await chrome.debugger.attach({ tabId }, "1.3");
-  } catch (err) {
-    if (!String(err?.message || err).includes("Already attached")) {
-      throw err;
+async function ensureDebuggerAttached(tabId, options = {}) {
+  if (!debuggerAttachedTabs.has(tabId)) {
+    try {
+      await chrome.debugger.attach({ tabId }, "1.3");
+    } catch (err) {
+      if (!String(err?.message || err).includes("Already attached")) {
+        throw err;
+      }
     }
+    debuggerAttachedTabs.add(tabId);
   }
-  debuggerAttachedTabs.add(tabId);
+  if (options && typeof options.bypass_sw === "boolean") {
+    await chrome.debugger.sendCommand({ tabId }, "Network.enable", {});
+    await chrome.debugger.sendCommand({ tabId }, "Network.setBypassServiceWorker", {
+      bypass: options.bypass_sw,
+    });
+  }
 }
 
-async function withDebugger(tabId, fn) {
+async function applyBypassServiceWorker(tabId, bypass = true) {
+  await ensureDebuggerAttached(tabId, { bypass_sw: Boolean(bypass) });
+  return { bypass_sw: Boolean(bypass) };
+}
+
+async function withDebugger(tabId, fn, options = {}) {
   const target = { tabId };
   const prev = debuggerLeases.get(tabId) || 0;
   debuggerLeases.set(tabId, prev + 1);
@@ -159,6 +171,12 @@ async function withDebugger(tabId, fn) {
       }
     } else if (pendingDebuggerAttaches.has(tabId)) {
       await pendingDebuggerAttaches.get(tabId);
+    }
+    if (options && typeof options.bypass_sw === "boolean") {
+      await chrome.debugger.sendCommand(target, "Network.enable", {});
+      await chrome.debugger.sendCommand(target, "Network.setBypassServiceWorker", {
+        bypass: options.bypass_sw,
+      });
     }
     return await fn(target);
   } finally {
@@ -202,6 +220,7 @@ export {
   probeDialogViaDebugger,
   executeScriptWithDialogGuard,
   ensureDebuggerAttached,
+  applyBypassServiceWorker,
   withDebugger,
   evalViaDebugger,
 };

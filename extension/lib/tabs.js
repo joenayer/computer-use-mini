@@ -72,7 +72,28 @@ async function ensureAgentWindow(agentId, initialUrl) {
   }
 }
 
+function verifyTabClaim(tab, params = {}) {
+  const expectedUrl =
+    typeof params.expected_url === "string" ? params.expected_url.trim() : "";
+  const expectedTitle =
+    typeof params.expected_title === "string" ? params.expected_title.trim() : "";
+  const actualUrl = tab.url || tab.pendingUrl || "";
+  const actualTitle = tab.title || "";
+  if (expectedUrl && !actualUrl.toLowerCase().includes(expectedUrl.toLowerCase())) {
+    throw new Error(
+      `Tab claim mismatch (tab_id=${tab.id}): expected_url "${expectedUrl}" did not match actual url "${actualUrl}"`
+    );
+  }
+  if (expectedTitle && !actualTitle.toLowerCase().includes(expectedTitle.toLowerCase())) {
+    throw new Error(
+      `Tab claim mismatch (tab_id=${tab.id}): expected_title "${expectedTitle}" did not match actual title "${actualTitle}"`
+    );
+  }
+  return Boolean(expectedUrl || expectedTitle);
+}
+
 async function resolveTab(params = {}) {
+  let resolved = null;
   if (params.tab_id !== undefined && params.tab_id !== null && String(params.tab_id).trim() !== "") {
     const numId = Number(params.tab_id);
     if (!Number.isFinite(numId)) {
@@ -81,31 +102,44 @@ async function resolveTab(params = {}) {
     if (closingTabIds.has(numId)) {
       throw new Error(`Tab ${numId} is already closing`);
     }
-    return await chrome.tabs.get(numId);
-  }
+    resolved = await chrome.tabs.get(numId);
+  } else {
+    const agentId = params.agent_id ? String(params.agent_id) : null;
+    if (agentId) {
+      const winId = await getValidAgentWindowId(agentId);
+      if (winId !== null) {
+        const activeInAgent = (await chrome.tabs.query({ windowId: winId, active: true })).filter(
+          (t) => !closingTabIds.has(t.id)
+        );
+        if (activeInAgent.length > 0) {
+          resolved = activeInAgent[0];
+        } else {
+          const allInAgent = (await chrome.tabs.query({ windowId: winId })).filter(
+            (t) => !closingTabIds.has(t.id)
+          );
+          if (allInAgent.length > 0) resolved = allInAgent[0];
+        }
+      }
+    }
 
-  const agentId = params.agent_id ? String(params.agent_id) : null;
-  if (agentId) {
-    const winId = await getValidAgentWindowId(agentId);
-    if (winId !== null) {
-      const activeInAgent = (await chrome.tabs.query({ windowId: winId, active: true })).filter(
+    if (!resolved) {
+      const active = (await chrome.tabs.query({ active: true, lastFocusedWindow: true })).filter(
         (t) => !closingTabIds.has(t.id)
       );
-      if (activeInAgent.length > 0) return activeInAgent[0];
-      const allInAgent = (await chrome.tabs.query({ windowId: winId })).filter(
-        (t) => !closingTabIds.has(t.id)
-      );
-      if (allInAgent.length > 0) return allInAgent[0];
+      if (active.length > 0) {
+        resolved = active[0];
+      } else {
+        const anyTabs = (await chrome.tabs.query({})).filter((t) => !closingTabIds.has(t.id));
+        if (anyTabs.length > 0) resolved = anyTabs[0];
+      }
     }
   }
 
-  const active = (await chrome.tabs.query({ active: true, lastFocusedWindow: true })).filter(
-    (t) => !closingTabIds.has(t.id)
-  );
-  if (active.length > 0) return active[0];
-  const anyTabs = (await chrome.tabs.query({})).filter((t) => !closingTabIds.has(t.id));
-  if (anyTabs.length > 0) return anyTabs[0];
-  throw new Error("No open browser tabs found");
+  if (!resolved) {
+    throw new Error("No open browser tabs found");
+  }
+  verifyTabClaim(resolved, params);
+  return resolved;
 }
 
 async function waitForTabComplete(tabId, timeoutMs = 10_000) {
@@ -276,15 +310,29 @@ async function rpcTabs(params = {}) {
       };
     }
 
-    case "focus": {
+    case "focus":
+    case "select":
+    case "claim": {
       const target = await resolveTab(params);
-      const updated = await chrome.tabs.update(target.id, { active: true });
-      if (params.focused !== false) {
+      const verified = verifyTabClaim(target, params);
+      const activate = action === "claim" ? params.active === true : true;
+      const updated = activate
+        ? await chrome.tabs.update(target.id, { active: true })
+        : target;
+      const shouldFocus =
+        action === "claim" ? params.focused === true : params.focused !== false;
+      if (shouldFocus) {
         await chrome.windows.update(target.windowId, { focused: true });
       }
+      if (action === "claim" && params._visual) {
+        applyVisualIndicator(updated, params._visual, null).catch((err) =>
+          logIgnored("tabsClaim.applyVisualIndicator", err)
+        );
+      }
       return {
-        action: "focus",
-        focused: params.focused !== false,
+        action,
+        verified,
+        focused: shouldFocus,
         ...serializeTab(updated),
       };
     }
@@ -445,6 +493,7 @@ async function rpcTabs(params = {}) {
 }
 
 export {
+  verifyTabClaim,
   resolveTab,
   waitForTabComplete,
   rpcTabs,

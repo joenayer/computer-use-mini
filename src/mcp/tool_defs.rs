@@ -223,16 +223,18 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_tabs",
-            "description": "Manage browser tabs (extension-first, CDP fallback). When done: action='release' disconnects & clears indicator/group (leaves tab open for user/return), action='close' closes with no trace, action='finish' uses user default; all=true targets all agent tabs.",
+            "description": "Manage browser tabs (extension-first, CDP fallback). Supports fail-closed expected_url/expected_title on focus/select/claim. When done: action='release' disconnects & clears indicator/group (leaves tab open), action='close' closes with no trace, action='finish' uses user default; all=true targets all agent tabs.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
-                    "action": {"type": "string", "enum": ["list", "open", "navigate", "focus", "release", "close", "finish"], "default": "list"},
+                    "action": {"type": "string", "enum": ["list", "open", "navigate", "focus", "select", "claim", "release", "close", "finish"], "default": "list"},
                     "tab_id": {"type": "string"},
                     "url": {"type": "string"},
+                    "expected_url": {"type": "string"},
+                    "expected_title": {"type": "string"},
                     "agent_id": {"type": "string"},
                     "all": {"type": "boolean", "default": false},
                     "isolated_window": {"type": "boolean", "default": false},
@@ -342,7 +344,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_inspect",
-            "description": "Extract clean page text, fast_fetch a URL without launching a browser, inspect live console/network events, read cookies, or print tab to PDF.",
+            "description": "Extract clean page text, fast_fetch URLs, youtube_transcript, Google workspace_export, WebMCP tools, live console/network events, cookies, perf, or PDF (optional bypass_sw).",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
@@ -350,7 +352,8 @@ fn build_tool_definitions() -> Value {
                     "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf"], "default": "text"},
+                    "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf", "youtube_transcript", "workspace_export", "webmcp"], "default": "text"},
+                    "bypass_sw": {"type": "boolean", "default": false},
                     "url": {"type": "string"},
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs to fetch concurrently in fast_fetch mode"},
                     "domain": {"type": "string", "description": "Optional cookie domain filter"},
@@ -484,4 +487,42 @@ fn build_tool_definitions() -> Value {
             }
         }
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_surface_stays_strictly_21_with_tab_claim_and_inspect_fast_paths() {
+        let defs = tool_definitions();
+        let arr = defs.as_array().expect("tool definitions array");
+        assert_eq!(arr.len(), 21, "MCP tool surface must remain strictly 21");
+
+        let tabs = arr
+            .iter()
+            .find(|t| t["name"] == "browser_tabs")
+            .expect("browser_tabs");
+        let tabs_props = &tabs["inputSchema"]["properties"];
+        assert!(tabs_props.get("expected_url").is_some());
+        assert!(tabs_props.get("expected_title").is_some());
+        let tab_actions = tabs_props["action"]["enum"]
+            .as_array()
+            .expect("action enum");
+        assert!(tab_actions.iter().any(|v| v == "select"));
+        assert!(tab_actions.iter().any(|v| v == "claim"));
+
+        let inspect = arr
+            .iter()
+            .find(|t| t["name"] == "browser_inspect")
+            .expect("browser_inspect");
+        let inspect_props = &inspect["inputSchema"]["properties"];
+        assert!(inspect_props.get("bypass_sw").is_some());
+        let modes = inspect_props["mode"]["enum"]
+            .as_array()
+            .expect("mode enum");
+        for m in ["youtube_transcript", "workspace_export", "webmcp"] {
+            assert!(modes.iter().any(|v| v == m), "missing inspect mode {m}");
+        }
+    }
 }
