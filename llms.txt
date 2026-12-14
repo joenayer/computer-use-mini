@@ -1,6 +1,6 @@
 # computer-use-mini (`mini-mcpd`)
 
-> Give any AI agent (Gemini, ChatGPT, Claude, Cursor, Windsurf, VS Code, or custom cloud agents) full Computer Use + Signed-In Chrome via a single HTTPS MCP URL — in one 7.7 MB safe Rust binary (~11–13 MB idle RAM, zero Node, zero Docker, zero `unsafe`).
+> Give any AI agent (Gemini, ChatGPT, Claude, Cursor, Windsurf, VS Code, or custom cloud agents) full Computer Use + Signed-In Chrome via a single HTTPS MCP URL — in one 8.6 MB Linux / 8.1 MB Windows safe Rust binary (~8 MB idle RAM, zero Node, zero Docker, zero `unsafe`).
 
 ## Core Competitive Advantages (Why `computer-use-mini` Exists)
 

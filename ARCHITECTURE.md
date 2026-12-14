@@ -7,18 +7,18 @@
 | Module | Responsibility |
 | :--- | :--- |
 | `src/main.rs` | Daemon bootstrap, Axum HTTP router, constant-time capability URL dispatch, `/ws/ext`, `/health`, `/metrics`, `/ui`, optional OAuth proxy, TCP loopback peer enforcement |
-| `src/cli.rs` | CLI subcommands & diagnostics (`--version`, `--check`, `--doctor`, `--print-url`, `--mcp-config --client`, `--print-tools`, `--tui`, `--gui` with headless Windows `--app=` launch) |
+| `src/cli.rs`, `src/cli_doctor.rs` | CLI subcommands & host/extension diagnostics (`--version`, `--check`, `--doctor`, `--print-url`, `--mcp-config --client`, `--print-tools`, `--tui`, `--gui` with headless Windows `--app=` launch) |
 | `src/mcp.rs` | JSON-RPC 2.0 / MCP (`2025-06-18` / `2025-03-26`) protocol handler, tool dispatch with recovery hints, and `batch` orchestration (`${{steps.<id>.<field>}}` interpolation, per-step retries, native image hoisting) |
 | `src/mcp/tool_defs.rs` | Static 21-tool strict JSON Schema definitions and MCP annotations |
 | `src/mcp_activity.rs` | Lock-free / bounded in-memory ring buffer tracking live MCP tool calls and latency for `/ui` |
 | `src/policy/` | `PolicyStore` & `PermissionSet` — global and per-agent capability URLs, per-agent `agent_id`/color/visual indicators, per-tool access levels (`full` / `read_only` / `scoped` / `off`), path allow/deny lists, sudo/destructive/network gates |
-| `src/guard.rs` | Defense-in-depth guards: symlink-aware Protected Path Guard (40-hop cap), hardened command/interpreter Guard, SSRF DNS/IP/redirect filter, rotating JSONL audit log (`sync_channel(4096)`) |
+| `src/guard.rs`, `src/guard_audit.rs` | Defense-in-depth guards: symlink-aware Protected Path Guard (40-hop cap), hardened command/interpreter Guard, SSRF DNS/IP/redirect filter, rotating JSONL audit log (`sync_channel(4096)` + dropped-event counter) |
 | `src/ext_bridge.rs` | Loopback WebSocket bridge (`/ws/ext`) for the MV3 browser extension (`extension/`), routing tab/snapshot/act/hybrid/tab-group/cursor commands to per-agent isolated unfocused windows |
 | `src/browser/mod.rs` | Browser tool router (`browser_tabs`, `browser_snapshot`, `browser_act`, `browser_eval`, `browser_inspect`), extension-first dispatch with dual-profile (`user` + `agent`) CDP fallback |
 | `src/browser/tabs.rs` | Tab lifecycle (`list`, `open`, `navigate`, `focus`, `close`) with `wait_for_load` and per-agent window/tab-group routing |
 | `src/browser/snapshot.rs` | Semantic ARIA/DOM snapshotting, Set-of-Mark `mode="hybrid"` JPEG capture, and O(N) `since="latest"` structural diffs |
 | `src/browser/autowait.rs` | SPA auto-wait, `wait_for` (`selector`, `text`, `url_contains`), and dialog-aware stabilization |
-| `src/browser/act.rs` | Single and multi-step `browser_act` execution (`click`, `fill`, `type`, `select`, `upload`, `navigate`, `emulate`, `block_urls`, `observe`) |
+| `src/browser/act.rs`, `src/browser/act_steps.rs`, `src/browser/transport.rs` | Single and multi-step `browser_act` execution (`click`, `fill`, `type`, `select`, `upload`, `navigate`, `emulate`, `block_urls`, `observe`) over the unified extension/CDP transport seam |
 | `src/browser/inspect.rs` | `browser_inspect` modes (`text`, `console`, `network`, `cookies`, `set_cookies`, `sync_cookies`, `perf`, `pdf`, `fast_fetch`) |
 | `src/browser/cdp/` | Native Chrome DevTools Protocol WebSocket multiplexer (`tokio-tungstenite`), dialog-aware input/eval racing, and managed headless Chromium lifecycle (`CREATE_NO_WINDOW` on Windows) |
 | `src/browser/dom_js.rs` | Shadow DOM + same-origin iframe `[N]` element mapping and Set-of-Mark badge overlay scripts |
@@ -30,9 +30,9 @@
 | `src/desktop/` | Modular non-focus-stealing background desktop GUI client (`cua-driver` / X11 MPX virtual pointer & keyboard + `xrandr` display isolation + Windows UIA + AT-SPI2 + `mode="hybrid"` capture + `wait_ms` + clipboard) |
 | `src/shell/` | Audited `shell_exec` (child env scrubbing, process-group timeouts/reaping, `CREATE_NO_WINDOW` on Windows, `sudo --preserve-env`) and persistent `portable-pty` sessions (512 KB monotonic ring buffer, `wait_for`, `wait_idle_ms`, signals) |
 | `src/sysinfo_mod.rs` | Host briefing (`about_this_machine`) and live hardware/disk/port/systemd/Windows service/Docker/Tailscale snapshot (`system_info`) |
-| `src/admin_ui/` | Modular loopback SaaS Control Center (`/ui`, `/api/admin/*`) using `env!("CARGO_PKG_VERSION")`, hot-reloaded `policy.json` editing, exact-match `/api/admin/test-link` SSRF guard, per-agent provisioning, and headless `cloudflared` Quick Tunnel (`--config ""`) management |
+| `src/admin_ui/` | Modular loopback Control Center (`/ui`, `/api/admin/*`; `handlers.rs`, `http.rs`, `tunnel.rs`, `present.rs`, and modular vanilla JS `portal.js`, `console.js`, `guide.js`, `activity.js`, `utilities{,_activity,_settings}.js`) using `env!("CARGO_PKG_VERSION")`, hot-reloaded `policy.json`, exact-match `/api/admin/test-link` SSRF guard, and headless `cloudflared` Quick Tunnel (`--config ""`) |
 | `src/tui.rs` | Native `crossterm` terminal Control Center (`mini-mcpd --tui`) |
-| `src/metrics.rs` | Atomic request, error, latency, and active-session counters exposed on `/metrics` |
+| `src/metrics.rs` | Atomic request, error, latency, and active-session counters exposed on loopback-only `/metrics` |
 
 ## Request Pipeline
 

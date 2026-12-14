@@ -1,14 +1,14 @@
 # AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.14)
 
 ## Architecture
-- Single native Rust binary (`src/main.rs` + `src/cli.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
+- Single native Rust binary (`src/main.rs`, `src/cli.rs`, `src/cli_doctor.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
 - 21 strict-schema annotated tools across modular subsystems:
   - System (`src/sysinfo_mod.rs`), Shell/PTY (`src/shell/`)
   - Modular Filesystem (`src/fs_ops/{mod,read,edit,search}.rs`)
-  - Modular Extension-First + Dual-Profile CDP Browser (`src/browser/{mod,tabs,snapshot,autowait,act,inspect,cdp,dom_js,fetch}.rs`, `src/ext_bridge.rs`, `extension/`)
+  - Modular Extension-First + Dual-Profile CDP Browser (`src/browser/{mod,tabs,snapshot,autowait,act,act_steps,inspect,transport,cdp,dom_js,fetch}.rs`, `src/ext_bridge.rs`, `extension/background.js` + `extension/lib/*.js`)
   - Modular Desktop (`src/desktop/`), Modular SaaS Control Center Web UI (`src/admin_ui/`), TUI (`src/tui.rs`)
   - Compound `batch` with `${{steps.<id>.<field>}}` chaining, per-step retries & image hoisting (`src/mcp.rs`, `src/mcp/tool_defs.rs`, `src/mcp_activity.rs`)
-- Guardrails, policy, and telemetry in `src/guard.rs`, `src/policy/`, and `src/metrics.rs`. Zero `unsafe` code (`unsafe_code = "forbid"`).
+- Guardrails, audit log, policy, and telemetry in `src/guard.rs`, `src/guard_audit.rs`, `src/policy/`, and `src/metrics.rs`. Zero `unsafe` code (`unsafe_code = "forbid"`).
 
 ## Mandatory Verification Before Committing
 ```bash
@@ -36,4 +36,4 @@ make verify-win
 11. **Canonical Release Asset Parity & Extension Hygiene**: Release archive names across `scripts/install.sh`, `scripts/install.ps1`, `Makefile`, and `.woodpecker/ci.yml` MUST stay synchronized (Guardrail #11), and `extension/` MUST never hardcode stale version literals (Guardrail #12).
 12. **Public OSS Community Standards**: Required community docs (`README.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md`, `CHANGELOG.md`, `docs/PRIVACY.md`, issue/PR templates) and `extension/manifest.json` `homepage_url` must remain present with zero private legacy ops scripts tracked (Guardrail #13).
 13. **Panic-Free Production Rust**: Zero non-regex production `.unwrap()`/`.expect()` calls (Guardrail #14) and zero production `panic!`/`todo!`/`unimplemented!`/`dbg!` macros (Guardrail #15) across all non-test `src/**/*.rs`.
-14. **Chrome Extension JS, Manifest & DOM Safety**: All `extension/*.js` files must pass `node --check`, every asset referenced in `extension/manifest.json` must exist on disk (Guardrail #16), and `extension/*.js` must contain zero DOM HTML injection sinks (`innerHTML`, `outerHTML`, `document.write`, Guardrail #17).
+14. **Chrome Extension JS, Manifest & DOM Safety**: All `extension/**/*.js` and `src/admin_ui/*.js` files must pass `node --check`, every asset referenced in `extension/manifest.json` must exist on disk (Guardrail #16), and `extension/**/*.js` + `src/admin_ui/*.js` must contain zero DOM HTML injection sinks (`innerHTML`, `outerHTML`, `document.write`, Guardrail #17).
