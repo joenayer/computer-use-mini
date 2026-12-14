@@ -10,6 +10,7 @@
 import {
   activeDialogs,
   lastSnapshots,
+  logIgnored,
   pendingSomCleanup,
   sleepMs,
 } from "./state.js";
@@ -20,6 +21,7 @@ import {
 import { waitIfTabPaused } from "./visuals.js";
 import { resolveTab } from "./tabs.js";
 import { injectedSnapshotPass } from "./dom_walker.js";
+import { mergeChildFrameSnapshots } from "./frame_routing.js";
 
 // Chrome MV3 enforces MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec per extension).
 // Serialize and pace captureVisibleTab calls across concurrent agents to avoid quota errors.
@@ -36,7 +38,9 @@ function injectedRemoveSomOverlay() {
 
 function enqueueCapture(fn) {
   const run = captureChain.then(fn, fn);
-  captureChain = run.catch(() => {});
+  captureChain = run.catch((err) => {
+    logIgnored("snapshot.captureChain", err);
+  });
   return run;
 }
 
@@ -106,8 +110,36 @@ function stripRefPrefix(row) {
       const after = row.slice(close + 1);
       return after.startsWith(" ") ? after.slice(1) : after;
     }
+    const frameMatch = /^(f\d+):\d+$/i.exec(inner);
+    if (frameMatch) {
+      const after = row.slice(close + 1);
+      const trimmed = after.startsWith(" ") ? after.slice(1) : after;
+      return `${frameMatch[1].toLowerCase()}: ${trimmed}`;
+    }
   }
   return row;
+}
+
+async function runSnapshotPassWithFallback(tabId, args, includeFrames) {
+  if (!includeFrames) {
+    return executeScriptWithDialogGuard(tabId, {
+      func: injectedSnapshotPass,
+      args,
+    });
+  }
+  try {
+    return await executeScriptWithDialogGuard(tabId, {
+      target: { tabId, allFrames: true },
+      func: injectedSnapshotPass,
+      args,
+    });
+  } catch (err) {
+    logIgnored("rpcSnapshot.allFrames", err);
+    return executeScriptWithDialogGuard(tabId, {
+      func: injectedSnapshotPass,
+      args,
+    });
+  }
 }
 
 function diffSnapshotRows(prev, curr) {
@@ -151,6 +183,7 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   const query = typeof params.query === "string" ? params.query : "";
   const maxElements = Number(params.max_elements) || 120;
   const viewportOnly = Boolean(params.viewport_only);
+  const includeFrames = params.include_frames !== false;
   const diffMode = params.since === "latest";
   const rawQuality = Number(params.quality ?? params.screenshot_quality);
   const quality = Number.isFinite(rawQuality) && rawQuality > 0 ? Math.max(20, Math.min(95, Math.round(rawQuality))) : 55;
@@ -188,10 +221,8 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   }
 
   // Overlap tab activation with DOM walk + fused SoM overlay render when capturing a background tab
-  const scriptGuardPromise = executeScriptWithDialogGuard(tab.id, {
-    func: injectedSnapshotPass,
-    args: [query, maxElements, viewportOnly, wantSom],
-  });
+  const scriptArgs = [query, maxElements, viewportOnly, wantSom];
+  const scriptGuardPromise = runSnapshotPassWithFallback(tab.id, scriptArgs, includeFrames);
 
   let guardRes;
   let tabIsActive = Boolean(tab.active);
@@ -214,9 +245,29 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
       rows: [],
     });
   }
-  const snap = guardRes.results?.[0]?.result;
+  const results = Array.isArray(guardRes.results) ? guardRes.results : [];
+  const mainEntry = results.find((r) => r && r.frameId === 0) || results[0];
+  const snap = mainEntry?.result;
+  const mainUrl = snap?.url || tab.url || "";
 
-  const rows = Array.isArray(snap?.rows) ? snap.rows : [];
+  let rows;
+  let crossOriginFrames = [];
+  let blockers;
+  if (includeFrames && results.length > 1) {
+    const childRowBudget = Math.max(40, Math.min(maxElements, 160));
+    const merged = mergeChildFrameSnapshots(snap, results, mainUrl, {
+      maxFrames: 8,
+      maxRowsPerFrame: 40,
+      maxTotalChildRows: childRowBudget,
+    });
+    rows = merged.rows;
+    crossOriginFrames = merged.frames;
+    blockers = merged.blockers;
+  } else {
+    rows = Array.isArray(snap?.rows) ? snap.rows : [];
+    blockers = Array.isArray(snap?.blockers) ? snap.blockers : [];
+  }
+
   const shouldCache = !query && !viewportOnly;
   const cacheKey = String(tab.id);
   let renderedTree;
@@ -237,27 +288,33 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
     outRows = rows;
   }
 
+  const childInteractive = crossOriginFrames.reduce((sum, f) => sum + (f.count || 0), 0);
   const out = {
     tab_id: String(tab.id),
     window_id: tab.windowId,
     mode,
-    url: snap?.url || tab.url || "",
+    url: mainUrl,
     title: snap?.title || tab.title || "",
     viewport: snap?.viewport || null,
-    total_interactive: snap?.total_interactive || 0,
+    total_interactive: (snap?.total_interactive || 0) + childInteractive,
     diff: diffMode,
     tree: renderedTree,
     rows: outRows,
   };
-  if (Array.isArray(snap?.blockers) && snap.blockers.length > 0) {
-    out.blockers = snap.blockers;
+  if (blockers.length > 0) {
+    out.blockers = blockers;
+  }
+  if (crossOriginFrames.length > 0) {
+    out.cross_origin_frames = crossOriginFrames;
   }
   if (snap?.truncated) {
     out.truncated = snap.truncated;
   }
 
   if (wantScreenshot) {
-    const somRendered = Boolean(snap?.som_rendered);
+    const somRendered = Boolean(
+      snap?.som_rendered || results.some((r) => r && r.result && r.result.som_rendered)
+    );
     try {
       out.screenshot_jpeg_b64 = await captureTabJpegBase64(tab, quality, tabIsActive);
     } finally {
@@ -266,10 +323,12 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
         // an immediate visual snapshot waits if needed, and injectedSnapshotPass strips any leftover.
         const cleanupP = chrome.scripting
           .executeScript({
-            target: { tabId: tab.id },
+            target: { tabId: tab.id, allFrames: includeFrames },
             func: injectedRemoveSomOverlay,
           })
-          .catch(() => {})
+          .catch((err) => {
+            logIgnored("rpcSnapshot.somCleanup", err);
+          })
           .finally(() => {
             if (pendingSomCleanup.get(tab.id) === cleanupP) {
               pendingSomCleanup.delete(tab.id);
