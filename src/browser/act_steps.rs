@@ -1,9 +1,6 @@
-use super::autowait::{
-    format_step_error, selector_autowait_timeout_ms, SettleConfig, SELECTOR_AUTOWAIT_POLL_MS,
-    SPA_SETTLE_POLL_MS, SPA_SETTLE_QUIET_MS,
-};
+use super::act_cdp_ops::{build_wait_for_probe_js, BLOCKER_CLEAR_POLL_MS};
+use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::cdp::{ActiveProfile, TabSession};
-use super::transport::modifier_mask;
 use super::{dom_js, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -116,35 +113,24 @@ pub(super) fn compute_micro_delta(
 
 const SUPPORTED_BROWSER_ACTIONS: &str = "click, double_click, right_click, hover, drag, fill, type, press_key, select, upload, dialog, scroll, wait_ms, navigate, wait_for, emulate, block_urls";
 
-const ALPHA_KEY_CODES: [&str; 26] = [
-    "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL",
-    "KeyM", "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX",
-    "KeyY", "KeyZ",
-];
-
-const DIGIT_KEY_CODES: [&str; 10] = [
-    "Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8",
-    "Digit9",
-];
-
-struct StepCtx<'a> {
-    profile: &'a ActiveProfile,
-    tab_id: &'a str,
-    step: &'a Value,
-    idx: usize,
-    total_steps: usize,
-    target_entry_js: String,
-    autowait_ms: Option<u64>,
+pub(super) struct StepCtx<'a> {
+    pub(super) profile: &'a ActiveProfile,
+    pub(super) tab_id: &'a str,
+    pub(super) step: &'a Value,
+    pub(super) idx: usize,
+    pub(super) total_steps: usize,
+    pub(super) target_entry_js: String,
+    pub(super) autowait_ms: Option<u64>,
 }
 
 impl<'a> StepCtx<'a> {
-    fn autowait_deadline(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn autowait_deadline(&self) -> Option<tokio::time::Instant> {
         self.autowait_ms
             .filter(|&ms| ms > 0)
             .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms))
     }
 
-    fn err(&self, action: &str, err: anyhow::Error) -> anyhow::Error {
+    pub(super) fn err(&self, action: &str, err: anyhow::Error) -> anyhow::Error {
         format_step_error(self.idx, self.total_steps, action, self.step, err)
     }
 }
@@ -193,37 +179,6 @@ impl BrowserEngine {
         })
     }
 
-    fn key_info(key: &str) -> (i64, &'static str) {
-        match key {
-            "Enter" => (13, "Enter"),
-            "Tab" => (9, "Tab"),
-            "Escape" => (27, "Escape"),
-            "Backspace" => (8, "Backspace"),
-            "Delete" => (46, "Delete"),
-            "ArrowUp" => (38, "ArrowUp"),
-            "ArrowDown" => (40, "ArrowDown"),
-            "ArrowLeft" => (37, "ArrowLeft"),
-            "ArrowRight" => (39, "ArrowRight"),
-            "Home" => (36, "Home"),
-            "End" => (35, "End"),
-            "PageUp" => (33, "PageUp"),
-            "PageDown" => (34, "PageDown"),
-            "Space" | " " => (32, "Space"),
-            s if s.len() == 1 => {
-                let b = s.as_bytes()[0];
-                if b.is_ascii_alphabetic() {
-                    let upper = b.to_ascii_uppercase();
-                    (i64::from(upper), ALPHA_KEY_CODES[(upper - b'A') as usize])
-                } else if b.is_ascii_digit() {
-                    (i64::from(b), DIGIT_KEY_CODES[(b - b'0') as usize])
-                } else {
-                    (0, "")
-                }
-            }
-            _ => (0, ""),
-        }
-    }
-
     pub(super) async fn execute_cdp_step(
         &self,
         profile: &ActiveProfile,
@@ -267,62 +222,6 @@ impl BrowserEngine {
                 "unknown browser action '{other}'; supported: {SUPPORTED_BROWSER_ACTIONS}"
             )),
         }
-    }
-
-    async fn eval_dialog_aware(
-        &self,
-        ctx: &StepCtx<'_>,
-        sess: &mut Arc<TabSession>,
-        expression: &str,
-        return_by_value: bool,
-    ) -> Result<Value> {
-        let params = if return_by_value {
-            json!({"expression": expression, "returnByValue": true})
-        } else {
-            json!({"expression": expression})
-        };
-        self.call_tab_cdp_dialog_aware(ctx.profile, ctx.tab_id, sess, "Runtime.evaluate", params)
-            .await
-    }
-
-    async fn dispatch_mouse(
-        &self,
-        ctx: &StepCtx<'_>,
-        sess: &mut Arc<TabSession>,
-        params: Value,
-    ) -> Result<()> {
-        self.call_tab_cdp_dialog_aware(
-            ctx.profile,
-            ctx.tab_id,
-            sess,
-            "Input.dispatchMouseEvent",
-            params,
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn dispatch_mouse_click(
-        &self,
-        ctx: &StepCtx<'_>,
-        sess: &mut Arc<TabSession>,
-        x: f64,
-        y: f64,
-        button: &str,
-        click_count: i64,
-    ) -> Result<()> {
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count}),
-        )
-        .await?;
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count}),
-        )
-        .await
     }
 
     async fn step_pointer(
@@ -391,46 +290,6 @@ impl BrowserEngine {
             }
         }
         Ok(json!({"action": action, "ok": true, "x": cx, "y": cy}))
-    }
-
-    async fn step_drag(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let coord = |k: &str| {
-            ctx.step
-                .get(k)
-                .and_then(|v| v.as_f64())
-                .ok_or_else(|| anyhow!("missing '{k}'"))
-        };
-        let (from_x, from_y, to_x, to_y) = (
-            coord("from_x")?,
-            coord("from_y")?,
-            coord("to_x")?,
-            coord("to_y")?,
-        );
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mouseMoved", "x": from_x, "y": from_y}),
-        )
-        .await?;
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1}),
-        )
-        .await?;
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mouseMoved", "x": to_x, "y": to_y, "buttons": 1}),
-        )
-        .await?;
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1}),
-        )
-        .await?;
-        Ok(json!({"action": "drag", "ok": true}))
     }
 
     async fn step_text_input(
@@ -504,36 +363,6 @@ impl BrowserEngine {
         Ok(json!({"action": action, "ok": true, "chars": text.len(), "submit": submit}))
     }
 
-    async fn step_press_key(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let key = ctx
-            .step
-            .get("key")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("missing 'key'"))?;
-        let (vk, code) = Self::key_info(key);
-        let mods = modifier_mask(ctx.step);
-        for event_type in ["keyDown", "keyUp"] {
-            let mut payload = json!({
-                "type": event_type,
-                "key": key,
-                "windowsVirtualKeyCode": vk,
-                "modifiers": mods
-            });
-            if !code.is_empty() {
-                payload["code"] = json!(code);
-            }
-            self.call_tab_cdp_dialog_aware(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Input.dispatchKeyEvent",
-                payload,
-            )
-            .await?;
-        }
-        Ok(json!({"action": "press_key", "key": key, "modifiers": mods, "ok": true}))
-    }
-
     async fn step_select(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
         let value = ctx
             .step
@@ -573,95 +402,6 @@ impl BrowserEngine {
         }
     }
 
-    async fn step_upload(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let files: Vec<String> = ctx
-            .step
-            .get("files")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .ok_or_else(|| anyhow!("missing 'files' array for upload"))?;
-        let resolve_js = dom_js::resolve_element_js(&ctx.target_entry_js);
-        let deadline = ctx.autowait_deadline();
-        let resolved_obj_id: Option<String> = loop {
-            let eval_obj = self
-                .eval_dialog_aware(ctx, sess, &resolve_js, false)
-                .await?;
-            if eval_obj.get("dialog_opened").is_some() {
-                break None;
-            }
-            if let Some(exc) = eval_obj.get("exceptionDetails") {
-                return Err(ctx.err("upload", anyhow!("upload locate failed: {exc}")));
-            }
-            if let Some(oid) = eval_obj
-                .pointer("/result/objectId")
-                .and_then(|v| v.as_str())
-            {
-                break Some(oid.to_string());
-            }
-            match deadline {
-                Some(dl) if tokio::time::Instant::now() < dl => {
-                    tokio::time::sleep(Duration::from_millis(SELECTOR_AUTOWAIT_POLL_MS)).await;
-                }
-                _ => {
-                    return Err(
-                        ctx.err("upload", anyhow!("file input element not found for upload"))
-                    );
-                }
-            }
-        };
-        if let Some(obj_id) = resolved_obj_id {
-            self.call_tab_cdp(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "DOM.setFileInputFiles",
-                json!({"objectId": obj_id, "files": files}),
-            )
-            .await?;
-            Ok(json!({"action": "upload", "files": files.len(), "ok": true}))
-        } else {
-            Ok(json!({"action": "upload", "ok": false, "blocked_by_dialog": true}))
-        }
-    }
-
-    async fn step_dialog(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let accept = ctx
-            .step
-            .get("accept")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let mut p = json!({"accept": accept});
-        if let Some(pt) = ctx.step.get("prompt_text").and_then(|v| v.as_str()) {
-            p["promptText"] = json!(pt);
-        }
-        let dlg_res = self
-            .call_tab_cdp(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Page.handleJavaScriptDialog",
-                p,
-            )
-            .await;
-        // Clear tracked dialog state on success or when Chrome reports no dialog is open
-        match dlg_res {
-            Ok(_) => {
-                sess.clear_pending_dialog();
-                Ok(json!({"action": "dialog", "accept": accept, "ok": true}))
-            }
-            Err(e) => {
-                if e.to_string().contains("No dialog is showing") {
-                    sess.clear_pending_dialog();
-                }
-                Err(e)
-            }
-        }
-    }
-
     async fn step_scroll(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
         let dx = ctx
             .step
@@ -688,188 +428,84 @@ impl BrowserEngine {
         Ok(json!({"action": "wait_ms", "ms": ms, "ok": true}))
     }
 
-    async fn step_navigate(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let url = ctx
-            .step
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("navigate step requires 'url'"))?;
-        let wait_for_load = ctx
-            .step
-            .get("wait_for_load")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let wait_ms = ctx
-            .step
-            .get("timeout_ms")
-            .or_else(|| ctx.step.get("wait_ms"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(8_000)
-            .min(20_000);
-        self.call_tab_cdp(
-            ctx.profile,
-            ctx.tab_id,
-            sess,
-            "Page.navigate",
-            json!({"url": url}),
-        )
-        .await?;
-        if wait_for_load && url != "about:blank" {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            let _ = self
-                .settle_cdp_session(
-                    ctx.profile,
-                    ctx.tab_id,
-                    sess,
-                    SettleConfig {
-                        quiet_window_ms: SPA_SETTLE_QUIET_MS,
-                        max_wait_ms: wait_ms,
-                        poll_interval_ms: SPA_SETTLE_POLL_MS,
-                    },
-                )
-                .await;
-        }
-        self.last_snapshots
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(ctx.tab_id);
-        Ok(json!({"action": "navigate", "url": url, "ok": true}))
-    }
-
     async fn step_wait_for(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
+        let sel = ctx.step.get("selector").and_then(|v| v.as_str());
+        let text = ctx.step.get("text").and_then(|v| v.as_str());
+        let url_contains = ctx.step.get("url_contains").and_then(|v| v.as_str());
+        let url_not_contains = ctx
+            .step
+            .get("url_not_contains")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let blocker_cleared = ctx
+            .step
+            .get("blocker_cleared")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let max_timeout = if blocker_cleared || url_not_contains.is_some() {
+            120_000
+        } else {
+            20_000
+        };
         let timeout_ms = ctx
             .step
             .get("ms")
             .or_else(|| ctx.step.get("timeout_ms"))
             .and_then(|v| v.as_u64())
             .unwrap_or(5000)
-            .min(20_000);
-        let sel = ctx.step.get("selector").and_then(|v| v.as_str());
-        let text = ctx.step.get("text").and_then(|v| v.as_str());
-        let url_contains = ctx.step.get("url_contains").and_then(|v| v.as_str());
-        if sel.is_none() && text.is_none() && url_contains.is_none() {
-            return Err(anyhow!(
-                "wait_for requires 'selector', 'text', or 'url_contains'"
-            ));
-        }
-        let mut checks: Vec<String> = Vec::new();
-        if let Some(s) = sel {
-            checks.push(dom_js::wait_for_selector_js(s)?);
-        }
-        if let Some(t) = text {
-            checks.push(dom_js::wait_for_text_js(t)?);
-        }
-        if let Some(u) = url_contains {
-            checks.push(dom_js::wait_for_url_contains_js(u)?);
-        }
-        let check_js = if checks.len() == 1 {
-            checks.remove(0)
+            .min(max_timeout);
+
+        let check_js =
+            build_wait_for_probe_js(sel, text, url_contains, url_not_contains, blocker_cleared)?;
+        let poll_ms = if blocker_cleared {
+            BLOCKER_CLEAR_POLL_MS
         } else {
-            format!(
-                "({})",
-                checks
-                    .iter()
-                    .map(|c| format!("Boolean({c})"))
-                    .collect::<Vec<_>>()
-                    .join(" && ")
-            )
+            80
         };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
         let mut found = false;
         let mut saw_dialog = false;
+        let mut matched_url = String::new();
         while tokio::time::Instant::now() < deadline {
             if let Ok(r) = self.eval_dialog_aware(ctx, sess, &check_js, true).await {
                 if r.get("dialog_opened").is_some() {
                     saw_dialog = true;
                     break;
                 }
-                if r.pointer("/result/value").and_then(|v| v.as_bool()) == Some(true) {
-                    found = true;
-                    break;
+                if let Some(val) = r.pointer("/result/value") {
+                    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        matched_url = val
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        found = true;
+                        break;
+                    }
                 }
             }
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            tokio::time::sleep(Duration::from_millis(poll_ms)).await;
         }
         if saw_dialog {
             Ok(json!({"action": "wait_for", "ok": false, "blocked_by_dialog": true}))
+        } else if !found {
+            Err(anyhow!("wait_for timed out after {timeout_ms}ms"))
+        } else if blocker_cleared {
+            Ok(json!({
+                "action": "wait_for",
+                "ok": true,
+                "blocker_cleared": true,
+                "url": matched_url
+            }))
+        } else if url_not_contains.is_some() {
+            Ok(json!({
+                "action": "wait_for",
+                "ok": true,
+                "url": matched_url
+            }))
         } else {
-            if !found {
-                return Err(anyhow!("wait_for timed out after {timeout_ms}ms"));
-            }
             Ok(json!({"action": "wait_for", "ok": true}))
         }
-    }
-
-    async fn step_emulate(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        if let (Some(w), Some(h)) = (
-            ctx.step.get("width").and_then(|v| v.as_i64()),
-            ctx.step.get("height").and_then(|v| v.as_i64()),
-        ) {
-            let mobile = ctx
-                .step
-                .get("mobile")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let dsf = ctx
-                .step
-                .get("device_scale_factor")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0);
-            self.call_tab_cdp(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Emulation.setDeviceMetricsOverride",
-                json!({"width": w, "height": h, "deviceScaleFactor": dsf, "mobile": mobile}),
-            )
-            .await?;
-        }
-        let mut features = Vec::new();
-        if let Some(dark) = ctx.step.get("dark_mode").and_then(|v| v.as_bool()) {
-            features.push(json!({"name": "prefers-color-scheme", "value": if dark { "dark" } else { "light" }}));
-        }
-        if let Some(rm) = ctx.step.get("reduced_motion").and_then(|v| v.as_bool()) {
-            features.push(json!({"name": "prefers-reduced-motion", "value": if rm { "reduce" } else { "no-preference" }}));
-        }
-        if !features.is_empty() {
-            self.call_tab_cdp(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Emulation.setEmulatedMedia",
-                json!({"features": features}),
-            )
-            .await?;
-        }
-        Ok(json!({"action": "emulate", "ok": true}))
-    }
-
-    async fn step_block_urls(
-        &self,
-        ctx: &StepCtx<'_>,
-        sess: &mut Arc<TabSession>,
-    ) -> Result<Value> {
-        let patterns: Vec<String> = ctx
-            .step
-            .get("patterns")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.call_tab_cdp(
-            ctx.profile,
-            ctx.tab_id,
-            sess,
-            "Network.setBlockedURLs",
-            json!({"urls": patterns}),
-        )
-        .await?;
-        Ok(json!({"action": "block_urls", "count": patterns.len(), "ok": true}))
     }
 }
 
