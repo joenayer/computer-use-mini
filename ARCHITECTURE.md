@@ -1,4 +1,4 @@
-# Architecture (`v0.10.26`)
+# Architecture (`v0.10.27`)
 
 `computer-use-mini` (`mini-mcpd`) compiles a full-stack computer-use and browser-use MCP server into a single zero-`unsafe` Rust binary (`[lints.rust] unsafe_code = "forbid"`), verified on every commit by `scripts/check_guardrails.sh`, `make verify`, and `make verify-win`.
 

@@ -11,7 +11,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-c23b19?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10704c?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-202224?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.26-c23b19?style=flat-square&logoColor=white" alt="v0.10.26" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.27-c23b19?style=flat-square&logoColor=white" alt="v0.10.27" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-28292a?style=flat-square&logoColor=white" alt="Linux | Windows | macOS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-63676c?style=flat-square&logoColor=white" alt="MIT OR Apache-2.0 License" /></a>
 </p>
@@ -53,7 +53,7 @@ New to MCP? See the plain-English **[Beginner Guides](docs/guides/README.md)** (
 <details>
 <summary>Advanced / CLI options</summary>
 
-Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.26` and `MINI_MCP_INSTALL_DIR=...`, or configure from the terminal:
+Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.27` and `MINI_MCP_INSTALL_DIR=...`, or configure from the terminal:
 
 ```bash
 mini-mcpd --init --preset gemini-safe --client gemini

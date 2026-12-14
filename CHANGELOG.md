@@ -3,6 +3,12 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.27] - 2026-12-14
+
+### Improved
+- **Beginner-friendly first-run onboarding & Chrome setup (`README.md`, `scripts/install.sh`, `scripts/install.ps1`, `src/admin_ui/guide.js`, `src/admin_ui/utilities_settings.js`)**: Simplified the first-run walkthrough, installer prompts, and Control Center Chrome extension setup steps so new users can install `mini-mcpd`, load the extension, and connect their AI client with minimal friction.
+- **Public release preparation**: Scrubbed legacy pre-`v0.9.6` host/path strings from historical commits and tags prior to opening `joenayer/computer-use-mini` as a public repository.
+
 ## [0.10.26] - 2026-12-14
 
 ### Fixed & Improved
