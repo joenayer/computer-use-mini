@@ -3,6 +3,21 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.17] - 2026-12-14
+
+### Added
+- **Cross-origin `<iframe>` piercing & frame-scoped `[f<id>:<N>]` routing**: `browser_snapshot` collects visible cross-origin child frames (capped to 8 frames, skipping `chrome-extension://`) via `extension/lib/frame_routing.js` and `browser_act` routes frame-scoped refs directly to `{ tabId, frameIds: [frameId] }`.
+- **Stale-ref fingerprint auto-recovery**: `extension/lib/dom_walker.js` records compact non-sensitive structural fingerprints in `window.__mcpRefMeta`; `extension/lib/actions_injected.js` auto-recovers disconnected SPA refs strictly when a unique visible match exists (`re_resolved: true`) and fails closed on ambiguity (`stale_ref: true`, `candidate_count`).
+- **Click hit-test occlusion guard**: Before dispatching clicks, `actions_injected.js` checks `deepElementFromPoint`, auto-scrolls to viewport center if occluded, and fails closed with `occluded_by` metadata (unless `force: true`).
+- **Handoff auto-resume `wait_for` conditions**: Added `url_not_contains` and `blocker_cleared: true` (400 ms poll) in both MV3 extension (`extension/lib/actions.js`) and CDP (`src/browser/act_steps.rs`).
+- **Download completion watcher in `browser_inspect`**: Added `mode="downloads"` and `mode="wait_download"` in `src/browser/inspect.rs` (0 new tools, 0 new Chrome permissions, protected-path guarded via `check_path_guard`), waiting for `.crdownload`/`.part`/`.tmp` settle and returning SHA-256.
+- **Real headless Chrome Hostile-DOM E2E suite (`tests/hostile_dom_e2e.mjs`)**: Zero-dependency Node + Blink/V8 CDP regression suite verifying all 8 hostile-DOM scenarios (redaction, Shadow DOM, turn-1 blockers, same-origin iframes, 20k-node budget, React controlled inputs, stale-ref recovery/ambiguity, click occlusion/force).
+- **WebSocket handshake watchdog & Linux KWallet deadlock check**: Added 10s handshake watchdog in `extension/lib/transport.js` and `check_linux_keyring_deadlock` in `src/cli_doctor.rs`.
+- **Guardrails 22–24**: Enforces `tests/hostile_dom_e2e.mjs` syntax, zero bare `catch (_) {}`/`eval(` in extension JS, and `<= 850 LOC` per `extension/lib/*.js`.
+
+### Changed
+- **Modularized browser actions**: Split `extension/lib/actions.js` (949 → 641 LOC) + `extension/lib/actions_cdp.js` (389 LOC) and `src/browser/act_steps.rs` (966 → 602 LOC) + `src/browser/act_cdp_ops.rs` (549 LOC).
+
 ## [0.10.16] - 2026-12-14
 
 ### Added

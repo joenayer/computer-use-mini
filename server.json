@@ -7,7 +7,7 @@
     "url": "https://github.com/joenayer/computer-use-mini",
     "source": "github"
   },
-  "version": "0.10.16",
+  "version": "0.10.17",
   "remotes": [
     {
       "type": "streamable-http",
