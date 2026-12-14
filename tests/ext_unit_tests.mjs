@@ -1059,6 +1059,92 @@ test("visuals.js: Skydive-inspired double-Escape instant stop (repeat-guarded, c
   );
 });
 
+import { injectedExtractText } from "../extension/lib/extract_text.js";
+
+test("extract_text.js: shared single-source text extractor imported by inspect.js and embedded in dom_js.rs", () => {
+  assert.equal(typeof injectedExtractText, "function", "injectedExtractText must be an exported function");
+
+  const extractSrc = readFileSync(new URL("../extension/lib/extract_text.js", import.meta.url), "utf8");
+  const inspectSrc = readFileSync(new URL("../extension/lib/inspect.js", import.meta.url), "utf8");
+  const domJsSrc = readFileSync(new URL("../src/browser/dom_js.rs", import.meta.url), "utf8");
+
+  const loc = extractSrc.split(/\r?\n/).length;
+  assert.ok(loc <= 200, `expected extract_text.js <= 200 LOC, got ${loc}`);
+  assert.ok(extractSrc.includes('"SVG"'), "extract_text.js must skip SVG elements");
+  assert.ok(extractSrc.includes("checkVisibility(VIS_OPTS)"), "extract_text.js must include checkVisibility fast path");
+  assert.ok(inspectSrc.includes('import { injectedExtractText } from "./extract_text.js"'), "inspect.js must import injectedExtractText");
+  assert.ok(
+    domJsSrc.includes('include_str!("../../extension/lib/extract_text.js")'),
+    "src/browser/dom_js.rs must embed extension/lib/extract_text.js via include_str!"
+  );
+
+  // Run injectedExtractText against a lightweight synthetic DOM tree (block, inline, hidden, SVG, shadow, slot)
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevWin = globalThis.window;
+  const makeEl = (tag, { hidden = false, ariaHidden = null, display = "block", children = [], shadowRoot = null, assigned = null } = {}) => ({
+    nodeType: 1,
+    tagName: tag,
+    hidden,
+    childNodes: children,
+    shadowRoot,
+    getAttribute: (k) => (k === "aria-hidden" ? ariaHidden : null),
+    hasAttribute: () => false,
+    checkVisibility: () => !hidden && display !== "none",
+    assignedNodes: assigned ? () => assigned : undefined,
+    ownerDocument: null,
+  });
+  const txt = (v) => ({ nodeType: 3, nodeValue: v });
+  try {
+    const slotChild = txt("Slotted Item");
+    const shadowFrag = {
+      nodeType: 11,
+      childNodes: [
+        makeEl("H2", { children: [txt("Shadow Heading")] }),
+        makeEl("SLOT", { assigned: [slotChild] }),
+      ],
+    };
+    const body = makeEl("BODY", {
+      children: [
+        makeEl("H1", { children: [txt("Main Title")] }),
+        makeEl("DIV", { hidden: true, children: [txt("Hidden Secret")] }),
+        makeEl("SPAN", { ariaHidden: "true", children: [txt("Aria Hidden")] }),
+        makeEl("SVG", { children: [txt("Svg Noise")] }),
+        makeEl("X-CARD", { shadowRoot: shadowFrag }),
+        makeEl("TABLE", {
+          children: [
+            makeEl("TR", {
+              children: [
+                makeEl("TD", { children: [txt("ColA")] }),
+                makeEl("TD", { children: [txt("ColB")] }),
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+    globalThis.document = { body, title: "Synthetic Page" };
+    globalThis.location = { href: "https://example.test/page" };
+    globalThis.window = { getComputedStyle: () => ({ display: "block", visibility: "visible" }) };
+
+    const out = injectedExtractText({ maxChars: 500 });
+    assert.equal(out.url, "https://example.test/page");
+    assert.equal(out.title, "Synthetic Page");
+    assert.equal(out.truncated, false);
+    assert.ok(out.text.includes("Main Title"), "expected Main Title");
+    assert.ok(out.text.includes("Shadow Heading"), "expected Shadow Heading");
+    assert.ok(out.text.includes("Slotted Item"), "expected Slotted Item");
+    assert.ok(out.text.includes("ColA ColB"), "expected table cells separated by space");
+    assert.equal(out.text.includes("Hidden Secret"), false, "hidden node must be excluded");
+    assert.equal(out.text.includes("Aria Hidden"), false, "aria-hidden node must be excluded");
+    assert.equal(out.text.includes("Svg Noise"), false, "SVG node must be excluded");
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    globalThis.window = prevWin;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
