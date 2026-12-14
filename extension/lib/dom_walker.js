@@ -31,6 +31,8 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
 
   const refMap = {};
   window.__mcpRefMap = refMap;
+  const refMeta = new Map();
+  window.__mcpRefMeta = refMeta;
   const refWeakMap = window.__mcpRefWeakMap || (window.__mcpRefWeakMap = new WeakMap());
   let nextId = Number.isInteger(window.__mcpRefNextId) && window.__mcpRefNextId > 0 ? window.__mcpRefNextId : 1;
 
@@ -208,6 +210,30 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
             (sensitive ? '' : node.value) ||
             ''
           ).replace(/\s+/g, ' ').trim().slice(0, 80);
+
+          const fpName = (
+            ariaLabel ||
+            (!sensitive && !node.isContentEditable && tag !== 'input' && tag !== 'textarea' && tag !== 'select' ? rawText : '') ||
+            node.placeholder ||
+            node.title ||
+            (tag === 'input' && /^(button|submit|reset)$/i.test(node.type || '') ? (node.getAttribute('value') || '') : '') ||
+            ''
+          ).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80);
+          refMeta.set(String(id), {
+            tag,
+            role: String(role || '').trim().toLowerCase().slice(0, 40),
+            name: fpName,
+            id: (node.id || '').trim().toLowerCase().slice(0, 80),
+            testId: (
+              node.getAttribute('data-testid') ||
+              node.getAttribute('data-test-id') ||
+              node.getAttribute('data-cy') ||
+              ''
+            ).trim().toLowerCase().slice(0, 80),
+            attrName: (node.getAttribute('name') || '').trim().toLowerCase().slice(0, 80),
+            type: (tag === 'input' || tag === 'button' ? (node.getAttribute('type') || node.type || '') : '')
+              .trim().toLowerCase().slice(0, 40),
+          });
 
           const isFormVal = tag === 'input' || tag === 'textarea' || tag === 'select';
           const rawVal = isFormVal ? String(node.value || '') : node.isContentEditable ? String(node.textContent || '') : '';
