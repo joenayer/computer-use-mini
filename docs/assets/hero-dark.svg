@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="computer-use-mini: Single-Binary Safe Rust Computer-Use and Signed-In Chrome MCP Server (Dark)">
+  <rect width="1200" height="320" rx="14" fill="#1e1f20"/>
+  <rect x="0.5" y="0.5" width="1199" height="319" rx="13.5" fill="none" stroke="#3d4042" stroke-width="1"/>
+
+  <!-- Top Operate-mode Control Center bar -->
+  <circle cx="48" cy="36" r="4.5" fill="#75d9ac"/>
+  <text x="62" y="40" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" letter-spacing="0.4">LIVE  ·  ONE HTTPS CAPABILITY URL  ·  SIGNED-IN CHROME + COMPUTER USE</text>
+  <text x="1156" y="40" text-anchor="end" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="500">MIT / APACHE-2.0</text>
+  <line x1="40" y1="58" x2="1160" y2="58" stroke="#3d4042" stroke-width="1"/>
+
+  <!-- Carbon Keycap App Mark -->
+  <g transform="translate(40, 86)">
+    <rect width="108" height="108" rx="22" fill="#141413"/>
+    <rect x="1.5" y="1.5" width="105" height="105" rx="20.5" fill="none" stroke="#3d4042" stroke-width="1.5"/>
+    <circle cx="88" cy="22" r="6" fill="#e84a27"/>
+    <rect x="22" y="34" width="64" height="48" rx="7" fill="none" stroke="#fafafa" stroke-width="4.2"/>
+    <line x1="22" y1="48" x2="86" y2="48" stroke="#fafafa" stroke-width="3.2"/>
+    <path d="M 35 59 L 47 67 L 35 75" fill="none" stroke="#fafafa" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="53" y1="75" x2="70" y2="75" stroke="#fafafa" stroke-width="4.2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="176" y="128" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="48" font-weight="700" letter-spacing="-1.2">computer-use-mini</text>
+  <text x="178" y="162" fill="#b7babc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="19" font-weight="400">One HTTPS link. Full local computer use and your real signed-in Chrome.</text>
+  <text x="178" y="191" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">Gemini  ·  Claude  ·  ChatGPT  ·  Cursor  ·  VS Code  ·  Any MCP Client</text>
+
+  <!-- Compact Control Center nav preview pill -->
+  <g transform="translate(888, 92)">
+    <rect width="272" height="36" rx="8" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <rect x="4" y="4" width="62" height="28" rx="6" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="35" y="22" text-anchor="middle" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600">Desk</text>
+    <text x="104" y="22" text-anchor="middle" fill="#b7babc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="500">Console</text>
+    <text x="168" y="22" text-anchor="middle" fill="#b7babc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="500">Activity</text>
+    <text x="234" y="22" text-anchor="middle" fill="#b7babc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="500">Settings</text>
+  </g>
+  <g transform="translate(888, 142)">
+    <rect width="272" height="52" rx="8" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <circle cx="18" cy="20" r="4" fill="#e84a27"/>
+    <text x="30" y="24" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600">Loopback Control Center (/ui)</text>
+    <text x="30" y="42" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Per-agent RBAC · 1-click tunnel</text>
+  </g>
+
+  <!-- Bottom 4-cell Metric Strip -->
+  <g transform="translate(40, 224)">
+    <rect width="268" height="62" rx="10" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="16" y="23" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">SNAPSHOT LATENCY</text>
+    <text x="16" y="47" fill="#fafafa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">5.21 ms</text>
+    <text x="106" y="47" fill="#ff8966" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600">1.58 ms diff</text>
+  </g>
+  <g transform="translate(324, 224)">
+    <rect width="268" height="62" rx="10" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="16" y="23" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">END-TO-END TOKENS</text>
+    <text x="16" y="47" fill="#fafafa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">-59% to -72%</text>
+    <text x="162" y="47" fill="#75d9ac" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600">5/5 pass</text>
+  </g>
+  <g transform="translate(608, 224)">
+    <rect width="268" height="62" rx="10" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="16" y="23" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">FOOTPRINT</text>
+    <text x="16" y="47" fill="#fafafa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">~8 MB RAM</text>
+    <text x="130" y="47" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="500">8.6 MB bin</text>
+  </g>
+  <g transform="translate(892, 224)">
+    <rect width="268" height="62" rx="10" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="16" y="23" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">SAFETY &amp; SURFACE</text>
+    <text x="16" y="47" fill="#fafafa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="700">21 tools</text>
+    <text x="116" y="47" fill="#75d9ac" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600">0 unsafe Rust</text>
+  </g>
+</svg>

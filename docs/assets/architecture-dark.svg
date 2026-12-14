@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="computer-use-mini Architecture Diagram (Dark)">
+  <rect width="1200" height="360" rx="14" fill="#1e1f20"/>
+  <rect x="0.5" y="0.5" width="1199" height="359" rx="13.5" fill="none" stroke="#3d4042" stroke-width="1"/>
+
+  <text x="36" y="38" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" letter-spacing="0.6">REQUEST &amp; ISOLATION ARCHITECTURE</text>
+  <text x="1164" y="38" text-anchor="end" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Streamable HTTP MCP (2025-06-18)</text>
+  <line x1="36" y1="54" x2="1164" y2="54" stroke="#3d4042" stroke-width="1"/>
+
+  <!-- Column 1: AI Clients -->
+  <g transform="translate(36, 82)">
+    <rect width="224" height="240" rx="10" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="18" y="30" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.6">AI CLIENTS</text>
+    <rect x="16" y="48" width="192" height="36" rx="7" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="28" y="70" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600">Gemini · Claude · ChatGPT</text>
+    <rect x="16" y="94" width="192" height="36" rx="7" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="28" y="116" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600">Cursor · VS Code · CLI</text>
+    <rect x="16" y="140" width="192" height="36" rx="7" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="28" y="162" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600">Custom MCP Agents</text>
+    <text x="18" y="206" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">1 HTTPS URL per agent</text>
+    <text x="18" y="224" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Zero OAuth / zero stdio</text>
+  </g>
+
+  <!-- Vermilion Link Cable -->
+  <line x1="260" y1="202" x2="352" y2="202" stroke="#e84a27" stroke-width="2.5"/>
+  <polygon points="352,202 343,197 343,207" fill="#e84a27"/>
+  <rect x="270" y="168" width="74" height="24" rx="5" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+  <text x="307" y="184" text-anchor="middle" fill="#ff8966" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">HTTPS</text>
+  <text x="307" y="222" text-anchor="middle" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">Tunnel /</text>
+  <text x="307" y="236" text-anchor="middle" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">Loopback</text>
+
+  <!-- Column 2: mini-mcpd -->
+  <g transform="translate(356, 82)">
+    <rect width="388" height="240" rx="10" fill="#28292a" stroke="#767a7f" stroke-width="1.2"/>
+    <circle cx="22" cy="25" r="4.5" fill="#e84a27"/>
+    <text x="34" y="29" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="14" font-weight="700">mini-mcpd</text>
+    <text x="370" y="29" text-anchor="end" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">1 Rust binary · 0 unsafe</text>
+    <line x1="16" y1="44" x2="372" y2="44" stroke="#3d4042" stroke-width="1"/>
+
+    <rect x="16" y="56" width="356" height="44" rx="7" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="28" y="75" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600">Constant-Time Capability URL + Per-Agent Policy</text>
+    <text x="28" y="92" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Off / RO / Scoped / Full · path scopes · hot-reload</text>
+
+    <rect x="16" y="110" width="356" height="44" rx="7" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="28" y="129" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600">Defense-in-Depth Guards &amp; Audit</text>
+    <text x="28" y="146" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Symlink Path Guard · Command Guard · SSRF · audit.jsonl</text>
+
+    <rect x="16" y="164" width="172" height="60" rx="7" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="28" y="185" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600">Control Center (/ui)</text>
+    <text x="28" y="202" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Loopback-only Desk</text>
+    <text x="28" y="216" fill="#75d9ac" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Live RBAC + Tunnel</text>
+
+    <rect x="200" y="164" width="172" height="60" rx="7" fill="#1e1f20" stroke="#3d4042" stroke-width="1"/>
+    <text x="212" y="185" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12.5" font-weight="600">Compound batch</text>
+    <text x="212" y="202" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Parallel fan-out</text>
+    <text x="212" y="216" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Step chaining + retry</text>
+  </g>
+
+  <!-- Connectors -->
+  <line x1="744" y1="108" x2="808" y2="108" stroke="#767a7f" stroke-width="1.5"/>
+  <polygon points="808,108 800,104 800,112" fill="#767a7f"/>
+  <line x1="744" y1="170" x2="808" y2="170" stroke="#767a7f" stroke-width="1.5"/>
+  <polygon points="808,170 800,166 800,174" fill="#767a7f"/>
+  <line x1="744" y1="232" x2="808" y2="232" stroke="#767a7f" stroke-width="1.5"/>
+  <polygon points="808,232 800,228 800,236" fill="#767a7f"/>
+  <line x1="744" y1="295" x2="808" y2="295" stroke="#767a7f" stroke-width="1.5"/>
+  <polygon points="808,295 800,291 800,299" fill="#767a7f"/>
+
+  <!-- Column 3: Subsystems -->
+  <g transform="translate(812, 82)">
+    <rect y="0" width="352" height="52" rx="8" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <circle cx="18" cy="20" r="4" fill="#75d9ac"/>
+    <text x="30" y="24" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600">Signed-In Chrome MV3 + CDP Fallback</text>
+    <text x="30" y="41" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">/ws/ext · Tab Groups · Control Pill · 2FA handoff</text>
+
+    <rect y="62" width="352" height="52" rx="8" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="16" y="86" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600">Shell &amp; Persistent Interactive PTYs</text>
+    <text x="16" y="103" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Env scrubbing · 512 KB ring · wait_for · signals</text>
+
+    <rect y="124" width="352" height="52" rx="8" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="16" y="148" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600">Atomic Filesystem &amp; Document Reader</text>
+    <text x="16" y="165" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Ripgrep · 64 MB rollback · PDF / DOCX / XLSX / Img</text>
+
+    <rect y="186" width="352" height="54" rx="8" fill="#28292a" stroke="#3d4042" stroke-width="1"/>
+    <text x="16" y="210" fill="#fafafa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13" font-weight="600">Background Desktop GUI &amp; System Info</text>
+    <text x="16" y="227" fill="#b7babc" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Win UIA (CREATE_NO_WINDOW) · Linux X11 / AT-SPI2</text>
+  </g>
+</svg>
