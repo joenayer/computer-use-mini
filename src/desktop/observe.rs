@@ -1,7 +1,8 @@
 use super::window_select::{
-    extract_mcp_error_text, format_auto_hybrid_header, has_non_null_field, is_mcp_tool_error,
-    is_phantom_popup_only_response, prepend_hybrid_note, select_auto_hybrid_window,
-    should_fallback_hybrid_to_desktop, AutoHybridWindow,
+    extract_mcp_error_text, filter_and_truncate_plain_text_windows, format_auto_hybrid_header,
+    has_non_null_field, is_mcp_tool_error, is_phantom_popup_only_response, prepend_hybrid_note,
+    select_auto_hybrid_window, should_fallback_hybrid_to_desktop, window_matches_filter,
+    AutoHybridWindow, DEFAULT_WINDOWS_LIMIT,
 };
 use super::CuaClient;
 use anyhow::{anyhow, Result};
@@ -9,6 +10,8 @@ use serde_json::{json, Value};
 
 pub(super) const MIN_OBSERVE_TIMEOUT_MS: u64 = 100;
 pub(super) const MAX_OBSERVE_TIMEOUT_MS: u64 = 55_000;
+pub(super) const VALID_OBSERVE_MODES: &str =
+    "windows, apps, window, hybrid, desktop, zoom, screen, cursor, health";
 
 pub(super) fn clamp_timeout_ms(val: &Value) -> Option<u64> {
     if let Some(u) = val.as_u64() {
@@ -28,10 +31,15 @@ pub(super) fn clamp_timeout_ms(val: &Value) -> Option<u64> {
 impl CuaClient {
     /// Tool: desktop_observe
     pub async fn observe(&self, args: &Value) -> Result<Value> {
-        let mode = args
-            .get("mode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("windows");
+        let mode = match args.get("mode") {
+            None | Some(Value::Null) => "windows",
+            Some(Value::String(s)) => s.as_str(),
+            Some(other) => {
+                return Err(anyhow!(
+                    "invalid desktop_observe mode {other}; expected a string. Valid modes: {VALID_OBSERVE_MODES}."
+                ));
+            }
+        };
         match mode {
             "apps" => {
                 let res = self.call_tool("list_apps", json!({})).await?;
@@ -46,10 +54,30 @@ impl CuaClient {
                         p.insert(k.into(), v.clone());
                     }
                 }
+                let filter = args
+                    .get("filter")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        args.get("query")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    });
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
                 let res = self.call_tool("list_windows", Value::Object(p)).await?;
-                Ok(annotate_windows_result(res))
+                Ok(filter_and_annotate_windows_result(res, filter, limit))
             }
             "window" => {
+                if !has_non_null_field(args, "pid") && !has_non_null_field(args, "window_id") {
+                    return Err(anyhow!(
+                        "desktop_observe mode='window' requires 'pid' or 'window_id'. Hint: call desktop_observe(mode='windows') to list targets, or use mode='hybrid' to auto-target the active window. Valid modes: {VALID_OBSERVE_MODES}."
+                    ));
+                }
                 let mut p = serde_json::Map::new();
                 for k in [
                     "pid",
@@ -151,7 +179,7 @@ impl CuaClient {
                             .await
                             .map_err(|desk_err| {
                                 anyhow!(
-                                    "hybrid auto-target failed ({reason}); desktop fallback failed ({desk_err})"
+                                    "hybrid auto-target failed ({reason}); desktop fallback failed ({desk_err}). Hint: call desktop_observe(mode='windows') or pass pid/window_id. Valid modes: {VALID_OBSERVE_MODES}."
                                 )
                             })?;
                         prepend_hybrid_note(
@@ -216,7 +244,7 @@ impl CuaClient {
                                 .await
                                 .map_err(|desk_err| {
                                     anyhow!(
-                                        "get_window_state failed ({win_err}); desktop fallback failed ({desk_err})"
+                                        "get_window_state failed ({win_err}); desktop fallback failed ({desk_err}). Hint: call desktop_observe(mode='windows') to verify pid/window_id. Valid modes: {VALID_OBSERVE_MODES}."
                                     )
                                 })?;
                             if auto_resolve {
@@ -229,7 +257,9 @@ impl CuaClient {
                             }
                             Ok(desk_res)
                         } else {
-                            Err(win_err)
+                            Err(anyhow!(
+                                "desktop_observe mode='hybrid' failed ({win_err}). Hint: call desktop_observe(mode='windows') to verify pid/window_id or try mode='desktop'. Valid modes: {VALID_OBSERVE_MODES}."
+                            ))
                         }
                     }
                 }
@@ -259,7 +289,7 @@ impl CuaClient {
             "cursor" => self.call_tool("get_cursor_position", json!({})).await,
             "health" => self.call_tool("health_report", json!({})).await,
             other => Err(anyhow!(
-                "unknown mode '{other}'; use windows, apps, window, hybrid, desktop, zoom, screen, cursor, or health"
+                "unknown desktop_observe mode '{other}'; valid modes: {VALID_OBSERVE_MODES}. Hint: use mode='windows' to list open windows or mode='hybrid' for active-window state + screenshot."
             )),
         }
     }
@@ -564,7 +594,23 @@ fn annotate_plain_text_windows(text: &str, structured: Option<&Value>) -> String
     out_lines.join("\n")
 }
 
-pub(super) fn annotate_windows_result(mut res: Value) -> Value {
+#[cfg(test)]
+pub(super) fn annotate_windows_result(res: Value) -> Value {
+    filter_and_annotate_windows_result(res, None, None)
+}
+
+pub(super) fn filter_and_annotate_windows_result(
+    mut res: Value,
+    filter: Option<&str>,
+    limit: Option<usize>,
+) -> Value {
+    if is_mcp_tool_error(&res) {
+        return res;
+    }
+    let filter_lc = filter
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let effective_limit = limit.unwrap_or(DEFAULT_WINDOWS_LIMIT);
     let structured_snapshot = res.get("structuredContent").cloned();
     let content_arr = match res.get_mut("content").and_then(|c| c.as_array_mut()) {
         Some(arr) => arr,
@@ -579,8 +625,14 @@ pub(super) fn annotate_windows_result(mut res: Value) -> Value {
         };
         let Ok(mut parsed) = serde_json::from_str::<Value>(text) else {
             let annotated = annotate_plain_text_windows(text, structured_snapshot.as_ref());
-            if annotated != text {
-                block["text"] = Value::String(annotated);
+            let final_text = filter_and_truncate_plain_text_windows(
+                &annotated,
+                filter_lc.as_deref(),
+                effective_limit,
+            )
+            .unwrap_or(annotated);
+            if final_text != text {
+                block["text"] = Value::String(final_text);
                 if let Some(obj) = res.as_object_mut() {
                     obj.remove("structuredContent");
                 }
@@ -596,6 +648,8 @@ pub(super) fn annotate_windows_result(mut res: Value) -> Value {
         let Some(windows) = windows_slice else {
             return res;
         };
+
+        let total_windows = windows.len();
 
         // Track distinct PIDs per app name (case-insensitive) for multi-instance disambiguation.
         let mut app_pids: std::collections::BTreeMap<String, Vec<u64>> =
@@ -660,6 +714,17 @@ pub(super) fn annotate_windows_result(mut res: Value) -> Value {
             }
         }
 
+        let is_filtered = filter_lc.is_some();
+        if let Some(ref f) = filter_lc {
+            windows.retain(|win| window_matches_filter(win, f));
+        }
+        let is_truncated = effective_limit > 0 && windows.len() > effective_limit;
+        if is_truncated {
+            windows.truncate(effective_limit);
+        }
+        let returned_windows = windows.len();
+        let include_meta = is_filtered || is_truncated;
+
         let multi_apps: serde_json::Map<String, Value> = app_pids
             .into_iter()
             .filter(|(_, pids)| pids.len() > 1)
@@ -675,6 +740,16 @@ pub(super) fn annotate_windows_result(mut res: Value) -> Value {
             if !multi_apps.is_empty() {
                 wrapper.insert("multi_instance_apps".into(), Value::Object(multi_apps));
             }
+            if include_meta {
+                wrapper.insert("total_windows".into(), json!(total_windows));
+                wrapper.insert("returned_windows".into(), json!(returned_windows));
+                if is_filtered {
+                    wrapper.insert("filtered".into(), json!(true));
+                }
+                if is_truncated {
+                    wrapper.insert("truncated".into(), json!(true));
+                }
+            }
             block["text"] = Value::String(Value::Object(wrapper).to_string());
         } else {
             if let Some(obj) = parsed.as_object_mut() {
@@ -683,6 +758,16 @@ pub(super) fn annotate_windows_result(mut res: Value) -> Value {
                 }
                 if !multi_apps.is_empty() {
                     obj.insert("multi_instance_apps".into(), Value::Object(multi_apps));
+                }
+                if include_meta {
+                    obj.insert("total_windows".into(), json!(total_windows));
+                    obj.insert("returned_windows".into(), json!(returned_windows));
+                    if is_filtered {
+                        obj.insert("filtered".into(), json!(true));
+                    }
+                    if is_truncated {
+                        obj.insert("truncated".into(), json!(true));
+                    }
                 }
             }
             block["text"] = Value::String(parsed.to_string());
@@ -769,4 +854,128 @@ pub(super) fn filter_apps_result(mut res: Value, filter: Option<&str>, limit: us
         }
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrap_windows_json(payload: Value) -> Value {
+        json!({
+            "content": [{"type": "text", "text": payload.to_string()}],
+            "isError": false
+        })
+    }
+
+    fn parse_text_json(res: &Value) -> Value {
+        serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn windows_filter_matches_title_app_and_process_case_insensitive() {
+        let raw = wrap_windows_json(json!({
+            "windows": [
+                {"pid": 10, "window_id": 1, "app": "Firefox", "title": "Docs — Mozilla", "active": true},
+                {"pid": 20, "window_id": 2, "app": "Code", "process_name": "code-insiders", "title": "observe.rs"},
+                {"pid": 30, "window_id": 3, "app": "Konsole", "title": "bash — ~/work"}
+            ]
+        }));
+        let by_title = parse_text_json(&filter_and_annotate_windows_result(
+            raw.clone(),
+            Some("OBSERVE.RS"),
+            None,
+        ));
+        assert_eq!(by_title["total_windows"], json!(3));
+        assert_eq!(by_title["returned_windows"], json!(1));
+        assert_eq!(by_title["filtered"], json!(true));
+        assert!(by_title.get("truncated").is_none());
+        assert_eq!(by_title["windows"][0]["pid"], json!(20));
+
+        let by_app = parse_text_json(&filter_and_annotate_windows_result(
+            raw.clone(),
+            Some("firefox"),
+            None,
+        ));
+        assert_eq!(by_app["total_windows"], json!(3));
+        assert_eq!(by_app["returned_windows"], json!(1));
+        assert_eq!(by_app["filtered"], json!(true));
+        assert_eq!(by_app["windows"][0]["app"], json!("Firefox"));
+
+        let by_proc = parse_text_json(&filter_and_annotate_windows_result(
+            raw,
+            Some("INSIDERS"),
+            None,
+        ));
+        assert_eq!(by_proc["returned_windows"], json!(1));
+        assert_eq!(by_proc["windows"][0]["pid"], json!(20));
+    }
+
+    #[test]
+    fn windows_limit_truncation_default_explicit_and_unlimited() {
+        let wins: Vec<Value> = (1..=62)
+            .map(|i| json!({"pid": i, "window_id": i * 10, "app": "App", "title": format!("Win {i}")}))
+            .collect();
+        let raw = wrap_windows_json(json!(wins));
+
+        let default_capped =
+            parse_text_json(&filter_and_annotate_windows_result(raw.clone(), None, None));
+        assert_eq!(default_capped["total_windows"], json!(62));
+        assert_eq!(default_capped["returned_windows"], json!(50));
+        assert_eq!(default_capped["truncated"], json!(true));
+        assert!(default_capped.get("filtered").is_none());
+        assert_eq!(default_capped["windows"].as_array().unwrap().len(), 50);
+
+        let custom_capped = parse_text_json(&filter_and_annotate_windows_result(
+            raw.clone(),
+            Some("win 1"),
+            Some(3),
+        ));
+        assert_eq!(custom_capped["total_windows"], json!(62));
+        assert_eq!(custom_capped["returned_windows"], json!(3));
+        assert_eq!(custom_capped["filtered"], json!(true));
+        assert_eq!(custom_capped["truncated"], json!(true));
+
+        let unlimited = parse_text_json(&filter_and_annotate_windows_result(raw, None, Some(0)));
+        assert_eq!(unlimited["windows"].as_array().unwrap().len(), 62);
+        assert!(unlimited.get("total_windows").is_none());
+        assert!(unlimited.get("truncated").is_none());
+    }
+
+    #[test]
+    fn windows_unfiltered_under_limit_passthrough_preserves_exact_output() {
+        let raw = wrap_windows_json(json!({
+            "windows": [
+                {"pid": 100, "window_id": 1, "app": "Code", "title": "main.rs", "active": true},
+                {"pid": 200, "window_id": 2, "app": "Firefox", "title": "Home"}
+            ]
+        }));
+        let out = parse_text_json(&filter_and_annotate_windows_result(raw, None, None));
+        assert_eq!(out["windows"].as_array().unwrap().len(), 2);
+        assert!(out.get("total_windows").is_none());
+        assert!(out.get("returned_windows").is_none());
+        assert!(out.get("filtered").is_none());
+        assert!(out.get("truncated").is_none());
+
+        let plain = json!({
+            "content": [{"type": "text", "text": "pid=100 app=code title=\"main.rs\"\npid=200 app=firefox title=\"Home\""}]
+        });
+        let plain_out = filter_and_annotate_windows_result(plain.clone(), None, None);
+        assert_eq!(plain_out["content"][0]["text"], plain["content"][0]["text"]);
+    }
+
+    #[tokio::test]
+    async fn observe_error_hints_list_valid_modes() {
+        let client = CuaClient::with_url("http://127.0.0.1:9/mcp".to_string());
+        for bad_args in [
+            json!({"mode": "bogus"}),
+            json!({"mode": 42}),
+            json!({"mode": "window"}),
+        ] {
+            let err = client.observe(&bad_args).await.unwrap_err().to_string();
+            assert!(
+                err.contains(VALID_OBSERVE_MODES),
+                "missing valid modes list for {bad_args}: {err}"
+            );
+        }
+    }
 }
