@@ -3,6 +3,13 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.26] - 2026-12-14
+
+### Fixed & Improved
+- **Graceful `daemon_restarting` handshake — eliminates Chrome MV3 red "Errors" button on self-update (`src/updater/mod.rs`, `extension/lib/transport.js`, `extension/background.js`, `tests/ext_unit_tests.mjs`)**: Pushes a best-effort `daemon_restarting` notification (`delay_ms: 4000`) to the connected Chrome extension with a `100ms` flush window before restarting; `deferReconnectForRestart()` cleanly detaches the socket and defers reconnection (`1500..15000ms` clamped) so Chromium never logs `net::ERR_CONNECTION_REFUSED` during daemon restarts.
+- **Extension popup & visuals polish (`extension/popup.html`, `extension/popup.js`, `extension/lib/visuals.js`)**: Guarded `Esc ×2` to active shield mode, preserved armed takeover confirmation across polls, stopped `Escape` propagation while cancelling confirmation, fixed `formatCleanUrl` for opaque origins (`chrome://`, `about:`), and capped `.tab-list` scroll height.
+- **Architecture deepening — shared text extractor & consolidated desktop window catalog (`extension/lib/extract_text.js`, `src/browser/dom_js.rs`, `extension/lib/inspect.js`, `tests/hostile_dom_e2e.mjs`, `src/desktop/window_select.rs`, `src/desktop/observe.rs`)**: Unified MV3 and CDP page text extraction behind a single-source `extension/lib/extract_text.js` (loaded directly in `hostile_dom_e2e.mjs`), and consolidated window catalog parsing/filtering in `src/desktop/window_select.rs` (`317/317` Rust tests, `36/36` ext unit tests, `15/15` hostile-DOM E2E, `29/29` guardrails, 0 CVEs).
+
 ## [0.10.25] - 2026-12-14
 
 ### Added & Improved

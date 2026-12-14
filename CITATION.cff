@@ -7,7 +7,7 @@ authors:
 repository-code: "https://github.com/joenayer/computer-use-mini"
 url: "https://github.com/joenayer/computer-use-mini"
 license: "MIT OR Apache-2.0"
-version: "0.10.25"
+version: "0.10.26"
 keywords:
   - mcp
   - model-context-protocol
