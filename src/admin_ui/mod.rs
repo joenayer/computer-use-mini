@@ -145,6 +145,14 @@ fn render_admin_html() -> String {
         .replace("/* activity.js */", include_str!("activity.js"))
         .replace("/* guide.js */", include_str!("guide.js"))
         .replace("/* utilities.js */", include_str!("utilities.js"))
+        .replace(
+            "/* utilities_activity.js */",
+            include_str!("utilities_activity.js"),
+        )
+        .replace(
+            "/* utilities_settings.js */",
+            include_str!("utilities_settings.js"),
+        )
         .replace("/* catalog.js */", include_str!("catalog.js"))
 }
 

@@ -283,6 +283,8 @@ fn admin_ui_sets_security_headers_and_escapes_html() {
         "guide.js",
         "catalog.js",
         "utilities.js",
+        "utilities_activity.js",
+        "utilities_settings.js",
         "portal.css",
         "utilities.css",
     ] {

@@ -338,7 +338,7 @@ fn browser_act_schema_actions_have_cdp_and_mv3_parity() {
     let actions = browser_act["inputSchema"]["properties"]["action"]["enum"]
         .as_array()
         .expect("browser_act action enum present");
-    let cdp_src = include_str!("browser/act.rs");
+    let cdp_src = include_str!("browser/act_steps.rs");
     let mv3_src = include_str!("../extension/background.js");
 
     for val in actions {
@@ -350,7 +350,7 @@ fn browser_act_schema_actions_have_cdp_and_mv3_parity() {
         let cdp_needle = format!("\"{act}\"");
         assert!(
             cdp_src.contains(&cdp_needle),
-            "browser_act action '{act}' missing from CDP handler src/browser/act.rs"
+            "browser_act action '{act}' missing from CDP handler src/browser/act_steps.rs"
         );
         let mv3_needle = format!("action === \"{act}\"");
         assert!(
