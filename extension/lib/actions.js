@@ -26,6 +26,183 @@ import {
   stepMayNavigate,
 } from "./actions_nav.js";
 
+const MUTATING_ACTIONS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "fill",
+  "type",
+  "press_key",
+  "select",
+  "submit",
+  "drag",
+  "upload",
+  "navigate",
+  "dialog",
+]);
+
+const NON_INJECTED_ACTIONS = new Set([
+  "navigate",
+  "emulate",
+  "block_urls",
+  "drag",
+  "dialog",
+  "upload",
+  "wait_ms",
+  "wait_for",
+]);
+
+function isMutatingAction(action) {
+  return MUTATING_ACTIONS.has(String(action || "").toLowerCase());
+}
+
+function stepsAreMutating(steps) {
+  return Array.isArray(steps) && steps.some((s) => isMutatingAction(s?.action));
+}
+
+async function captureMicroState(tabId, fallbackUrl = "", fallbackTitle = "") {
+  const fallback = { url: fallbackUrl || "", title: fallbackTitle || "", dom_len: null };
+  if (activeDialogs.has(tabId)) return fallback;
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => ({
+        url: location.href,
+        title: document.title,
+        dom_len:
+          (document.body ? (document.body.textContent || "").length : 0) +
+          document.getElementsByTagName("*").length,
+      }),
+    });
+    const val = res?.[0]?.result;
+    if (val && typeof val === "object") {
+      return {
+        url: typeof val.url === "string" ? val.url : fallback.url,
+        title: typeof val.title === "string" ? val.title : fallback.title,
+        dom_len: typeof val.dom_len === "number" ? val.dom_len : null,
+      };
+    }
+  } catch (err) {
+    logIgnored("act.captureMicroState", err);
+  }
+  return fallback;
+}
+
+function computeMicroDelta(before, after, dialog = null) {
+  const urlChanged = Boolean(before.url && after.url && before.url !== after.url);
+  const titleChanged = (before.title || "") !== (after.title || "");
+  const domChanged =
+    typeof before.dom_len === "number" &&
+    typeof after.dom_len === "number" &&
+    before.dom_len !== after.dom_len;
+
+  const delta = { changed: false };
+  const parts = [];
+
+  if (urlChanged) {
+    delta.changed = true;
+    delta.url_changed = true;
+    delta.new_url = after.url;
+    parts.push(`url->${after.url}`);
+  }
+  if (titleChanged) {
+    delta.changed = true;
+    delta.title_changed = true;
+    delta.new_title = after.title || "";
+    parts.push("title changed");
+  }
+  if (domChanged) {
+    const diff = after.dom_len - before.dom_len;
+    delta.changed = true;
+    delta.dom_changed = true;
+    delta.dom_delta = diff;
+    parts.push(`dom ${diff >= 0 ? `+${diff}` : diff}`);
+  }
+  if (dialog) {
+    delta.changed = true;
+    const dlgType = String(dialog.type || "unknown");
+    const dlgMsg = String(dialog.message || "").slice(0, 120);
+    delta.dialog = { type: dlgType, message: dlgMsg };
+    parts.push(`dialog(${dlgType}): ${dlgMsg}`);
+  }
+
+  delta.summary = parts.length > 0 ? parts.join("; ") : "no_change";
+  return delta;
+}
+
+async function tryCdpFillFallback(tabId, step, stepRes) {
+  if (!stepRes || stepRes.action !== "fill" || stepRes.ok === false || !stepRes.fallback_needed) {
+    return stepRes;
+  }
+  if (typeof chrome === "undefined" || !chrome.debugger) {
+    return { ...stepRes, verified: false };
+  }
+  const strVal = String(step?.value ?? step?.text ?? "");
+  try {
+    const outcome = await withDebugger(tabId, async (target) => {
+      await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+        expression: `(() => {
+          const el = document.activeElement;
+          if (!el) return false;
+          if (typeof el.select === "function") {
+            try { el.select(); } catch (_) {}
+          }
+          try { document.execCommand("selectAll", false, null); } catch (_) {}
+          try { document.execCommand("delete", false, null); } catch (_) {}
+          return true;
+        })()`,
+        returnByValue: true,
+      });
+      await chrome.debugger.sendCommand(target, "Input.insertText", { text: strVal });
+      const readback = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+        expression: `(() => {
+          const el = document.activeElement;
+          if (!el) return { actual: "", inner: "" };
+          if (el.isContentEditable) {
+            return { actual: String(el.textContent ?? ""), inner: String(el.innerText ?? "") };
+          }
+          if ("value" in el) {
+            return { actual: String(el.value ?? ""), inner: "" };
+          }
+          return { actual: String(el.textContent ?? ""), inner: "" };
+        })()`,
+        returnByValue: true,
+      });
+      if (step?.submit) {
+        for (const type of ["keyDown", "keyUp"]) {
+          await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+            type,
+            key: "Enter",
+            code: "Enter",
+            windowsVirtualKeyCode: 13,
+          });
+        }
+      }
+      const val = readback?.result?.value || { actual: "", inner: "" };
+      const actual = String(val.actual ?? "");
+      const inner = String(val.inner ?? "");
+      const verified =
+        actual === strVal || (inner.length > 0 && inner.trim() === strVal.trim());
+      return { verified, actualLen: actual.length };
+    });
+    const updated = {
+      ...stepRes,
+      verified: Boolean(outcome?.verified),
+      fallback: "cdp_insertText",
+    };
+    delete updated.fallback_needed;
+    if (updated.verified) {
+      delete updated.actual_len;
+    } else if (typeof outcome?.actualLen === "number") {
+      updated.actual_len = outcome.actualLen;
+    }
+    return updated;
+  } catch (err) {
+    logIgnored("act.cdpFillFallback", err);
+    return { ...stepRes, verified: false };
+  }
+}
+
 async function rpcAct(params = {}) {
   let tab = await resolveTab(params);
   await waitIfTabPaused(tab.id);
@@ -43,6 +220,14 @@ async function rpcAct(params = {}) {
   let lastUrl = tab.url || "";
   let lastTitle = tab.title || "";
   let coalescedDomSteps = 0;
+
+  const hasMutating = stepsAreMutating(steps);
+  const firstAction = String(steps[0]?.action || "").toLowerCase();
+  let preState =
+    hasMutating && NON_INJECTED_ACTIONS.has(firstAction)
+      ? await captureMicroState(tab.id, lastUrl, lastTitle)
+      : null;
+  let postState = null;
 
   const refreshTabState = async () => {
     try {
@@ -100,6 +285,7 @@ async function rpcAct(params = {}) {
       lastUrl = tab.url || url;
       lastTitle = tab.title || "";
       allStepResults.push({ index: i, action: "navigate", ok: true, url: lastUrl });
+      postState = null;
       continue;
     }
 
@@ -195,6 +381,7 @@ async function rpcAct(params = {}) {
         args: [fromX, fromY, toX, toY],
       });
       allStepResults.push({ index: i, action: "drag", ok: true });
+      postState = null;
       continue;
     }
 
@@ -217,6 +404,7 @@ async function rpcAct(params = {}) {
         throw err;
       }
       allStepResults.push({ index: i, action: "dialog", accept, ok: true });
+      postState = null;
       continue;
     }
 
@@ -285,6 +473,7 @@ async function rpcAct(params = {}) {
         continue;
       }
       allStepResults.push({ index: i, action: "upload", files: files.length, ok: true });
+      postState = null;
       continue;
     }
 
@@ -503,6 +692,18 @@ async function rpcAct(params = {}) {
 
       if (execRes.result?.url) lastUrl = execRes.result.url;
       if (execRes.result?.title !== undefined) lastTitle = execRes.result.title;
+      if (hasMutating) {
+        if (!preState && execRes.result?.pre_state) {
+          preState = execRes.result.pre_state;
+        }
+        if (typeof execRes.result?.dom_len === "number") {
+          postState = {
+            url: execRes.result.url || lastUrl,
+            title: execRes.result.title ?? lastTitle,
+            dom_len: execRes.result.dom_len,
+          };
+        }
+      }
       const batchResults = Array.isArray(execRes.result?.steps) ? execRes.result.steps : [];
 
       let stopOuter = false;
@@ -550,6 +751,11 @@ async function rpcAct(params = {}) {
           }
         }
 
+        if (stepRes.action === "fill" && stepRes.ok !== false && stepRes.fallback_needed) {
+          stepRes = await tryCdpFillFallback(tab.id, item.step, stepRes);
+          postState = null;
+        }
+
         const recorded = { ...stepRes, index: item.index };
         allStepResults.push(recorded);
         batchRecordedCount += 1;
@@ -586,12 +792,25 @@ async function rpcAct(params = {}) {
       }
       await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
       allStepResults.push({ index: i, action, ok: true, navigated: true, url: lastUrl });
+      postState = null;
       continue;
     }
 
     let stepRes = execRes.result?.steps?.[0];
     if (execRes.result?.url) lastUrl = execRes.result.url;
     if (execRes.result?.title !== undefined) lastTitle = execRes.result.title;
+    if (hasMutating) {
+      if (!preState && execRes.result?.pre_state) {
+        preState = execRes.result.pre_state;
+      }
+      if (typeof execRes.result?.dom_len === "number") {
+        postState = {
+          url: execRes.result.url || lastUrl,
+          title: execRes.result.title ?? lastTitle,
+          dom_len: execRes.result.dom_len,
+        };
+      }
+    }
 
     if (!stepRes) {
       allStepResults.push({ index: i, action, ok: false, error: `${action} returned no result` });
@@ -611,6 +830,11 @@ async function rpcAct(params = {}) {
           continue;
         }
       }
+    }
+
+    if (stepRes.action === "fill" && stepRes.ok !== false && stepRes.fallback_needed) {
+      stepRes = await tryCdpFillFallback(tab.id, s, stepRes);
+      postState = null;
     }
 
     const recorded = { ...stepRes, index: i };
@@ -640,6 +864,7 @@ async function rpcAct(params = {}) {
         }
         recorded.navigated = true;
         recorded.url = lastUrl;
+        postState = null;
       }
     }
   }
@@ -660,6 +885,18 @@ async function rpcAct(params = {}) {
     window_id: tab.windowId,
     ...mergedResult,
   };
+
+  if (hasMutating) {
+    const before = preState || { url: lastUrl, title: lastTitle, dom_len: null };
+    const openDialog = activeDialogs.get(tab.id) || null;
+    let after = postState;
+    if (!after || (after.url !== lastUrl && lastUrl)) {
+      after = openDialog
+        ? { url: lastUrl, title: lastTitle, dom_len: before.dom_len }
+        : await captureMicroState(tab.id, lastUrl, lastTitle);
+    }
+    out.delta = computeMicroDelta(before, after, openDialog);
+  }
 
   if (params._visual) {
     let pt = null;
