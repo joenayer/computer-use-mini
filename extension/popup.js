@@ -14,14 +14,93 @@ const reconnectBtn = document.getElementById("reconnect-btn");
 const closeWindowsBtn = document.getElementById("close-windows-btn");
 const openUiBtn = document.getElementById("open-ui-btn");
 const reloadBridgeBtn = document.getElementById("reload-bridge-btn");
+const currentTabIdEl = document.getElementById("current-tab-id");
+const currentTabTitleEl = document.getElementById("current-tab-title");
+const currentTabUrlEl = document.getElementById("current-tab-url");
+const copyTabIdBtn = document.getElementById("copy-tab-id-btn");
+const copyAgentPromptBtn = document.getElementById("copy-agent-prompt-btn");
 
 let inputDirty = false;
 let lastStatus = null;
 let lastControlledSig = null;
+let activeTabInfo = null;
 let refreshInFlight = false;
 let pollTimer = null;
 let saveFeedbackTimer = null;
 let copyFeedbackTimer = null;
+let armedTakeover = null;
+
+function clearArmedTakeover() {
+  if (!armedTakeover) return;
+  clearTimeout(armedTakeover.timer);
+  const { btn } = armedTakeover;
+  armedTakeover = null;
+  if (btn && btn.isConnected) {
+    btn.textContent = "Take control";
+    btn.className = "primary";
+    btn.removeAttribute("data-armed");
+    btn.setAttribute("aria-label", "Take control");
+  }
+}
+
+async function copyButtonText(btn, text, origLabel, restoreClass = "") {
+  try {
+    await navigator.clipboard.writeText(text);
+    clearTimeout(btn._copyTimer);
+    btn.textContent = "Copied!";
+    btn.classList.add("ok");
+    if (restoreClass) btn.classList.remove(restoreClass);
+    btn._copyTimer = setTimeout(() => {
+      btn.textContent = origLabel;
+      btn.classList.remove("ok");
+      if (restoreClass) btn.classList.add(restoreClass);
+    }, 1500);
+  } catch (err) {
+    statusDetail.className = "meta error";
+    statusDetail.textContent = err?.message || "Failed to copy to clipboard";
+  }
+}
+
+function formatCleanUrl(rawUrl) {
+  if (!rawUrl) return "";
+  try {
+    const u = new URL(rawUrl);
+    return `${u.origin}${u.pathname}`.replace(/\/$/, "") || rawUrl;
+  } catch (_) {
+    return rawUrl;
+  }
+}
+
+async function refreshCurrentTab() {
+  if (!currentTabIdEl || !chrome.tabs?.query) return;
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = Array.isArray(tabs) && tabs.length ? tabs[0] : null;
+    if (!tab || tab.id === undefined) {
+      activeTabInfo = null;
+      currentTabIdEl.textContent = "ID —";
+      currentTabTitleEl.textContent = "No active tab";
+      currentTabUrlEl.textContent = "";
+      copyTabIdBtn.disabled = true;
+      copyAgentPromptBtn.disabled = true;
+      return;
+    }
+    activeTabInfo = {
+      id: tab.id,
+      title: (tab.title || `Tab ${tab.id}`).trim(),
+      url: tab.url || "",
+    };
+    currentTabIdEl.textContent = `ID #${activeTabInfo.id}`;
+    currentTabTitleEl.textContent = activeTabInfo.title;
+    currentTabTitleEl.title = activeTabInfo.title;
+    currentTabUrlEl.textContent = formatCleanUrl(activeTabInfo.url);
+    currentTabUrlEl.title = activeTabInfo.url;
+    copyTabIdBtn.disabled = false;
+    copyAgentPromptBtn.disabled = false;
+  } catch (err) {
+    console.debug("[mini-mcp] popup active tab query ignored:", err?.message || err);
+  }
+}
 
 async function sendControlMessage(payload) {
   try {
@@ -85,6 +164,7 @@ function renderControlledTabs(tabs) {
   const sig = JSON.stringify(list.map((t) => [t.tabId, t.title, t.mode, t.handoffId || ""]));
   if (sig === lastControlledSig) return;
   lastControlledSig = sig;
+  clearArmedTakeover();
   controlledCountEl.textContent = String(list.length);
   controlledListEl.textContent = "";
 
@@ -146,12 +226,38 @@ function renderControlledTabs(tabs) {
     } else {
       toggleBtn.className = "primary";
       toggleBtn.textContent = "Take control";
+      toggleBtn.setAttribute("aria-label", "Take control");
       toggleBtn.addEventListener("click", () => {
-        sendControlMessage({ type: "mini_control", tabId: t.tabId, action: "take_control" });
+        if (toggleBtn.getAttribute("data-armed") === "1") {
+          clearArmedTakeover();
+          sendControlMessage({ type: "mini_control", tabId: t.tabId, action: "take_control" });
+          return;
+        }
+        clearArmedTakeover();
+        toggleBtn.setAttribute("data-armed", "1");
+        toggleBtn.className = "confirm-armed";
+        toggleBtn.textContent = "Confirm takeover?";
+        toggleBtn.setAttribute("aria-label", "Confirm taking control of this tab");
+        const timer = setTimeout(() => {
+          if (armedTakeover?.btn === toggleBtn) clearArmedTakeover();
+        }, 3500);
+        armedTakeover = { tabId: t.tabId, btn: toggleBtn, timer };
+      });
+      toggleBtn.addEventListener("blur", () => {
+        if (armedTakeover?.btn === toggleBtn) clearArmedTakeover();
       });
     }
 
+    const copyIdBtn = document.createElement("button");
+    copyIdBtn.type = "button";
+    copyIdBtn.textContent = "Copy ID";
+    copyIdBtn.setAttribute("aria-label", `Copy tab ID ${t.tabId}`);
+    copyIdBtn.addEventListener("click", () => {
+      copyButtonText(copyIdBtn, String(t.tabId), "Copy ID");
+    });
+
     const focusBtn = document.createElement("button");
+    focusBtn.type = "button";
     focusBtn.textContent = "Focus";
     focusBtn.addEventListener("click", async () => {
       try {
@@ -165,6 +271,7 @@ function renderControlledTabs(tabs) {
     });
 
     const detachBtn = document.createElement("button");
+    detachBtn.type = "button";
     detachBtn.className = "danger";
     detachBtn.textContent = "Detach";
     detachBtn.addEventListener("click", () => {
@@ -172,6 +279,7 @@ function renderControlledTabs(tabs) {
     });
 
     actions.appendChild(toggleBtn);
+    actions.appendChild(copyIdBtn);
     actions.appendChild(focusBtn);
     actions.appendChild(detachBtn);
     item.appendChild(actions);
@@ -242,7 +350,10 @@ async function refresh() {
   if (refreshInFlight) return;
   refreshInFlight = true;
   try {
-    const res = await chrome.runtime.sendMessage({ type: "get_status" });
+    const [res] = await Promise.all([
+      chrome.runtime.sendMessage({ type: "get_status" }),
+      refreshCurrentTab(),
+    ]);
     if (res && res.ok) renderStatus(res.status);
   } catch (err) {
     statusText.textContent = "Worker asleep";
@@ -252,6 +363,21 @@ async function refresh() {
     refreshInFlight = false;
   }
 }
+
+copyTabIdBtn?.addEventListener("click", () => {
+  if (!activeTabInfo) return;
+  copyButtonText(copyTabIdBtn, String(activeTabInfo.id), "Copy Tab ID");
+});
+
+copyAgentPromptBtn?.addEventListener("click", () => {
+  if (!activeTabInfo) return;
+  const prompt = `Work on Chrome tab_id ${activeTabInfo.id} ("${activeTabInfo.title}" — ${activeTabInfo.url}): `;
+  copyButtonText(copyAgentPromptBtn, prompt, "Copy for Agent", "primary");
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") clearArmedTakeover();
+});
 
 copyUrlBtn.addEventListener("click", async () => {
   const url = wsUrlInput.value.trim() || lastStatus?.wsUrl || "ws://127.0.0.1:8790/ws/ext";

@@ -220,6 +220,21 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     shadow.append(style, shield, mk("div", "frame"), mk("div", "cursor-layer"), dock);
     document.documentElement.appendChild(host);
 
+    let lastEscAt = 0;
+    const onDoubleEscape = (e) => {
+      if (!e.isTrusted || e.repeat || e.key !== "Escape") return;
+      const now = Date.now();
+      if (now - lastEscAt <= 450) {
+        lastEscAt = 0;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        sendControl({ action: "take_control" });
+      } else {
+        lastEscAt = now;
+      }
+    };
+    window.addEventListener("keydown", onDoubleEscape, { capture: true, passive: false, signal });
+
     const guardHumanInput = (e) => {
       if (!e.isTrusted) return;
       const h = document.getElementById(ID);
@@ -227,7 +242,6 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       if (typeof e.composedPath === "function" && e.composedPath().some((n) => n?.classList?.contains("dock"))) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (e.type === "keydown" && e.key === "Escape") sendControl({ action: "take_control" });
     };
     for (const ev of ["keydown", "keyup", "keypress", "wheel", "contextmenu"]) {
       window.addEventListener(ev, guardHumanInput, { capture: true, passive: false, signal });
@@ -286,9 +300,9 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     };
 
     if (mode === "working") {
-      addBar("dot pulse", accent, name, "Working · click or Esc to take control", [
-        mk("button", "btn-ghost", "Take control", { title: "Pause agent so you can sign in or interact with this tab", onClick: () => sendControl({ action: "take_control" }) }),
-        mk("button", "btn-x", "×", { title: "Disconnect agent from this tab", aria: "Disconnect agent from this tab", onClick: () => sendControl({ action: "disconnect" }) }),
+      addBar("dot pulse", accent, name, "Working · click or Esc ×2 to take control", [
+        mk("button", "btn-ghost", "Take control", { title: "Pause agent so you can sign in or interact with this tab (Esc ×2)", onClick: () => sendControl({ action: "take_control" }) }),
+        mk("button", "btn-x", "×", { title: "Disconnect agent from this tab (Esc ×2 to pause)", aria: "Disconnect agent from this tab", onClick: () => sendControl({ action: "disconnect" }) }),
       ]);
     } else if (mode === "user_control") {
       addBar("dot", "#15803D", "You're in control", `${name} paused`, [

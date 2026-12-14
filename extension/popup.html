@@ -214,14 +214,35 @@
       background: var(--ok-soft);
       color: var(--ok-badge);
     }
+    .tab-badge.id-badge {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .current-tab-url {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 8px;
+    }
     .tab-actions {
       display: flex;
+      flex-wrap: wrap;
       gap: 6px;
     }
     .tab-actions button {
       min-height: 26px;
       padding: 5px 9px;
       font-size: 11px;
+    }
+    button.confirm-armed {
+      background: var(--danger-bg-hover);
+      border-color: var(--danger-border-hover);
+      color: var(--danger);
+      font-weight: 600;
     }
     .actions {
       display: grid;
@@ -299,6 +320,19 @@
     </div>
     <div class="meta" id="status-detail"></div>
     <div class="hint" id="status-hint" hidden></div>
+  </div>
+
+  <div class="card" id="current-tab-card">
+    <div class="tab-head" style="margin-bottom: 4px;">
+      <span class="section-label" style="margin-bottom: 0;">Current Tab</span>
+      <span class="tab-badge id-badge" id="current-tab-id">ID —</span>
+    </div>
+    <div class="tab-title" id="current-tab-title" style="margin-bottom: 2px;">Loading active tab...</div>
+    <div class="current-tab-url" id="current-tab-url"></div>
+    <div class="tab-actions">
+      <button type="button" id="copy-tab-id-btn" disabled>Copy Tab ID</button>
+      <button type="button" class="primary" id="copy-agent-prompt-btn" disabled>Copy for Agent</button>
+    </div>
   </div>
 
   <div class="card" id="controlled-card">

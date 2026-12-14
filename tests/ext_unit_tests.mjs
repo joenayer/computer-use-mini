@@ -1028,6 +1028,37 @@ test("popup.html: tab-actions target size >= 24px and status card live region", 
   assert.equal(/\bon[a-z]+\s*=/i.test(popupHtml), false, "popup.html must not contain inline on*= handlers");
 });
 
+test("popup.html & popup.js: Current Tab card, Copy Tab ID / Copy for Agent, and 2-click takeover confirm", () => {
+  const popupHtml = readFileSync(new URL("../extension/popup.html", import.meta.url), "utf8");
+  const popupJs = readFileSync(new URL("../extension/popup.js", import.meta.url), "utf8");
+
+  assert.ok(popupHtml.includes('id="current-tab-card"'), "expected Current Tab card in popup.html");
+  assert.ok(popupHtml.includes('id="copy-tab-id-btn"'), "expected Copy Tab ID button in popup.html");
+  assert.ok(popupHtml.includes('id="copy-agent-prompt-btn"'), "expected Copy for Agent button in popup.html");
+
+  assert.ok(popupJs.includes("chrome.tabs.query({ active: true, currentWindow: true })"));
+  assert.ok(popupJs.includes('Work on Chrome tab_id ${activeTabInfo.id}'));
+  assert.ok(popupJs.includes('"Copy ID"'), "expected Copy ID button on controlled tab rows");
+  assert.ok(popupJs.includes('"Confirm takeover?"'), "expected 2-click takeover confirmation label");
+  assert.ok(popupJs.includes("Confirm taking control of this tab"));
+  assert.ok(popupJs.includes("3500"), "expected 3.5s auto-cancel timer on armed takeover");
+  assert.ok(popupJs.includes('e.key === "Escape"') && popupJs.includes("clearArmedTakeover()"));
+});
+
+test("visuals.js: Skydive-inspired double-Escape instant stop (repeat-guarded, cleaned up, <= 550 LOC)", () => {
+  const visualsJs = readFileSync(new URL("../extension/lib/visuals.js", import.meta.url), "utf8");
+  const loc = visualsJs.split(/\r?\n/).length;
+  assert.ok(loc <= 550, `expected visuals.js <= 550 LOC, got ${loc}`);
+  assert.ok(visualsJs.includes("onDoubleEscape"), "expected double-Escape listener in visuals.js");
+  assert.ok(visualsJs.includes("e.repeat"), "expected key-repeat guard in double-Escape handler");
+  assert.ok(visualsJs.includes("450"), "expected 450ms double-Escape window");
+  assert.ok(visualsJs.includes("Esc ×2"), "expected Esc x2 hint in HUD");
+  assert.ok(
+    visualsJs.includes('window.addEventListener("keydown", onDoubleEscape, { capture: true, passive: false, signal })'),
+    "expected double-Escape listener bound to AbortController signal for cleanup"
+  );
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
