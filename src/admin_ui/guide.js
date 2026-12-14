@@ -152,6 +152,8 @@ function linkView(inDialog = false) {
   const defaultClient = app?.config_client || (app?.id === 'vs-code' ? 'vscode' : app?.id === 'grok-build' ? 'cursor' : app?.id === 'antigravity-cli' ? 'gemini' : 'claude');
   const tag = route ? 'Cloud link' : 'Local link';
   const canUse = a.enabled && (!route || S.is_public_https);
+  const hasBrowserAccess = ['browser_tabs','browser_snapshot','browser_act','browser_eval','browser_inspect']
+    .some(name => effectiveLevel(name, a.permissions?.tools?.[name]) !== 'off');
   return `<div class="stack" id="link-view">
     <div class="row">${logo(app)}<div><strong dir="auto" title="${esc(a.name)}">${esc(a.name)}</strong><small>${formatCount(accessCount(a))} ${accessCount(a)===1?"tool":"tools"} on · ${tag}</small></div></div>
     ${!canUse ? (!a.enabled ? '<p>Resume this agent before using its link.</p>' :
@@ -165,7 +167,7 @@ function linkView(inDialog = false) {
         <ol class="link-steps">
           <li>Select <strong>Copy URL</strong> to copy the full private link.</li>
           <li>${esc(plainInstructions(app))}</li>
-          <li>Ask your app to use one of the tools you allowed. Check for the request below.</li>
+          <li>Try asking your app: <strong>“What’s running on my computer?”</strong> — you’ll see the request appear below.</li>
         </ol>
         ${app?.help?external(app.help,'App help'):''}
       </div>
@@ -177,6 +179,7 @@ function linkView(inDialog = false) {
         ${btn('copy-config','Copy configuration')}</div><small>The configuration contains your private link.</small></details>` : ''}
     </div>`}
     ${inDialog && (!route || !app?.remote) ? btn('swap-link',route?'Use local link':'Use cloud link','plain small') : ''}
+    ${!inDialog && !S.extension?.connected && hasBrowserAccess ? `<div class="split"><small class="muted">Want this app to use your signed-in Chrome tabs?</small>${btn('desk-settings','Set up Chrome','small','data-section="connections"')}</div>` : ''}
     ${inDialog ? '' : btn('desk','Finish setup','primary')}
     </div>`;
 }

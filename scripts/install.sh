@@ -160,13 +160,13 @@ if [ "${EXT_DL_OK}" = "1" ] && [ -f "${TMPDIR}/${EXT_ARCHIVE}" ]; then
   mkdir -p "${EXT_DIR}"
   if command -v unzip >/dev/null 2>&1; then
     unzip -oq "${TMPDIR}/${EXT_ARCHIVE}" -d "${EXT_DIR}"
-    printf 'Extracted MV3 Chrome extension to %s\n' "${EXT_DIR}"
+    printf 'Extracted Chrome extension to %s\n' "${EXT_DIR}"
   elif command -v python3 >/dev/null 2>&1; then
     python3 -m zipfile -e "${TMPDIR}/${EXT_ARCHIVE}" "${EXT_DIR}"
-    printf 'Extracted MV3 Chrome extension to %s\n' "${EXT_DIR}"
+    printf 'Extracted Chrome extension to %s\n' "${EXT_DIR}"
   else
     cp "${TMPDIR}/${EXT_ARCHIVE}" "${EXT_DIR}/${EXT_ARCHIVE}"
-    printf 'Saved MV3 Chrome extension zip to %s/%s (unzip it to load in chrome://extensions)\n' "${EXT_DIR}" "${EXT_ARCHIVE}"
+    printf 'Saved Chrome extension zip to %s/%s (unzip it to load in chrome://extensions)\n' "${EXT_DIR}" "${EXT_ARCHIVE}"
   fi
 fi
 
@@ -196,7 +196,6 @@ case ":${PATH}:" in
 esac
 
 printf '\nNext steps:\n'
-printf '  %s --doctor                                            # verify install & host health\n' "${BIN_NAME}"
-printf '  %s --gui                                               # open Control Center & 1-click Chrome extension setup\n' "${BIN_NAME}"
-printf '  %s --mcp-config --client claude|cursor|vscode|gemini   # print client config snippet\n' "${BIN_NAME}"
-printf '  %s --update --check                                    # check for SHA-256 verified updates\n' "${BIN_NAME}"
+printf '  1. Run: %s --gui                                       # open the guided setup walkthrough\n' "${BIN_NAME}"
+printf '  2. Pick your AI app in the guide and copy your private link (and optionally set up Chrome).\n'
+printf '  3. Optional: %s --doctor                               # check health anytime\n' "${BIN_NAME}"

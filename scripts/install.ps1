@@ -141,7 +141,7 @@ try {
         $ExtDest = Join-Path $InstallRoot 'extension'
         New-Item -ItemType Directory -Path $ExtDest -Force | Out-Null
         Expand-Archive -Path $ExtArchivePath -DestinationPath $ExtDest -Force
-        Write-Host "Extracted MV3 extension to $ExtDest"
+        Write-Host "Extracted Chrome extension to $ExtDest"
     }
 
     if ($env:MINI_MCP_INSTALL_SERVICE -eq '1') {
@@ -229,10 +229,9 @@ sh.Run """$EscapedDest"" --gui", 0, False
     Write-Host "Installed $Tag to $DestPath"
     Write-Host ''
     Write-Host 'Next steps:'
-    Write-Host '  mini-mcpd --doctor                                            # verify install & host health'
-    Write-Host '  mini-mcpd --gui                                               # open Control Center & 1-click Chrome extension setup'
-    Write-Host '  mini-mcpd --mcp-config --client claude|cursor|vscode|gemini   # print client config snippet'
-    Write-Host '  mini-mcpd --update --check                                    # check for SHA-256 verified updates'
+    Write-Host '  1. Run: mini-mcpd --gui (or open computer-use-mini from the Start menu)'
+    Write-Host '  2. Pick your AI app in the guide and copy your private link (and optionally set up Chrome).'
+    Write-Host '  3. Optional: mini-mcpd --doctor   # check health anytime'
 } finally {
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

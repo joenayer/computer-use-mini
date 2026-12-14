@@ -24,33 +24,44 @@ Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows · `~8 MB` idle RAM �
 
 </div>
 
-## Quick Start
+## Quick Start (3 Steps, ~2 Minutes)
 
-### Install (Prebuilt Binary + SHA-256 Verification)
+### 1. Install
+Copy and paste one command for your computer:
 
 ```bash
-# Linux (x86_64) or macOS (Apple Silicon / Intel) -> ~/.local/bin/mini-mcpd
+# macOS or Linux
 curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh
 ```
 
 ```powershell
-# Windows (x86_64) -> %LOCALAPPDATA%\computer-use-mini\bin\mini-mcpd.exe
+# Windows (PowerShell)
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.26` and `MINI_MCP_INSTALL_DIR=...`, then run:
+### 2. Open the Setup Guide
+Run `mini-mcpd --gui` (or open **computer-use-mini** from the Windows Start menu). In the setup guide:
+- Pick your AI app (**Gemini**, **Claude**, **ChatGPT**, **Cursor**, etc.).
+- Click **Start Quick Tunnel** if you're connecting a cloud AI app.
+- Click **Copy URL** to copy your private link.
+
+### 3. Paste & (Optional) Connect Chrome
+Paste the link into your AI app's **MCP / Connectors** settings and ask **"What's running on my computer?"** to confirm it works. To let your AI use your signed-in Chrome tabs, click **Set up Chrome** in the Control Center.
+
+New to MCP? See the plain-English **[Beginner Guides](docs/guides/README.md)** (2-minute Gemini setup, signed-in Chrome 2FA handoff, phone access, and folder locks).
+
+<details>
+<summary>Advanced / CLI options</summary>
+
+Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.26` and `MINI_MCP_INSTALL_DIR=...`, or configure from the terminal:
 
 ```bash
-# Open the local Control Center (/ui) — pick an app, start a tunnel, copy your private URL
-mini-mcpd --gui
-
-# Or provision a least-privilege profile & print a client config from the terminal
 mini-mcpd --init --preset gemini-safe --client gemini
 mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>
 mini-mcpd --doctor
 ```
 
-New to MCP? Start with the plain-English **[Beginner Guides](docs/guides/README.md)** (2-minute Gemini setup, signed-in Chrome 2FA handoff, phone access, and folder locks).
+</details>
 
 ## Why `computer-use-mini`
 

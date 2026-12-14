@@ -47,8 +47,8 @@ function utilityChromePanel() {
         ${store ? `<a class="btn small" href="${store}" target="_blank" rel="noopener noreferrer">Open Chrome Web Store</a>` : ''}
         ${utilityButton('util-open-chrome-extensions','Open extensions')}
       </div>
-      ${S?.extension_dir ? `<ol><li>In Chrome, open Extensions and turn on Developer mode.</li>
-        <li>Choose <strong>Load unpacked</strong> and select this folder.</li>
+      ${S?.extension_dir ? `<ol><li>Select <strong>Open extensions</strong> (or go to <code>chrome://extensions</code>) and turn on <strong>Developer mode</strong> (top right).</li>
+        <li>Click <strong>Load unpacked</strong> and select the folder below.</li>
         <li>Return here and select <strong>Check connection</strong>.</li></ol>
         <small><code>${esc(S.extension_dir)}</code></small>
         <div class="utility-controls">${utilityButton('util-copy-extension','Copy folder path')}${utilityButton('util-open-extension-dir','Open folder')}</div>`
