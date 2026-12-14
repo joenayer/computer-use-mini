@@ -3,12 +3,19 @@
 // `injectedExecuteSteps.toString()` directly into the target tab's execution context.
 
 function injectedExecuteSteps(steps) {
+  const INTERACTIVE_SEL =
+    'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],' +
+    '[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],' +
+    '[contenteditable="true"],[onclick]';
+  const SKIP_TAGS = new Set(["HEAD", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+
   function deepQuerySelector(root, selector) {
     if (!root) return null;
     try {
       const direct = root.querySelector && root.querySelector(selector);
       if (direct) return direct;
-    } catch (_) {
+    } catch (err) {
+      if (typeof logIgnored === "function") logIgnored("injected.deepQuerySelector.query", err);
       return null;
     }
     const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
@@ -86,58 +93,168 @@ function injectedExecuteSteps(steps) {
     return false;
   }
 
+  function isVisibleForRef(el) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const style = view.getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+  }
+
+  function composedTextForRef(node, seen) {
+    if (!node) return "";
+    if (node.nodeType === 3) return node.nodeValue || "";
+    if (node.nodeType !== 1 && node.nodeType !== 11) return "";
+    if (node.nodeType === 1) {
+      if (seen.has(node) || SKIP_TAGS.has(node.tagName)) return "";
+      seen.add(node);
+    }
+    let list = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+    if (!node.shadowRoot && node.tagName === "SLOT" && typeof node.assignedNodes === "function") {
+      const assigned = node.assignedNodes({ flatten: true });
+      if (assigned.length > 0) list = assigned;
+    }
+    const parts = [];
+    for (const c of list) {
+      const t = composedTextForRef(c, seen);
+      if (t) parts.push(t);
+    }
+    return parts.join(" ");
+  }
+
+  function matchesFingerprint(el, meta) {
+    const tag = (el.tagName || "").toLowerCase();
+    if (meta.tag && tag !== meta.tag) return false;
+    const rawRole = (el.getAttribute && el.getAttribute("role")) || (tag === "a" ? "link" : tag === "button" ? "button" : tag === "input" ? el.type || "input" : tag);
+    if (meta.role && String(rawRole || "").trim().toLowerCase().slice(0, 40) !== meta.role) return false;
+    if (meta.id && (el.id || "").trim().toLowerCase().slice(0, 80) !== meta.id) return false;
+    if (meta.testId) {
+      const tid = ((el.getAttribute && (el.getAttribute("data-testid") || el.getAttribute("data-test-id") || el.getAttribute("data-cy"))) || "").trim().toLowerCase().slice(0, 80);
+      if (tid !== meta.testId) return false;
+    }
+    if (meta.attrName && ((el.getAttribute && el.getAttribute("name")) || "").trim().toLowerCase().slice(0, 80) !== meta.attrName) return false;
+    if (meta.type) {
+      const tp = (tag === "input" || tag === "button" ? ((el.getAttribute && el.getAttribute("type")) || el.type || "") : "").trim().toLowerCase().slice(0, 40);
+      if (tp !== meta.type) return false;
+    }
+    if (meta.name) {
+      const ariaLabel = el.getAttribute && el.getAttribute("aria-label");
+      const rawText = ariaLabel ? "" : el.shadowRoot ? composedTextForRef(el, new Set()) : el.innerText || composedTextForRef(el, new Set());
+      const fpName = (
+        ariaLabel ||
+        (!el.isContentEditable && tag !== "input" && tag !== "textarea" && tag !== "select" ? rawText : "") ||
+        el.placeholder ||
+        el.title ||
+        (tag === "input" && /^(button|submit|reset)$/i.test(el.type || "") ? ((el.getAttribute && el.getAttribute("value")) || "") : "") ||
+        ""
+      ).replace(/\s+/g, " ").trim().toLowerCase().slice(0, 80);
+      if (fpName !== meta.name) return false;
+    }
+    return true;
+  }
+
+  function findFingerprintMatches(meta) {
+    const matches = [];
+    const visited = new Set();
+    function walk(root, depth) {
+      if (!root || depth > 15 || matches.length >= 50) return;
+      for (const el of (root.querySelectorAll ? root.querySelectorAll("*") : [])) {
+        if (matches.length >= 50) return;
+        if (visited.has(el)) continue;
+        visited.add(el);
+        const upper = (el.tagName || "").toUpperCase();
+        if (SKIP_TAGS.has(upper) || el.id === "__mcp_som_overlay__" || el.id === "__mini_mcp_ind__" || (el.hasAttribute && el.hasAttribute("data-mcp-som"))) continue;
+        if (el.matches && el.matches(INTERACTIVE_SEL) && isVisibleForRef(el) && matchesFingerprint(el, meta)) matches.push(el);
+        if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
+        if (upper === "IFRAME") {
+          try { if (el.contentDocument) walk(el.contentDocument, depth + 1); }
+          catch (err) { if (typeof logIgnored === "function") logIgnored("injected.findFingerprintMatches.iframe", err); }
+        }
+      }
+    }
+    walk(document, 0);
+    return matches;
+  }
+
   function resolveTarget(step) {
     if (step.ref !== undefined && step.ref !== null) {
       const cleanedRef = typeof step.ref === "string" ? step.ref.trim().replace(/^\[|\]$/g, "") : step.ref;
       const refKey = Number(cleanedRef);
       if (!Number.isFinite(refKey)) {
-        return { el: null, reason: `Invalid ref "${step.ref}". Pass a numeric [ref] from browser_snapshot.` };
+        return { el: null, reason: `Invalid ref "${step.ref}". Pass a numeric [ref] from browser_snapshot.`, re_resolved: false };
       }
+      const refStr = String(refKey);
       const refMap = window.__mcpRefMap;
-      const cached = refMap && refMap[refKey];
-      if (cached && cached.el) {
-        if (cached.el.isConnected) {
-          return { el: cached.el, reason: null };
+      const cached = refMap instanceof Map ? refMap.get(refStr) : (refMap && refMap[refKey]);
+      const cachedEl = cached && cached.el ? cached.el : (cached && cached.nodeType === 1 ? cached : null);
+      if (cachedEl && cachedEl.isConnected) {
+        return { el: cachedEl, reason: null, re_resolved: false };
+      }
+      const byAttr = deepQuerySelector(document, `[data-mcp-ref="${refStr}"]`);
+      if (byAttr && byAttr.isConnected) return { el: byAttr, reason: null, re_resolved: false };
+
+      const refMeta = window.__mcpRefMeta;
+      const meta = refMeta && typeof refMeta.get === "function" ? (refMeta.get(refStr) || refMeta.get(refKey)) : null;
+      if (meta) {
+        const matches = findFingerprintMatches(meta);
+        if (matches.length === 1) {
+          const recovered = matches[0];
+          if (window.__mcpRefMap instanceof Map) {
+            window.__mcpRefMap.set(refStr, recovered);
+          } else {
+            if (!window.__mcpRefMap) window.__mcpRefMap = {};
+            window.__mcpRefMap[refKey] = { el: recovered, ox: 0, oy: 0 };
+          }
+          if (typeof recovered.setAttribute === "function") recovered.setAttribute("data-mcp-ref", refStr);
+          return { el: recovered, reason: null, re_resolved: true };
         }
-        const byAttr = deepQuerySelector(document, `[data-mcp-ref="${refKey}"]`);
-        if (byAttr && byAttr.isConnected) return { el: byAttr, reason: null };
         return {
           el: null,
-          reason: `Stale ref [${refKey}]: element is detached from the DOM. Call browser_snapshot to refresh refs.`,
+          stale_ref: true,
+          candidate_count: matches.length,
+          reason: `Ref [${refStr}] is stale (re-snapshot required)`,
+          re_resolved: false,
         };
       }
-      const byAttr = deepQuerySelector(document, `[data-mcp-ref="${refKey}"]`);
-      if (byAttr && byAttr.isConnected) return { el: byAttr, reason: null };
       if (!refMap) {
         return {
           el: null,
-          reason: `Ref [${refKey}] unavailable: no snapshot has been captured on this page yet. Call browser_snapshot first.`,
+          stale_ref: true,
+          candidate_count: 0,
+          reason: `Ref [${refStr}] unavailable: no snapshot has been captured on this page yet. Call browser_snapshot first.`,
+          re_resolved: false,
         };
       }
       return {
         el: null,
-        reason: `Stale or unknown ref [${refKey}]: not found in current DOM. Call browser_snapshot to refresh refs.`,
+        stale_ref: true,
+        candidate_count: 0,
+        reason: `Ref [${refStr}] is stale (re-snapshot required)`,
+        re_resolved: false,
       };
     }
     if (typeof step.selector === "string" && step.selector) {
       const found = deepQuerySelector(document, step.selector);
-      if (found && found.isConnected) return { el: found, reason: null };
+      if (found && found.isConnected) return { el: found, reason: null, re_resolved: false };
       return {
         el: null,
         reason: `Selector "${step.selector}" matched no connected element. Call browser_snapshot to inspect current DOM.`,
+        re_resolved: false,
       };
     }
     if (typeof step.x === "number" && typeof step.y === "number") {
       const found = deepElementFromPoint(step.x, step.y);
-      if (found && found.isConnected) return { el: found, reason: null };
+      if (found && found.isConnected) return { el: found, reason: null, re_resolved: false };
       return {
         el: null,
         reason: `No element found at coordinates (${step.x}, ${step.y}).`,
+        re_resolved: false,
       };
     }
     return {
       el: null,
       reason: "No target specified (provide ref, selector, or x/y coordinates).",
+      re_resolved: false,
     };
   }
 
@@ -184,27 +301,63 @@ function injectedExecuteSteps(steps) {
     }
   }
 
+  function isOccludedBy(el, hit) {
+    if (!hit || hit === el) return false;
+    if (el.contains(hit) || hit.contains(el)) return false;
+    if (el.shadowRoot && el.shadowRoot.contains(hit)) return false;
+    if (hit.shadowRoot && hit.shadowRoot.contains(el)) return false;
+    return true;
+  }
+
   function dispatchPointerClick(el, step, mode = "click") {
     const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-    const rect = el.getBoundingClientRect();
-    let frameOx = 0;
-    let frameOy = 0;
-    if (typeof step.x === "number" || typeof step.y === "number") {
-      let w = win;
+    const isRawCoord = (step.ref === undefined || step.ref === null) && !(typeof step.selector === "string" && step.selector) && typeof step.x === "number" && typeof step.y === "number";
+
+    function computeCoords() {
+      const rect = el.getBoundingClientRect();
+      let frameOx = 0, frameOy = 0, w = win;
       while (w && w !== window.top && w.frameElement) {
         try {
           const fr = w.frameElement.getBoundingClientRect();
-          frameOx += fr.left;
-          frameOy += fr.top;
-          w = w.parent;
-        } catch (_) {
+          frameOx += fr.left; frameOy += fr.top; w = w.parent;
+        } catch (err) {
+          if (typeof logIgnored === "function") logIgnored("injected.dispatchPointerClick.frame", err);
           break;
         }
       }
+      const cx = typeof step.x === "number" ? step.x - frameOx : rect.left + rect.width / 2;
+      const cy = typeof step.y === "number" ? step.y - frameOy : rect.top + rect.height / 2;
+      const inView = rect.width > 0 && rect.height > 0 && rect.bottom >= 0 && rect.top <= win.innerHeight && rect.right >= 0 && rect.left <= win.innerWidth;
+      return { cx, cy, topX: frameOx + cx, topY: frameOy + cy, inView };
     }
-    const clientX = typeof step.x === "number" ? step.x - frameOx : rect.left + rect.width / 2;
-    const clientY = typeof step.y === "number" ? step.y - frameOy : rect.top + rect.height / 2;
+
+    let coords = computeCoords();
+    if (!isRawCoord) {
+      let hit = coords.inView ? deepElementFromPoint(coords.topX, coords.topY) : null;
+      if (!coords.inView || isOccludedBy(el, hit)) {
+        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        coords = computeCoords();
+        hit = deepElementFromPoint(coords.topX, coords.topY);
+      }
+      if (isOccludedBy(el, hit) && step.force !== true) {
+        const closestRefEl = hit.closest ? hit.closest("[data-mcp-ref]") : null;
+        const rawHitRef = (hit.getAttribute && hit.getAttribute("data-mcp-ref")) || (window.__mcpRefWeakMap && window.__mcpRefWeakMap.get(hit)) || (closestRefEl && closestRefEl.getAttribute("data-mcp-ref")) || null;
+        const hitRef = rawHitRef !== null && rawHitRef !== undefined && String(rawHitRef) !== "" ? rawHitRef : null;
+        return {
+          ok: false,
+          occluded: true,
+          occluded_by: {
+            ref: hitRef || null,
+            tag: (hit.tagName || "").toLowerCase(),
+            text: (hit.innerText || (hit.getAttribute && hit.getAttribute("aria-label")) || "").trim().slice(0, 80),
+          },
+          error: "Target is occluded by an overlapping element; dismiss or scroll past it first",
+        };
+      }
+    }
+
+    const clientX = coords.cx;
+    const clientY = coords.cy;
     const isRight = mode === "right";
     const opts = {
       bubbles: true,
@@ -225,7 +378,7 @@ function injectedExecuteSteps(steps) {
     el.dispatchEvent(new win.MouseEvent("mouseup", { ...opts, buttons: 0 }));
     if (isRight) {
       el.dispatchEvent(new win.MouseEvent("contextmenu", { ...opts, buttons: 0 }));
-      return { x: Math.round(clientX), y: Math.round(clientY) };
+      return { ok: true, x: Math.round(clientX), y: Math.round(clientY) };
     }
     if (typeof el.click === "function") {
       el.click();
@@ -235,7 +388,7 @@ function injectedExecuteSteps(steps) {
     if (mode === "double") {
       el.dispatchEvent(new win.MouseEvent("dblclick", { ...opts, detail: 2, buttons: 0 }));
     }
-    return { x: Math.round(clientX), y: Math.round(clientY) };
+    return { ok: true, x: Math.round(clientX), y: Math.round(clientY) };
   }
 
   function dispatchKey(el, key, step) {
@@ -291,6 +444,7 @@ function injectedExecuteSteps(steps) {
 
   const preState = captureDomState();
   const results = [];
+  const pushStaleRef = (idx, act, target) => results.push({ index: idx, action: act, ok: false, stale_ref: true, candidate_count: target.candidate_count, error: target.reason });
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i] || {};
@@ -326,10 +480,16 @@ function injectedExecuteSteps(steps) {
           (step.ref !== undefined && step.ref !== null) ||
           (typeof step.selector === "string" && step.selector.length > 0) ||
           (typeof step.x === "number" && typeof step.y === "number");
-        const { el, reason } = hasExplicitTarget ? resolveTarget(step) : { el: null, reason: null };
-        if (hasExplicitTarget && !el) {
-          throw new Error(`scroll failed: ${reason}`);
+        const target = hasExplicitTarget ? resolveTarget(step) : { el: null, reason: null, re_resolved: false };
+        if (hasExplicitTarget && !target.el) {
+          if (target.stale_ref) {
+            pushStaleRef(i, action, target);
+            if (step.stop_on_error !== false) break;
+            continue;
+          }
+          throw new Error(`scroll failed: ${target.reason}`);
         }
+        const el = target.el;
         const rawAmount = Number(step.amount ?? 500);
         const amount = Number.isFinite(rawAmount) ? rawAmount : 500;
         const dir = String(step.direction || "").toLowerCase();
@@ -353,38 +513,56 @@ function injectedExecuteSteps(steps) {
         } else {
           window.scrollBy({ left: dx, top: dy, behavior: "instant" });
         }
-        results.push({
+        const scrollRes = {
           index: i,
           action,
           ok: true,
           scrollX: Math.round(el ? el.scrollLeft : window.scrollX),
           scrollY: Math.round(el ? el.scrollTop : window.scrollY),
-        });
+        };
+        if (target.re_resolved) scrollRes.re_resolved = true;
+        results.push(scrollRes);
         continue;
       }
 
       if (action === "press_key") {
-        const { el } = resolveTarget(step);
+        const hasTarget = step.ref !== undefined && step.ref !== null;
+        const target = resolveTarget(step);
+        if (hasTarget && !target.el && target.stale_ref) {
+          pushStaleRef(i, action, target);
+          if (step.stop_on_error !== false) break;
+          continue;
+        }
+        const el = target.el;
         if (el && typeof el.focus === "function") el.focus();
         dispatchKey(el, step.key || "Enter", step);
-        results.push({ index: i, action, ok: true, key: step.key || "Enter" });
+        const keyRes = { index: i, action, ok: true, key: step.key || "Enter" };
+        if (target.re_resolved) keyRes.re_resolved = true;
+        results.push(keyRes);
         continue;
       }
 
-      const { el, reason } = resolveTarget(step);
-      if (!el) {
-        throw new Error(`${action} failed: ${reason}`);
+      const target = resolveTarget(step);
+      if (!target.el) {
+        if (target.stale_ref) {
+          pushStaleRef(i, action, target);
+          if (step.stop_on_error !== false) break;
+          continue;
+        }
+        throw new Error(`${action} failed: ${target.reason}`);
       }
+      const el = target.el;
+      const withMeta = (res) => (target.re_resolved ? { ...res, re_resolved: true } : res);
 
-      if (action === "click") {
-        const pt = dispatchPointerClick(el, step, "click");
-        results.push({ index: i, action, ok: true, x: pt.x, y: pt.y });
-      } else if (action === "double_click") {
-        const pt = dispatchPointerClick(el, step, "double");
-        results.push({ index: i, action, ok: true, x: pt.x, y: pt.y });
-      } else if (action === "right_click") {
-        const pt = dispatchPointerClick(el, step, "right");
-        results.push({ index: i, action, ok: true, x: pt.x, y: pt.y });
+      if (action === "click" || action === "double_click" || action === "right_click") {
+        const mode = action === "double_click" ? "double" : action === "right_click" ? "right" : "click";
+        const pt = dispatchPointerClick(el, step, mode);
+        if (!pt.ok) {
+          results.push(withMeta({ index: i, action, ...pt }));
+          if (step.stop_on_error !== false) break;
+          continue;
+        }
+        results.push(withMeta({ index: i, action, ok: true, x: pt.x, y: pt.y }));
       } else if (action === "hover") {
         const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -404,7 +582,7 @@ function injectedExecuteSteps(steps) {
         el.dispatchEvent(new win.MouseEvent("mouseover", opts));
         el.dispatchEvent(new win.MouseEvent("mouseenter", { ...opts, bubbles: false }));
         el.dispatchEvent(new win.MouseEvent("mousemove", opts));
-        results.push({ index: i, action, ok: true, x: Math.round(clientX), y: Math.round(clientY) });
+        results.push(withMeta({ index: i, action, ok: true, x: Math.round(clientX), y: Math.round(clientY) }));
       } else if (action === "fill") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
@@ -428,16 +606,16 @@ function injectedExecuteSteps(steps) {
           if (step.submit) {
             dispatchKey(el, "Enter", step);
           }
-          results.push({ index: i, action, ok: true, verified: true });
+          results.push(withMeta({ index: i, action, ok: true, verified: true }));
         } else {
-          results.push({
+          results.push(withMeta({
             index: i,
             action,
             ok: true,
             verified: false,
             fallback_needed: true,
             actual_len: actual.length,
-          });
+          }));
         }
       } else if (action === "type") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -455,7 +633,7 @@ function injectedExecuteSteps(steps) {
         if (step.submit) {
           dispatchKey(el, "Enter", step);
         }
-        results.push({ index: i, action, ok: true });
+        results.push(withMeta({ index: i, action, ok: true }));
       } else if (action === "select") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const want = String(step.value ?? step.text ?? step.label ?? "");
@@ -475,12 +653,12 @@ function injectedExecuteSteps(steps) {
         }
         el.selectedIndex = matchedIdx;
         setNativeValue(el, el.options[matchedIdx].value, true);
-        results.push({
+        results.push(withMeta({
           index: i,
           action,
           ok: true,
           selected: el.options[matchedIdx].value,
-        });
+        }));
       } else {
         throw new Error(`Unsupported act action: ${action}`);
       }

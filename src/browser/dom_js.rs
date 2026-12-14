@@ -560,4 +560,46 @@ mod tests {
             assert!(js.contains(tok), "missing iframe/blocker token: {tok}");
         }
     }
+
+    #[test]
+    fn snapshot_walk_js_records_ref_meta_fingerprint_without_sensitive_values() {
+        let js = snapshot_walk_js("", 120, false).unwrap();
+        assert!(
+            js.contains("window.__mcpRefMeta = refMeta"),
+            "missing window.__mcpRefMeta initialization"
+        );
+        assert!(
+            js.contains("new Map()"),
+            "missing Map initialization for __mcpRefMeta"
+        );
+        let start = js
+            .find("refMeta.set(String(id), {")
+            .expect("refMeta.set(String(id), ...) block must exist");
+        let end = js[start..]
+            .find("});")
+            .expect("refMeta.set block must close");
+        let fp_block = &js[start..start + end];
+        for field in [
+            "tag",
+            "role:",
+            "name:",
+            "id:",
+            "testId:",
+            "attrName:",
+            "type:",
+        ] {
+            assert!(
+                fp_block.contains(field),
+                "missing fingerprint field `{field}` in refMeta block: {fp_block}"
+            );
+        }
+        assert!(
+            !fp_block.contains("val:") && !fp_block.contains("value:"),
+            "fingerprint must never store a value field: {fp_block}"
+        );
+        assert!(
+            !fp_block.contains("node.value"),
+            "fingerprint must never read sensitive node.value: {fp_block}"
+        );
+    }
 }
