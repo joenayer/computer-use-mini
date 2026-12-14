@@ -1,9 +1,11 @@
 const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
 const statusDetail = document.getElementById("status-detail");
+const statusHint = document.getElementById("status-hint");
 const pingMeta = document.getElementById("ping-meta");
 const versionEl = document.getElementById("version");
 const wsUrlInput = document.getElementById("ws-url");
+const copyUrlBtn = document.getElementById("copy-url");
 const saveUrlBtn = document.getElementById("save-url");
 const agentCountEl = document.getElementById("agent-count");
 const controlledCountEl = document.getElementById("controlled-count");
@@ -17,6 +19,9 @@ let inputDirty = false;
 let lastStatus = null;
 let lastControlledSig = null;
 let refreshInFlight = false;
+let pollTimer = null;
+let saveFeedbackTimer = null;
+let copyFeedbackTimer = null;
 
 async function sendControlMessage(payload) {
   try {
@@ -42,6 +47,26 @@ function deriveControlCenterUrl(wsUrl) {
     return `${proto}//${u.host}/ui`;
   } catch (_) {
     return "http://127.0.0.1:8790/ui";
+  }
+}
+
+function extractBridgeHost(wsUrl) {
+  try {
+    const u = new URL(wsUrl || wsUrlInput.value.trim() || "ws://127.0.0.1:8790/ws/ext");
+    return u.host || "127.0.0.1:8790";
+  } catch (_) {
+    return "127.0.0.1:8790";
+  }
+}
+
+function setStatusHint(message) {
+  if (!statusHint) return;
+  if (message) {
+    statusHint.textContent = message;
+    statusHint.hidden = false;
+  } else {
+    statusHint.textContent = "";
+    statusHint.hidden = true;
   }
 }
 
@@ -165,6 +190,7 @@ function renderStatus(s) {
     statusText.textContent = "Connected";
     statusDetail.className = "meta";
     statusDetail.textContent = s.wsUrl;
+    setStatusHint("");
   } else if (s.connecting) {
     statusDot.classList.add("connecting");
     const elapsedSecs = s.connectingSince
@@ -175,9 +201,11 @@ function renderStatus(s) {
     if (s.handshakeTimeouts > 0 && s.lastError) {
       statusDetail.className = "meta error";
       statusDetail.textContent = s.lastError;
+      setStatusHint(`Check that computer-use-mini is running on ${extractBridgeHost(s.wsUrl)}.`);
     } else {
       statusDetail.className = "meta";
       statusDetail.textContent = s.wsUrl;
+      setStatusHint("");
     }
   } else {
     statusText.textContent = "Disconnected";
@@ -192,6 +220,7 @@ function renderStatus(s) {
     statusDetail.textContent = s.lastError
       ? `${s.lastError} (${retryLine})`
       : retryLine;
+    setStatusHint(`Check that computer-use-mini is running on ${extractBridgeHost(s.wsUrl)}.`);
   }
 
   pingMeta.textContent = s.lastPongAt
@@ -224,35 +253,72 @@ async function refresh() {
   }
 }
 
+copyUrlBtn.addEventListener("click", async () => {
+  const url = wsUrlInput.value.trim() || lastStatus?.wsUrl || "ws://127.0.0.1:8790/ws/ext";
+  clearTimeout(copyFeedbackTimer);
+  try {
+    await navigator.clipboard.writeText(url);
+    copyUrlBtn.textContent = "Copied";
+    copyUrlBtn.classList.add("ok");
+    copyFeedbackTimer = setTimeout(() => {
+      copyUrlBtn.textContent = "Copy";
+      copyUrlBtn.classList.remove("ok");
+    }, 1500);
+  } catch (err) {
+    statusDetail.className = "meta error";
+    statusDetail.textContent = err?.message || "Failed to copy URL";
+  }
+});
+
 saveUrlBtn.addEventListener("click", async () => {
   const url = wsUrlInput.value.trim();
+  clearTimeout(saveFeedbackTimer);
+  saveUrlBtn.disabled = true;
+  saveUrlBtn.classList.remove("ok");
+  saveUrlBtn.classList.add("primary");
+  saveUrlBtn.textContent = "Saving...";
   try {
     const res = await chrome.runtime.sendMessage({ type: "set_ws_url", wsUrl: url });
     if (res && res.ok) {
       inputDirty = false;
       renderStatus(res.status);
+      saveUrlBtn.textContent = "Saved";
+      saveUrlBtn.classList.remove("primary");
+      saveUrlBtn.classList.add("ok");
+      saveFeedbackTimer = setTimeout(() => {
+        saveUrlBtn.textContent = "Save";
+        saveUrlBtn.classList.remove("ok");
+        saveUrlBtn.classList.add("primary");
+      }, 1500);
     } else {
       statusDetail.className = "meta error";
       statusDetail.textContent = res?.error || "Failed to save URL";
+      saveUrlBtn.textContent = "Save";
     }
   } catch (err) {
     statusDetail.className = "meta error";
     statusDetail.textContent = err?.message || "Failed to save URL";
+    saveUrlBtn.textContent = "Save";
+  } finally {
+    saveUrlBtn.disabled = false;
   }
 });
 
 reconnectBtn.addEventListener("click", async () => {
   reconnectBtn.disabled = true;
+  reconnectBtn.textContent = "Reconnecting...";
   try {
     const res = await chrome.runtime.sendMessage({ type: "reconnect" });
     if (res && res.ok) renderStatus(res.status);
   } finally {
+    reconnectBtn.textContent = "Reconnect";
     reconnectBtn.disabled = false;
   }
 });
 
 closeWindowsBtn.addEventListener("click", async () => {
   closeWindowsBtn.disabled = true;
+  closeWindowsBtn.textContent = "Closing...";
   try {
     const res = await chrome.runtime.sendMessage({ type: "close_agent_windows" });
     if (res && res.ok) renderStatus(res.status);
@@ -260,6 +326,7 @@ closeWindowsBtn.addEventListener("click", async () => {
     statusDetail.className = "meta error";
     statusDetail.textContent = err?.message || String(err);
   } finally {
+    closeWindowsBtn.textContent = "Close Agent Windows";
     closeWindowsBtn.disabled = Number(agentCountEl.textContent || 0) === 0;
   }
 });
@@ -289,17 +356,43 @@ openUiBtn.addEventListener("click", async () => {
 
 reloadBridgeBtn.addEventListener("click", async () => {
   reloadBridgeBtn.disabled = true;
+  reloadBridgeBtn.textContent = "Reloading...";
   try {
     await chrome.runtime.sendMessage({ type: "reload_extension" });
     statusText.textContent = "Reloading...";
     statusDetail.className = "meta";
     statusDetail.textContent = "Restarting bridge service worker...";
+    setStatusHint("");
   } catch (err) {
     statusDetail.className = "meta error";
     statusDetail.textContent = err?.message || "Reload failed";
+    reloadBridgeBtn.textContent = "Reload Bridge";
     reloadBridgeBtn.disabled = false;
   }
 });
 
+function startPolling() {
+  if (pollTimer !== null || document.hidden) return;
+  pollTimer = setInterval(() => {
+    if (!document.hidden) refresh();
+  }, 1000);
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopPolling();
+  } else {
+    refresh();
+    startPolling();
+  }
+});
+
 refresh();
-setInterval(refresh, 1000);
+startPolling();

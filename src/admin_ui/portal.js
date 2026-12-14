@@ -454,7 +454,7 @@ function deskView() {
     <div class="split list-heading"><h2>Agents <span class="muted">${formatCount(agents.length)}</span></h2>
     ${agents.length ? `<div class="segment">${['Desk','Console'].map((v,i)=>btn('density',icon(i?'console':'desk')+v,'plain small',`data-value="${i}" aria-pressed="${Boolean(i)===compact}"`)).join('')}</div>` : ''}</div>
     ${showSearch ? `<div class="list-controls">
-      <label class="search list-search">${icon('search')}<input type="search" id="agent-search" placeholder="Find an agent…" aria-label="Find an agent" value="${esc(agentQuery)}" autocomplete="off"></label>
+      <label class="search list-search">${icon('search')}<input type="search" id="agent-search" placeholder="Find an agent… (/)" aria-label="Find an agent" value="${esc(agentQuery)}" autocomplete="off"></label>
       <span class="muted" id="agent-search-count" role="status">${agentQuery.trim() ? `${formatCount(filtered.length)} of ${formatCount(agents.length)}` : ''}</span>
     </div>` : ''}
     <div id="desk-agent-list">${deskAgentList(agents)}</div>
@@ -632,12 +632,52 @@ if (toastEl) {
   toastEl.addEventListener('pointerenter', () => { toastHovering = true; pauseToast(); });
   toastEl.addEventListener('pointerleave', () => { toastHovering = false; resumeToast(); });
 }
+function isEditableElement(el) {
+  if (!el || el === document.body || el === document.documentElement) return false;
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(el.isContentEditable || el.closest?.('[contenteditable]'));
+}
+document.addEventListener('keydown', event => {
+  const target = event.target;
+  if (event.key === 'Escape' && target?.matches?.('input[type="search"]')) {
+    if (target.value) {
+      event.preventDefault();
+      target.value = '';
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return;
+  }
+  if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (modal.open || review.open || promptBox.open || document.querySelector('dialog[open]')) return;
+  if (isEditableElement(target) || isEditableElement(document.activeElement)) return;
+  const searchInput = main.querySelector('input[type="search"]:not(:disabled):not([hidden])');
+  if (!searchInput) return;
+  event.preventDefault();
+  searchInput.focus();
+  searchInput.select?.();
+});
+let pollTimer = null;
+function startPolling() {
+  if (pollTimer !== null || document.hidden) return;
+  pollTimer = setInterval(() => {
+    if (!document.hidden && !busy) refresh(true);
+  }, 5000);
+}
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     pauseToast();
+    stopPolling();
   } else {
     resumeToast();
     if (S && !busy) refresh(true);
+    startPolling();
   }
 });
 window.addEventListener('hashchange', () => { applyHash(); });
@@ -652,4 +692,4 @@ try {
   compact = localStorage.getItem('mini.compact')==='true';
 } catch {}
 refresh();
-setInterval(()=>{ if (!document.hidden && !busy) refresh(true); },5000);
+startPolling();

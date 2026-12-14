@@ -711,3 +711,78 @@ fn resolve_cws_url_from_id_validates_chrome_web_store_ids() {
         );
     }
 }
+
+#[test]
+fn admin_portal_ux_shortcuts_visibility_polling_and_csp_integrity() {
+    let html = render_admin_html();
+
+    // Zero-waste visibility-aware background polling
+    assert!(html.contains("function startPolling()"));
+    assert!(html.contains("function stopPolling()"));
+    assert!(html.contains("document.addEventListener('visibilitychange'"));
+    assert!(html.contains("stopPolling();"));
+    assert!(html.contains("startPolling();"));
+
+    // Power-user keyboard shortcuts (/ to focus search, Escape to clear)
+    assert!(html.contains("function isEditableElement(el)"));
+    assert!(html.contains("event.key !== '/'"));
+    assert!(html.contains("document.querySelector('dialog[open]')"));
+    assert!(html.contains("input[type=\"search\"]:not(:disabled):not([hidden])"));
+    assert!(html.contains("event.key === 'Escape' && target?.matches?.('input[type=\"search\"]')"));
+    assert!(html.contains("placeholder=\"Find an agent… (/)\""));
+
+    // Tactile button polish gated on prefers-reduced-motion: no-preference
+    assert!(html.contains("@media (prefers-reduced-motion: no-preference)"));
+    assert!(html.contains(".btn:active:not(:disabled) { transform:scale(0.98) }"));
+
+    // CSP hash integrity & zero inline event handlers (onclick=, onchange=, etc.)
+    let ui_resp = AdminResponse::ui_bundle(&HeaderMap::new(), false).into_http_response();
+    let ui_csp = ui_resp
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(ui_csp.contains("script-src 'sha256-"));
+    assert!(!ui_csp.contains("'unsafe-inline'") || ui_csp.contains("style-src"));
+    for forbidden in [
+        "onclick=",
+        "onchange=",
+        "oninput=",
+        "onkeydown=",
+        "onload=",
+        "onerror=",
+    ] {
+        assert!(
+            !html.to_ascii_lowercase().contains(forbidden),
+            "admin UI HTML must not contain inline handler {forbidden}"
+        );
+    }
+
+    // Chrome extension popup UX & MV3 CSP checks
+    let popup_html = include_str!("../../extension/popup.html");
+    let popup_js = include_str!("../../extension/popup.js");
+    for forbidden in [
+        "onclick=",
+        "onchange=",
+        "oninput=",
+        "onkeydown=",
+        "onload=",
+        "onerror=",
+    ] {
+        assert!(
+            !popup_html.to_ascii_lowercase().contains(forbidden),
+            "extension/popup.html must not contain inline handler {forbidden}"
+        );
+    }
+    assert!(popup_html.contains("id=\"copy-url\""));
+    assert!(popup_html.contains("id=\"status-hint\""));
+    assert!(popup_html.contains("@media (prefers-reduced-motion: no-preference)"));
+    assert!(popup_html.contains("button:active:not(:disabled) { transform: scale(0.98); }"));
+    assert!(popup_js.contains("document.addEventListener(\"visibilitychange\""));
+    assert!(popup_js.contains("navigator.clipboard.writeText(url)"));
+    assert!(popup_js.contains("Check that computer-use-mini is running on"));
+    assert!(popup_js.contains("\"Saving...\""));
+    assert!(popup_js.contains("\"Saved\""));
+    assert!(popup_js.contains("\"Reconnecting...\""));
+}
