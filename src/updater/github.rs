@@ -24,8 +24,6 @@ pub struct ReleaseAsset {
 pub struct ReleaseInfo {
     pub tag_name: String,
     pub html_url: String,
-    #[allow(dead_code)]
-    pub published_at: Option<String>,
     pub prerelease: bool,
     pub assets: Vec<ReleaseAsset>,
 }
@@ -44,7 +42,6 @@ pub enum ReleaseCheckResult {
 struct GhReleaseRaw {
     tag_name: String,
     html_url: String,
-    published_at: Option<String>,
     #[serde(default)]
     prerelease: bool,
     #[serde(default)]
@@ -67,7 +64,6 @@ impl From<GhReleaseRaw> for ReleaseInfo {
         Self {
             tag_name: raw.tag_name,
             html_url: raw.html_url,
-            published_at: raw.published_at,
             prerelease: raw.prerelease,
             assets: raw
                 .assets
@@ -101,7 +97,7 @@ const SHA256_K: [u32; 64] = [
 ];
 
 /// Pure-Rust FIPS 180-4 SHA-256 digest (zero `unsafe`).
-pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let bit_len: u64 = (data.len() as u64).wrapping_mul(8);
     let mut padded = Vec::with_capacity(data.len() + 72);
     padded.extend_from_slice(data);

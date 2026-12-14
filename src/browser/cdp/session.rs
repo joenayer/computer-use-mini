@@ -126,7 +126,11 @@ impl TabSession {
                             Some(Ok(Message::Ping(payload))) => {
                                 let _ = write.send(Message::Pong(payload)).await;
                             }
-                            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                            Some(Err(e)) => {
+                                tracing::warn!(error = %e, "CDP tab WebSocket read error");
+                                break;
+                            }
+                            Some(Ok(Message::Close(_))) | None => {
                                 break;
                             }
                             _ => {}

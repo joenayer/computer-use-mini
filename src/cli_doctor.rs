@@ -421,81 +421,144 @@ fn check_windows_service(daemon_healthy: bool) -> DoctorCheck {
     }
 }
 
+pub(super) fn check_extension_status(health_body: Option<&Value>, port: u16) -> DoctorCheck {
+    let custom_port_note = if port != 8790 {
+        format!("; custom port {port} — update extension port setting")
+    } else {
+        String::new()
+    };
+    let Some(body) = health_body else {
+        return DoctorCheck::new(
+            "extension",
+            DoctorStatus::Warn,
+            format!("unknown (daemon /health unreachable{custom_port_note})"),
+        );
+    };
+    let ext = &body["extension"];
+    if !ext["connected"].as_bool().unwrap_or(false) {
+        return DoctorCheck::new(
+            "extension",
+            DoctorStatus::Warn,
+            format!("disconnected{custom_port_note}"),
+        );
+    }
+    let ext_ver = ext["version"].as_str().unwrap_or("unknown").trim();
+    let norm_ext = ext_ver.strip_prefix(['v', 'V']).unwrap_or(ext_ver);
+    let expected_ver = env!("CARGO_PKG_VERSION");
+    let browser = ext["browser"].as_str().unwrap_or("Chrome");
+    let agent_windows = ext["agent_windows"].as_u64().unwrap_or(0);
+    if norm_ext != expected_ver {
+        DoctorCheck::new(
+            "extension",
+            DoctorStatus::Warn,
+            format!(
+                "connected ({browser}, v{norm_ext} != daemon v{expected_ver}, {agent_windows} agent windows{custom_port_note})"
+            ),
+        )
+    } else {
+        DoctorCheck::new(
+            "extension",
+            DoctorStatus::Pass,
+            format!("connected ({browser}, v{norm_ext}, {agent_windows} agent windows{custom_port_note})"),
+        )
+    }
+}
+
 pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
     let fail_st = if args.strict {
         DoctorStatus::Fail
     } else {
         DoctorStatus::Warn
     };
-    let (bind_url, _port) = crate::resolve_local_bind_url();
+    let (bind_url, port) = crate::resolve_local_bind_url();
     let health_url = format!("{bind_url}/health");
     let cua_urls = resolve_cua_probe_urls();
 
-    let (health_check, cua_check) = match local_http_client(Duration::from_millis(600)) {
-        Ok(http) => {
-            let health_fut = async {
-                match http.get(&health_url).send().await {
-                    Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                        Ok(body) => DoctorCheck::new(
-                            "daemon /health",
-                            DoctorStatus::Pass,
-                            format!("reachable ({})", format_health_summary(&body)),
+    let ((health_check, health_body), cua_check) =
+        match local_http_client(Duration::from_millis(600)) {
+            Ok(http) => {
+                let health_fut = async {
+                    match http.get(&health_url).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            match resp.json::<Value>().await {
+                                Ok(body) => (
+                                    DoctorCheck::new(
+                                        "daemon /health",
+                                        DoctorStatus::Pass,
+                                        format!("reachable ({})", format_health_summary(&body)),
+                                    ),
+                                    Some(body),
+                                ),
+                                Err(e) => (
+                                    DoctorCheck::new(
+                                        "daemon /health",
+                                        fail_st,
+                                        format!("invalid JSON from {health_url}: {e}"),
+                                    ),
+                                    None,
+                                ),
+                            }
+                        }
+                        Ok(resp) => (
+                            DoctorCheck::new(
+                                "daemon /health",
+                                fail_st,
+                                format!(
+                                    "unexpected HTTP {} from {health_url}",
+                                    resp.status().as_u16()
+                                ),
+                            ),
+                            None,
                         ),
-                        Err(e) => DoctorCheck::new(
-                            "daemon /health",
-                            fail_st,
-                            format!("invalid JSON from {health_url}: {e}"),
+                        Err(_) => (
+                            DoctorCheck::new(
+                                "daemon /health",
+                                fail_st,
+                                format!("unreachable at {health_url}"),
+                            ),
+                            None,
                         ),
-                    },
-                    Ok(resp) => DoctorCheck::new(
-                        "daemon /health",
-                        fail_st,
-                        format!(
-                            "unexpected HTTP {} from {health_url}",
-                            resp.status().as_u16()
-                        ),
-                    ),
-                    Err(_) => DoctorCheck::new(
-                        "daemon /health",
-                        fail_st,
-                        format!("unreachable at {health_url}"),
-                    ),
-                }
-            };
-            let cua_fut = async {
-                for url in &cua_urls {
-                    if let Ok(resp) = http.get(url).send().await {
-                        return DoctorCheck::new(
-                            "desktop CUA",
-                            DoctorStatus::Pass,
-                            format!("reachable at {url} (HTTP {})", resp.status().as_u16()),
-                        );
                     }
-                }
+                };
+                let cua_fut = async {
+                    for url in &cua_urls {
+                        if let Ok(resp) = http.get(url).send().await {
+                            return DoctorCheck::new(
+                                "desktop CUA",
+                                DoctorStatus::Pass,
+                                format!("reachable at {url} (HTTP {})", resp.status().as_u16()),
+                            );
+                        }
+                    }
+                    DoctorCheck::new(
+                        "desktop CUA",
+                        DoctorStatus::Warn,
+                        format!("unreachable at {}", cua_urls.join(" or ")),
+                    )
+                };
+                tokio::join!(health_fut, cua_fut)
+            }
+            Err(e) => (
+                (
+                    DoctorCheck::new(
+                        "daemon /health",
+                        fail_st,
+                        format!("HTTP client init failed: {e}"),
+                    ),
+                    None,
+                ),
                 DoctorCheck::new(
                     "desktop CUA",
                     DoctorStatus::Warn,
-                    format!("unreachable at {}", cua_urls.join(" or ")),
-                )
-            };
-            tokio::join!(health_fut, cua_fut)
-        }
-        Err(e) => (
-            DoctorCheck::new(
-                "daemon /health",
-                fail_st,
-                format!("HTTP client init failed: {e}"),
+                    format!("HTTP client init failed: {e}"),
+                ),
             ),
-            DoctorCheck::new(
-                "desktop CUA",
-                DoctorStatus::Warn,
-                format!("HTTP client init failed: {e}"),
-            ),
-        ),
-    };
+        };
 
     #[cfg(windows)]
     let daemon_healthy = health_check.status == DoctorStatus::Pass;
+
+    let ext_check = check_extension_status(health_body.as_ref(), port);
 
     #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_mut))]
     let mut checks = vec![
@@ -505,6 +568,7 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
             format!("v{} (bind {bind_url})", env!("CARGO_PKG_VERSION")),
         ),
         health_check,
+        ext_check,
         check_policy_file(&policy::policy_file_path()),
         match detect_browser_binary() {
             Some(bin) => DoctorCheck::new("browser", DoctorStatus::Pass, bin),
@@ -533,4 +597,57 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
         println!("{}", format_doctor_report(&checks));
     }
     doctor_exit_code(&checks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_check_handles_connected_mismatch_disconnected_and_custom_port() {
+        let pkg_ver = env!("CARGO_PKG_VERSION");
+
+        let ok_body = json!({
+            "extension": {
+                "connected": true,
+                "browser": "Chrome",
+                "version": pkg_ver,
+                "agent_windows": 1
+            }
+        });
+        let pass = check_extension_status(Some(&ok_body), 8790);
+        assert_eq!(pass.name, "extension");
+        assert_eq!(pass.status, DoctorStatus::Pass);
+        assert!(pass.detail.contains(pkg_ver));
+        assert!(!pass.detail.contains("custom port"));
+
+        let mismatch_body = json!({
+            "extension": {
+                "connected": true,
+                "browser": "Chrome",
+                "version": "0.0.1",
+                "agent_windows": 0
+            }
+        });
+        let mismatch = check_extension_status(Some(&mismatch_body), 8790);
+        assert_eq!(mismatch.status, DoctorStatus::Warn);
+        assert!(mismatch.detail.contains("0.0.1"));
+        assert!(mismatch.detail.contains(pkg_ver));
+
+        let disc_body = json!({
+            "extension": {
+                "connected": false,
+                "version": null,
+                "agent_windows": 0
+            }
+        });
+        let disc = check_extension_status(Some(&disc_body), 9999);
+        assert_eq!(disc.status, DoctorStatus::Warn);
+        assert!(disc.detail.contains("disconnected"));
+        assert!(disc.detail.contains("9999"));
+
+        let unreachable = check_extension_status(None, 9999);
+        assert_eq!(unreachable.status, DoctorStatus::Warn);
+        assert!(unreachable.detail.contains("9999"));
+    }
 }

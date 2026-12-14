@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 mod actions;
 mod observe;
 mod steps;
+#[cfg(any(windows, test))]
 mod win_dialog;
 mod win_ps;
 mod win_tab;
@@ -218,12 +219,18 @@ impl CuaClient {
         loop {
             match make_req().send().await {
                 Ok(resp) => {
-                    if is_transient_http_status(resp.status().as_u16())
-                        && attempt < self.retry_delays_ms.len()
-                    {
+                    let status = resp.status().as_u16();
+                    if is_transient_http_status(status) && attempt < self.retry_delays_ms.len() {
                         let _ = resp.bytes().await;
                         let delay_ms = self.retry_delays_ms[attempt];
                         attempt += 1;
+                        tracing::debug!(
+                            status,
+                            attempt,
+                            delay_ms,
+                            url = %self.url,
+                            "Transient CUA HTTP status; retrying"
+                        );
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         continue;
                     }
@@ -233,6 +240,13 @@ impl CuaClient {
                     if is_transient_reqwest_error(&err) && attempt < self.retry_delays_ms.len() {
                         let delay_ms = self.retry_delays_ms[attempt];
                         attempt += 1;
+                        tracing::debug!(
+                            error = %err,
+                            attempt,
+                            delay_ms,
+                            url = %self.url,
+                            "Transient CUA transport error; retrying"
+                        );
                         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                         continue;
                     }
@@ -321,6 +335,12 @@ impl CuaClient {
             let err_bytes = resp.bytes().await.unwrap_or_default();
             let err_text = String::from_utf8_lossy(&err_bytes);
             if should_retry_session(status.as_u16(), &err_text) {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    tool = name,
+                    url = %self.url,
+                    "CUA session rejected; re-initializing MCP session"
+                );
                 {
                     let mut guard = self.session_id.lock().await;
                     if guard.as_deref() == Some(sid.as_str()) {
