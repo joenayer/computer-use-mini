@@ -918,3 +918,46 @@ async fn blocked_later_kill_app_step_aborts_without_auditing_earlier_steps() {
         );
     }
 }
+
+#[test]
+fn verify_expected_window_title_matches_and_fails_closed() {
+    let payload = json!({
+        "windows": [
+            {"pid": 100, "window_id": 10, "title": "Terminal - bash", "active": false},
+            {"pid": 200, "window_id": 20, "title": "Invoice #42 — LibreOffice Calc", "active": true},
+            {"pid": 200, "window_id": 21, "title": "Settings Dialog", "active": false}
+        ]
+    });
+    // (a) Case-insensitive match on active window when no pid/window_id given
+    assert!(
+        actions::verify_expected_window_title("libreoffice calc", &payload, None, None).is_ok()
+    );
+    // (b) Mismatched title fails closed with window_mismatch: true
+    let err = actions::verify_expected_window_title("Firefox", &payload, None, None).unwrap_err();
+    assert_eq!(err["ok"], json!(false));
+    assert_eq!(err["window_mismatch"], json!(true));
+    assert_eq!(err["expected_title"], json!("Firefox"));
+    assert_eq!(err["actual_title"], json!("Invoice #42 — LibreOffice Calc"));
+    assert!(err["hint"]
+        .as_str()
+        .is_some_and(|h| h.contains("desktop_observe")));
+    // (c) Matching by target_pid and target_window_id across multiple windows
+    assert!(actions::verify_expected_window_title("bash", &payload, Some(100), None).is_ok());
+    assert!(
+        actions::verify_expected_window_title("settings", &payload, Some(200), Some(21)).is_ok()
+    );
+    let wrong_wid =
+        actions::verify_expected_window_title("bash", &payload, Some(200), Some(21)).unwrap_err();
+    assert_eq!(wrong_wid["window_mismatch"], json!(true));
+    assert_eq!(wrong_wid["actual_title"], json!("Settings Dialog"));
+    // Plain-text fallback & MCP error fail-closed
+    let plain = json!({"content": [{"type": "text", "text": "pid=100 wid=10 Terminal\npid=200 wid=20 [active] Calc"}]});
+    assert!(actions::verify_expected_window_title("calc", &plain, None, None).is_ok());
+    assert!(actions::verify_expected_window_title("terminal", &plain, Some(100), None).is_ok());
+    let mcp_err = json!({"isError": true, "content": [{"type": "text", "text": "driver error"}]});
+    assert_eq!(
+        actions::verify_expected_window_title("Calc", &mcp_err, None, None).unwrap_err()
+            ["window_mismatch"],
+        json!(true)
+    );
+}
