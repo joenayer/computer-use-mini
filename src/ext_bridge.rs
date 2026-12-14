@@ -250,42 +250,57 @@ impl ExtensionBridge {
         (conn_id, tx, rx, shutdown_rx)
     }
 
+    fn conn_meta(&self) -> (Option<String>, Option<String>) {
+        match self.meta.lock() {
+            Ok(m) => (m.browser.clone(), m.version.clone()),
+            Err(_) => (None, None),
+        }
+    }
+
     async fn disconnect_connection(&self, conn_id: u64, reason: &str) {
-        let is_current = {
+        let (is_current, browser, version) = {
             let mut guard = self.active.write().await;
             self.fail_pending_for_conn(conn_id, reason);
             if guard.as_ref().is_some_and(|c| c.conn_id == conn_id) {
                 *guard = None;
                 self.current_conn_id.store(0, Ordering::SeqCst);
                 self.connected.store(false, Ordering::SeqCst);
-                if let Ok(mut meta) = self.meta.lock() {
-                    meta.browser = None;
-                    meta.version = None;
+                let (b, v) = if let Ok(mut meta) = self.meta.lock() {
+                    let prev = (meta.browser.take(), meta.version.take());
                     meta.agent_windows = 0;
                     meta.connected_since = None;
-                }
-                true
+                    prev
+                } else {
+                    (None, None)
+                };
+                (true, b, v)
             } else {
-                false
+                (false, None, None)
             }
         };
 
         if is_current {
-            info!("Browser extension WebSocket disconnected");
+            info!(
+                conn_id,
+                browser = ?browser,
+                version = ?version,
+                "Browser extension WebSocket disconnected"
+            );
         }
     }
 
     pub async fn handle_ws(socket: WebSocket, bridge: ExtensionBridge) {
         let (mut ws_tx, mut ws_rx) = socket.split();
         let (conn_id, tx, mut rx, mut shutdown_rx) = bridge.register_connection().await;
-        info!("Browser extension WebSocket connected");
+        info!(conn_id, "Browser extension WebSocket connected");
 
         let mut writer = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
-                if ws_tx.send(Message::Text(msg.into())).await.is_err() {
-                    break;
+                if let Err(e) = ws_tx.send(Message::Text(msg.into())).await {
+                    return Some(e.to_string());
                 }
             }
+            None
         });
 
         loop {
@@ -294,8 +309,36 @@ impl ExtensionBridge {
                 _ = &mut shutdown_rx => {
                     break;
                 }
-                _ = &mut writer => {
-                    warn!("Browser extension WebSocket writer exited");
+                res = &mut writer => {
+                    let (browser, version) = bridge.conn_meta();
+                    match res {
+                        Ok(Some(err)) => {
+                            warn!(
+                                conn_id,
+                                browser = ?browser,
+                                version = ?version,
+                                error = %err,
+                                "Browser extension WebSocket writer error"
+                            );
+                        }
+                        Ok(None) => {
+                            warn!(
+                                conn_id,
+                                browser = ?browser,
+                                version = ?version,
+                                "Browser extension WebSocket writer exited"
+                            );
+                        }
+                        Err(e) => {
+                            warn!(
+                                conn_id,
+                                browser = ?browser,
+                                version = ?version,
+                                error = %e,
+                                "Browser extension WebSocket writer task failed"
+                            );
+                        }
+                    }
                     break;
                 }
                 frame = ws_rx.next() => {
@@ -303,10 +346,31 @@ impl ExtensionBridge {
                         Some(Ok(Message::Text(text))) => {
                             bridge.handle_inbound(conn_id, &text, &tx);
                         }
-                        Some(Ok(Message::Close(_))) | None => break,
+                        Some(Ok(Message::Close(close_frame))) => {
+                            let (browser, version) = bridge.conn_meta();
+                            let close_code = close_frame.as_ref().map(|f| f.code);
+                            let close_reason = close_frame.as_ref().map(|f| f.reason.as_str());
+                            info!(
+                                conn_id,
+                                browser = ?browser,
+                                version = ?version,
+                                close_code = ?close_code,
+                                close_reason = ?close_reason,
+                                "Browser extension WebSocket closed by peer"
+                            );
+                            break;
+                        }
+                        None => break,
                         Some(Ok(_)) => {}
                         Some(Err(e)) => {
-                            warn!("Browser extension WebSocket read error: {e}");
+                            let (browser, version) = bridge.conn_meta();
+                            warn!(
+                                conn_id,
+                                browser = ?browser,
+                                version = ?version,
+                                error = %e,
+                                "Browser extension WebSocket read error"
+                            );
                             break;
                         }
                     }

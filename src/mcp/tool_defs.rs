@@ -258,7 +258,6 @@ fn build_tool_definitions() -> Value {
                     "viewport_only": {"type": "boolean", "default": false},
                     "include_screenshot": {"type": "boolean", "default": false},
                     "quality": {"type": "integer", "default": 55},
-                    "screenshot_quality": {"type": "integer", "default": 65},
                     "screenshot_format": {"type": "string", "enum": ["jpeg", "webp"], "default": "jpeg"}
                 }
             }
@@ -270,6 +269,7 @@ fn build_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
                     "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "navigate", "wait_ms", "wait_for", "emulate", "block_urls", "ask_user"]},
@@ -330,6 +330,7 @@ fn build_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
                     "expression": {"type": "string"},
@@ -342,10 +343,11 @@ fn build_tool_definitions() -> Value {
         {
             "name": "browser_inspect",
             "description": "Extract clean page text, fast_fetch a URL without launching a browser, inspect live console/network events, read cookies, or print tab to PDF.",
-            "annotations": ann(false, false, false, true),
+            "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "transport": {"type": "string", "enum": ["auto", "extension", "cdp"], "default": "auto"},
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
                     "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf"], "default": "text"},
@@ -355,6 +357,7 @@ fn build_tool_definitions() -> Value {
                     "cookies": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
                     "source_profile": {"type": "string", "enum": ["user", "agent"], "default": "user"},
                     "filter": {"type": "string"},
+                    "limit": {"type": "integer"},
                     "clear": {"type": "boolean", "default": false},
                     "max_chars": {"type": "integer", "default": 24000},
                     "output_path": {"type": "string"},
@@ -446,7 +449,8 @@ fn build_tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "op": {"type": "string"},
-                    "params": {"type": "object", "additionalProperties": true}
+                    "params": {"type": "object", "additionalProperties": true},
+                    "confirm_destructive": {"type": "boolean", "default": false}
                 },
                 "required": ["op"]
             }

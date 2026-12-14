@@ -71,11 +71,32 @@ Working rules:\n\
 const QUICK_CMD_TIMEOUT: Duration = Duration::from_secs(3);
 const HW_DISK_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(5);
-const MIN_PROC_CPU_INTERVAL: Duration = Duration::from_millis(500);
+const MIN_PROC_CPU_INTERVAL: Duration = Duration::from_millis(4_000);
 const MAX_PROBE_ENTRIES: usize = 40;
 
+#[cfg(target_os = "linux")]
+fn read_linux_self_proc() -> (Option<f64>, Option<u64>) {
+    let rss_mb = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .map(|pages| (pages as f64 * 4096.0 / 1_048_576.0 * 100.0).round() / 100.0);
+    let cpu_ticks = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| {
+            let after_comm = s.rsplit_once(')')?.1;
+            let mut fields = after_comm.split_whitespace();
+            let utime = fields.nth(11)?.parse::<u64>().ok()?;
+            let stime = fields.next()?.parse::<u64>().ok()?;
+            Some(utime.saturating_add(stime))
+        });
+    (rss_mb, cpu_ticks)
+}
+
 struct ProcStatsState {
+    #[cfg(not(target_os = "linux"))]
     sys: System,
+    #[cfg(target_os = "linux")]
+    last_cpu_ticks: Option<u64>,
     cpus: usize,
     last_refresh: Instant,
     cached_rss_mb: f64,
@@ -137,19 +158,40 @@ impl SysMonitor {
         let cpus = sys.cpus().len().max(1);
         let initial_cpu = sys.global_cpu_usage();
         let _ = static_host_info();
-        let pid = sysinfo::Pid::from_u32(std::process::id());
-        let mut psys = System::new_with_specifics(RefreshKind::nothing());
-        psys.refresh_processes_specifics(
-            sysinfo::ProcessesToUpdate::Some(&[pid]),
-            true,
-            sysinfo::ProcessRefreshKind::nothing()
-                .with_memory()
-                .with_cpu(),
-        );
-        let initial_rss = psys
-            .process(pid)
-            .map(|p| (p.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0)
-            .unwrap_or(0.0);
+        #[cfg(target_os = "linux")]
+        let proc_stats = {
+            let (initial_rss, initial_ticks) = read_linux_self_proc();
+            ProcStatsState {
+                last_cpu_ticks: initial_ticks,
+                cpus,
+                last_refresh: Instant::now(),
+                cached_rss_mb: initial_rss.unwrap_or(0.0),
+                cached_cpu_pct: 0.0,
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let proc_stats = {
+            let pid = sysinfo::Pid::from_u32(std::process::id());
+            let mut psys = System::new_with_specifics(RefreshKind::nothing());
+            psys.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[pid]),
+                false,
+                sysinfo::ProcessRefreshKind::nothing()
+                    .with_memory()
+                    .with_cpu(),
+            );
+            let initial_rss = psys
+                .process(pid)
+                .map(|p| (p.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0)
+                .unwrap_or(0.0);
+            ProcStatsState {
+                sys: psys,
+                cpus,
+                last_refresh: Instant::now(),
+                cached_rss_mb: initial_rss,
+                cached_cpu_pct: 0.0,
+            }
+        };
         Self {
             hw: Arc::new(Mutex::new(HardwareState {
                 sys,
@@ -157,39 +199,57 @@ impl SysMonitor {
                 last_cpu_refresh: Instant::now(),
                 cached_cpu_usage_pct: initial_cpu,
             })),
-            proc_stats: Arc::new(Mutex::new(ProcStatsState {
-                sys: psys,
-                cpus,
-                last_refresh: Instant::now(),
-                cached_rss_mb: initial_rss,
-                cached_cpu_pct: 0.0,
-            })),
+            proc_stats: Arc::new(Mutex::new(proc_stats)),
             cache: Arc::new(Mutex::new(ProbeCache::default())),
             cache_ttl,
         }
     }
 
     pub fn self_process_stats(&self) -> (f64, f32) {
-        let pid = sysinfo::Pid::from_u32(std::process::id());
         let mut st = self.proc_stats.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         if now.duration_since(st.last_refresh) >= MIN_PROC_CPU_INTERVAL || st.cached_rss_mb <= 0.0 {
-            st.sys.refresh_processes_specifics(
-                sysinfo::ProcessesToUpdate::Some(&[pid]),
-                true,
-                sysinfo::ProcessRefreshKind::nothing()
-                    .with_memory()
-                    .with_cpu(),
-            );
-            let cpus = st.cpus.max(1) as f32;
-            if let Some((rss_mb, cpu_pct)) = st.sys.process(pid).map(|proc| {
-                let rss = (proc.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0;
-                // Normalize per-core Linux/macOS CPU% into 0..=100% total-machine CPU%.
-                let normalized = (proc.cpu_usage() / cpus).clamp(0.0, 100.0);
-                (rss, (normalized * 10.0).round() / 10.0)
-            }) {
-                st.cached_rss_mb = rss_mb;
-                st.cached_cpu_pct = cpu_pct;
+            #[cfg(target_os = "linux")]
+            {
+                let elapsed_secs = now.duration_since(st.last_refresh).as_secs_f64();
+                let (rss_mb, ticks) = read_linux_self_proc();
+                if let Some(rss) = rss_mb {
+                    st.cached_rss_mb = rss;
+                }
+                if let Some(cur_ticks) = ticks {
+                    if let Some(prev_ticks) = st.last_cpu_ticks {
+                        if elapsed_secs > 0.0 {
+                            let delta_cpu_secs =
+                                cur_ticks.saturating_sub(prev_ticks) as f64 / 100.0;
+                            let cpus = st.cpus.max(1) as f64;
+                            let normalized =
+                                ((delta_cpu_secs / elapsed_secs) / cpus * 100.0).clamp(0.0, 100.0);
+                            st.cached_cpu_pct = ((normalized as f32) * 10.0).round() / 10.0;
+                        }
+                    }
+                    st.last_cpu_ticks = Some(cur_ticks);
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let pid = sysinfo::Pid::from_u32(std::process::id());
+                st.sys.refresh_processes_specifics(
+                    sysinfo::ProcessesToUpdate::Some(&[pid]),
+                    false,
+                    sysinfo::ProcessRefreshKind::nothing()
+                        .with_memory()
+                        .with_cpu(),
+                );
+                let cpus = st.cpus.max(1) as f32;
+                if let Some((rss_mb, cpu_pct)) = st.sys.process(pid).map(|proc| {
+                    let rss = (proc.memory() as f64 / 1_048_576.0 * 100.0).round() / 100.0;
+                    // Normalize per-core Linux/macOS CPU% into 0..=100% total-machine CPU%.
+                    let normalized = (proc.cpu_usage() / cpus).clamp(0.0, 100.0);
+                    (rss, (normalized * 10.0).round() / 10.0)
+                }) {
+                    st.cached_rss_mb = rss_mb;
+                    st.cached_cpu_pct = cpu_pct;
+                }
             }
             st.last_refresh = now;
         }

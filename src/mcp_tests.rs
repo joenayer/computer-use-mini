@@ -403,3 +403,50 @@ fn dom_walker_parity_between_cdp_and_mv3() {
         );
     }
 }
+
+#[test]
+fn tool_defs_and_batch_validation_envelope_are_consistent() {
+    let defs = tool_definitions();
+    let arr = defs.as_array().unwrap();
+    let find = |name: &str| {
+        arr.iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool '{name}'"))
+    };
+
+    let snap = find("browser_snapshot");
+    assert!(snap["inputSchema"]["properties"]
+        .get("screenshot_quality")
+        .is_none());
+
+    for tool_name in ["browser_act", "browser_eval", "browser_inspect"] {
+        let t = find(tool_name);
+        assert_eq!(
+            t["inputSchema"]["properties"]["transport"]["default"],
+            json!("auto"),
+            "{tool_name} should expose optional transport parameter"
+        );
+    }
+
+    let inspect = find("browser_inspect");
+    assert_eq!(inspect["annotations"]["destructiveHint"], json!(true));
+    assert_eq!(
+        inspect["inputSchema"]["properties"]["limit"]["type"],
+        json!("integer")
+    );
+
+    let adv = find("desktop_advanced");
+    assert_eq!(
+        adv["inputSchema"]["properties"]["confirm_destructive"]["type"],
+        json!("boolean")
+    );
+
+    let (body, imgs, is_err, had_blocked) = batch::batch_validation_err("bad input");
+    assert!(imgs.is_empty());
+    assert!(is_err);
+    assert!(!had_blocked);
+    assert_eq!(body["batch_results"], json!([]));
+    assert_eq!(body["had_error"], json!(true));
+    assert_eq!(body["had_blocked"], json!(false));
+    assert_eq!(body["error"], json!("bad input"));
+}

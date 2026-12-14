@@ -73,7 +73,8 @@ fn glob_to_regex(glob: &str) -> Result<Regex> {
     Ok(Regex::new(&re)?)
 }
 
-pub async fn fs_search(args: &Value) -> Result<Value> {
+pub async fn fs_search(args: &Value, perms: &crate::policy::PermissionSet) -> Result<Value> {
+    let perms = perms.clone();
     let root = expand_path(args.get("path").and_then(|v| v.as_str()).unwrap_or("."));
     let pattern = args
         .get("pattern")
@@ -119,6 +120,8 @@ pub async fn fs_search(args: &Value) -> Result<Value> {
         };
         let re = RegexBuilder::new(&pat_str)
             .case_insensitive(ignore_case)
+            .multi_line(true)
+            .crlf(true)
             .size_limit(10 * 1024 * 1024)
             .build()?;
 
@@ -140,6 +143,9 @@ pub async fn fs_search(args: &Value) -> Result<Value> {
             }
             let p = entry.path();
             if !p.is_file() {
+                continue;
+            }
+            if crate::policy::check_path_scope(&perms, &p.to_string_lossy()).is_err() {
                 continue;
             }
             if let Some((match_path, ref gre)) = glob_matcher {
@@ -169,10 +175,15 @@ pub async fn fs_search(args: &Value) -> Result<Value> {
                     continue;
                 }
                 if let Ok(bytes) = fs::read(p) {
-                    if bytes.len() > MAX_SEARCH_FILE_BYTES as usize || bytes.contains(&0) {
+                    if bytes.len() > MAX_SEARCH_FILE_BYTES as usize
+                        || bytes[..bytes.len().min(8192)].contains(&0)
+                    {
                         continue;
                     }
                     let text = String::from_utf8_lossy(&bytes);
+                    if !re.is_match(&text) {
+                        continue;
+                    }
                     for (i, line) in text.lines().enumerate() {
                         if re.is_match(line) {
                             matches.push(json!({
@@ -207,6 +218,7 @@ fn list_dir_recursive(
     depth: usize,
     max_items: usize,
     include_hidden: bool,
+    perms: &crate::policy::PermissionSet,
     out: &mut Vec<Value>,
 ) {
     if depth == 0 || out.len() >= max_items {
@@ -248,6 +260,9 @@ fn list_dir_recursive(
         }
 
         let p = entry.path();
+        if crate::policy::check_path_scope(perms, &p.to_string_lossy()).is_err() {
+            continue;
+        }
         let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy();
         #[cfg(windows)]
         let rel = rel.replace('\\', "/");
@@ -261,12 +276,13 @@ fn list_dir_recursive(
             "mode": mode
         }));
         if is_dir && depth > 1 {
-            list_dir_recursive(&p, root, depth - 1, max_items, include_hidden, out);
+            list_dir_recursive(&p, root, depth - 1, max_items, include_hidden, perms, out);
         }
     }
 }
 
-pub async fn fs_list(args: &Value) -> Result<Value> {
+pub async fn fs_list(args: &Value, perms: &crate::policy::PermissionSet) -> Result<Value> {
+    let perms = perms.clone();
     let path = expand_path(args.get("path").and_then(|v| v.as_str()).unwrap_or("."));
     let depth = args
         .get("depth")
@@ -286,6 +302,9 @@ pub async fn fs_list(args: &Value) -> Result<Value> {
         if !path.exists() {
             return Err(anyhow!("path does not exist: {}", path.display()));
         }
+        if let Err(reason) = crate::policy::check_path_scope(&perms, &path.to_string_lossy()) {
+            return Err(anyhow!(reason));
+        }
         if path.is_file() {
             let meta = fs::metadata(&path)?;
             return Ok(json!({
@@ -296,7 +315,15 @@ pub async fn fs_list(args: &Value) -> Result<Value> {
             }));
         }
         let mut out = Vec::new();
-        list_dir_recursive(&path, &path, depth, max_items, include_hidden, &mut out);
+        list_dir_recursive(
+            &path,
+            &path,
+            depth,
+            max_items,
+            include_hidden,
+            &perms,
+            &mut out,
+        );
         Ok(json!({
             "path": path.to_string_lossy(),
             "count": out.len(),
@@ -346,10 +373,14 @@ mod tests {
         fs::write(dir.join(".env"), "SECRET=1").unwrap();
         fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
 
-        let default_res = fs_list(&json!({
-            "path": dir.to_string_lossy(),
-            "depth": 3
-        }))
+        let perms = crate::policy::PermissionSet::default();
+        let default_res = fs_list(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "depth": 3
+            }),
+            &perms,
+        )
         .await
         .unwrap();
         let default_paths: Vec<String> = default_res["entries"]
@@ -367,11 +398,14 @@ mod tests {
         assert!(!default_paths.iter().any(|p| p.contains(".venv")));
         assert!(!default_paths.iter().any(|p| p.contains(".env")));
 
-        let hidden_res = fs_list(&json!({
-            "path": dir.to_string_lossy(),
-            "depth": 2,
-            "include_hidden": true
-        }))
+        let hidden_res = fs_list(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "depth": 2,
+                "include_hidden": true
+            }),
+            &perms,
+        )
         .await
         .unwrap();
         let hidden_paths: Vec<String> = hidden_res["entries"]
@@ -395,16 +429,87 @@ mod tests {
         let loop_link = dir.join("self_loop");
         std::os::unix::fs::symlink(&dir, &loop_link).unwrap();
 
-        let res = fs_list(&json!({
-            "path": dir.to_string_lossy(),
-            "depth": 4
-        }))
+        let perms = crate::policy::PermissionSet::default();
+        let res = fs_list(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "depth": 4
+            }),
+            &perms,
+        )
         .await
         .unwrap();
         let entries = res["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["path"], "self_loop");
         assert_eq!(entries[0]["kind"], "symlink");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_search_and_list_enforce_denied_paths_and_protected_files() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_scope_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("public")).unwrap();
+        fs::create_dir_all(dir.join("secret")).unwrap();
+        fs::write(dir.join("public/ok.txt"), "needle visible").unwrap();
+        fs::write(dir.join("secret/hidden.txt"), "needle secret").unwrap();
+
+        let mut perms = crate::policy::PermissionSet::from_preset("readonly");
+        perms.allow_destructive = false;
+        perms.denied_paths = vec![dir.join("secret").to_string_lossy().to_string()];
+
+        let search_content = fs_search(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "pattern": "needle",
+                "mode": "content"
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        let content_matches = search_content["matches"].as_array().unwrap();
+        assert_eq!(content_matches.len(), 1);
+        assert!(content_matches[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("ok.txt"));
+
+        let search_files = fs_search(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "pattern": "txt",
+                "mode": "files"
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        let file_matches = search_files["matches"].as_array().unwrap();
+        assert_eq!(file_matches.len(), 1);
+        assert!(file_matches[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("ok.txt"));
+
+        let listed = fs_list(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "depth": 3
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        let paths: Vec<String> = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["path"].as_str().map(String::from))
+            .collect();
+        assert!(paths.iter().any(|p| p == "public/ok.txt"));
+        assert!(!paths.iter().any(|p| p.contains("secret")));
 
         let _ = fs::remove_dir_all(&dir);
     }

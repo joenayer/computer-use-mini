@@ -2,12 +2,14 @@ use serde_json::{json, Value};
 use std::fs::{self, create_dir_all, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const AUDIT_CHANNEL_CAPACITY: usize = 4096;
 const AUDIT_MAX_BYTES: u64 = 10 * 1024 * 1024;
+const AUDIT_ERR_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
 enum AuditMsg {
     Line(String),
@@ -15,6 +17,7 @@ enum AuditMsg {
 }
 
 static AUDIT_TX: OnceLock<SyncSender<AuditMsg>> = OnceLock::new();
+static AUDIT_DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
 
 pub fn audit_log_path() -> PathBuf {
     let dir = std::env::var("MINI_MCP_LOG_DIR")
@@ -32,7 +35,7 @@ pub fn audit_log_path() -> PathBuf {
     dir.join("audit.jsonl")
 }
 
-fn open_audit_writer(path: &Path) -> Option<(BufWriter<File>, u64)> {
+fn open_audit_writer(path: &Path) -> std::io::Result<(BufWriter<File>, u64)> {
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
@@ -40,9 +43,22 @@ fn open_audit_writer(path: &Path) -> Option<(BufWriter<File>, u64)> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let file = opts.open(path).ok()?;
+    let file = opts.open(path)?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-    Some((BufWriter::new(file), size))
+    Ok((BufWriter::new(file), size))
+}
+
+fn warn_rate_limited(last_warn: &mut Option<Instant>, path: &Path, op: &str, err: &std::io::Error) {
+    let now = Instant::now();
+    if last_warn.is_none_or(|prev| now.duration_since(prev) >= AUDIT_ERR_WARN_INTERVAL) {
+        *last_warn = Some(now);
+        tracing::warn!(
+            path = %path.display(),
+            op,
+            error = %err,
+            "Audit log I/O error"
+        );
+    }
 }
 
 fn audit_sender() -> &'static SyncSender<AuditMsg> {
@@ -52,7 +68,14 @@ fn audit_sender() -> &'static SyncSender<AuditMsg> {
         std::thread::Builder::new()
             .name("audit-writer".into())
             .spawn(move || {
-                let mut writer_state = open_audit_writer(&path);
+                let mut last_err_warn: Option<Instant> = None;
+                let mut writer_state = match open_audit_writer(&path) {
+                    Ok(w) => Some(w),
+                    Err(e) => {
+                        warn_rate_limited(&mut last_err_warn, &path, "open", &e);
+                        None
+                    }
+                };
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         AuditMsg::Line(line) => {
@@ -62,11 +85,18 @@ fn audit_sender() -> &'static SyncSender<AuditMsg> {
                                         let _ = w.flush();
                                     }
                                     let rotated = path.with_extension("jsonl.1");
-                                    let _ = fs::rename(&path, &rotated);
+                                    if let Err(e) = fs::rename(&path, &rotated) {
+                                        warn_rate_limited(&mut last_err_warn, &path, "rename", &e);
+                                    }
                                 }
                             }
                             if writer_state.is_none() {
-                                writer_state = open_audit_writer(&path);
+                                match open_audit_writer(&path) {
+                                    Ok(w) => writer_state = Some(w),
+                                    Err(e) => {
+                                        warn_rate_limited(&mut last_err_warn, &path, "open", &e);
+                                    }
+                                }
                             }
                             if let Some((ref mut w, ref mut size)) = writer_state {
                                 if writeln!(w, "{line}").is_ok() {
@@ -118,7 +148,18 @@ pub fn log_audit(action: &str, details: Value) {
             obj.insert("agent_id".to_string(), Value::String(aid));
         }
     }
-    let _ = audit_sender().try_send(AuditMsg::Line(entry.to_string()));
+    if audit_sender()
+        .try_send(AuditMsg::Line(entry.to_string()))
+        .is_err()
+    {
+        let dropped = AUDIT_DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed) + 1;
+        if dropped == 1 || dropped.is_power_of_two() {
+            tracing::warn!(
+                dropped_events = dropped,
+                "Audit log channel full or closed; dropped audit event"
+            );
+        }
+    }
 }
 
 /// Flush and sync all queued audit log entries to disk (for graceful shutdown).

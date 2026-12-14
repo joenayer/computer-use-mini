@@ -106,7 +106,7 @@ impl PtyManager {
                 .await?
             }
             other => Err(anyhow!(
-                "unknown action '{other}'; use list, kill, or processes"
+                "unknown action '{other}'; use list, kill, close, or processes"
             )),
         }
     }

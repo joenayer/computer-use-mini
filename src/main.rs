@@ -110,7 +110,7 @@ fn config_dir() -> std::path::PathBuf {
         .join("computer-use-mini")
 }
 
-fn url_file_path() -> std::path::PathBuf {
+pub(crate) fn url_file_path() -> std::path::PathBuf {
     std::env::var("MINI_MCP_URL_FILE")
         .ok()
         .map(|s| s.trim().to_string())
@@ -315,7 +315,16 @@ async fn handle_mcp_request(
     }
 }
 
+fn is_oauth_proxy_path(path: &str) -> bool {
+    matches!(path, "/mcp" | "/register" | "/token" | "/authorize")
+        || path.starts_with("/auth/")
+        || path.starts_with("/.well-known/")
+}
+
 async fn proxy_to_oauth(state: &mcp::AppState, req: Request<Body>) -> Response {
+    if !is_oauth_proxy_path(req.uri().path()) {
+        return with_security_headers((StatusCode::NOT_FOUND, "Not found").into_response());
+    }
     let Some(ref upstream) = state.oauth_upstream else {
         return with_security_headers((StatusCode::UNAUTHORIZED, "OAuth required").into_response());
     };
@@ -485,35 +494,35 @@ fn is_allowed_ws_ext_request(
     listen_port: u16,
     query: Option<&str>,
     expected_token: Option<&str>,
-) -> bool {
+) -> Result<(), &'static str> {
     if let Some(addr) = peer {
         if !addr.ip().is_loopback() {
-            return false;
+            return Err("non_loopback_peer");
         }
     }
     if !admin_ui::is_local_admin_request(headers) {
-        return false;
+        return Err("non_local_host_or_proxy_header");
     }
     let mut origin_iter = headers.get_all("origin").iter();
     let origin = match origin_iter.next() {
         Some(origin_val) => {
             if origin_iter.next().is_some() {
-                return false;
+                return Err("multiple_origin_headers");
             }
             match origin_val.to_str() {
                 Ok(s) => Some(s),
-                Err(_) => return false,
+                Err(_) => return Err("invalid_origin_header"),
             }
         }
         None => None,
     };
     if !is_allowed_ws_origin(origin, listen_port) {
-        return false;
+        return Err("disallowed_origin");
     }
     if !ws_ext_token_matches(headers, query, expected_token) {
-        return false;
+        return Err("invalid_ext_token");
     }
-    true
+    Ok(())
 }
 
 async fn ws_ext_handler(
@@ -528,13 +537,14 @@ async fn ws_ext_handler(
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    if !is_allowed_ws_ext_request(
+    if let Err(reason) = is_allowed_ws_ext_request(
         &headers,
         Some(peer),
         listen_port,
         uri.query(),
         expected_token.as_deref(),
     ) {
+        tracing::warn!(%peer, reason, "Rejected /ws/ext upgrade");
         return with_security_headers(
             (
                 StatusCode::FORBIDDEN,
@@ -570,7 +580,7 @@ async fn router_handler(
                     "status": "ok",
                     "server": "mini-mcpd",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "tools": 21,
+                    "tools": policy::ALL_TOOLS.len(),
                     "extension": state.ext_bridge.status()
                 })),
             )
@@ -579,6 +589,15 @@ async fn router_handler(
     }
 
     if path == "/metrics" {
+        if !peer.ip().is_loopback() || !admin_ui::is_local_admin_request(req.headers()) {
+            return with_security_headers(
+                (
+                    StatusCode::FORBIDDEN,
+                    "Metrics endpoint is strictly localhost-only",
+                )
+                    .into_response(),
+            );
+        }
         let snap = state.metrics.snapshot(
             state.pty.active_count(),
             state.browser.active_session_count().await,
@@ -772,15 +791,23 @@ async fn async_main() -> anyhow::Result<()> {
         };
         #[cfg(not(unix))]
         let terminate = std::future::pending::<()>();
-        tokio::select! {
-            _ = ctrl_c => {},
-            _ = terminate => {},
-            _ = shutdown_notify.notified() => {},
-        }
-        info!("Shutting down mini-mcpd gracefully; cleaning up tunnel, PTYs, browser, and audit log...");
+        let trigger = tokio::select! {
+            _ = ctrl_c => "sigint",
+            _ = terminate => "sigterm",
+            _ = shutdown_notify.notified() => "updater_restart",
+        };
+        info!(
+            trigger,
+            "Shutting down mini-mcpd gracefully; cleaning up tunnel, PTYs, browser, and audit log..."
+        );
         admin_ui::stop_quick_tunnel();
         pty_cleanup.shutdown_all();
-        let _ = tokio::time::timeout(Duration::from_secs(5), browser_cleanup.shutdown()).await;
+        if tokio::time::timeout(Duration::from_secs(5), browser_cleanup.shutdown())
+            .await
+            .is_err()
+        {
+            tracing::warn!("Browser shutdown timed out after 5s during graceful shutdown");
+        }
         guard::flush_audit();
     })
     .await?;

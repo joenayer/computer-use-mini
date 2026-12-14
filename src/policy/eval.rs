@@ -71,8 +71,9 @@ pub(crate) fn check_path_scope(perms: &PermissionSet, raw_path: &str) -> Result<
             .join(".config")
             .join("computer-use-mini")
             .join("secret-path");
+        let url_file_path = crate::url_file_path();
         let audit_path = crate::guard::audit_log_path();
-        for protected in [&policy_path, &secret_path, &audit_path] {
+        for protected in [&policy_path, &secret_path, &url_file_path, &audit_path] {
             if let Ok(p) = norm_path_str(&protected.to_string_lossy()) {
                 if path_within(&target, &p) {
                     return Err(format!(

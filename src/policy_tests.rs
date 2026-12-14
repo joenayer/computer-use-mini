@@ -611,6 +611,8 @@ fn fail_closed_tool_lookup_preset_backfill_control_plane_and_inline_sudo() {
     assert!(enforce_tool_policy(&scoped, "fs_read", &mut policy_read).is_err());
     let mut secret_read = json!({"path": config_dir.join("secret-path").to_string_lossy()});
     assert!(enforce_tool_policy(&scoped, "fs_read", &mut secret_read).is_err());
+    let mut url_read = json!({"path": crate::url_file_path().to_string_lossy()});
+    assert!(enforce_tool_policy(&scoped, "fs_read", &mut url_read).is_err());
 
     // Inline sudo word blocked in shell_exec and pty_io when !allow_sudo
     let mut no_sudo = PermissionSet::from_preset("developer");

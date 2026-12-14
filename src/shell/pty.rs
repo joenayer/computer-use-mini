@@ -511,17 +511,18 @@ impl PtyManager {
                         "session_id": session_id
                     }));
                 }
-                let (preview, _) = fold_output(text, 1024);
-                guard::log_audit(
-                    "pty_io",
-                    json!({
-                        "session_id": session_id,
-                        "input": preview,
-                        "input_len": text.len(),
-                        "confirm_destructive": confirm,
-                        "sudo": contains_sudo_word(text)
-                    }),
-                );
+                let is_sudo = contains_sudo_word(text);
+                if confirm || is_sudo {
+                    guard::log_audit(
+                        "pty_io",
+                        json!({
+                            "session_id": session_id,
+                            "input_len": text.len(),
+                            "confirm_destructive": confirm,
+                            "sudo": is_sudo
+                        }),
+                    );
+                }
             }
         }
 

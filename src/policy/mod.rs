@@ -171,6 +171,16 @@ impl PermissionSet {
         self.tools.get(tool).copied().unwrap_or(ToolLevel::Off)
     }
 
+    pub fn capped_to_read_only(&self) -> Self {
+        let mut capped = self.clone();
+        for level in capped.tools.values_mut() {
+            if *level != ToolLevel::Off {
+                *level = ToolLevel::ReadOnly;
+            }
+        }
+        capped
+    }
+
     fn normalize(&mut self) {
         self.normalize_for_preset("full");
     }
@@ -286,7 +296,7 @@ impl Default for AutoUpdateConfig {
 }
 
 impl AutoUpdateConfig {
-    pub fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         self.check_interval_hours = self.check_interval_hours.clamp(1, 168);
         let ch = self.channel.trim().to_ascii_lowercase();
         self.channel = if ch == "prerelease" {

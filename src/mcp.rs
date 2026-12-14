@@ -144,6 +144,14 @@ async fn dispatch_single(
     }
     let mut effective_args = args.clone();
     if let Err(reason) = policy::enforce_tool_policy(perms, name, &mut effective_args) {
+        crate::guard::log_audit(
+            "tool_policy_blocked",
+            json!({
+                "agent_id": agent_id.unwrap_or("primary"),
+                "tool": name,
+                "reason": reason
+            }),
+        );
         let elapsed_us = t0.elapsed().as_micros() as u64;
         state.metrics.record_call(name, false, true, elapsed_us);
         state.metrics.record_activity(
@@ -202,8 +210,8 @@ async fn dispatch_single(
             "fs_read" => fs_ops::fs_read(args, &state.http_client).await,
             "fs_write" => fs_ops::fs_write(args, &state.browser).await,
             "fs_edit" => fs_ops::fs_edit(args, &state.rollbacks).await,
-            "fs_search" => fs_ops::fs_search(args).await,
-            "fs_list" => fs_ops::fs_list(args).await,
+            "fs_search" => fs_ops::fs_search(args, perms).await,
+            "fs_list" => fs_ops::fs_list(args, perms).await,
             "browser_tabs" => state.browser.tabs(args).await,
             "browser_snapshot" => state.browser.snapshot(args).await,
             "browser_act" if is_handoff => {
@@ -399,6 +407,14 @@ pub async fn handle_rpc_for_agent(
                 let t0 = Instant::now();
                 let mut batch_args = args.clone();
                 if let Err(reason) = policy::enforce_tool_policy(perms, "batch", &mut batch_args) {
+                    crate::guard::log_audit(
+                        "tool_policy_blocked",
+                        json!({
+                            "agent_id": agent_id.unwrap_or("primary"),
+                            "tool": "batch",
+                            "reason": reason
+                        }),
+                    );
                     let elapsed_us = t0.elapsed().as_micros() as u64;
                     state.metrics.record_call("batch", false, true, elapsed_us);
                     state.metrics.record_activity(
@@ -420,13 +436,7 @@ pub async fn handle_rpc_for_agent(
                 let capped_batch_perms;
                 let effective_batch_perms =
                     if perms.level_for("batch") == policy::ToolLevel::ReadOnly {
-                        let mut p = perms.clone();
-                        for level in p.tools.values_mut() {
-                            if *level != policy::ToolLevel::Off {
-                                *level = policy::ToolLevel::ReadOnly;
-                            }
-                        }
-                        capped_batch_perms = p;
+                        capped_batch_perms = perms.capped_to_read_only();
                         &capped_batch_perms
                     } else {
                         perms

@@ -84,21 +84,12 @@ fn ws_ext_enforces_exact_port_origins_token_and_blocks_cswsh_and_proxies() {
     base.insert("host", HeaderValue::from_static("127.0.0.1:8790"));
 
     // Direct local connection with no Origin (native/test client)
-    assert!(is_allowed_ws_ext_request(
-        &base,
-        Some(local_peer),
-        port,
-        None,
-        None
-    ));
+    assert!(is_allowed_ws_ext_request(&base, Some(local_peer), port, None, None).is_ok());
     // Remote TCP peer rejected even with localhost Host header
-    assert!(!is_allowed_ws_ext_request(
-        &base,
-        Some(remote_peer),
-        port,
-        None,
-        None
-    ));
+    assert_eq!(
+        is_allowed_ws_ext_request(&base, Some(remote_peer), port, None, None),
+        Err("non_loopback_peer")
+    );
 
     // Chrome & Firefox extension origins allowed
     for ext_origin in [
@@ -108,7 +99,7 @@ fn ws_ext_enforces_exact_port_origins_token_and_blocks_cswsh_and_proxies() {
         let mut h = base.clone();
         h.insert("origin", HeaderValue::from_str(ext_origin).unwrap());
         assert!(
-            is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None),
+            is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None).is_ok(),
             "extension origin '{ext_origin}' must be allowed"
         );
     }
@@ -123,7 +114,7 @@ fn ws_ext_enforces_exact_port_origins_token_and_blocks_cswsh_and_proxies() {
         let mut h = base.clone();
         h.insert("origin", HeaderValue::from_str(ok_origin).unwrap());
         assert!(
-            is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None),
+            is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None).is_ok(),
             "exact local origin '{ok_origin}' must be allowed"
         );
     }
@@ -143,7 +134,7 @@ fn ws_ext_enforces_exact_port_origins_token_and_blocks_cswsh_and_proxies() {
         let mut h = base.clone();
         h.insert("origin", HeaderValue::from_str(evil).unwrap());
         assert!(
-            !is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None),
+            is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None).is_err(),
             "origin '{evil}' must be rejected"
         );
     }
@@ -159,60 +150,43 @@ fn ws_ext_enforces_exact_port_origins_token_and_blocks_cswsh_and_proxies() {
         let mut h = base.clone();
         h.insert(proxy_hdr, HeaderValue::from_static("1.2.3.4"));
         assert!(
-            !is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None),
+            is_allowed_ws_ext_request(&h, Some(local_peer), port, None, None).is_err(),
             "proxy header '{proxy_hdr}' must be rejected"
         );
     }
 
     // Optional MINI_MCP_EXT_TOKEN enforcement via ?token= or Sec-WebSocket-Protocol
     let secret = Some("ext-secret-99");
-    assert!(!is_allowed_ws_ext_request(
-        &base,
-        Some(local_peer),
-        port,
-        None,
-        secret
-    ));
-    assert!(!is_allowed_ws_ext_request(
-        &base,
-        Some(local_peer),
-        port,
-        Some("token=wrong"),
-        secret
-    ));
+    assert_eq!(
+        is_allowed_ws_ext_request(&base, Some(local_peer), port, None, secret),
+        Err("invalid_ext_token")
+    );
+    assert_eq!(
+        is_allowed_ws_ext_request(&base, Some(local_peer), port, Some("token=wrong"), secret),
+        Err("invalid_ext_token")
+    );
     assert!(is_allowed_ws_ext_request(
         &base,
         Some(local_peer),
         port,
         Some("foo=1&token=ext-secret-99"),
         secret
-    ));
+    )
+    .is_ok());
 
     let mut proto_ok = base.clone();
     proto_ok.insert(
         "sec-websocket-protocol",
         HeaderValue::from_static("mini-mcp, ext-secret-99"),
     );
-    assert!(is_allowed_ws_ext_request(
-        &proto_ok,
-        Some(local_peer),
-        port,
-        None,
-        secret
-    ));
+    assert!(is_allowed_ws_ext_request(&proto_ok, Some(local_peer), port, None, secret).is_ok());
 
     let mut proto_bad = base.clone();
     proto_bad.insert(
         "sec-websocket-protocol",
         HeaderValue::from_static("mini-mcp, wrong-token"),
     );
-    assert!(!is_allowed_ws_ext_request(
-        &proto_bad,
-        Some(local_peer),
-        port,
-        None,
-        secret
-    ));
+    assert!(is_allowed_ws_ext_request(&proto_bad, Some(local_peer), port, None, secret).is_err());
 }
 
 #[tokio::test]
@@ -354,9 +328,22 @@ async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
     });
 
     let (state2, dir2) = make_oauth_test_state(Some(format!("http://127.0.0.1:{port}")));
+    let r_unmatched = proxy_to_oauth(
+        &state2,
+        Request::builder()
+            .uri("/not-oauth")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r_unmatched.status(), StatusCode::NOT_FOUND);
+
     let r1 = proxy_to_oauth(
         &state2,
-        Request::builder().uri("/a").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/token")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(r1.status(), StatusCode::OK);
@@ -369,7 +356,10 @@ async fn proxy_to_oauth_redacts_upstream_errors_and_sets_security_headers() {
 
     let r2 = proxy_to_oauth(
         &state2,
-        Request::builder().uri("/b").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/auth/callback")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(r2.status(), StatusCode::OK);

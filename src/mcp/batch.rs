@@ -195,6 +195,20 @@ async fn dispatch_with_retries(
     }
 }
 
+pub(super) fn batch_validation_err(msg: impl Into<String>) -> (Value, Vec<Value>, bool, bool) {
+    (
+        json!({
+            "batch_results": [],
+            "had_error": true,
+            "had_blocked": false,
+            "error": msg.into()
+        }),
+        Vec::new(),
+        true,
+        false,
+    )
+}
+
 pub(super) async fn handle_batch(
     state: &AppState,
     perms: &PermissionSet,
@@ -202,33 +216,13 @@ pub(super) async fn handle_batch(
     args: &Value,
 ) -> (Value, Vec<Value>, bool, bool) {
     let Some(calls) = args.get("calls").and_then(|v| v.as_array()).cloned() else {
-        return (
-            json!({
-                "batch_results": [],
-                "had_error": true,
-                "had_blocked": false,
-                "error": "missing or invalid 'calls' array"
-            }),
-            Vec::new(),
-            true,
-            false,
-        );
+        return batch_validation_err("missing or invalid 'calls' array");
     };
     if calls.len() > MAX_BATCH_CALLS {
-        return (
-            json!({
-                "batch_results": [],
-                "had_error": true,
-                "had_blocked": false,
-                "error": format!(
-                    "batch exceeds maximum of {MAX_BATCH_CALLS} calls (got {})",
-                    calls.len()
-                )
-            }),
-            Vec::new(),
-            true,
-            false,
-        );
+        return batch_validation_err(format!(
+            "batch exceeds maximum of {MAX_BATCH_CALLS} calls (got {})",
+            calls.len()
+        ));
     }
     let parallel = args
         .get("parallel")
@@ -243,43 +237,29 @@ pub(super) async fn handle_batch(
         .and_then(|v| v.as_str())
         .unwrap_or("all");
     if !matches!(return_mode, "all" | "last" | "errors_only") {
-        return (
-            json!({"error": format!("invalid return_mode '{return_mode}' (expected 'all', 'last', or 'errors_only')")}),
-            Vec::new(),
-            true,
-            false,
-        );
+        return batch_validation_err(format!(
+            "invalid return_mode '{return_mode}' (expected 'all', 'last', or 'errors_only')"
+        ));
     }
 
     for (i, c) in calls.iter().enumerate() {
         let Some(obj) = c.as_object() else {
-            return (
-                json!({"error": format!("batch calls[{i}] must be a JSON object")}),
-                Vec::new(),
-                true,
-                false,
-            );
+            return batch_validation_err(format!("batch calls[{i}] must be a JSON object"));
         };
         if !obj
             .get("tool")
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.trim().is_empty())
         {
-            return (
-                json!({"error": format!("batch calls[{i}].tool must be a non-empty string")}),
-                Vec::new(),
-                true,
-                false,
-            );
+            return batch_validation_err(format!(
+                "batch calls[{i}].tool must be a non-empty string"
+            ));
         }
         if let Some(a) = obj.get("args") {
             if !a.is_object() && !a.is_null() {
-                return (
-                    json!({"error": format!("batch calls[{i}].args must be a JSON object")}),
-                    Vec::new(),
-                    true,
-                    false,
-                );
+                return batch_validation_err(format!(
+                    "batch calls[{i}].args must be a JSON object"
+                ));
             }
         }
     }
