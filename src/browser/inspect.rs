@@ -5,9 +5,138 @@ use super::{
     BrowserEngine, DIALOG_PROBE_TIMEOUT,
 };
 use crate::guard;
+use crate::updater::github::sha256_hex;
 use anyhow::{anyhow, Result};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+const MAX_DOWNLOAD_WAIT_MS: u64 = 30_000;
+const DOWNLOAD_POLL_MS: u64 = 250;
+const MAX_SHA256_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+struct DownloadEntry {
+    name: String,
+    path: PathBuf,
+    size_bytes: u64,
+    modified_ms: u64,
+    in_progress: bool,
+}
+
+impl DownloadEntry {
+    fn to_json(&self) -> Value {
+        json!({ "name": self.name, "path": self.path.to_string_lossy(), "size_bytes": self.size_bytes, "modified_ms": self.modified_ms, "in_progress": self.in_progress })
+    }
+}
+
+fn is_in_progress_download(name: &str) -> bool {
+    let lc = name.to_ascii_lowercase();
+    lc.ends_with(".crdownload") || lc.ends_with(".part") || lc.ends_with(".tmp")
+}
+
+fn resolve_downloads_dir(dir_override: Option<&str>) -> Result<PathBuf> {
+    if let Some(raw) = dir_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(crate::fs_ops::expand_path(raw));
+    }
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(base) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(base).join("Downloads"));
+        }
+    }
+    Err(anyhow!("cannot determine Downloads directory; pass 'dir'"))
+}
+
+fn scan_downloads_sync(
+    dir: &Path,
+    filename_contains: Option<&str>,
+    since_ms: Option<u64>,
+) -> Result<(Vec<DownloadEntry>, Vec<DownloadEntry>)> {
+    if !dir.exists() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let needle = filename_contains.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    let (mut completed, mut in_progress) = (Vec::new(), Vec::new());
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let modified_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let item = DownloadEntry { in_progress: is_in_progress_download(&name), name, path: entry.path(), size_bytes: meta.len(), modified_ms };
+        if item.in_progress {
+            in_progress.push(item);
+        } else if needle.as_ref().is_none_or(|n| item.name.to_ascii_lowercase().contains(n))
+            && since_ms.is_none_or(|s| item.modified_ms >= s)
+        {
+            completed.push(item);
+        }
+    }
+    let cmp = |a: &DownloadEntry, b: &DownloadEntry| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.name.cmp(&b.name));
+    completed.sort_by(cmp);
+    in_progress.sort_by(cmp);
+    Ok((completed, in_progress))
+}
+
+async fn inspect_downloads(mode: &str, args: &Value) -> Result<Value> {
+    let dir = resolve_downloads_dir(args.get("dir").and_then(|v| v.as_str()))?;
+    let default_timeout = if mode == "wait_download" { 10_000 } else { 0 };
+    let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(default_timeout).min(MAX_DOWNLOAD_WAIT_MS);
+    let filename_contains = args.get("filename_contains").and_then(|v| v.as_str()).map(str::to_string);
+    let since_ms = args.get("since_ms").and_then(|v| v.as_u64());
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10).clamp(1, 50) as usize;
+    let has_filter = filename_contains.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) || since_ms.is_some();
+
+    let (start, deadline) = (Instant::now(), Duration::from_millis(timeout_ms));
+    let mut prev_top: Option<(PathBuf, u64)> = None;
+    let mut settled = false;
+    let (mut completed, mut in_progress);
+    loop {
+        let (d, fc) = (dir.clone(), filename_contains.clone());
+        let (c, ip) = tokio::task::spawn_blocking(move || scan_downloads_sync(&d, fc.as_deref(), since_ms)).await??;
+        (completed, in_progress) = (c, ip);
+        if timeout_ms == 0 {
+            settled = in_progress.is_empty();
+            break;
+        }
+        let cur_top = completed.first().map(|e| (e.path.clone(), e.size_bytes));
+        if in_progress.is_empty() && (cur_top.is_some() && prev_top == cur_top || cur_top.is_none() && !has_filter) {
+            settled = true;
+            break;
+        }
+        prev_top = cur_top;
+        let elapsed = start.elapsed();
+        if elapsed >= deadline {
+            break;
+        }
+        tokio::time::sleep(deadline.saturating_sub(elapsed).min(Duration::from_millis(DOWNLOAD_POLL_MS))).await;
+    }
+
+    let mut sha256: Option<String> = None;
+    if settled && (mode == "wait_download" || timeout_ms > 0) {
+        if let Some(top) = completed.first().filter(|e| e.size_bytes <= MAX_SHA256_BYTES) {
+            let p = top.path.clone();
+            if let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&p)).await {
+                sha256 = Some(sha256_hex(&bytes));
+            }
+        }
+    }
+    let files_json: Vec<Value> = completed.iter().take(limit).map(DownloadEntry::to_json).collect();
+    let in_progress_json: Vec<Value> = in_progress.iter().map(DownloadEntry::to_json).collect();
+    let mut out = json!({
+        "mode": mode, "dir": dir.to_string_lossy(), "settled": settled,
+        "timed_out": timeout_ms > 0 && !settled,
+        "in_progress_count": in_progress_json.len(), "in_progress": in_progress_json,
+        "count": files_json.len(), "files": files_json,
+    });
+    if let Some(digest) = sha256 {
+        out["sha256"] = json!(digest);
+    }
+    Ok(out)
+}
 
 fn youtube_transcript_js(max_chars: u64, preferred_lang: &str) -> Result<String> {
     let lang_json = serde_json::to_string(preferred_lang)?;
@@ -255,6 +384,9 @@ impl BrowserEngine {
     /// Tool: browser_inspect
     pub async fn inspect(&self, args: &Value) -> Result<Value> {
         let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("text");
+        if matches!(mode, "downloads" | "wait_download") {
+            return inspect_downloads(mode, args).await;
+        }
         if mode == "fast_fetch" {
             let max_chars = args
                 .get("max_chars")
@@ -591,7 +723,7 @@ impl BrowserEngine {
                 Ok(base)
             }
             other => Err(anyhow!(
-                "unknown mode '{other}'; use text, fast_fetch, console, network, cookies, set_cookies, sync_cookies, perf, pdf, youtube_transcript, workspace_export, or webmcp"
+                "unknown mode '{other}'; use text, fast_fetch, downloads, wait_download, console, network, cookies, set_cookies, sync_cookies, perf, pdf, youtube_transcript, workspace_export, or webmcp"
             )),
         }
     }
@@ -613,5 +745,76 @@ mod tests {
         assert!(ws.contains("const limit = 8000;"));
 
         assert!(WEBMCP_INSPECT_JS.contains("navigator.modelContext"));
+    }
+
+    fn make_temp_dl_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cum_dl_test_{}_{}",
+            label,
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn downloads_detects_crdownload_and_filters_filename_contains() {
+        let dir = make_temp_dl_dir("filter");
+        std::fs::write(dir.join("invoice_2026.pdf"), b"pdf-bytes").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"notes").unwrap();
+        std::fs::write(dir.join("big.zip.crdownload"), b"partial").unwrap();
+
+        let res = inspect_downloads(
+            "downloads",
+            &json!({ "dir": dir.to_string_lossy(), "filename_contains": "INVOICE" }),
+        )
+        .await
+        .expect("inspect downloads");
+        assert_eq!(res["settled"], false);
+        assert_eq!(res["in_progress_count"], 1);
+        assert_eq!(res["in_progress"][0]["name"], "big.zip.crdownload");
+        assert_eq!(res["in_progress"][0]["in_progress"], true);
+        assert_eq!(res["count"], 1);
+        assert_eq!(res["files"][0]["name"], "invoice_2026.pdf");
+        assert_eq!(res["files"][0]["in_progress"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wait_download_settles_after_crdownload_rename_and_returns_sha256() {
+        let dir = make_temp_dl_dir("settle");
+        let partial = dir.join("export.csv.crdownload");
+        let final_path = dir.join("export.csv");
+        let payload = b"id,name\n1,alpha\n";
+        std::fs::write(&partial, payload).unwrap();
+
+        let p_clone = partial.clone();
+        let f_clone = final_path.clone();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = std::fs::rename(&p_clone, &f_clone);
+        });
+
+        let res = inspect_downloads(
+            "wait_download",
+            &json!({
+                "dir": dir.to_string_lossy(),
+                "timeout_ms": 5000,
+                "filename_contains": "export.csv"
+            }),
+        )
+        .await
+        .expect("wait_download");
+        let _ = handle.await;
+
+        assert_eq!(res["settled"], true);
+        assert_eq!(res["timed_out"], false);
+        assert_eq!(res["in_progress_count"], 0);
+        assert_eq!(res["count"], 1);
+        assert_eq!(res["files"][0]["name"], "export.csv");
+        assert_eq!(res["sha256"], sha256_hex(payload));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

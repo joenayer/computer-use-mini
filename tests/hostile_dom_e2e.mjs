@@ -1,0 +1,499 @@
+#!/usr/bin/env node
+// Hostile-DOM Headless Chrome E2E Suite for computer-use-mini.
+// Zero external npm dependencies: uses Node 24 built-ins + raw CDP WebSocket
+// against `/usr/bin/google-chrome --headless=new` to exercise the REAL
+// `extension/lib/dom_walker.js` (`injectedSnapshotPass`) and
+// `extension/lib/actions_injected.js` (`injectedExecuteSteps`) in Blink/V8.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const CHROME_BIN = process.env.CHROME_BIN || '/usr/bin/google-chrome';
+
+function loadInjectedSource(relPath) {
+  const full = path.join(REPO_ROOT, relPath);
+  const raw = fs.readFileSync(full, 'utf8');
+  // Strip ES module export footer so the function evaluates cleanly in Blink V8.
+  return raw.replace(/\nexport\s*\{[^}]*\}\s*;?\s*$/, '\n');
+}
+
+const DOM_WALKER_SRC = loadInjectedSource('extension/lib/dom_walker.js');
+const ACTIONS_INJECTED_SRC = loadInjectedSource('extension/lib/actions_injected.js');
+
+const FIXTURES = {
+  '/sensitive': `<!doctype html><html><head><title>Sensitive Fields</title></head><body>
+    <form>
+      <input id="pw" type="password" aria-label="Password" value="SuperSecret123" />
+      <input id="cc" type="text" autocomplete="cc-number" aria-label="Card Number" value="4111-2222-3333-4444" />
+      <input id="ssn" type="text" name="ssn" aria-label="SSN" style="-webkit-text-security: disc" value="123-45-6789" />
+      <input id="pub" type="text" aria-label="Display Name" value="public-visible-ok" />
+    </form>
+  </body></html>`,
+
+  '/shadow': `<!doctype html><html><head><title>Nested Shadow DOM</title></head><body>
+    <div id="outer"></div>
+    <script>
+      window.__shadowClicked = false;
+      const outer = document.getElementById('outer');
+      const s1 = outer.attachShadow({ mode: 'open' });
+      const inner = document.createElement('div');
+      inner.id = 'inner';
+      s1.appendChild(inner);
+      const s2 = inner.attachShadow({ mode: 'open' });
+      const btn = document.createElement('button');
+      btn.id = 'shadow-btn';
+      btn.textContent = 'Shadow Action';
+      btn.addEventListener('click', () => { window.__shadowClicked = true; });
+      s2.appendChild(btn);
+    </script>
+  </body></html>`,
+
+  '/recaptcha/api2/anchor': `<!doctype html><html><body><div>reCAPTCHA stub</div></body></html>`,
+
+  '/blockers-captcha': `<!doctype html><html><head><title>Captcha Blocker</title></head><body>
+    <iframe src="/recaptcha/api2/anchor" style="width:300px;height:80px;border:0"></iframe>
+    <button>Continue</button>
+  </body></html>`,
+
+  '/blockers-login': `<!doctype html><html><head><title>Login Wall</title></head><body>
+    <h1>Sign In</h1>
+    <form>
+      <input type="email" placeholder="Email" />
+      <input type="password" placeholder="Password" />
+      <button type="submit">Log in</button>
+    </form>
+  </body></html>`,
+
+  '/blockers-modal': `<!doctype html><html><head><title>Modal Backdrop</title></head><body>
+    <main><button>Underlying Button</button></main>
+    <div role="dialog" aria-modal="true" style="position:fixed;inset:0;width:100vw;height:100vh;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;">
+      <button>Accept Cookies</button>
+    </div>
+  </body></html>`,
+
+  '/iframe-child': `<!doctype html><html><head><title>Iframe Child</title></head><body>
+    <button id="frame-btn" onclick="window.top.__iframeClicked = true;">Frame Submit</button>
+  </body></html>`,
+
+  '/iframe-parent': `<!doctype html><html><head><title>Iframe Parent</title></head><body>
+    <script>window.__iframeClicked = false;</script>
+    <iframe src="/iframe-child" style="width:400px;height:160px;border:1px solid #ccc"></iframe>
+  </body></html>`,
+
+  '/budget': `<!doctype html><html><head><title>20k DOM Budget</title></head><body>
+    <div id="mount"></div>
+    <script>
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < 20500; i++) {
+        const d = document.createElement('div');
+        d.textContent = 'n' + i;
+        frag.appendChild(d);
+      }
+      const tail = document.createElement('button');
+      tail.textContent = 'Tail Button';
+      frag.appendChild(tail);
+      document.getElementById('mount').appendChild(frag);
+    </script>
+  </body></html>`,
+
+  '/react-controlled': `<!doctype html><html><head><title>React Controlled Input</title></head><body>
+    <input id="controlled" type="text" aria-label="Controlled Field" value="" />
+    <script>
+      window.__reactState = '';
+      window.__reactEvents = [];
+      const input = document.getElementById('controlled');
+      const nativeDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      // Mimic React's valueTracker instance override on the input element.
+      let tracked = '';
+      Object.defineProperty(input, 'value', {
+        configurable: true,
+        enumerable: true,
+        get() { return nativeDesc.get.call(this); },
+        set(v) {
+          tracked = String(v);
+          nativeDesc.set.call(this, tracked);
+        },
+      });
+      input.addEventListener('input', (e) => {
+        window.__reactEvents.push('input');
+        window.__reactState = nativeDesc.get.call(e.target);
+        nativeDesc.set.call(e.target, window.__reactState);
+      });
+      input.addEventListener('change', () => {
+        window.__reactEvents.push('change');
+      });
+    </script>
+  </body></html>`,
+};
+
+function startFixtureServer() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      const html = FIXTURES[urlPath];
+      if (!html) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(html);
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+function launchChrome(userDataDir) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      CHROME_BIN,
+      [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        '--window-size=1280,800',
+        `--user-data-dir=${userDataDir}`,
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+
+    let stderrBuf = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Timed out waiting for Chrome DevTools port. stderr:\n${stderrBuf}`));
+      }
+    }, 15000);
+
+    proc.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+
+    proc.on('exit', (code, signal) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early (code=${code}, signal=${signal}). stderr:\n${stderrBuf}`));
+      }
+    });
+
+    proc.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      const m = stderrBuf.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s]+)/);
+      if (m && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ proc, port: Number(m[2]), browserWsUrl: m[1] });
+      }
+    });
+  });
+}
+
+async function openPageWsUrl(port) {
+  const listRes = await fetch(`http://127.0.0.1:${port}/json/list`);
+  if (listRes.ok) {
+    const targets = await listRes.json();
+    const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (page) return page.webSocketDebuggerUrl;
+  }
+  const newRes = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' });
+  if (!newRes.ok) throw new Error(`Failed to open CDP page target: HTTP ${newRes.status}`);
+  const created = await newRes.json();
+  return created.webSocketDebuggerUrl;
+}
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.eventWaiters = new Map();
+
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
+        else resolve(msg.result || {});
+      } else if (msg.method && this.eventWaiters.has(msg.method)) {
+        const waiters = this.eventWaiters.get(msg.method);
+        this.eventWaiters.delete(msg.method);
+        for (const w of waiters) w(msg.params || {});
+      }
+    });
+
+    ws.addEventListener('close', () => {
+      for (const { reject } of this.pending.values()) {
+        reject(new Error('CDP WebSocket closed'));
+      }
+      this.pending.clear();
+    });
+  }
+
+  static connect(wsUrl) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const timer = setTimeout(() => reject(new Error('CDP WebSocket connect timeout')), 10000);
+      ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolve(new CdpClient(ws));
+      });
+      ws.addEventListener('error', (err) => {
+        clearTimeout(timer);
+        reject(new Error(`CDP WebSocket error: ${err?.message || String(err)}`));
+      });
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP command timed out: ${method}`));
+      }, 15000);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  waitForEvent(method, timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const list = this.eventWaiters.get(method) || [];
+        this.eventWaiters.set(method, list.filter((fn) => fn !== onEvent));
+        reject(new Error(`Timed out waiting for CDP event: ${method}`));
+      }, timeoutMs);
+      const onEvent = (params) => {
+        clearTimeout(timer);
+        resolve(params);
+      };
+      const list = this.eventWaiters.get(method) || [];
+      list.push(onEvent);
+      this.eventWaiters.set(method, list);
+    });
+  }
+
+  async navigate(url) {
+    const loaded = this.waitForEvent('Page.loadEventFired', 10000);
+    await this.send('Page.navigate', { url });
+    await loaded;
+  }
+
+  async evalValue(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'JS exception';
+      throw new Error(`Runtime.evaluate exception: ${msg}`);
+    }
+    return res.result ? res.result.value : undefined;
+  }
+
+  async runSnapshot(queryStr = '', maxElements = 120, viewportOnly = false, renderSom = false) {
+    const argsJson = JSON.stringify([queryStr, maxElements, viewportOnly, renderSom]);
+    return this.evalValue(`(() => { ${DOM_WALKER_SRC}\n return injectedSnapshotPass(...${argsJson}); })()`);
+  }
+
+  async runSteps(steps) {
+    const stepsJson = JSON.stringify(steps);
+    return this.evalValue(`(() => { ${ACTIONS_INJECTED_SRC}\n return injectedExecuteSteps(${stepsJson}); })()`);
+  }
+
+  close() {
+    try { this.ws.close(); } catch (err) { void err; }
+  }
+}
+
+function extractRef(rows, predicate) {
+  const row = rows.find(predicate);
+  assert.ok(row, `Expected matching snapshot row, got:\n${rows.join('\n')}`);
+  const m = row.match(/^\[(\d+)\]/);
+  assert.ok(m, `Could not parse [ref] from row: ${row}`);
+  return Number(m[1]);
+}
+
+async function runSuite() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cum-hostile-dom-'));
+  let server = null;
+  let chromeProc = null;
+  let cdp = null;
+
+  const scenarios = [
+    {
+      name: '1. Sensitive-field redaction (password, cc-number, ssn)',
+      fn: async (client, baseUrl) => {
+        await client.navigate(`${baseUrl}/sensitive`);
+        const snap = await client.runSnapshot();
+        const joined = snap.rows.join('\n');
+        assert.ok(!joined.includes('SuperSecret123'), 'password value leaked in snapshot');
+        assert.ok(!joined.includes('4111-2222-3333-4444'), 'cc-number value leaked in snapshot');
+        assert.ok(!joined.includes('123-45-6789'), 'ssn value leaked in snapshot');
+        const redactedCount = snap.rows.filter((r) => r.includes('val="[value redacted]"')).length;
+        assert.equal(redactedCount, 3, `expected 3 redacted fields, got ${redactedCount}:\n${joined}`);
+        assert.ok(joined.includes('val="public-visible-ok"'), 'non-sensitive value should remain visible');
+      },
+    },
+    {
+      name: '2. Nested Shadow DOM discovery & click',
+      fn: async (client, baseUrl) => {
+        await client.navigate(`${baseUrl}/shadow`);
+        const snap = await client.runSnapshot();
+        const ref = extractRef(snap.rows, (r) => r.includes('(shadow)') && r.includes('Shadow Action'));
+        const act = await client.runSteps([{ action: 'click', ref }]);
+        assert.equal(act.ok, true, `click inside shadow DOM failed: ${JSON.stringify(act)}`);
+        const clicked = await client.evalValue('window.__shadowClicked');
+        assert.equal(clicked, true, 'shadow DOM button click handler did not fire');
+      },
+    },
+    {
+      name: '3. Turn-1 Blocker detection (captcha, login_wall, modal_backdrop)',
+      fn: async (client, baseUrl) => {
+        await client.navigate(`${baseUrl}/blockers-captcha`);
+        const sCaptcha = await client.runSnapshot();
+        assert.ok(
+          Array.isArray(sCaptcha.blockers) && sCaptcha.blockers.includes('captcha'),
+          `expected captcha blocker, got ${JSON.stringify(sCaptcha.blockers)}`,
+        );
+
+        await client.navigate(`${baseUrl}/blockers-login`);
+        const sLogin = await client.runSnapshot();
+        assert.ok(
+          Array.isArray(sLogin.blockers) && sLogin.blockers.includes('login_wall'),
+          `expected login_wall blocker, got ${JSON.stringify(sLogin.blockers)}`,
+        );
+
+        await client.navigate(`${baseUrl}/blockers-modal`);
+        const sModal = await client.runSnapshot();
+        assert.ok(
+          Array.isArray(sModal.blockers) && sModal.blockers.includes('modal_backdrop'),
+          `expected modal_backdrop blocker, got ${JSON.stringify(sModal.blockers)}`,
+        );
+      },
+    },
+    {
+      name: '4. Same-origin <iframe> traversal & click',
+      fn: async (client, baseUrl) => {
+        await client.navigate(`${baseUrl}/iframe-parent`);
+        const snap = await client.runSnapshot();
+        const ref = extractRef(snap.rows, (r) => r.includes('(iframe)') && r.includes('Frame Submit'));
+        const act = await client.runSteps([{ action: 'click', ref }]);
+        assert.equal(act.ok, true, `click inside iframe failed: ${JSON.stringify(act)}`);
+        const clicked = await client.evalValue('window.__iframeClicked');
+        assert.equal(clicked, true, 'iframe button click handler did not fire');
+      },
+    },
+    {
+      name: '5. Budget safety (20,000+ DOM nodes under 1500ms, truncated)',
+      fn: async (client, baseUrl) => {
+        await client.navigate(`${baseUrl}/budget`);
+        const t0 = performance.now();
+        const snap = await client.runSnapshot('', 200, false, false);
+        const elapsedMs = performance.now() - t0;
+        assert.ok(elapsedMs < 1500, `snapshot exceeded 1500ms budget: ${elapsedMs.toFixed(1)}ms`);
+        assert.ok(Boolean(snap.truncated), `expected truncated flag to be truthy, got ${JSON.stringify(snap.truncated)}`);
+        assert.ok(
+          snap.rows.some((r) => r.startsWith('[truncated:')),
+          'expected [truncated: ...] marker row in snapshot',
+        );
+      },
+    },
+    {
+      name: '6. React-style controlled input fill verification',
+      fn: async (client, baseUrl) => {
+        await client.navigate(`${baseUrl}/react-controlled`);
+        const snap = await client.runSnapshot();
+        const ref = extractRef(snap.rows, (r) => r.includes('Controlled Field'));
+        const act = await client.runSteps([{ action: 'fill', ref, value: 'hello-react-42' }]);
+        assert.equal(act.ok, true, `controlled input fill failed: ${JSON.stringify(act)}`);
+        assert.equal(act.steps[0]?.verified, true, `expected verified=true, got ${JSON.stringify(act.steps[0])}`);
+        const state = await client.evalValue('({ state: window.__reactState, events: window.__reactEvents, val: document.getElementById("controlled").value })');
+        assert.equal(state.state, 'hello-react-42', 'React-style input state did not update');
+        assert.equal(state.val, 'hello-react-42', 'DOM input value did not persist');
+        assert.ok(state.events.includes('input'), 'input event did not fire');
+        assert.ok(state.events.includes('change'), 'change event did not fire');
+      },
+    },
+  ];
+
+  let passed = 0;
+  let failed = 0;
+
+  try {
+    const srv = await startFixtureServer();
+    server = srv.server;
+    const { proc, port } = await launchChrome(tmpDir);
+    chromeProc = proc;
+    const pageWsUrl = await openPageWsUrl(port);
+    cdp = await CdpClient.connect(pageWsUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+
+    for (const sc of scenarios) {
+      const t0 = performance.now();
+      try {
+        await sc.fn(cdp, srv.baseUrl);
+        const ms = (performance.now() - t0).toFixed(1);
+        console.log(`[PASS] ${sc.name} (${ms}ms)`);
+        passed++;
+      } catch (err) {
+        const ms = (performance.now() - t0).toFixed(1);
+        console.error(`[FAIL] ${sc.name} (${ms}ms): ${err?.message || err}`);
+        failed++;
+      }
+    }
+  } finally {
+    if (cdp) cdp.close();
+    if (chromeProc && chromeProc.exitCode === null && !chromeProc.killed) {
+      try { chromeProc.kill('SIGTERM'); } catch (err) { void err; }
+      await new Promise((r) => setTimeout(r, 250));
+      if (chromeProc.exitCode === null) {
+        try { chromeProc.kill('SIGKILL'); } catch (err) { void err; }
+      }
+    }
+    if (server) {
+      await new Promise((r) => server.close(() => r()));
+    }
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (err) { void err; }
+  }
+
+  console.log(`\nHostile-DOM E2E summary: ${passed}/${scenarios.length} passed, ${failed} failed.`);
+  if (failed > 0 || passed !== scenarios.length) {
+    process.exit(1);
+  }
+}
+
+runSuite().catch((err) => {
+  console.error(`Hostile-DOM E2E fatal error: ${err?.stack || err}`);
+  process.exit(1);
+});
