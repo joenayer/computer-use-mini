@@ -363,13 +363,19 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
         action: &str,
     ) -> Result<Value> {
+        let force = action == "hover"
+            || ctx
+                .step
+                .get("force")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
         let coords: Option<(f64, f64)> = if let (Some(x), Some(y)) = (
             ctx.step.get("x").and_then(|v| v.as_f64()),
             ctx.step.get("y").and_then(|v| v.as_f64()),
         ) {
             Some((x, y))
         } else {
-            let locate_js = dom_js::locate_element_center_js(&ctx.target_entry_js);
+            let locate_js = dom_js::locate_element_center_js(&ctx.target_entry_js, force);
             let deadline = ctx.autowait_deadline();
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &locate_js).await?;
@@ -380,6 +386,16 @@ impl BrowserEngine {
                     return Err(ctx.err(action, anyhow!("locate failed: {exc}")));
                 }
                 if let Some(pt) = res.pointer("/result/value").filter(|v| !v.is_null()) {
+                    if pt.get("occluded").and_then(|v| v.as_bool()) == Some(true) {
+                        return Ok(json!({
+                            "action": action,
+                            "ok": false,
+                            "occluded": true,
+                            "occluded_by": pt.get("occluded_by").cloned().unwrap_or(Value::Null),
+                            "hint": pt.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+                            "error": pt.get("error").and_then(|v| v.as_str()).unwrap_or("Target is occluded"),
+                        }));
+                    }
                     break Some((
                         pt["x"].as_f64().unwrap_or(0.0) + ctx.frame_offset.0,
                         pt["y"].as_f64().unwrap_or(0.0) + ctx.frame_offset.1,
@@ -443,8 +459,11 @@ impl BrowserEngine {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let mut blocked_before_insert = false;
+        let mut handled_in_js = false;
         if ctx.target_entry_js != "null" {
-            let focus_js = dom_js::focus_and_clear_js(&ctx.target_entry_js, action == "fill");
+            let fill_val = if action == "fill" { Some(text) } else { None };
+            let focus_js =
+                dom_js::focus_and_clear_js(&ctx.target_entry_js, action == "fill", fill_val)?;
             let deadline = ctx.autowait_deadline();
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
@@ -455,8 +474,14 @@ impl BrowserEngine {
                 if let Some(exc) = res.get("exceptionDetails") {
                     return Err(ctx.err(action, anyhow!("focus failed for {action}: {exc}")));
                 }
-                if res.pointer("/result/value").and_then(|v| v.as_bool()) == Some(true) {
-                    break;
+                if let Some(val) = res.pointer("/result/value") {
+                    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        handled_in_js = val
+                            .get("handled")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        break;
+                    }
                 }
                 match deadline {
                     Some(dl) if tokio::time::Instant::now() < dl => {
@@ -473,14 +498,16 @@ impl BrowserEngine {
         if blocked_before_insert {
             return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
         }
-        self.call_tab_cdp_dialog_aware(
-            ctx.profile,
-            ctx.tab_id,
-            sess,
-            "Input.insertText",
-            json!({"text": text}),
-        )
-        .await?;
+        if !handled_in_js {
+            self.call_tab_cdp_dialog_aware(
+                ctx.profile,
+                ctx.tab_id,
+                sess,
+                "Input.insertText",
+                json!({"text": text}),
+            )
+            .await?;
+        }
         if submit {
             for event_type in ["keyDown", "keyUp"] {
                 self.call_tab_cdp_dialog_aware(
@@ -500,6 +527,8 @@ impl BrowserEngine {
         let value = ctx
             .step
             .get("value")
+            .or_else(|| ctx.step.get("text"))
+            .or_else(|| ctx.step.get("label"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("missing 'value' for select"))?;
         let sel_js = dom_js::select_option_js(&ctx.target_entry_js, value)?;
@@ -517,7 +546,16 @@ impl BrowserEngine {
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             if out_v.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                return Ok(json!({"action": "select", "value": out_v["value"], "ok": true}));
+                let mut payload = json!({
+                    "action": "select",
+                    "value": out_v["value"],
+                    "selected": out_v.get("selected").cloned().unwrap_or_else(|| out_v["value"].clone()),
+                    "ok": true
+                });
+                if out_v.get("custom_select").and_then(|v| v.as_bool()) == Some(true) {
+                    payload["custom_select"] = json!(true);
+                }
+                return Ok(payload);
             }
             let reason = out_v
                 .get("reason")
@@ -588,6 +626,24 @@ impl BrowserEngine {
             .unwrap_or(5000)
             .min(max_timeout);
 
+        let mut awaited_parts: Vec<String> = Vec::new();
+        if let Some(s) = sel {
+            awaited_parts.push(format!("selector={s:?}"));
+        }
+        if let Some(t) = text {
+            awaited_parts.push(format!("text={t:?}"));
+        }
+        if let Some(u) = url_contains {
+            awaited_parts.push(format!("url_contains={u:?}"));
+        }
+        if let Some(u_not) = url_not_contains {
+            awaited_parts.push(format!("url_not_contains={u_not:?}"));
+        }
+        if blocker_cleared {
+            awaited_parts.push("blocker_cleared=true".to_string());
+        }
+        let condition_desc = awaited_parts.join(" && ");
+
         let check_js =
             build_wait_for_probe_js(sel, text, url_contains, url_not_contains, blocker_cleared)?;
         let poll_ms = if blocker_cleared {
@@ -622,7 +678,37 @@ impl BrowserEngine {
         if saw_dialog {
             Ok(json!({"action": "wait_for", "ok": false, "blocked_by_dialog": true}))
         } else if !found {
-            Err(anyhow!("wait_for timed out after {timeout_ms}ms"))
+            let diag = self
+                .eval_in_ctx(ctx, sess, dom_js::READY_STATE_JS)
+                .await
+                .ok()
+                .and_then(|r| r.pointer("/result/value").cloned());
+            let cur_url = diag
+                .as_ref()
+                .and_then(|d| d.get("url"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown");
+            let cur_title = diag
+                .as_ref()
+                .and_then(|d| d.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let ready_state = diag
+                .as_ref()
+                .and_then(|d| d.get("readyState"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            let status = if ready_state == "complete" {
+                "complete"
+            } else if ready_state == "unknown" {
+                "unknown"
+            } else {
+                "loading"
+            };
+            Err(anyhow!(
+                "wait_for timed out after {timeout_ms}ms waiting for {condition_desc} (url={cur_url}, title={cur_title:?}, status={status}, ready_state={ready_state})"
+            ))
         } else if blocker_cleared {
             Ok(
                 json!({"action": "wait_for", "ok": true, "blocker_cleared": true, "url": matched_url}),

@@ -213,9 +213,18 @@ async function rpcAct(params = {}) {
       };
     }
 
+    const awaitedParts = [];
+    if (wantSel) awaitedParts.push(`selector="${wantSel}"`);
+    if (wantText) awaitedParts.push(`text="${s.text}"`);
+    if (wantUrl) awaitedParts.push(`url_contains="${wantUrl}"`);
+    if (wantUrlNot) awaitedParts.push(`url_not_contains="${wantUrlNot}"`);
+    if (wantBlockerCleared) awaitedParts.push("blocker_cleared=true");
+    const conditionDesc = awaitedParts.join(" && ");
+
     const pollInterval = wantBlockerCleared ? BLOCKER_CLEAR_POLL_MS : 80;
     const deadline = Date.now() + timeoutMs;
     let matched = false;
+    let lastReadyState = null;
 
     while (Date.now() <= deadline) {
       await refreshTabState();
@@ -253,7 +262,9 @@ async function rpcAct(params = {}) {
           }
           if (probe.result?.url) lastUrl = probe.result.url;
           if (probe.result?.title !== undefined) lastTitle = probe.result.title;
-          domOk = Boolean(probe.result?.steps?.[0]?.matched);
+          const step0 = probe.result?.steps?.[0];
+          if (step0?.ready_state) lastReadyState = step0.ready_state;
+          domOk = Boolean(step0?.matched);
         }
 
         if (domOk && wantBlockerCleared) {
@@ -287,7 +298,20 @@ async function rpcAct(params = {}) {
     }
 
     if (!matched) {
-      return { index, action: "wait_for", ok: false, error: `wait_for timed out after ${timeoutMs}ms` };
+      await refreshTabState();
+      const curStatus = tab?.status || "unknown";
+      const readyState = lastReadyState || (curStatus === "complete" ? "complete" : curStatus);
+      return {
+        index,
+        action: "wait_for",
+        ok: false,
+        url: lastUrl,
+        title: lastTitle,
+        status: curStatus,
+        ready_state: readyState,
+        awaited: conditionDesc,
+        error: `wait_for timed out after ${timeoutMs}ms waiting for ${conditionDesc} (url=${lastUrl || "unknown"}, title=${JSON.stringify(lastTitle || "")}, status=${curStatus}, ready_state=${readyState})`,
+      };
     }
     const res = { index, action: "wait_for", ok: true };
     if (wantBlockerCleared) {

@@ -5,6 +5,7 @@ import {
   isCrossOriginFrameUrl,
   mergeChildFrameSnapshots,
 } from "../extension/lib/frame_routing.js";
+import { injectedExecuteSteps } from "../extension/lib/actions_injected.js";
 
 let passed = 0;
 let failed = 0;
@@ -475,6 +476,268 @@ test("mergeChildFrameSnapshots: enforces maxTotalChildRows across frames and ski
       { id: 4, count: 1 },
     ]
   );
+});
+
+// ---------------------------------------------------------------------------
+// injectedExecuteSteps: resilient select, sticky occlusion, contenteditable
+// ---------------------------------------------------------------------------
+function withMockDom(fn) {
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    location: globalThis.location,
+  };
+  class FakeEvent {
+    constructor(type, opts = {}) {
+      this.type = type;
+      Object.assign(this, opts);
+    }
+  }
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    scrollX: 0,
+    scrollY: 0,
+    Event: FakeEvent,
+    InputEvent: FakeEvent,
+    MouseEvent: FakeEvent,
+    PointerEvent: FakeEvent,
+    KeyboardEvent: FakeEvent,
+    HTMLInputElement: { prototype: {} },
+    HTMLTextAreaElement: { prototype: {} },
+    HTMLSelectElement: { prototype: {} },
+    getComputedStyle: (el) => el._style || { display: "block", visibility: "visible", opacity: "1", position: "static" },
+    scrollBy: ({ top = 0, left = 0 } = {}) => {
+      win.scrollY += top;
+      win.scrollX += left;
+    },
+    getSelection: () => win._selection || null,
+    __mcpRefMap: new Map(),
+  };
+  win.top = win;
+  const doc = {
+    title: "Mock Page",
+    readyState: "complete",
+    body: { textContent: "", innerText: "" },
+    documentElement: { scrollHeight: 2000 },
+    defaultView: win,
+    getElementById: (id) => (doc._byId && doc._byId.get(id)) || null,
+    getElementsByTagName: () => [],
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    elementFromPoint: (x, y) => (doc._hitAt ? doc._hitAt(x, y) : null),
+  };
+  const env = { win, doc, FakeEvent };
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.location = { href: "https://mock.test/page" };
+  try {
+    return fn(env);
+  } finally {
+    if (saved.window === undefined) delete globalThis.window;
+    else globalThis.window = saved.window;
+    if (saved.document === undefined) delete globalThis.document;
+    else globalThis.document = saved.document;
+    if (saved.location === undefined) delete globalThis.location;
+    else globalThis.location = saved.location;
+  }
+}
+
+function makeMockEl(doc, overrides = {}) {
+  const attrs = new Map(Object.entries(overrides.attrs || {}));
+  const events = [];
+  const el = {
+    nodeType: 1,
+    isConnected: true,
+    tagName: overrides.tagName || "DIV",
+    ownerDocument: doc,
+    parentElement: overrides.parentElement || null,
+    textContent: overrides.textContent ?? "",
+    innerText: overrides.innerText ?? overrides.textContent ?? "",
+    isContentEditable: Boolean(overrides.isContentEditable),
+    _events: events,
+    _style: overrides.style || { display: "block", visibility: "visible", opacity: "1", position: "static" },
+    getBoundingClientRect: overrides.getBoundingClientRect || (() => ({ left: 40, top: 100, right: 200, bottom: 140, width: 160, height: 40 })),
+    scrollIntoView: overrides.scrollIntoView || (() => {}),
+    focus: overrides.focus || (() => { el._focused = true; }),
+    click: overrides.click || (() => { el._clicked = true; }),
+    dispatchEvent: (ev) => { events.push(ev); return true; },
+    getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    hasAttribute: (k) => attrs.has(k),
+    contains: (other) => other === el,
+    closest: () => null,
+    getRootNode: () => doc,
+    querySelectorAll: overrides.querySelectorAll || (() => []),
+    ...overrides,
+  };
+  return el;
+}
+
+test("injectedExecuteSteps: native <select> 3-tier matching and available-options error", () => {
+  withMockDom(({ win, doc }) => {
+    const selEl = makeMockEl(doc, {
+      tagName: "SELECT",
+      options: [
+        { value: "us", text: "United States", label: "United States" },
+        { value: "uk", text: "United Kingdom", label: "United Kingdom" },
+        { value: "de", text: "Germany", label: "Germany" },
+      ],
+      selectedIndex: 0,
+      value: "us",
+    });
+    win.__mcpRefMap.set("1", selEl);
+
+    const exact = injectedExecuteSteps([{ action: "select", ref: 1, value: "uk" }]);
+    assert.equal(exact.ok, true);
+    assert.equal(exact.steps[0].selected, "uk");
+
+    const ci = injectedExecuteSteps([{ action: "select", ref: 1, value: "UNITED STATES" }]);
+    assert.equal(ci.ok, true);
+    assert.equal(ci.steps[0].selected, "us");
+
+    const sub = injectedExecuteSteps([{ action: "select", ref: 1, value: "germ" }]);
+    assert.equal(sub.ok, true);
+    assert.equal(sub.steps[0].selected, "de");
+
+    const miss = injectedExecuteSteps([{ action: "select", ref: 1, value: "Mars" }]);
+    assert.equal(miss.ok, false);
+    assert.ok(miss.steps[0].error.includes("Available options:"));
+    assert.ok(miss.steps[0].error.includes("United States (us)"));
+  });
+});
+
+test("injectedExecuteSteps: ARIA combobox auto-expands, selects option, and lists options on miss", () => {
+  withMockDom(({ win, doc }) => {
+    let picked = null;
+    const opt1 = makeMockEl(doc, {
+      tagName: "LI",
+      textContent: "Starter Plan",
+      attrs: { role: "option", "data-value": "starter" },
+      click: () => { picked = "starter"; },
+    });
+    const opt2 = makeMockEl(doc, {
+      tagName: "LI",
+      textContent: "Pro Business",
+      attrs: { role: "option", "data-value": "pro" },
+      click: () => { picked = "pro"; },
+    });
+    const listbox = makeMockEl(doc, {
+      tagName: "UL",
+      attrs: { role: "listbox" },
+      querySelectorAll: (s) => (s === '[role="option"]' ? [opt1, opt2] : []),
+    });
+    doc._byId = new Map([["plan-list", listbox]]);
+    let expanded = false;
+    const combo = makeMockEl(doc, {
+      tagName: "BUTTON",
+      attrs: { role: "combobox", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": "plan-list" },
+      click: () => {
+        expanded = true;
+        combo.setAttribute("aria-expanded", "true");
+      },
+    });
+    win.__mcpRefMap.set("2", combo);
+
+    const okRes = injectedExecuteSteps([{ action: "select", ref: 2, value: "pro business" }]);
+    assert.equal(expanded, true);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.steps[0].custom_select, true);
+    assert.equal(okRes.steps[0].selected, "Pro Business");
+    assert.equal(picked, "pro");
+
+    const missRes = injectedExecuteSteps([{ action: "select", ref: 2, value: "Unknown" }]);
+    assert.equal(missRes.ok, false);
+    assert.ok(missRes.steps[0].error.includes("Available options: [Starter Plan, Pro Business]"));
+  });
+});
+
+test("injectedExecuteSteps: sticky-header occlusion recovers via scroll nudge while full-screen modal fails closed", () => {
+  withMockDom(({ win, doc }) => {
+    win.scrollY = 490;
+    const header = makeMockEl(doc, {
+      tagName: "HEADER",
+      textContent: "Sticky Nav",
+      style: { display: "block", visibility: "visible", opacity: "1", position: "fixed" },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 1280, bottom: 60, width: 1280, height: 60 }),
+    });
+    const btn = makeMockEl(doc, {
+      tagName: "BUTTON",
+      textContent: "Save",
+      getBoundingClientRect: () => {
+        const top = 500 - win.scrollY;
+        return { left: 40, top, right: 200, bottom: top + 40, width: 160, height: 40 };
+      },
+      scrollIntoView: () => { win.scrollY = 490; },
+    });
+    doc._hitAt = (_x, y) => (y < 60 ? header : btn);
+    win.__mcpRefMap.set("3", btn);
+
+    const recovered = injectedExecuteSteps([{ action: "click", ref: 3 }]);
+    assert.equal(recovered.ok, true);
+    assert.equal(btn._clicked, true);
+    assert.ok(win.scrollY < 490, `expected upward scroll nudge, got scrollY=${win.scrollY}`);
+
+    // Now test full-screen modal (>= 40% height) fails closed with hint
+    const modal = makeMockEl(doc, {
+      tagName: "DIV",
+      textContent: "Full Modal",
+      attrs: { "data-mcp-ref": "99" },
+      style: { display: "block", visibility: "visible", opacity: "1", position: "fixed" },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 }),
+    });
+    const blockedBtn = makeMockEl(doc, { tagName: "BUTTON", textContent: "Blocked" });
+    doc._hitAt = () => modal;
+    win.__mcpRefMap.set("4", blockedBtn);
+
+    const blocked = injectedExecuteSteps([{ action: "click", ref: 4 }]);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.steps[0].occluded, true);
+    assert.equal(blocked.steps[0].occluded_by.ref, "99");
+    assert.ok(blocked.steps[0].hint.includes("Dismiss overlapping <div> [99] or pass force:true"));
+    assert.equal(Boolean(blockedBtn._clicked), false);
+  });
+});
+
+test("injectedExecuteSteps: contenteditable fill uses execCommand and falls back cleanly", () => {
+  // Path A: execCommand('insertText') succeeds
+  withMockDom(({ win, doc }) => {
+    let execCalled = false;
+    let selectedNode = null;
+    doc.createRange = () => ({ selectNodeContents: (n) => { selectedNode = n; } });
+    win._selection = { removeAllRanges: () => {}, addRange: () => {} };
+    const ed = makeMockEl(doc, { tagName: "DIV", isContentEditable: true, textContent: "Old" });
+    doc.execCommand = (cmd, _ui, val) => {
+      if (cmd === "insertText") {
+        execCalled = true;
+        ed.textContent = val;
+        ed.innerText = val;
+        return true;
+      }
+      return false;
+    };
+    win.__mcpRefMap.set("5", ed);
+
+    const res = injectedExecuteSteps([{ action: "fill", ref: 5, value: "Rich Text!" }]);
+    assert.equal(res.ok, true);
+    assert.equal(res.steps[0].verified, true);
+    assert.equal(execCalled, true);
+    assert.equal(selectedNode, ed);
+    assert.equal(ed.textContent, "Rich Text!");
+  });
+
+  // Path B: execCommand unavailable -> falls back to textContent + InputEvent('input')
+  withMockDom(({ win, doc }) => {
+    const ed = makeMockEl(doc, { tagName: "DIV", isContentEditable: true, textContent: "Old" });
+    win.__mcpRefMap.set("6", ed);
+
+    const res = injectedExecuteSteps([{ action: "fill", ref: 6, value: "Fallback Text" }]);
+    assert.equal(res.ok, true);
+    assert.equal(res.steps[0].verified, true);
+    assert.equal(ed.textContent, "Fallback Text");
+    assert.ok(ed._events.some((e) => e.type === "input" && e.data === "Fallback Text"));
+    assert.ok(ed._events.some((e) => e.type === "change"));
+  });
 });
 
 if (failed > 0) {

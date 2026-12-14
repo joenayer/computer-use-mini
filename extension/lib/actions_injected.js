@@ -263,11 +263,36 @@ function injectedExecuteSteps(steps) {
     const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     if (el.isContentEditable) {
       el.focus();
-      el.textContent = strVal;
-      const inputEv = typeof win.InputEvent === "function"
-        ? new win.InputEvent("input", { bubbles: true, cancelable: true, composed: true, data: strVal, inputType: "insertText" })
-        : new win.Event("input", { bubbles: true, cancelable: true, composed: true });
-      el.dispatchEvent(inputEv);
+      const doc = el.ownerDocument || document;
+      let inserted = false;
+      try {
+        const sel = win.getSelection && win.getSelection();
+        if (sel && typeof doc.createRange === "function") {
+          const range = doc.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        if (typeof win.InputEvent === "function") {
+          el.dispatchEvent(new win.InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, data: strVal, inputType: "insertText" }));
+        }
+        const matchNow = () => String(el.textContent ?? "") === strVal || String(el.innerText ?? "").trim() === strVal.trim();
+        if (matchNow()) {
+          inserted = true;
+        } else if (typeof doc.execCommand === "function") {
+          doc.execCommand("insertText", false, strVal);
+          if (matchNow()) inserted = true;
+        }
+      } catch (err) {
+        if (typeof logIgnored === "function") logIgnored("injected.setNativeValue.execCommand", err);
+      }
+      if (!inserted) {
+        el.textContent = strVal;
+        const inputEv = typeof win.InputEvent === "function"
+          ? new win.InputEvent("input", { bubbles: true, cancelable: true, composed: true, data: strVal, inputType: "insertText" })
+          : new win.Event("input", { bubbles: true, cancelable: true, composed: true });
+        el.dispatchEvent(inputEv);
+      }
       if (fireChange) {
         el.dispatchEvent(new win.Event("change", { bubbles: true, composed: true }));
       }
@@ -328,7 +353,36 @@ function injectedExecuteSteps(steps) {
       const cx = typeof step.x === "number" ? step.x - frameOx : rect.left + rect.width / 2;
       const cy = typeof step.y === "number" ? step.y - frameOy : rect.top + rect.height / 2;
       const inView = rect.width > 0 && rect.height > 0 && rect.bottom >= 0 && rect.top <= win.innerHeight && rect.right >= 0 && rect.left <= win.innerWidth;
-      return { cx, cy, topX: frameOx + cx, topY: frameOy + cy, inView };
+      return { cx, cy, frameOx, frameOy, topX: frameOx + cx, topY: frameOy + cy, inView };
+    }
+
+    function probeUnobstructedPoint(c) {
+      const r = el.getBoundingClientRect();
+      const vL = Math.max(0, r.left), vR = Math.min(win.innerWidth, r.right);
+      const vT = Math.max(0, r.top), vB = Math.min(win.innerHeight, r.bottom);
+      const vw = vR - vL, vh = vB - vT;
+      if (vw <= 1 || vh <= 1) return null;
+      for (const [fx, fy] of [[0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]]) {
+        const px = vL + vw * fx, py = vT + vh * fy;
+        const h = deepElementFromPoint(c.frameOx + px, c.frameOy + py);
+        if (!isOccludedBy(el, h)) {
+          return { ...c, cx: px, cy: py, topX: c.frameOx + px, topY: c.frameOy + py };
+        }
+      }
+      return null;
+    }
+
+    function findStickyBar(node) {
+      let cur = node;
+      while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement) {
+        const st = win.getComputedStyle(cur);
+        if (st && (st.position === "fixed" || st.position === "sticky")) {
+          const hr = cur.getBoundingClientRect();
+          return hr.height > 0 && hr.height < win.innerHeight * 0.4 ? { el: cur, rect: hr } : null;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
     }
 
     let coords = computeCoords();
@@ -340,17 +394,42 @@ function injectedExecuteSteps(steps) {
         hit = deepElementFromPoint(coords.topX, coords.topY);
       }
       if (isOccludedBy(el, hit) && step.force !== true) {
+        const alt = probeUnobstructedPoint(coords);
+        if (alt) {
+          coords = alt;
+          hit = el;
+        } else {
+          const bar = findStickyBar(hit);
+          if (bar) {
+            const delta = bar.rect.top < win.innerHeight / 2 ? -(bar.rect.height + 24) : bar.rect.height + 24;
+            win.scrollBy({ top: delta, behavior: "instant" });
+            coords = computeCoords();
+            hit = deepElementFromPoint(coords.topX, coords.topY);
+            if (isOccludedBy(el, hit)) {
+              const alt2 = probeUnobstructedPoint(coords);
+              if (alt2) {
+                coords = alt2;
+                hit = el;
+              }
+            }
+          }
+        }
+      }
+      if (isOccludedBy(el, hit) && step.force !== true) {
         const closestRefEl = hit.closest ? hit.closest("[data-mcp-ref]") : null;
         const rawHitRef = (hit.getAttribute && hit.getAttribute("data-mcp-ref")) || (window.__mcpRefWeakMap && window.__mcpRefWeakMap.get(hit)) || (closestRefEl && closestRefEl.getAttribute("data-mcp-ref")) || null;
         const hitRef = rawHitRef !== null && rawHitRef !== undefined && String(rawHitRef) !== "" ? rawHitRef : null;
+        const hitTag = (hit.tagName || "").toLowerCase();
+        const refPart = hitRef ? ` [${hitRef}]` : "";
         return {
           ok: false,
           occluded: true,
           occluded_by: {
             ref: hitRef || null,
-            tag: (hit.tagName || "").toLowerCase(),
+            tag: hitTag,
             text: (hit.innerText || (hit.getAttribute && hit.getAttribute("aria-label")) || "").trim().slice(0, 80),
           },
+          hint: `Dismiss overlapping <${hitTag}>${refPart} or pass force:true`,
           error: "Target is occluded by an overlapping element; dismiss or scroll past it first",
         };
       }
@@ -471,7 +550,7 @@ function injectedExecuteSteps(steps) {
         if (ok && wantUrl && !String(location.href || "").includes(wantUrl)) {
           ok = false;
         }
-        results.push({ index: i, action, ok: true, matched: ok });
+        results.push({ index: i, action, ok: true, matched: ok, ready_state: document.readyState });
         continue;
       }
 
@@ -637,28 +716,100 @@ function injectedExecuteSteps(steps) {
       } else if (action === "select") {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         const want = String(step.value ?? step.text ?? step.label ?? "");
-        if (el.tagName !== "SELECT") {
-          throw new Error(`select target is <${el.tagName.toLowerCase()}>, expected <select>`);
-        }
-        let matchedIdx = -1;
-        for (let o = 0; o < el.options.length; o++) {
-          const opt = el.options[o];
-          if (opt.value === want || opt.text.trim() === want || opt.label === want) {
-            matchedIdx = o;
-            break;
+        const wantTrim = want.trim();
+        const wantLower = wantTrim.toLowerCase();
+        const matchTier = (items, getFields) => {
+          for (let tier = 0; tier < 3; tier++) {
+            for (let idx = 0; idx < items.length; idx++) {
+              const fields = getFields(items[idx]);
+              for (const f of fields) {
+                if (!f) continue;
+                const ft = String(f).trim();
+                if (tier === 0 && (f === want || ft === want)) return idx;
+                if (tier === 1 && ft.toLowerCase() === wantLower) return idx;
+                if (tier === 2 && wantLower && ft.toLowerCase().includes(wantLower)) return idx;
+              }
+            }
           }
+          return -1;
+        };
+        const fmtAvail = (labels) => {
+          const shown = labels.slice(0, 12).join(", ");
+          return labels.length > 12 ? `[${shown}, ... (+${labels.length - 12} more)]` : `[${shown}]`;
+        };
+        const role = (el.getAttribute && el.getAttribute("role") || "").toLowerCase();
+        const hasPopup = (el.getAttribute && el.getAttribute("aria-haspopup") || "").toLowerCase();
+        const isAriaSelect = role === "combobox" || role === "listbox" || hasPopup === "listbox" || (el.hasAttribute && el.hasAttribute("aria-expanded"));
+        if (el.tagName === "SELECT") {
+          const opts = Array.from(el.options);
+          const matchedIdx = matchTier(opts, (o) => [o.value, o.text, o.label]);
+          if (matchedIdx < 0) {
+            const avail = opts.map((o) => {
+              const t = (o.text || "").trim();
+              return t && o.value && t !== o.value ? `${t} (${o.value})` : (t || o.value);
+            });
+            throw new Error(`Option "${want}" not found in <select>. Available options: ${fmtAvail(avail)}`);
+          }
+          el.selectedIndex = matchedIdx;
+          setNativeValue(el, el.options[matchedIdx].value, true);
+          results.push(withMeta({
+            index: i,
+            action,
+            ok: true,
+            selected: el.options[matchedIdx].value,
+          }));
+        } else if (isAriaSelect) {
+          if (role !== "listbox" && el.getAttribute("aria-expanded") !== "true") {
+            dispatchPointerClick(el, { force: true }, "click");
+          }
+          const seenOpts = new Set();
+          const candidates = [];
+          const pushOpts = (root, requireVis) => {
+            if (!root || !root.querySelectorAll) return;
+            for (const o of root.querySelectorAll('[role="option"]')) {
+              if (!seenOpts.has(o) && (!requireVis || isVisibleForRef(o))) {
+                seenOpts.add(o);
+                candidates.push(o);
+              }
+            }
+          };
+          const linkedIds = `${el.getAttribute("aria-controls") || ""} ${el.getAttribute("aria-owns") || ""}`.trim().split(/\s+/).filter(Boolean);
+          const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+          for (const lid of linkedIds) {
+            const box = (rootNode && rootNode.getElementById && rootNode.getElementById(lid)) || document.getElementById(lid);
+            if (box) pushOpts(box, false);
+          }
+          if (candidates.length === 0 && role === "listbox") pushOpts(el, false);
+          if (candidates.length === 0) {
+            const walkOpts = (root, depth) => {
+              if (!root || depth > 12) return;
+              pushOpts(root, true);
+              for (const n of (root.querySelectorAll ? root.querySelectorAll("*") : [])) {
+                if (n.shadowRoot) walkOpts(n.shadowRoot, depth + 1);
+              }
+            };
+            walkOpts(document, 0);
+          }
+          const optText = (o) => (o.innerText || o.textContent || (o.getAttribute && o.getAttribute("aria-label")) || "").replace(/\s+/g, " ").trim();
+          const optVal = (o) => ((o.getAttribute && (o.getAttribute("data-value") || o.getAttribute("value"))) || "").trim();
+          const matchedIdx = matchTier(candidates, (o) => [optVal(o), optText(o)]);
+          if (matchedIdx < 0) {
+            const avail = candidates.map((o) => optText(o) || optVal(o)).filter(Boolean);
+            throw new Error(`Option "${want}" not found in ARIA ${role || "dropdown"}. Available options: ${fmtAvail(avail)}`);
+          }
+          const matchedOpt = candidates[matchedIdx];
+          const matchedText = optText(matchedOpt) || optVal(matchedOpt);
+          dispatchPointerClick(matchedOpt, { force: true }, "click");
+          results.push(withMeta({
+            index: i,
+            action,
+            ok: true,
+            selected: matchedText,
+            custom_select: true,
+          }));
+        } else {
+          throw new Error(`select target is <${el.tagName.toLowerCase()}>, expected <select> or ARIA combobox/listbox`);
         }
-        if (matchedIdx < 0) {
-          throw new Error(`Option "${want}" not found in <select>`);
-        }
-        el.selectedIndex = matchedIdx;
-        setNativeValue(el, el.options[matchedIdx].value, true);
-        results.push(withMeta({
-          index: i,
-          action,
-          ok: true,
-          selected: el.options[matchedIdx].value,
-        }));
       } else {
         throw new Error(`Unsupported act action: ${action}`);
       }

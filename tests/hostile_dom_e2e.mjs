@@ -165,6 +165,69 @@ const FIXTURES = {
       });
     </script>
   </body></html>`,
+
+  '/resilient-select': `<!doctype html><html><head><title>Resilient Select</title></head><body>
+    <label for="country-sel">Country</label>
+    <select id="country-sel" aria-label="Country">
+      <option value="us">United States</option>
+      <option value="uk">United Kingdom</option>
+      <option value="de">Germany</option>
+    </select>
+    <div style="margin-top:24px;">
+      <button id="plan-combo" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="plan-listbox">Select Plan</button>
+      <ul id="plan-listbox" role="listbox" style="display:none;list-style:none;padding:0;margin:4px 0;">
+        <li role="option" data-value="starter" style="padding:6px;">Starter Tier</li>
+        <li role="option" data-value="pro" style="padding:6px;">Pro Business</li>
+        <li role="option" data-value="enterprise" style="padding:6px;">Enterprise Scale</li>
+      </ul>
+    </div>
+    <script>
+      window.__ariaSelected = '';
+      const combo = document.getElementById('plan-combo');
+      const list = document.getElementById('plan-listbox');
+      combo.addEventListener('click', () => {
+        const open = combo.getAttribute('aria-expanded') === 'true';
+        combo.setAttribute('aria-expanded', open ? 'false' : 'true');
+        list.style.display = open ? 'none' : 'block';
+      });
+      list.querySelectorAll('[role="option"]').forEach((opt) => {
+        opt.addEventListener('click', () => {
+          window.__ariaSelected = opt.getAttribute('data-value') || opt.textContent.trim();
+          combo.textContent = opt.textContent.trim();
+          combo.setAttribute('aria-expanded', 'false');
+          list.style.display = 'none';
+        });
+      });
+    </script>
+  </body></html>`,
+
+  '/sticky-header-recovery': `<!doctype html><html><head><title>Sticky Header Recovery</title></head><body style="margin:0;height:2600px;">
+    <header id="sticky-nav" style="position:fixed;top:0;left:0;width:100%;height:60px;z-index:999;background:#111;color:#fff;">Top Sticky Header</header>
+    <button id="under-header-btn" style="position:absolute;top:500px;left:40px;width:180px;height:40px;">Sticky Target</button>
+    <button id="modal-target-btn" style="position:absolute;top:900px;left:40px;width:180px;height:40px;">Behind Modal</button>
+    <div id="full-modal" role="dialog" aria-modal="true" style="display:none;position:fixed;inset:0;width:100vw;height:100vh;z-index:10000;background:rgba(0,0,0,0.75);color:#fff;">Full Screen Modal</div>
+    <script>
+      window.__stickyClicked = false;
+      window.__modalTargetClicked = false;
+      const underBtn = document.getElementById('under-header-btn');
+      // Simulate scroll-snap / anchor alignment landing directly under the 60px fixed header.
+      underBtn.scrollIntoView = () => { window.scrollTo(0, 490); };
+      underBtn.addEventListener('click', () => { window.__stickyClicked = true; });
+      document.getElementById('modal-target-btn').addEventListener('click', () => { window.__modalTargetClicked = true; });
+      window.__showModal = () => { document.getElementById('full-modal').style.display = 'block'; };
+    </script>
+  </body></html>`,
+
+  '/rich-text': `<!doctype html><html><head><title>Rich Text Editor</title></head><body>
+    <div id="editor" contenteditable="true" role="textbox" aria-label="Message Body" style="min-height:80px;border:1px solid #999;padding:8px;">Initial draft text</div>
+    <script>
+      window.__editorEvents = [];
+      const ed = document.getElementById('editor');
+      ed.addEventListener('beforeinput', (e) => { window.__editorEvents.push('beforeinput:' + (e.inputType || '')); });
+      ed.addEventListener('input', (e) => { window.__editorEvents.push('input:' + (e.inputType || '')); });
+      ed.addEventListener('change', () => { window.__editorEvents.push('change'); });
+    </script>
+  </body></html>`,
 };
 
 function startCrossOriginServer() {
@@ -666,6 +729,107 @@ async function runSuite() {
           contextId,
         );
         assert.equal(status, 'PAID:alice@example.com');
+      },
+    },
+    {
+      name: '11. Resilient select (ARIA combobox/listbox + case-insensitive <select> + available-options hint)',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/resilient-select`);
+        const snap = await client.runSnapshot();
+        const selectRef = extractRef(snap.rows, (r) => r.includes('Country'));
+        const comboRef = extractRef(snap.rows, (r) => r.includes('Select Plan'));
+
+        // Case-insensitive exact match on native <select>
+        const ci = await client.runSteps([{ action: 'select', ref: selectRef, value: 'united kingdom' }]);
+        assert.equal(ci.ok, true, `case-insensitive select failed: ${JSON.stringify(ci)}`);
+        assert.equal(ci.steps[0]?.selected, 'uk');
+
+        // Substring match on native <select>
+        const sub = await client.runSteps([{ action: 'select', ref: selectRef, value: 'germ' }]);
+        assert.equal(sub.ok, true, `substring select failed: ${JSON.stringify(sub)}`);
+        assert.equal(sub.steps[0]?.selected, 'de');
+
+        // Miss on native <select> lists available options
+        const missNative = await client.runSteps([{ action: 'select', ref: selectRef, value: 'Atlantis' }]);
+        assert.equal(missNative.ok, false);
+        assert.ok(
+          String(missNative.steps[0]?.error || '').includes('Available options:') &&
+            String(missNative.steps[0]?.error || '').includes('United States'),
+          `expected available options hint, got: ${JSON.stringify(missNative.steps[0])}`,
+        );
+
+        // Custom ARIA combobox auto-expands and selects matching [role="option"]
+        const ariaOk = await client.runSteps([{ action: 'select', ref: comboRef, value: 'pro business' }]);
+        assert.equal(ariaOk.ok, true, `ARIA combobox select failed: ${JSON.stringify(ariaOk)}`);
+        assert.equal(ariaOk.steps[0]?.custom_select, true);
+        assert.equal(ariaOk.steps[0]?.selected, 'Pro Business');
+        const ariaVal = await client.evalValue('window.__ariaSelected');
+        assert.equal(ariaVal, 'pro');
+
+        // Miss on ARIA combobox lists available option texts
+        const missAria = await client.runSteps([{ action: 'select', ref: comboRef, value: 'Nonexistent' }]);
+        assert.equal(missAria.ok, false);
+        assert.ok(
+          String(missAria.steps[0]?.error || '').includes('Available options:') &&
+            String(missAria.steps[0]?.error || '').includes('Starter Tier'),
+          `expected ARIA available options hint, got: ${JSON.stringify(missAria.steps[0])}`,
+        );
+      },
+    },
+    {
+      name: '12. Sticky fixed header auto-recovery on click while full-screen modal still fails closed',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/sticky-header-recovery`);
+        await client.evalValue('window.scrollTo(0, 490); true');
+        const snap = await client.runSnapshot();
+        const stickyRef = extractRef(snap.rows, (r) => r.includes('Sticky Target'));
+        const modalRef = extractRef(snap.rows, (r) => r.includes('Behind Modal'));
+
+        // Nudge scroll past 60px fixed header succeeds
+        const rec = await client.runSteps([{ action: 'click', ref: stickyRef }]);
+        assert.equal(rec.ok, true, `sticky header recovery click failed: ${JSON.stringify(rec)}`);
+        const stickyClicked = await client.evalValue('window.__stickyClicked');
+        assert.equal(stickyClicked, true, 'expected sticky target click handler to fire');
+
+        // Full-screen modal backdrop STILL fails closed with occluded:true and hint
+        await client.evalValue('window.__showModal(); true');
+        const blocked = await client.runSteps([{ action: 'click', ref: modalRef }]);
+        const step0 = blocked.steps?.[0];
+        assert.equal(step0?.ok, false, `expected modal backdrop to fail closed: ${JSON.stringify(step0)}`);
+        assert.equal(step0?.occluded, true, `expected occluded:true: ${JSON.stringify(step0)}`);
+        assert.ok(
+          typeof step0?.hint === 'string' && step0.hint.includes('force:true'),
+          `expected crisp hint on occlusion, got: ${JSON.stringify(step0)}`,
+        );
+        const modalClicked = await client.evalValue('window.__modalTargetClicked');
+        assert.equal(modalClicked, false, 'modal-covered button must not be clicked');
+      },
+    },
+    {
+      name: '13. Rich-text contenteditable fill fires beforeinput/input and verifies text',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/rich-text`);
+        const snap = await client.runSnapshot();
+        const edRef = extractRef(snap.rows, (r) => r.includes('Message Body'));
+
+        const act = await client.runSteps([
+          { action: 'fill', ref: edRef, value: 'Updated rich text payload!' },
+        ]);
+        assert.equal(act.ok, true, `contenteditable fill failed: ${JSON.stringify(act)}`);
+        assert.equal(act.steps[0]?.verified, true, `expected verified=true: ${JSON.stringify(act.steps[0])}`);
+
+        const res = await client.evalValue(
+          '({ text: document.getElementById("editor").textContent, events: window.__editorEvents })',
+        );
+        assert.equal(res.text, 'Updated rich text payload!');
+        assert.ok(
+          res.events.some((e) => e.startsWith('beforeinput:')),
+          `expected beforeinput event, got: ${JSON.stringify(res.events)}`,
+        );
+        assert.ok(
+          res.events.some((e) => e.startsWith('input:')),
+          `expected input event, got: ${JSON.stringify(res.events)}`,
+        );
       },
     },
   ];
