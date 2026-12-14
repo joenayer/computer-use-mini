@@ -193,7 +193,7 @@ mod tests {
                 "--no-upgrade",
             ];
             assert_eq!(&args[..required_args.len()], required_args);
-            if let Some(install_dir) = super::tunnel::managed_cloudflared_install_dir() {
+            if let Some(install_dir) = crate::admin_ui::tunnel::managed_cloudflared_install_dir() {
                 assert_eq!(args[required_args.len()], "--location");
                 assert_eq!(args[required_args.len() + 1], install_dir.as_os_str());
             }

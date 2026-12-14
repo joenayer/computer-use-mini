@@ -4,6 +4,8 @@ use super::win_dialog::{
 };
 use super::win_tab::{parse_select_tab_request, select_tab_windows};
 use super::window_select::is_mcp_tool_error;
+#[cfg(windows)]
+use super::window_select::extract_mcp_error_text;
 use super::CuaClient;
 use crate::guard;
 use anyhow::{anyhow, Result};
