@@ -1,21 +1,21 @@
 use anyhow::{anyhow, Result};
 use serde_json::{json, Map, Value};
 
-pub(crate) const DEFAULT_EXTENSION_TIMEOUT_MS: u64 = 25_000;
-pub(crate) const DEFAULT_SCREENSHOT_QUALITY: u64 = 55;
-pub(crate) const MIN_SCREENSHOT_QUALITY: u64 = 20;
-pub(crate) const MAX_SCREENSHOT_QUALITY: u64 = 95;
+pub(super) const DEFAULT_EXTENSION_TIMEOUT_MS: u64 = 25_000;
+pub(super) const DEFAULT_SCREENSHOT_QUALITY: u64 = 55;
+pub(super) const MIN_SCREENSHOT_QUALITY: u64 = 20;
+pub(super) const MAX_SCREENSHOT_QUALITY: u64 = 95;
 
 /// Requested transport mode parsed from MCP tool arguments (`args["transport"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TransportMode {
+pub(super) enum TransportMode {
     Auto,
     Extension,
     Cdp,
 }
 
 impl TransportMode {
-    pub(crate) fn parse(raw: &str) -> Self {
+    pub(super) fn parse(raw: &str) -> Self {
         match raw {
             "extension" => Self::Extension,
             "cdp" => Self::Cdp,
@@ -23,7 +23,7 @@ impl TransportMode {
         }
     }
 
-    pub(crate) fn from_args(args: &Value) -> Self {
+    pub(super) fn from_args(args: &Value) -> Self {
         args.get("transport")
             .and_then(|v| v.as_str())
             .map(Self::parse)
@@ -33,25 +33,25 @@ impl TransportMode {
 
 /// Concrete transport chosen for a browser tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SelectedTransport {
+pub(super) enum SelectedTransport {
     Extension,
     Cdp,
 }
 
 impl SelectedTransport {
-    pub(crate) fn is_extension(self) -> bool {
+    pub(super) fn is_extension(self) -> bool {
         matches!(self, Self::Extension)
     }
 
     #[cfg(test)]
-    pub(crate) fn is_cdp(self) -> bool {
+    pub(super) fn is_cdp(self) -> bool {
         matches!(self, Self::Cdp)
     }
 }
 
 /// Canonical keyboard modifier shared across CDP and MV3 extension transports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum KeyModifier {
+pub(super) enum KeyModifier {
     Alt,
     Ctrl,
     Meta,
@@ -59,7 +59,7 @@ pub(crate) enum KeyModifier {
 }
 
 impl KeyModifier {
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
+    pub(super) fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "alt" => Some(Self::Alt),
             "ctrl" | "control" => Some(Self::Ctrl),
@@ -69,7 +69,7 @@ impl KeyModifier {
         }
     }
 
-    pub(crate) fn as_wire_str(self) -> &'static str {
+    pub(super) fn as_wire_str(self) -> &'static str {
         match self {
             Self::Alt => "alt",
             Self::Ctrl => "ctrl",
@@ -78,7 +78,7 @@ impl KeyModifier {
         }
     }
 
-    pub(crate) fn cdp_bit(self) -> i64 {
+    pub(super) fn cdp_bit(self) -> i64 {
         match self {
             Self::Alt => 1,
             Self::Ctrl => 2,
@@ -90,7 +90,7 @@ impl KeyModifier {
 
 /// Extracts and deduplicates canonical keyboard modifiers from `modifiers` array
 /// and/or boolean shorthands (`ctrl`/`ctrlKey`, `alt`/`altKey`, `shift`/`shiftKey`, `meta`/`metaKey`).
-pub(crate) fn parse_modifiers(step: &Value) -> Vec<KeyModifier> {
+pub(super) fn parse_modifiers(step: &Value) -> Vec<KeyModifier> {
     let mut mods = Vec::new();
     let mut push_unique = |m: KeyModifier| {
         if !mods.contains(&m) {
@@ -126,14 +126,14 @@ pub(crate) fn parse_modifiers(step: &Value) -> Vec<KeyModifier> {
 }
 
 /// Computes the CDP `Input.dispatchKeyEvent` bitmask for a `press_key` step.
-pub(crate) fn modifier_mask(step: &Value) -> i64 {
+pub(super) fn modifier_mask(step: &Value) -> i64 {
     parse_modifiers(step)
         .into_iter()
         .fold(0i64, |acc, m| acc | m.cdp_bit())
 }
 
 /// Normalizes `quality` / `screenshot_quality` into the `[20, 95]` range (default `55`).
-pub(crate) fn normalize_screenshot_quality(args: &Value) -> u64 {
+pub(super) fn normalize_screenshot_quality(args: &Value) -> u64 {
     args.get("quality")
         .or_else(|| args.get("screenshot_quality"))
         .and_then(|v| v.as_u64())
@@ -142,13 +142,13 @@ pub(crate) fn normalize_screenshot_quality(args: &Value) -> u64 {
 }
 
 /// Returns `true` when `browser_inspect` `mode` is supported by the Chrome extension bridge.
-pub(crate) fn is_extension_inspect_mode(mode: &str) -> bool {
+pub(super) fn is_extension_inspect_mode(mode: &str) -> bool {
     matches!(mode, "text" | "cookies" | "perf")
 }
 
 /// Builds normalized snapshot arguments for post-action `observe` snapshots
 /// across both CDP and extension paths.
-pub(crate) fn build_observe_snapshot_args(
+pub(super) fn build_observe_snapshot_args(
     args: &Value,
     obs_mode: &str,
     fallback_tab_id: Option<&Value>,
@@ -231,12 +231,12 @@ fn normalize_act_payload(mut val: Value) -> Value {
 
 /// Typed extension request for `browser_snapshot`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SnapshotExtensionRequest {
+pub(super) struct SnapshotExtensionRequest {
     params: Value,
 }
 
 impl SnapshotExtensionRequest {
-    pub(crate) fn from_args(args: &Value) -> Self {
+    pub(super) fn from_args(args: &Value) -> Self {
         let mut obj = args.as_object().cloned().unwrap_or_default();
         let quality = normalize_screenshot_quality(args);
         obj.remove("screenshot_quality");
@@ -246,25 +246,25 @@ impl SnapshotExtensionRequest {
         }
     }
 
-    pub(crate) fn into_value(self) -> Value {
+    pub(super) fn into_value(self) -> Value {
         self.params
     }
 }
 
 /// Typed extension request for `browser_act`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ActExtensionRequest {
+pub(super) struct ActExtensionRequest {
     params: Value,
 }
 
 impl ActExtensionRequest {
-    pub(crate) fn from_args(args: &Value) -> Self {
+    pub(super) fn from_args(args: &Value) -> Self {
         Self {
             params: normalize_act_payload(args.clone()),
         }
     }
 
-    pub(crate) fn from_args_with_observe(args: &Value, observe: bool) -> Self {
+    pub(super) fn from_args_with_observe(args: &Value, observe: bool) -> Self {
         let mut obj = args.as_object().cloned().unwrap_or_default();
         obj.insert("observe".to_string(), json!(observe));
         Self {
@@ -272,7 +272,7 @@ impl ActExtensionRequest {
         }
     }
 
-    pub(crate) fn from_step(
+    pub(super) fn from_step(
         step: &Value,
         top_args: &Value,
         resolved_tab_id: Option<&Value>,
@@ -306,14 +306,14 @@ impl ActExtensionRequest {
         }
     }
 
-    pub(crate) fn into_value(self) -> Value {
+    pub(super) fn into_value(self) -> Value {
         self.params
     }
 }
 
 /// Typed RPC commands sent to the MV3 Chrome extension bridge (`extension/background.js`).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ExtensionCommand {
+pub(super) enum ExtensionCommand {
     Tabs(Value),
     Snapshot(SnapshotExtensionRequest),
     Act(ActExtensionRequest),
@@ -322,27 +322,27 @@ pub(crate) enum ExtensionCommand {
 }
 
 impl ExtensionCommand {
-    pub(crate) fn tabs(args: &Value) -> Self {
+    pub(super) fn tabs(args: &Value) -> Self {
         Self::Tabs(args.clone())
     }
 
-    pub(crate) fn snapshot(args: &Value) -> Self {
+    pub(super) fn snapshot(args: &Value) -> Self {
         Self::Snapshot(SnapshotExtensionRequest::from_args(args))
     }
 
-    pub(crate) fn act(req: ActExtensionRequest) -> Self {
+    pub(super) fn act(req: ActExtensionRequest) -> Self {
         Self::Act(req)
     }
 
-    pub(crate) fn eval(args: &Value) -> Self {
+    pub(super) fn eval(args: &Value) -> Self {
         Self::Eval(args.clone())
     }
 
-    pub(crate) fn inspect(args: &Value) -> Self {
+    pub(super) fn inspect(args: &Value) -> Self {
         Self::Inspect(args.clone())
     }
 
-    pub(crate) fn method(&self) -> &'static str {
+    pub(super) fn method(&self) -> &'static str {
         match self {
             Self::Tabs(_) => "tabs",
             Self::Snapshot(_) => "snapshot",
@@ -352,7 +352,7 @@ impl ExtensionCommand {
         }
     }
 
-    pub(crate) fn into_wire(self) -> (&'static str, Value) {
+    pub(super) fn into_wire(self) -> (&'static str, Value) {
         let method = self.method();
         let params = match self {
             Self::Tabs(v) => v,
@@ -368,21 +368,21 @@ impl ExtensionCommand {
 /// Unified browser transport seam centralizing extension-vs-CDP routing,
 /// typed command serialization, response wrapping, and consistent error mapping.
 #[derive(Clone)]
-pub(crate) struct BrowserTransport {
+pub(super) struct BrowserTransport {
     ext_bridge: crate::ext_bridge::ExtensionBridge,
 }
 
 impl BrowserTransport {
-    pub(crate) fn new(ext_bridge: crate::ext_bridge::ExtensionBridge) -> Self {
+    pub(super) fn new(ext_bridge: crate::ext_bridge::ExtensionBridge) -> Self {
         Self { ext_bridge }
     }
 
-    pub(crate) fn is_extension_connected(&self) -> bool {
+    pub(super) fn is_extension_connected(&self) -> bool {
         self.ext_bridge.is_connected()
     }
 
     /// Pure routing decision separating policy from live connection state.
-    pub(crate) fn select_with_state(
+    pub(super) fn select_with_state(
         mode: TransportMode,
         profile: &str,
         ext_connected: bool,
@@ -405,7 +405,7 @@ impl BrowserTransport {
     }
 
     /// Selects the transport for a standard browser command (`tabs`, `snapshot`, `act`, `eval`).
-    pub(crate) fn select(&self, args: &Value) -> SelectedTransport {
+    pub(super) fn select(&self, args: &Value) -> SelectedTransport {
         let mode = TransportMode::from_args(args);
         let profile = args
             .get("profile")
@@ -416,7 +416,7 @@ impl BrowserTransport {
 
     /// Selects the transport for `browser_inspect`, routing extension-unsupported modes
     /// (`console`, `network`, `set_cookies`, `sync_cookies`, `pdf`) directly to CDP.
-    pub(crate) fn select_for_inspect(&self, args: &Value, inspect_mode: &str) -> SelectedTransport {
+    pub(super) fn select_for_inspect(&self, args: &Value, inspect_mode: &str) -> SelectedTransport {
         let mode = TransportMode::from_args(args);
         let profile = args
             .get("profile")
@@ -432,7 +432,7 @@ impl BrowserTransport {
 
     /// Wraps raw extension JSON replies with `"transport": "extension"` and hoists
     /// `screenshot_jpeg_b64` into an MCP multi-part image content block.
-    pub(crate) fn wrap_extension_response(mut val: Value) -> Value {
+    pub(super) fn wrap_extension_response(mut val: Value) -> Value {
         if let Some(obj) = val.as_object_mut() {
             obj.entry("transport".to_string())
                 .or_insert_with(|| json!("extension"));
@@ -464,7 +464,7 @@ impl BrowserTransport {
     }
 
     /// Executes a typed `ExtensionCommand` over the connected Chrome extension bridge.
-    pub(crate) async fn execute_extension(&self, cmd: ExtensionCommand) -> Result<Value> {
+    pub(super) async fn execute_extension(&self, cmd: ExtensionCommand) -> Result<Value> {
         let (method, params) = cmd.into_wire();
         let res = self
             .ext_bridge

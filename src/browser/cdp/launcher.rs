@@ -26,10 +26,6 @@ impl BrowserEngine {
         *self.cached_profile.lock().await = None;
     }
 
-    fn home_dir() -> PathBuf {
-        crate::guard::user_home_dir()
-    }
-
     fn detect_browser_bin() -> String {
         if let Ok(bin) = std::env::var("MINI_MCP_BROWSER_BIN") {
             if !bin.trim().is_empty() {
@@ -77,7 +73,7 @@ impl BrowserEngine {
                 std::env::var("ProgramFiles(x86)")
                     .unwrap_or_else(|_| r"C:\Program Files (x86)".into()),
                 std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
-                    Self::home_dir()
+                    crate::guard::user_home_dir()
                         .join("AppData")
                         .join("Local")
                         .to_string_lossy()
@@ -162,14 +158,14 @@ impl BrowserEngine {
 
     async fn probe_user_chrome(&self) -> Option<ActiveProfile> {
         #[cfg(unix)]
-        let active_port_file = Self::home_dir()
+        let active_port_file = crate::guard::user_home_dir()
             .join(".config")
             .join("google-chrome")
             .join("DevToolsActivePort");
         #[cfg(windows)]
         let active_port_file = std::env::var("LOCALAPPDATA")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| Self::home_dir().join("AppData").join("Local"))
+            .unwrap_or_else(|_| crate::guard::user_home_dir().join("AppData").join("Local"))
             .join("Google")
             .join("Chrome")
             .join("User Data")
@@ -252,13 +248,17 @@ impl BrowserEngine {
             .unwrap_or_else(|_| {
                 #[cfg(unix)]
                 {
-                    Self::home_dir().join(".config").join("google-chrome-mcp")
+                    crate::guard::user_home_dir()
+                        .join(".config")
+                        .join("google-chrome-mcp")
                 }
                 #[cfg(windows)]
                 {
                     std::env::var("LOCALAPPDATA")
                         .map(PathBuf::from)
-                        .unwrap_or_else(|_| Self::home_dir().join("AppData").join("Local"))
+                        .unwrap_or_else(|_| {
+                            crate::guard::user_home_dir().join("AppData").join("Local")
+                        })
                         .join("computer-use-mini")
                         .join("chrome-agent")
                 }
@@ -307,6 +307,12 @@ impl BrowserEngine {
         for _ in 0..30 {
             tokio::time::sleep(Duration::from_millis(200)).await;
             if let Ok(Some(status)) = child.try_wait() {
+                tracing::warn!(
+                    bin = %bin,
+                    status = %status,
+                    cdp_base = %base,
+                    "Agent browser exited early before CDP became ready"
+                );
                 return Err(anyhow!(
                     "Agent browser '{bin}' exited early with status {status} before CDP became ready on {base}"
                 ));

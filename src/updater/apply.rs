@@ -769,7 +769,19 @@ pub async fn apply_staged_binary_and_restart(
             if let Err(e) = spawn_detached_unix_restart(&current_exe, &[]) {
                 tracing::warn!(error = %e, "Failed to spawn detached daemon after CLI update");
                 if backup_path.exists() {
-                    let _ = fs::rename(&backup_path, &current_exe);
+                    if let Err(rb_err) = fs::rename(&backup_path, &current_exe) {
+                        tracing::error!(
+                            error = %rb_err,
+                            backup = %backup_path.display(),
+                            target = %current_exe.display(),
+                            "Rollback rename failed after detached restart failure"
+                        );
+                        return Err(anyhow!(
+                            "{e}; rollback rename {} -> {} also failed: {rb_err}",
+                            backup_path.display(),
+                            current_exe.display()
+                        ));
+                    }
                 }
                 return Err(e);
             }
@@ -783,7 +795,19 @@ pub async fn apply_staged_binary_and_restart(
             }
             if !healthy {
                 if backup_path.exists() {
-                    let _ = fs::rename(&backup_path, &current_exe);
+                    if let Err(rb_err) = fs::rename(&backup_path, &current_exe) {
+                        tracing::error!(
+                            error = %rb_err,
+                            backup = %backup_path.display(),
+                            target = %current_exe.display(),
+                            "Rollback rename failed after post-update /health failure"
+                        );
+                        return Err(anyhow!(
+                            "daemon failed /health check after CLI update; rollback rename {} -> {} also failed: {rb_err}",
+                            backup_path.display(),
+                            current_exe.display()
+                        ));
+                    }
                 }
                 return Err(anyhow!(
                     "daemon failed /health check after CLI update; rolled back to previous binary"

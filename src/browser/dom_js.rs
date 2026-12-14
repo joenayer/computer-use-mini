@@ -136,6 +136,8 @@ pub(super) fn snapshot_walk_js(
                 if (node.nodeType !== 1) return;
                 if (visited.has(node)) return;
                 visited.add(node);
+                const nodeTag = (node.tagName || '').toUpperCase();
+                if (nodeTag === 'HEAD' || nodeTag === 'SCRIPT' || nodeTag === 'STYLE' || nodeTag === 'NOSCRIPT' || nodeTag === 'TEMPLATE') return;
                 if (node.id === '__mcp_som_overlay__' || node.id === '__mini_mcp_ind__' || (node.hasAttribute && node.hasAttribute('data-mcp-som'))) return;
 
                 if (node.matches && node.matches(sel)) {{
@@ -150,8 +152,9 @@ pub(super) fn snapshot_walk_js(
                             toTag.push([node, String(refIdx)]);
                             const tag = node.tagName.toLowerCase();
                             const role = node.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (node.type || 'input') : tag);
-                            const rawText = node.shadowRoot ? composedText(node, new Set()) : (node.innerText || composedText(node, new Set()));
-                            const label = (node.getAttribute('aria-label') || rawText || node.placeholder || node.title || node.name || node.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+                            const ariaLabel = node.getAttribute('aria-label');
+                            const rawText = ariaLabel ? '' : (node.shadowRoot ? composedText(node, new Set()) : (node.innerText || composedText(node, new Set())));
+                            const label = (ariaLabel || rawText || node.placeholder || node.title || node.name || node.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
                             const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(node.value || '').slice(0, 60) : '';
                             const href = tag === 'a' ? (node.getAttribute('href') || '').slice(0, 80) : '';
                             const line = `[${{refIdx}}]${{prefix}} ${{role}} "${{label}}"${{val ? ' val="' + val + '"' : ''}}${{href ? ' href="' + href + '"' : ''}}`;
@@ -162,6 +165,7 @@ pub(super) fn snapshot_walk_js(
                     }}
                 }}
                 if (!q && rows.length >= maxEl) return;
+                if (nodeTag === 'SVG') return;
 
                 if (node.shadowRoot) {{
                     walkNode(node.shadowRoot, ox, oy, prefix + '(shadow)');

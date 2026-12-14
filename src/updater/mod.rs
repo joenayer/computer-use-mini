@@ -179,7 +179,6 @@ impl UpdateManager {
         }
     }
 
-    #[allow(dead_code)]
     pub fn is_busy(&self) -> bool {
         self.op_lock.try_lock().is_err()
     }

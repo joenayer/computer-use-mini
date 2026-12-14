@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+const SUPPORTED_BROWSER_ACTIONS: &str = "click, double_click, right_click, hover, drag, fill, type, press_key, select, upload, dialog, scroll, wait_ms, navigate, wait_for, emulate, block_urls";
+
 const ALPHA_KEY_CODES: [&str; 26] = [
     "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL",
     "KeyM", "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX",
@@ -111,7 +113,9 @@ impl BrowserEngine {
             "wait_for" => self.step_wait_for(&ctx, sess).await,
             "emulate" => self.step_emulate(&ctx, sess).await,
             "block_urls" => self.step_block_urls(&ctx, sess).await,
-            other => Err(anyhow!("unknown browser action '{other}'")),
+            other => Err(anyhow!(
+                "unknown browser action '{other}'; supported: {SUPPORTED_BROWSER_ACTIONS}"
+            )),
         }
     }
 

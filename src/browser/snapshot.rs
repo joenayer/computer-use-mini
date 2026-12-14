@@ -130,6 +130,21 @@ impl BrowserEngine {
             _ => "semantic",
         };
         let quality = normalize_screenshot_quality(args);
+        let screenshot_format = match args
+            .get("screenshot_format")
+            .and_then(|v| v.as_str())
+            .unwrap_or("jpeg")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "webp" => "webp",
+            _ => "jpeg",
+        };
+        let screenshot_mime = if screenshot_format == "webp" {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        };
 
         if mode == "visual" {
             let shot = self
@@ -138,7 +153,7 @@ impl BrowserEngine {
                     tab_id,
                     sess,
                     "Page.captureScreenshot",
-                    json!({"format": "jpeg", "quality": quality}),
+                    json!({"format": screenshot_format, "quality": quality}),
                 )
                 .await?;
             let meta = json!({
@@ -153,7 +168,7 @@ impl BrowserEngine {
                 return Ok(json!({
                     "content": [
                         {"type": "text", "text": meta.to_string()},
-                        {"type": "image", "data": b64, "mimeType": "image/jpeg"}
+                        {"type": "image", "data": b64, "mimeType": screenshot_mime}
                     ],
                     "isError": false
                 }));
@@ -184,21 +199,6 @@ impl BrowserEngine {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let use_som_hybrid = mode == "hybrid" || (annotate && include_screenshot);
-        let screenshot_format = match args
-            .get("screenshot_format")
-            .and_then(|v| v.as_str())
-            .unwrap_or("jpeg")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "webp" => "webp",
-            _ => "jpeg",
-        };
-        let screenshot_mime = if screenshot_format == "webp" {
-            "image/webp"
-        } else {
-            "image/jpeg"
-        };
 
         let js = dom_js::snapshot_walk_js(&query, max_elements, viewport_only)?;
 
@@ -304,7 +304,7 @@ impl BrowserEngine {
                     tab_id,
                     sess,
                     "Page.captureScreenshot",
-                    json!({"format": "jpeg", "quality": quality}),
+                    json!({"format": screenshot_format, "quality": quality}),
                 )
                 .await;
             let _ = self
@@ -323,7 +323,7 @@ impl BrowserEngine {
                 return Ok(json!({
                     "content": [
                         {"type": "text", "text": meta.to_string()},
-                        {"type": "image", "data": b64, "mimeType": "image/jpeg"}
+                        {"type": "image", "data": b64, "mimeType": screenshot_mime}
                     ],
                     "isError": false
                 }));

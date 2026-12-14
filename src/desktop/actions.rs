@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use super::win_dialog::{
     act_win_dialog_windows, extract_win_dialog_request, is_explicit_win32_dialog_target,
     should_try_win_dialog_fallback,
@@ -119,21 +120,25 @@ impl CuaClient {
         }
     }
 
+    #[cfg(windows)]
+    async fn try_win_dialog(tool_name: &str, p_val: &Value) -> Option<Value> {
+        let dlg_req = extract_win_dialog_request(tool_name, p_val)?;
+        let dlg_res = act_win_dialog_windows(&dlg_req).await.ok()?;
+        (dlg_res.get("ok").and_then(|v| v.as_bool()) == Some(true)).then_some(dlg_res)
+    }
+
     async fn call_tool_with_dialog_fallback(
         &self,
         tool_name: &str,
         params: serde_json::Map<String, Value>,
     ) -> Result<Value> {
+        #[cfg(windows)]
         let p_val = Value::Object(params.clone());
 
         #[cfg(windows)]
         if matches!(tool_name, "click" | "press_key") && is_explicit_win32_dialog_target(&p_val) {
-            if let Some(dlg_req) = extract_win_dialog_request(tool_name, &p_val) {
-                if let Ok(dlg_res) = act_win_dialog_windows(&dlg_req).await {
-                    if dlg_res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                        return Ok(dlg_res);
-                    }
-                }
+            if let Some(dlg_res) = Self::try_win_dialog(tool_name, &p_val).await {
+                return Ok(dlg_res);
             }
         }
 
@@ -146,27 +151,15 @@ impl CuaClient {
                 Ok(v) if is_mcp_tool_error(v) => Some(extract_mcp_error_text(v)),
                 Ok(_) => None,
             };
-            if let Some(err_msg) = err_text {
-                if should_try_win_dialog_fallback(tool_name, &p_val, &err_msg) {
-                    if let Some(dlg_req) = extract_win_dialog_request(tool_name, &p_val) {
-                        if let Ok(dlg_res) = act_win_dialog_windows(&dlg_req).await {
-                            if dlg_res.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                                return Ok(dlg_res);
-                            }
-                        }
-                    }
+            if err_text
+                .as_deref()
+                .is_some_and(|msg| should_try_win_dialog_fallback(tool_name, &p_val, msg))
+            {
+                if let Some(dlg_res) = Self::try_win_dialog(tool_name, &p_val).await {
+                    return Ok(dlg_res);
                 }
             }
         }
-
-        #[cfg(not(windows))]
-        let _ = (
-            &p_val,
-            is_explicit_win32_dialog_target,
-            should_try_win_dialog_fallback,
-            extract_win_dialog_request,
-            act_win_dialog_windows,
-        );
 
         res
     }

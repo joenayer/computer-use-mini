@@ -57,7 +57,7 @@ pub(super) fn build_dialog_blocked_payload(
     base
 }
 
-pub(crate) fn parse_observe_mode(val: Option<&Value>) -> Option<&'static str> {
+pub(in crate::browser) fn parse_observe_mode(val: Option<&Value>) -> Option<&'static str> {
     match val? {
         Value::Bool(true) => Some("diff"),
         Value::Bool(false) => None,

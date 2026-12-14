@@ -1,6 +1,5 @@
+#[cfg(windows)]
 use anyhow::Result;
-#[cfg(not(windows))]
-use serde_json::json;
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,13 +418,4 @@ pub(super) async fn act_win_dialog_windows(req: &WinDialogRequest) -> Result<Val
         "win32 #32770 dialog helper",
     )
     .await
-}
-
-#[cfg(not(windows))]
-#[allow(dead_code)]
-pub(super) async fn act_win_dialog_windows(_req: &WinDialogRequest) -> Result<Value> {
-    Ok(json!({
-        "ok": false,
-        "error": "Win32 #32770 modal dialog helper is Windows-only"
-    }))
 }
