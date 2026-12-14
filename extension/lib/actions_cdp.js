@@ -23,7 +23,14 @@ function injectedCaptureMicroState() {
 // Self-contained injected probe (zero outer-scope closure captures) for wait_for(blocker_cleared=true).
 function injectedProbeBlockersCleared() {
   const CAPTCHA_RE = /recaptcha|hcaptcha|turnstile|arkose|challenges\.cloudflare\.com/i;
-  const MODAL_RE = /modal|backdrop|overlay|dialog|paywall|interstitial|blocker/i;
+  const MODAL_SEL =
+    '[id*="modal" i],[class*="modal" i],[id*="backdrop" i],[class*="backdrop" i],' +
+    '[id*="overlay" i],[class*="overlay" i],[class*="dialog" i],[class*="paywall" i],' +
+    '[class*="interstitial" i],[class*="blocker" i],[role="dialog"],[role="alertdialog"]';
+  const SKIP_WALK = new Set([
+    "SVG", "PATH", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "META", "LINK",
+    "IMG", "BR", "HR", "SPAN", "P", "A", "B", "I", "EM", "STRONG", "CODE", "PRE", "OPTION",
+  ]);
   const vw = window.innerWidth || 0;
   const vh = window.innerHeight || 0;
 
@@ -39,7 +46,23 @@ function injectedProbeBlockersCleared() {
     return { rect: r, style: st };
   }
 
-  function hasBlockerInRoot(root) {
+  function collectShadowRoots(node, out, depth) {
+    if (!node || depth > 8) return;
+    const kids = node.children || node.childNodes;
+    if (!kids) return;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (!el || (el.nodeType !== undefined && el.nodeType !== 1)) continue;
+      if (el.shadowRoot) out.push(el.shadowRoot);
+      const tag = (el.tagName || "").toUpperCase();
+      if (SKIP_WALK.has(tag)) continue;
+      const sub = el.children || el.childNodes;
+      if (sub && sub.length > 0) collectShadowRoots(el, out, depth + 1);
+    }
+  }
+
+  function hasBlockerInRoot(root, depth) {
+    if (!root || depth > 8) return false;
     for (const f of root.querySelectorAll("iframe")) {
       const src = (f.getAttribute("src") || f.src || "") + " " + (f.getAttribute("title") || "");
       if (!src.includes("chrome-extension://") && CAPTCHA_RE.test(src) && isVisible(f)) return true;
@@ -50,14 +73,11 @@ function injectedProbeBlockersCleared() {
     for (const m of root.querySelectorAll('[aria-modal="true"], dialog[open]')) {
       if (isVisible(m)) return true;
     }
-    for (const el of root.querySelectorAll("*")) {
-      if (el.shadowRoot && hasBlockerInRoot(el.shadowRoot)) return true;
+    for (const el of root.querySelectorAll(MODAL_SEL)) {
       const tag = (el.tagName || "").toUpperCase();
       if (tag === "HTML" || tag === "BODY" || el.id === "__mcp_som_overlay__" || el.id === "__mini_mcp_ind__") {
         continue;
       }
-      const marker = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""} ${el.getAttribute("role") || ""}`;
-      if (!MODAL_RE.test(marker)) continue;
       const vis = isVisible(el);
       if (
         vis &&
@@ -71,10 +91,15 @@ function injectedProbeBlockersCleared() {
         return true;
       }
     }
+    const shadows = [];
+    collectShadowRoots(root === document ? (document.body || document.documentElement || document) : root, shadows, 0);
+    for (const sr of shadows) {
+      if (hasBlockerInRoot(sr, depth + 1)) return true;
+    }
     return false;
   }
 
-  return { cleared: !hasBlockerInRoot(document), url: location.href, title: document.title };
+  return { cleared: !hasBlockerInRoot(document, 0), url: location.href, title: document.title };
 }
 
 async function captureMicroState(tabId, fallbackUrl = "", fallbackTitle = "") {

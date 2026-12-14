@@ -228,6 +228,26 @@ const FIXTURES = {
       ed.addEventListener('change', () => { window.__editorEvents.push('change'); });
     </script>
   </body></html>`,
+
+  '/forms-and-disabled': `<!doctype html><html><head><title>Forms and Disabled Controls</title></head><body>
+    <label><input id="agree-cb" type="checkbox" aria-label="Agree Terms" /> Agree Terms</label>
+    <button id="dark-switch" type="button" role="switch" aria-checked="false" aria-label="Dark Mode">Dark Mode</button>
+    <button id="submit-disabled" type="button" disabled>Submit Order</button>
+    <button id="aria-disabled-btn" type="button" aria-disabled="true">Aria Disabled</button>
+    <script>
+      window.__cbClicks = 0;
+      window.__swClicks = 0;
+      window.__disabledClicked = false;
+      document.getElementById('agree-cb').addEventListener('click', () => { window.__cbClicks++; });
+      const sw = document.getElementById('dark-switch');
+      sw.addEventListener('click', () => {
+        window.__swClicks++;
+        sw.setAttribute('aria-checked', sw.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+      });
+      document.getElementById('submit-disabled').addEventListener('click', () => { window.__disabledClicked = true; });
+      document.getElementById('aria-disabled-btn').addEventListener('click', () => { window.__disabledClicked = true; });
+    </script>
+  </body></html>`,
 };
 
 function startCrossOriginServer() {
@@ -830,6 +850,73 @@ async function runSuite() {
           res.events.some((e) => e.startsWith('input:')),
           `expected input event, got: ${JSON.stringify(res.events)}`,
         );
+      },
+    },
+    {
+      name: '14. Idempotent checkbox/ARIA switch fill and disabled-element fail-fast',
+      async fn(client, baseUrl) {
+        await client.navigate(`${baseUrl}/forms-and-disabled`);
+        const snap = await client.runSnapshot();
+        const cbRef = extractRef(snap.rows, (r) => r.includes('Agree Terms'));
+        const swRef = extractRef(snap.rows, (r) => r.includes('Dark Mode'));
+        const disRef = extractRef(snap.rows, (r) => r.includes('Submit Order'));
+        const ariaDisRef = extractRef(snap.rows, (r) => r.includes('Aria Disabled'));
+
+        // Native checkbox: "true" toggles on, second "true" is a no-op, "false" toggles off
+        const cbOn = await client.runSteps([{ action: 'fill', ref: cbRef, value: 'true' }]);
+        assert.equal(cbOn.ok, true);
+        assert.equal(cbOn.steps[0]?.verified, true);
+        assert.equal(cbOn.steps[0]?.checked, true);
+        assert.equal(cbOn.steps[0]?.toggled, true);
+        assert.equal(await client.evalValue('document.getElementById("agree-cb").checked'), true);
+
+        const cbNoop = await client.runSteps([{ action: 'fill', ref: cbRef, value: 'true' }]);
+        assert.equal(cbNoop.ok, true);
+        assert.equal(cbNoop.steps[0]?.checked, true);
+        assert.equal(cbNoop.steps[0]?.toggled, false);
+        assert.equal(await client.evalValue('window.__cbClicks'), 1);
+
+        const cbOff = await client.runSteps([{ action: 'fill', ref: cbRef, value: 'false' }]);
+        assert.equal(cbOff.ok, true);
+        assert.equal(cbOff.steps[0]?.checked, false);
+        assert.equal(cbOff.steps[0]?.toggled, true);
+        assert.equal(await client.evalValue('document.getElementById("agree-cb").checked'), false);
+
+        // ARIA [role="switch"]: "true" toggles on, second "true" is a no-op, "false" toggles off
+        const swOn = await client.runSteps([{ action: 'fill', ref: swRef, value: 'true' }]);
+        assert.equal(swOn.ok, true);
+        assert.equal(swOn.steps[0]?.verified, true);
+        assert.equal(swOn.steps[0]?.checked, true);
+        assert.equal(swOn.steps[0]?.toggled, true);
+        assert.equal(await client.evalValue('document.getElementById("dark-switch").getAttribute("aria-checked")'), 'true');
+
+        const swNoop = await client.runSteps([{ action: 'fill', ref: swRef, value: 'true' }]);
+        assert.equal(swNoop.ok, true);
+        assert.equal(swNoop.steps[0]?.checked, true);
+        assert.equal(swNoop.steps[0]?.toggled, false);
+        assert.equal(await client.evalValue('window.__swClicks'), 1);
+
+        const swOff = await client.runSteps([{ action: 'fill', ref: swRef, value: 'false' }]);
+        assert.equal(swOff.ok, true);
+        assert.equal(swOff.steps[0]?.checked, false);
+        assert.equal(swOff.steps[0]?.toggled, true);
+        assert.equal(await client.evalValue('document.getElementById("dark-switch").getAttribute("aria-checked")'), 'false');
+
+        // Disabled button fail-fast (native disabled and aria-disabled="true")
+        const disClick = await client.runSteps([{ action: 'click', ref: disRef }]);
+        assert.equal(disClick.ok, false);
+        assert.equal(disClick.steps[0]?.disabled, true);
+        assert.equal(disClick.steps[0]?.error, 'Target element is disabled');
+        assert.ok(
+          typeof disClick.steps[0]?.hint === 'string' && disClick.steps[0].hint.includes('force:true'),
+          `expected helpful disabled hint, got: ${JSON.stringify(disClick.steps[0])}`,
+        );
+
+        const ariaDisClick = await client.runSteps([{ action: 'click', ref: ariaDisRef }]);
+        assert.equal(ariaDisClick.ok, false);
+        assert.equal(ariaDisClick.steps[0]?.disabled, true);
+        assert.ok(String(ariaDisClick.steps[0]?.hint || '').includes('force:true'));
+        assert.equal(await client.evalValue('window.__disabledClicked'), false);
       },
     },
   ];

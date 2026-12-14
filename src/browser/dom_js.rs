@@ -106,6 +106,14 @@ pub(super) fn locate_element_center_js(target_entry: &str, force: bool) -> Strin
             const entry = {target_entry};
             if (!entry || !entry.el) return null;
             const el = entry.el;
+            if (!{force_js} && (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true'))) {{
+                return {{
+                    ok: false,
+                    disabled: true,
+                    error: 'Target element is disabled',
+                    hint: 'Wait for it to become enabled, fill required fields first, or pass force:true'
+                }};
+            }}
             const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
             function deepHit(x, y) {{
                 let doc = document, cx = x, cy = y, hit = null;
@@ -236,11 +244,41 @@ pub(super) fn focus_and_clear_js(
             const entry = {target_entry};
             if (!entry || !entry.el) return {{ok: false, handled: false}};
             const el = entry.el;
+            if (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) {{
+                return {{
+                    ok: false,
+                    disabled: true,
+                    error: 'Target element is disabled',
+                    hint: 'Wait for it to become enabled, fill required fields first, or pass force:true'
+                }};
+            }}
             const doc = el.ownerDocument || document;
             const win = doc.defaultView || window;
             el.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
             el.focus();
             const fillVal = {fill_json};
+            const tagU = (el.tagName || '').toUpperCase();
+            const inpType = (el.type || '').toLowerCase();
+            const elRole = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+            if ({clear} && fillVal !== null && ((tagU === 'INPUT' && (inpType === 'checkbox' || inpType === 'radio')) || elRole === 'checkbox' || elRole === 'switch')) {{
+                const norm = String(fillVal).trim().toLowerCase();
+                const desired = /^(true|1|yes|on|checked)$/.test(norm) ? true : /^(false|0|no|off|unchecked)$/.test(norm) ? false : null;
+                if (desired !== null) {{
+                    const curr = el.checked === true || (el.getAttribute && el.getAttribute('aria-checked') === 'true');
+                    const toggled = curr !== desired;
+                    if (toggled) {{
+                        const r = el.getBoundingClientRect();
+                        const opts = {{bubbles:true, cancelable:true, composed:true, view:win, clientX:r.left+r.width/2, clientY:r.top+r.height/2, button:0, buttons:1}};
+                        el.dispatchEvent(new win.PointerEvent('pointerdown', opts));
+                        el.dispatchEvent(new win.MouseEvent('mousedown', opts));
+                        el.dispatchEvent(new win.PointerEvent('pointerup', {{...opts, buttons:0}}));
+                        el.dispatchEvent(new win.MouseEvent('mouseup', {{...opts, buttons:0}}));
+                        if (typeof el.click === 'function') el.click();
+                        else el.dispatchEvent(new win.MouseEvent('click', {{...opts, buttons:0}}));
+                    }}
+                    return {{ok: true, handled: true, verified: true, checked: desired, toggled}};
+                }}
+            }}
             if ({clear} && el.isContentEditable && fillVal !== null) {{
                 const strVal = String(fillVal);
                 let inserted = false;
@@ -313,6 +351,15 @@ pub(super) fn select_option_js(target_entry: &str, value: &str) -> Result<String
             const entry = {target_entry};
             if (!entry || !entry.el) return {{ok: false, reason: 'element not found'}};
             const el = entry.el;
+            if (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) {{
+                return {{
+                    ok: false,
+                    disabled: true,
+                    reason: 'Target element is disabled',
+                    error: 'Target element is disabled',
+                    hint: 'Wait for it to become enabled, fill required fields first, or pass force:true'
+                }};
+            }}
             const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
             el.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
             const want = {val};
@@ -883,8 +930,40 @@ mod tests {
             "aria-owns",
             "[role=\"option\"]",
             "custom_select: true",
+            "disabled: true",
+            "Target element is disabled",
         ] {
             assert!(js.contains(tok), "missing select resilience token: {tok}");
+        }
+    }
+
+    #[test]
+    fn checkbox_switch_fill_and_disabled_fail_fast_parity_in_dom_js() {
+        let locate_js = locate_element_center_js("window.__mcpRefMap[4]", false);
+        for tok in [
+            "disabled: true",
+            "aria-disabled",
+            "Target element is disabled",
+            "Wait for it to become enabled, fill required fields first, or pass force:true",
+        ] {
+            assert!(
+                locate_js.contains(tok),
+                "locate_element_center_js missing: {tok}"
+            );
+        }
+
+        let fill_js = focus_and_clear_js("window.__mcpRefMap[5]", true, Some("true")).unwrap();
+        for tok in [
+            "disabled: true",
+            "aria-disabled",
+            "inpType === 'checkbox'",
+            "inpType === 'radio'",
+            "elRole === 'checkbox'",
+            "elRole === 'switch'",
+            "aria-checked",
+            "checked: desired, toggled",
+        ] {
+            assert!(fill_js.contains(tok), "focus_and_clear_js missing: {tok}");
         }
     }
 }
