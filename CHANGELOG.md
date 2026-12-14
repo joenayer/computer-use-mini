@@ -3,6 +3,18 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.16] - 2026-12-14
+
+### Added
+- **Single-source DOM walker (`extension/lib/dom_walker.js`)** embedded into Rust CDP (`src/browser/dom_js.rs` via `include_str!`), adding multi-layer sensitive-field redaction (`[value redacted]` for `password`, `hidden`, `autocomplete` OTP/password/CC tokens, and `-webkit-text-security`), `1500 ms` / `15,000` node / `maxDepth=15` traversal budgets, `WeakMap` stable element refs across repeated snapshots, interactive state hints (`[editable]`, `[disabled]`, `[checked]`, `[expanded]`/`[collapsed]`, `[selected]`), read-only `chrome-extension://` iframe skip, and turn-1 blocker detection (`captcha`, `login_wall`, `modal_backdrop`).
+- **Action reliability & speed**: Native prototype setter + read-back verification with automatic CDP `Input.insertText` fallback for controlled/rich inputs, automatic post-action micro-delta (`url_changed`, `title_changed`, `dom_changed`, `dialog`) on mutating `browser_act` calls, and `180 ms` quiet-window SPA/network settle short-circuit in `src/browser/autowait.rs`.
+- **Visual presence & keyboard safety**: 3-state inline SVG favicon badges (`active`, `handoff`, `done`) with original favicon restoration, Fitts's-Law minimum-jerk quintic cursor motion (`prefers-reduced-motion` aware), single `AbortController` teardown, and `Ctrl+Shift+X` (`Command+Shift+X`) `stop-agent` emergency hotkey (still strictly 8 MV3 permissions).
+- **Fail-closed tab claiming & fast-path extractors**: Optional `expected_url` / `expected_title` verification on `browser_tabs`, `bypass_sw` (`Network.setBypassServiceWorker`) option, and `youtube_transcript` / `workspace_export` / `webmcp` modes inside existing `browser_inspect` (preserving the strict 21-tool MCP surface).
+- **Guardrails 19–21**: Codified MV3 `<= 8` permission budget, `visuals.js <= 550` LOC ceiling, and single-source DOM walker invariant in `scripts/check_guardrails.sh`.
+
+### Changed
+- Refactored `extension/lib/visuals.js` from 743 LOC down to 470 LOC (`-273 LOC`).
+
 ## [0.10.15] - 2026-12-13
 
 ### Security & Hardening
