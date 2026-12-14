@@ -23,6 +23,14 @@ steps:
       - python3 benchmarks/run_mcp_bench.py --help > /dev/null
       - python3 benchmarks/bench_transport.py --help > /dev/null
 
+  - name: windows-clippy-check
+    image: rust:1.98-bookworm
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - rustup component add clippy
+      - rustup target add x86_64-pc-windows-gnu && cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+
   - name: extension-check
     image: node:22-alpine
     commands:
@@ -38,7 +46,7 @@ steps:
       CARGO_TERM_COLOR: always
     commands:
       - cargo install --locked cargo-audit
-      - cargo audit --file Cargo.lock
+      - cargo audit --file Cargo.lock --deny warnings
 
   - name: release-build
     image: rust:1.98-bookworm

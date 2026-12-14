@@ -27,3 +27,7 @@ Please report security issues privately using GitHub's Private Vulnerability Rep
 - **Protected Infrastructure Guard**: Blocks destructive `rm`, `find -delete`, disk/firewall ops, `docker stop/rm/down`, `systemctl stop/disable/mask`, and wrapper/interpreter/pipe evasions unless `confirm_destructive=true` is explicitly supplied.
 - **SSRF Defense**: `fs_read(url)` and `browser_inspect(fast_fetch)` restrict schemes to `http`/`https`, resolve DNS, and reject loopback, private, link-local, CGNAT, and multicast IPs on both the initial request and every redirect hop.
 - **Audited Privileged Ops**: `sudo`, `confirm_destructive=true`, PTY input, and desktop `kill_app`/`run_script` actions are logged to a rotating JSONL audit log (`logs/audit.jsonl`).
+
+## Binary Updates & Rollback
+
+Self-updates verify SHA-256 checksums before replacing the binary and preserve a `.bak` backup of the previous executable. To pin/downgrade to a specific release (`mini-mcpd --update --version <tag>`) or perform a manual `.bak` restore on Linux or Windows, see **[Updating & Rollback in README.md](README.md#updating--rollback)**.

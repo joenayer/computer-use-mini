@@ -60,7 +60,7 @@ Cloud AI apps (Gemini, Claude.ai, ChatGPT) usually accept a single remote HTTPS 
 
 - **One HTTPS URL, Zero OAuth Dance**: Constant-time high-entropy capability URLs paired with a built-in **1-click Cloudflare Quick Tunnel** (or your own permanent named tunnel). Paste one URL into Gemini, Claude.ai, ChatGPT, Cursor, or VS Code.
 - **Real Signed-In Chrome + Live Human Takeover**: A lightweight Chrome MV3 extension with native CDP fallback (`profile="user"` + `profile="agent"`). Agent tabs live in color-coded Tab Groups with a floating **Control Pill** (`Working...` / `Take control` / `Done`) and toolbar popup. Click **Take control** to pause the agent for 2FA or CAPTCHAs, then **Done** to resume.
-- **Fast, Small, and Token-Efficient**: 21 strict-schema tools (`~4.0k–4.7k` tokens, 94% smaller than 92-tool stacks) covering Shell, Persistent PTYs, Ripgrep/Atomic FS (with 64 MB rollback), PDF/DOCX/XLSX/Image reads, Signed-In Browser, background Desktop GUI (`MainWindowHandle=0` on Windows, X11/AT-SPI2 on Linux), compound `batch`, and 5 built-in MCP Prompts. Snapshots run in **5.21 ms** (**1.58 ms / ~65 tokens** with `since="latest"` diffs), cutting end-to-end LLM tokens by **59%–72%** vs. Playwright MCP and Chrome DevTools MCP.
+- **Fast, Small, and Token-Efficient**: 21 strict-schema tools (`< 5,000` tokens, 94% smaller than 92-tool stacks) covering Shell, Persistent PTYs, Ripgrep/Atomic FS (with 64 MB rollback), PDF/DOCX/XLSX/Image reads, Signed-In Browser, background Desktop GUI (`MainWindowHandle=0` on Windows, X11/AT-SPI2 on Linux), compound `batch`, and 5 built-in MCP Prompts. Snapshots run in **5.21 ms** (**1.58 ms / ~65 tokens** with `since="latest"` diffs), cutting end-to-end LLM tokens by **59%–72%** vs. Playwright MCP and Chrome DevTools MCP.
 - **Loopback Control Center (`/ui`)**: Mint isolated links per agent (*Gemini Research — Read-Only*, *Claude Code — Shell + FS*, *Ops — Full*), toggle any of the 21 tools (`Off` / `RO` / `Scoped` / `Full`) with zero restart, and monitor live activity and `audit.jsonl`.
 
 <p align="center">
@@ -106,7 +106,7 @@ Measured on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_W
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms (**7.7x faster**) |
-| **Verification Gate** | **43/43 E2E · 10/10 hostile-DOM E2E · 20/20 ext unit · 276/276 Rust tests · 27/27 guardrails · 0 CVEs** | — |
+| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 31+ ext unit · 307+ Rust tests · 29/29 guardrails · 0 CVEs** | — |
 
 ### Same-Host Competing MCP Servers
 
@@ -146,11 +146,33 @@ Full benchmark methodology and results: **[benchmarks/RESULTS.md](benchmarks/RES
 
 </details>
 
+## Updating & Rollback
+
+Upgrade to the latest release or pin/downgrade to a specific verified tag with SHA-256 verification:
+
+```bash
+mini-mcpd --update                     # latest release (backs up current binary to *.bak)
+mini-mcpd --update --version v0.10.23  # pin or downgrade to a specific release tag
+```
+
+If an upgrade needs an immediate local rollback, restore the automatic `.bak` binary backup and restart the daemon:
+
+```bash
+# Linux
+mv -f ~/.local/bin/mini-mcpd.bak ~/.local/bin/mini-mcpd && systemctl --user restart mini-mcpd
+```
+
+```powershell
+# Windows
+Move-Item -Force "$env:LOCALAPPDATA\computer-use-mini\bin\mini-mcpd.exe.bak" "$env:LOCALAPPDATA\computer-use-mini\bin\mini-mcpd.exe"
+Restart-ScheduledTask -TaskName "ComputerUseMini"
+```
+
 ## Build from Source & Environment Variables
 
 ```bash
 cargo build --release --locked
-bash scripts/check_guardrails.sh   # 27/27 codified guardrails
+bash scripts/check_guardrails.sh   # 29/29 codified guardrails
 make verify && make verify-win
 make test-ext                      # tests/ext_unit_tests.mjs (extension JS unit tests)
 make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome hostile-DOM E2E)
