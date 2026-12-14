@@ -1,0 +1,263 @@
+// Loopback WebSocket transport lifecycle, 25s keepalive, reconnect backoff, and status snapshot.
+
+import {
+  DEFAULT_WS_URL,
+  EXTENSION_VERSION,
+  KEEPALIVE_ALARM,
+  KEEPALIVE_INTERVAL_MS,
+  RECONNECT_BASE_MS,
+  RECONNECT_MAX_MS,
+  agentWindows,
+  isLoopbackWsUrl,
+  logIgnored,
+} from "./state.js";
+
+let ws = null;
+let wsUrl = DEFAULT_WS_URL;
+let connecting = false;
+let reconnectTimer = null;
+let keepaliveTimer = null;
+let reconnectAttempts = 0;
+let nextRetryAt = null;
+let lastError = null;
+let lastConnectedAt = null;
+let lastPongAt = null;
+
+let onMessageHandler = async () => {};
+let onDisconnectHandler = () => {};
+
+export function setTransportHandlers({ onMessage, onDisconnect } = {}) {
+  if (typeof onMessage === "function") onMessageHandler = onMessage;
+  if (typeof onDisconnect === "function") onDisconnectHandler = onDisconnect;
+}
+
+export function setWsUrl(next) {
+  wsUrl = next;
+}
+
+export function markPong() {
+  lastPongAt = Date.now();
+}
+
+async function loadConfig() {
+  try {
+    const stored = await chrome.storage.local.get(["wsUrl"]);
+    if (typeof stored.wsUrl === "string" && stored.wsUrl.trim()) {
+      const candidate = stored.wsUrl.trim();
+      if (isLoopbackWsUrl(candidate)) {
+        wsUrl = candidate;
+      }
+    }
+  } catch (err) { logIgnored("loadConfig.storage", err); }
+}
+
+async function persistAgentWindows() {
+  sendJson({ type: "status", agent_windows: agentWindows.size });
+  try {
+    if (!chrome.storage.session) return;
+    await chrome.storage.session.set({
+      agentWindows: Array.from(agentWindows.entries()),
+    });
+  } catch (err) { logIgnored("persistAgentWindows", err); }
+}
+
+function sendJson(payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function stopKeepaliveTimer() {
+  if (keepaliveTimer !== null) {
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = null;
+  }
+}
+
+function startKeepaliveTimer() {
+  stopKeepaliveTimer();
+  keepaliveTimer = setInterval(() => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      sendJson({ type: "ping" });
+    } else if (!connecting) {
+      connect();
+    }
+  }, KEEPALIVE_INTERVAL_MS);
+}
+
+function ensureKeepaliveAlarm() {
+  chrome.alarms.create(KEEPALIVE_ALARM, {
+    periodInMinutes: 0.5,
+  });
+}
+
+function updateBadge(isConnected) {
+  try {
+    if (typeof chrome === "undefined" || !chrome.action) return;
+    if (isConnected) {
+      chrome.action.setBadgeText({ text: "" }).catch(() => {});
+    } else {
+      chrome.action.setBadgeBackgroundColor({ color: "#dc2626" }).catch(() => {});
+      chrome.action.setBadgeText({ text: "!" }).catch(() => {});
+    }
+  } catch (err) { logIgnored("updateBadge", err); }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer !== null) return;
+  const delay = Math.min(
+    RECONNECT_MAX_MS,
+    RECONNECT_BASE_MS * Math.pow(2, Math.min(reconnectAttempts, 4))
+  );
+  reconnectAttempts += 1;
+  nextRetryAt = Date.now() + delay;
+  updateBadge(false);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    nextRetryAt = null;
+    connect();
+  }, delay);
+}
+
+async function connect(force = false) {
+  if (force && ws) {
+    try {
+      ws.onclose = null;
+      ws.onerror = null;
+      ws.close();
+    } catch (err) { logIgnored("disconnect.wsClose", err); }
+    ws = null;
+    connecting = false;
+    onDisconnectHandler();
+  }
+  if (connecting) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    nextRetryAt = null;
+  }
+
+  connecting = true;
+  lastError = null;
+  await loadConfig();
+
+  try {
+    const socket = new WebSocket(wsUrl);
+    ws = socket;
+
+    socket.onopen = () => {
+      if (ws !== socket) return;
+      connecting = false;
+      reconnectAttempts = 0;
+      nextRetryAt = null;
+      lastError = null;
+      lastConnectedAt = Date.now();
+      updateBadge(true);
+      ensureKeepaliveAlarm();
+      startKeepaliveTimer();
+      sendJson({
+        type: "hello",
+        browser: navigator.userAgent,
+        version: EXTENSION_VERSION,
+        agent_windows: agentWindows.size,
+      });
+    };
+
+    socket.onmessage = (event) => {
+      if (ws !== socket) return;
+      onMessageHandler(event.data).catch((err) => {
+        console.warn("[mini-mcp] handleSocketMessage error:", err);
+      });
+    };
+
+    socket.onerror = () => {
+      if (ws !== socket) return;
+      lastError = `WebSocket error connecting to ${wsUrl}`;
+      updateBadge(false);
+    };
+
+    socket.onclose = (ev) => {
+      if (ws !== socket) return;
+      connecting = false;
+      stopKeepaliveTimer();
+      ws = null;
+      if (!lastError && ev && ev.reason) {
+        lastError = ev.reason;
+      }
+      onDisconnectHandler();
+      updateBadge(false);
+      scheduleReconnect();
+    };
+  } catch (err) {
+    connecting = false;
+    ws = null;
+    lastError = err?.message || String(err);
+    updateBadge(false);
+    scheduleReconnect();
+  }
+}
+
+function getStatusSnapshot() {
+  return {
+    connected: Boolean(ws && ws.readyState === WebSocket.OPEN),
+    connecting,
+    wsUrl,
+    version: EXTENSION_VERSION,
+    lastError,
+    lastConnectedAt,
+    lastPongAt,
+    reconnectAttempts,
+    nextRetryAt,
+    agentWindowsCount: agentWindows.size,
+    agentWindows: Array.from(agentWindows.entries()).map(([agent_id, window_id]) => ({
+      agent_id,
+      window_id,
+    })),
+  };
+}
+
+export function registerTransportListeners() {
+  chrome.windows.onRemoved.addListener((winId) => {
+    let changed = false;
+    for (const [agentId, trackedId] of agentWindows.entries()) {
+      if (trackedId === winId) {
+        agentWindows.delete(agentId);
+        changed = true;
+      }
+    }
+    if (changed) {
+      persistAgentWindows();
+    }
+  });
+
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name !== KEEPALIVE_ALARM) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      sendJson({ type: "ping" });
+    } else if (!connecting) {
+      connect();
+    }
+  });
+}
+
+export {
+  loadConfig,
+  persistAgentWindows,
+  sendJson,
+  stopKeepaliveTimer,
+  startKeepaliveTimer,
+  ensureKeepaliveAlarm,
+  updateBadge,
+  scheduleReconnect,
+  connect,
+  getStatusSnapshot,
+};

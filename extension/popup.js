@@ -134,7 +134,9 @@ function renderControlledTabs(tabs) {
         if (tab && tab.windowId !== undefined) {
           await chrome.windows.update(tab.windowId, { focused: true });
         }
-      } catch (_) {}
+      } catch (err) {
+        console.debug("[mini-mcp] popup focus tab ignored:", err?.message || err);
+      }
     });
 
     const detachBtn = document.createElement("button");
