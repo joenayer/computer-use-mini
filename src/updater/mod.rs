@@ -69,6 +69,7 @@ async fn execute_update_pipeline(
     no_restart: bool,
     from_cli: bool,
     shutdown_notify: Option<&Arc<tokio::sync::Notify>>,
+    ext_bridge: Option<&ExtensionBridge>,
     on_applying: impl FnOnce(),
 ) -> Result<ApplyOutcome> {
     let asset_name = apply::platform_binary_asset_name()?;
@@ -120,6 +121,18 @@ async fn execute_update_pipeline(
         } else {
             (false, None)
         };
+
+        if !no_restart {
+            if let Some(bridge) = ext_bridge {
+                if bridge.is_connected()
+                    && bridge
+                        .notify("daemon_restarting", json!({ "delay_ms": 4000 }))
+                        .await
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
 
         let restarting = apply::apply_staged_binary_and_restart(
             &staged_bin,
@@ -384,6 +397,7 @@ impl UpdateManager {
             no_restart,
             false,
             Some(&self.shutdown_notify),
+            Some(&self.ext_bridge),
             || {
                 self.update_state(|st| {
                     st.state = "applying".to_string();
@@ -543,6 +557,7 @@ pub async fn run_cli_update(
         port,
         no_restart,
         true,
+        None,
         None,
         || {},
     )

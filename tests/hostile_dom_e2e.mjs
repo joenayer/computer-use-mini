@@ -34,15 +34,10 @@ const DOM_WALKER_SRC = loadInjectedSource('extension/lib/dom_walker.js');
 const ACTIONS_INJECTED_SRC = loadInjectedSource('extension/lib/actions_injected.js');
 
 function loadExtractTextJs(maxChars = 24000) {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'src/browser/dom_js.rs'), 'utf8');
-  const m = src.match(
-    /pub\(super\)\s+fn\s+extract_text_js\([^)]*\)\s*->\s*String\s*\{\s*format!\(\s*r#"([\s\S]*?)"#\s*\)\s*\}/,
-  );
-  assert.ok(m, 'Could not extract extract_text_js template from src/browser/dom_js.rs');
-  return m[1]
-    .replace(/\{max_chars\}/g, String(maxChars))
-    .replace(/\{\{/g, '{')
-    .replace(/\}\}/g, '}');
+  const src = fs
+    .readFileSync(path.join(REPO_ROOT, 'extension/lib/extract_text.js'), 'utf8')
+    .replace(/\bexport\s+function\s+injectedExtractText\b/, 'function injectedExtractText');
+  return `(() => {\n${src}\nreturn injectedExtractText(${Number(maxChars) || 24000});\n})()`;
 }
 
 const FIXTURES = {

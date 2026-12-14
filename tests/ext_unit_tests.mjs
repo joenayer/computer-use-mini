@@ -1145,6 +1145,57 @@ test("extract_text.js: shared single-source text extractor imported by inspect.j
   }
 });
 
+import {
+  deferReconnectForRestart,
+  getStatusSnapshot,
+  setTransportHandlers,
+} from "../extension/lib/transport.js";
+
+test("transport.js & background.js: graceful daemon_restarting defers reconnect without ERR_CONNECTION_REFUSED", () => {
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+  const scheduled = [];
+  let cleared = 0;
+  let disconnectCalls = 0;
+
+  try {
+    globalThis.setTimeout = (fn, ms) => {
+      const id = scheduled.length + 1;
+      scheduled.push({ id, fn, ms });
+      return id;
+    };
+    globalThis.clearTimeout = () => {
+      cleared += 1;
+    };
+    setTransportHandlers({ onDisconnect: () => { disconnectCalls += 1; } });
+
+    // Default delay -> 4000ms
+    assert.equal(deferReconnectForRestart(), 4000);
+    assert.equal(disconnectCalls, 1);
+    assert.equal(scheduled[0].ms, 4000);
+    let snap = getStatusSnapshot();
+    assert.equal(snap.connected, false);
+    assert.equal(snap.connecting, false);
+    assert.equal(snap.lastError, null);
+    assert.equal(typeof snap.nextRetryAt, "number");
+
+    // Clamps low (<1500) to 1500 and high (>15000) to 15000, clearing prior timer
+    assert.equal(deferReconnectForRestart(200), 1500);
+    assert.ok(cleared >= 1, "expected prior reconnectTimer to be cleared");
+    assert.equal(deferReconnectForRestart(99999), 15000);
+    assert.equal(deferReconnectForRestart(NaN), 4000);
+  } finally {
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+    setTransportHandlers({ onDisconnect: () => {} });
+  }
+
+  const bgSrc = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+  assert.ok(bgSrc.includes('msg.type === "daemon_restarting"'));
+  assert.ok(bgSrc.includes('nMethod === "daemon_restarting"'));
+  assert.ok(bgSrc.includes("deferReconnectForRestart("));
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

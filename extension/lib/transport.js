@@ -172,6 +172,35 @@ function scheduleReconnect() {
 
 let connectEpoch = 0;
 
+function deferReconnectForRestart(delayMs = 4000) {
+  connectEpoch += 1;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  clearHandshakeTimer();
+  stopKeepaliveTimer();
+  if (ws) {
+    detachSocket(ws, "daemonRestart.wsClose");
+    ws = null;
+  }
+  connecting = false;
+  connectingSince = null;
+  lastError = null;
+  reconnectAttempts = 0;
+  onDisconnectHandler();
+  updateBadge(false);
+  const raw = Number(delayMs);
+  const delay = Math.min(15000, Math.max(1500, Number.isFinite(raw) ? Math.floor(raw) : 4000));
+  nextRetryAt = Date.now() + delay;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    nextRetryAt = null;
+    connect();
+  }, delay);
+  return delay;
+}
+
 function abortStalledHandshake(socket) {
   if (ws !== socket || socket.readyState === WebSocket.OPEN) return;
   clearHandshakeTimer();
@@ -337,5 +366,6 @@ export {
   ensureKeepaliveAlarm,
   updateBadge,
   connect,
+  deferReconnectForRestart,
   getStatusSnapshot,
 };

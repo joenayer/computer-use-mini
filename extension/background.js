@@ -14,6 +14,7 @@ import {
 import { registerDebuggerListeners } from "./lib/debugger.js";
 import {
   connect,
+  deferReconnectForRestart,
   ensureKeepaliveAlarm,
   getStatusSnapshot,
   markPong,
@@ -67,10 +68,18 @@ async function handleSocketMessage(raw) {
     sendJson({ type: "pong" });
     return;
   }
+  if (msg.type === "daemon_restarting") {
+    deferReconnectForRestart(msg.delay_ms ?? msg.params?.delay_ms ?? 4000);
+    return;
+  }
   if (msg.type === "notify") {
     try {
       const nMethod = msg.method;
       const nParams = msg.params || {};
+      if (nMethod === "daemon_restarting") {
+        deferReconnectForRestart(msg.delay_ms ?? nParams.delay_ms ?? 4000);
+        return;
+      }
       if (nMethod === "handoff_show") {
         let targetTabId = nParams.tab_id ? Number(nParams.tab_id) : NaN;
         if (!Number.isFinite(targetTabId)) {
