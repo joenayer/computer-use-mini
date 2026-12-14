@@ -3,6 +3,17 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.20] - 2026-12-14
+
+### Added
+- **Real Blink/V8 cross-origin `<iframe>` E2E scenarios 9–10 (`tests/hostile_dom_e2e.mjs`)**: Added dual-origin HTTP fixture coverage exercising CDP `Page.getFrameTree` + `Page.createIsolatedWorld` piercing, `[f<id>:<N>]` snapshot merging, and targeted cross-origin `fill`/`click` execution (`10/10` hostile-DOM E2E passing).
+- **Expanded extension JS unit tests (`tests/ext_unit_tests.mjs`)**: Added 6 `frame_routing.js` edge-case unit tests bringing coverage to `20/20` passing.
+- **Guardrail 27**: Enforces clean `node --check` syntax across all JS/MJS files and zero stray `dbg!(` macros across `src/**/*.rs` (`27/27` guardrails passing).
+
+### Changed
+- **Admin UI, Policy & Extension Bridge modularization**: Split `src/admin_ui/handlers.rs` (968 → 587 LOC) + `src/admin_ui/handlers_update.rs` (540 LOC) + `src/admin_ui/mod.rs` (720 → 586 LOC), `src/admin_ui/tests_routes.rs` (994 → 525 LOC) + `src/admin_ui/tests_routes_update.rs` (479 LOC), `src/policy/mod.rs` + `src/policy/persist.rs` (493 LOC), and `src/ext_bridge.rs` (922 LOC) → `src/ext_bridge/{mod.rs,ws.rs,tests.rs}` (211 / 305 / 413 LOC).
+- **OSS docs sync**: Synced `AGENTS.md` and `README.md` with updated module layout, `27/27` guardrails, `10/10` hostile-DOM E2E, and `20/20` extension unit test counts.
+
 ## [0.10.19] - 2026-12-14
 
 ### Added

@@ -11,7 +11,7 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-c23b19?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10704c?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-202224?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.19-c23b19?style=flat-square&logoColor=white" alt="v0.10.19" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.20-c23b19?style=flat-square&logoColor=white" alt="v0.10.20" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-28292a?style=flat-square&logoColor=white" alt="Linux | Windows | macOS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-63676c?style=flat-square&logoColor=white" alt="MIT OR Apache-2.0 License" /></a>
 </p>
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scr
 irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
 ```
 
-Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.19` and `MINI_MCP_INSTALL_DIR=...`, then run:
+Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.20` and `MINI_MCP_INSTALL_DIR=...`, then run:
 
 ```bash
 # Open the local Control Center (/ui) — pick an app, start a tunnel, copy your private URL
@@ -106,7 +106,7 @@ Measured on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_W
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms (**7.7x faster**) |
-| **Verification Gate** | **43/43 E2E · 8/8 hostile-DOM E2E · 14/14 ext unit · 276/276 Rust tests · 27/27 guardrails · 0 CVEs** | — |
+| **Verification Gate** | **43/43 E2E · 10/10 hostile-DOM E2E · 20/20 ext unit · 276/276 Rust tests · 27/27 guardrails · 0 CVEs** | — |
 
 ### Same-Host Competing MCP Servers
 
