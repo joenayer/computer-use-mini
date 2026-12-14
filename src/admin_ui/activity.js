@@ -70,11 +70,18 @@ function activityPerson(entry) {
   const name = agent?.name || (id ? entry.details?.name || 'Former agent' : 'No agent listed');
   const app = agent && id !== 'primary' ? appFor(agent) : null;
   const badge = app ? logo(app) : `<span class="logo">${icon(id ? 'link' : 'desk')}</span>`;
-  return { id, agent, name, badge:`<span class="activity-person" style="--agent:${safeColor(agent?.color)}">${badge}<strong>${esc(name)}</strong></span>` };
+  return { id, agent, name, badge:`<span class="activity-person" style="--agent:${safeColor(agent?.color)}">${badge}<strong dir="auto" title="${esc(name)}">${esc(name)}</strong></span>` };
+}
+
+function activityDate(raw) {
+  if (raw == null || raw === '' || raw === 0 || raw === '0') return new Date(NaN);
+  const date = new Date(raw);
+  return date.valueOf() <= 0 ? new Date(NaN) : date;
 }
 
 function activityDay(date) {
-  if (Number.isNaN(date.valueOf())) return 'Date unavailable';
+  const ms = date?.valueOf?.();
+  if (ms == null || Number.isNaN(ms) || ms <= 0) return 'Date unavailable';
   const today = new Date();
   if (date.toDateString() === today.toDateString()) return 'Today';
   today.setDate(today.getDate()-1);
@@ -84,7 +91,7 @@ function activityDay(date) {
 function lastActivityButton(entry, agent) {
   if (!entry) return 'No activity yet';
   const [,label,tone] = utilityLogStatus(entry);
-  const date = new Date(entry.ts);
+  const date = activityDate(entry.ts);
   const when = activityDay(date)==='Today' ? date.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}) : activityDay(date);
   const text = `${activityText(activityTitle(entry))}<small><span class="${tone}">${label}</span> · ${esc(when)}</small>`;
   return btn('history',text,'plain recent-action',`data-id="${esc(agent.id)}" aria-label="View activity for ${esc(agent.name)}. ${label}, ${esc(when)}"`);
@@ -114,7 +121,7 @@ function activityStamp(entry, result) {
 function deskRecentItem(entry,index) {
   const [result,label,tone] = utilityLogStatus(entry);
   const name = activityPerson(entry).name;
-  const time = new Date(entry.ts);
+  const time = activityDate(entry.ts);
   const when = activityDay(time)==='Today' ? time.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}) : activityDay(time);
   return `<button class="desk-event" data-action="desk-event" data-time="${esc(entry.ts)}" data-index="${index}" aria-haspopup="dialog">
     ${activityStamp(entry,result)}
@@ -126,7 +133,7 @@ function deskOverview() {
   const heading = (name,action,link,section) => `<div class="split"><h2>${name}</h2>
     ${btn(action,link+icon('arrow'),'small plain',`data-section="${section}"`)}</div>`;
   const count = S.metrics?.active_ptys;
-  const terminals = count==null ? 'Check sessions' : count===0 ? 'No active sessions' : count===1 ? '1 active session' : `${count} active sessions`;
+  const terminals = count==null ? 'Check sessions' : count===0 ? 'No active sessions' : count===1 ? '1 active session' : `${formatCount(count)} active sessions`;
   const chrome = S.extension?.connected;
   const remote = S.tunnel_active ? 'Quick Tunnel running' : S.is_public_https ? 'Custom URL saved' : 'Local connections only';
   const entries = S.recent_activity.slice(0,compact ? 5 : 3);
@@ -162,7 +169,7 @@ function utilityLogRows(entries, isAudit) {
     const { name, badge } = activityPerson(entry);
     const title = activityTitle(entry);
     if (!isAudit && query && ![name,title,label,category,entry.tool,entry.summary].join(' ').toLowerCase().includes(query)) return;
-    const date = new Date(entry.ts ?? entry.timestamp);
+    const date = activityDate(entry.ts ?? entry.timestamp);
     const day = activityDay(date);
     const time = Number.isNaN(date.valueOf()) ? '—' : date.toLocaleTimeString(undefined,{hour:'numeric', minute:'2-digit'});
     const heading = previousDay === day ? '' : `<h3 class="activity-day">${esc(day)}</h3>`;
@@ -174,7 +181,7 @@ function utilityLogRows(entries, isAudit) {
   if (!rows.length && !filtered) return utilityEmpty(isAudit
     ? 'No saved events yet. Adding an agent or replacing a link creates a record here.'
     : 'No requests yet. Ask a connected app to use a tool you allowed, then check back here.');
-  const count = rows.length === 1 ? '1 result' : `${rows.length} results`;
+  const count = rows.length === 1 ? '1 result' : `${formatCount(rows.length)} results`;
   const reset = filtered ? `<div class="split activity-match"><span role="status">${rows.length ? count : 'No matches. Try a different search or filter.'}</span>${utilityButton('util-clear-filters','Clear filters',{variant:'plain'})}</div>` : '';
   return reset + rows.join('');
 }
@@ -201,6 +208,18 @@ function activityExplanation(entry, result) {
   return 'The tool reported success. This is one step in the agent’s work.';
 }
 
+function serializeDetailValue(value) {
+  if (value == null) return '—';
+  if (Array.isArray(value)) {
+    return value.map(item => (item && typeof item === 'object') ? JSON.stringify(item) : String(item)).join(', ');
+  }
+  if (typeof value === 'object') {
+    try { return JSON.stringify(value, null, 2); }
+    catch { return String(value); }
+  }
+  return value;
+}
+
 function openActivityEvent(index, entries = activityEntries()) {
   const entry = entries[index];
   if (!entry) return;
@@ -209,14 +228,14 @@ function openActivityEvent(index, entries = activityEntries()) {
   const duration = entry.latency_ms ?? entry.duration_ms;
   const time = utilityTime(entry.ts ?? entry.timestamp);
   const fields = [['When',time]];
-  if (duration != null) fields.push(['Duration',duration === 0 ? 'Under 1 ms' : `${duration} ms`]);
+  if (duration != null) fields.push(['Duration', formatDuration(duration)]);
   const technical = [[entry.tool ? 'Tool' : 'Event',entry.tool || entry.action || entry.method]];
   if (id) technical.push(['Agent ID',id]);
   const detail = entry.summary || entry.error || entry.detail;
   if (detail) technical.push(['Report', detail]);
   for (const [key,value] of Object.entries(entry.details || {})) {
     if (/secret|token|password|cookie|authorization/i.test(key)) continue;
-    technical.push([key.replaceAll('_',' '),Array.isArray(value) ? value.join(', ') : value]);
+    technical.push([key.replaceAll('_',' '), serializeDetailValue(value)]);
   }
   showDialog('Activity details',`<div class="stack">
     <div class="split">${badge}${utilityStatus(label,tone)}</div>

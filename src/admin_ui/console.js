@@ -42,7 +42,7 @@ function consoleAgentRow(agent, groups) {
     ['toggle',agent.enabled ? 'pause' : 'play',toggle,`${toggle} ${agent.name}`]
   ];
   return `<div class="console-row" role="row" style="--agent:${safeColor(agent.color)}">
-    <div class="console-agent" role="rowheader">${btn('agent',`${logo(app)}<span class="console-agent-info"><strong>${esc(agent.name)}</strong>
+    <div class="console-agent" role="rowheader">${btn('agent',`${logo(app)}<span class="console-agent-info"><strong dir="auto" title="${esc(agent.name)}">${esc(agent.name)}</strong>
       <span class="agent-status ${status[0]}">${status[1]}</span><small>${route ? 'Cloud' : 'This computer'}</small></span>`,
     'plain console-identity',`${attrs} aria-label="Manage ${esc(agent.name)}. ${status[1]}. ${route ? 'Cloud' : 'This computer'}"`)}</div>
     ${groups.map(([group,names]) => consoleToolCell(agent,group,names,attrs)).join('')}

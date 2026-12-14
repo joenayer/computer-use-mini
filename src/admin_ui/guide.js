@@ -1,6 +1,6 @@
 let guide, link;
-const customApp = {id:'custom', name:'Custom app', color:'#e84a27', remote:true,
-  instructions:'In your app’s settings, look for an option to add a custom MCP server or connector. If asked for a connection type, choose Streamable HTTP. Paste the full link into the server URL field and save.'};
+const customApp = {id:'custom', name:'Custom app', color:'#e84a27', remote:true, setup_mode:'url',
+  instructions:'Open your app’s settings and add a new connection or tool link. Paste the full link into the server URL field and save.'};
 function startGuide() {
   guide = {step:0,group:0,query:'',app:null};
 }
@@ -44,7 +44,7 @@ function directoryResults() {
 document.addEventListener('input',e=>{
   if (e.target.id !== 'app-filter') return;
   guide.query = e.target.value;
-  byId('results').innerHTML = directoryResults();
+  setHtml(byId('results'), directoryResults());
   document.querySelectorAll('[data-action="group"]').forEach(b=>b.setAttribute('aria-pressed',!guide.query && +b.dataset.index===guide.group));
 });
 function routeDiagram() {
@@ -116,6 +116,21 @@ function linkActivity(snapshot) {
   return item ? 'Last request from this agent · '+utilityLogStatus(item)[1]+' · '+activityTitle(item)+' · '+utilityTime(item.ts)
               : 'No recent requests from this agent.';
 }
+function inferSetupMode(app) {
+  if (!app || app === customApp) return 'url';
+  if (app.setup_mode) return app.setup_mode;
+  const inst = (app.instructions || '').toLowerCase();
+  if (/\bmcp add\b/.test(inst)) return 'cli';
+  if (/\bconfig file\b|\bsettings file\b|\braw config\b|\bconfiguration\b/.test(inst)) return 'json';
+  return 'url';
+}
+function plainInstructions(app) {
+  const raw = app?.instructions || customApp.instructions;
+  return raw
+    .replace(/\ba custom MCP server or connector\b/gi, 'a new connection or connector')
+    .replace(/\bcustom MCP server\b/gi, 'connection')
+    .replace(/\bStreamable HTTP\b/gi, 'HTTP');
+}
 function linkFormExample(route,open) {
   return `<details class="link-example" ${open?'open':''}>
     <summary>See an example setup form</summary>
@@ -123,7 +138,7 @@ function linkFormExample(route,open) {
       <figcaption>Use Copy URL above to paste the complete link. Your app may use different field names.</figcaption>
       <dl>
         <dt>Name</dt><dd>My computer</dd>
-        <dt>Connection type</dt><dd>Streamable HTTP</dd>
+        <dt>Connection type</dt><dd>HTTP</dd>
         <dt>Server URL</dt><dd class="link-example-url"><code>${esc(route?S.base_url:S.local_url)}/••••••••</code></dd>
       </dl>
     </figure>
@@ -133,10 +148,12 @@ function linkView(inDialog = false) {
   const a = link.agent;
   const route = link.remote;
   const app = appFor(a);
+  const mode = inferSetupMode(app);
+  const defaultClient = app?.config_client || (app?.id === 'vs-code' ? 'vscode' : app?.id === 'grok-build' ? 'cursor' : app?.id === 'antigravity-cli' ? 'gemini' : 'claude');
   const tag = route ? 'Cloud link' : 'Local link';
   const canUse = a.enabled && (!route || S.is_public_https);
   return `<div class="stack" id="link-view">
-    <div class="row">${logo(app)}<div><strong>${esc(a.name)}</strong><small>${accessCount(a)} ${accessCount(a)===1?"tool":"tools"} on · ${tag}</small></div></div>
+    <div class="row">${logo(app)}<div><strong dir="auto" title="${esc(a.name)}">${esc(a.name)}</strong><small>${formatCount(accessCount(a))} ${accessCount(a)===1?"tool":"tools"} on · ${tag}</small></div></div>
     ${!canUse ? (!a.enabled ? '<p>Resume this agent before using its link.</p>' :
     `<p>Set up a cloud address to use this link.</p>${btn('connection','Set up connection','primary')}`) :
     `<div class="stack">
@@ -147,17 +164,17 @@ function linkView(inDialog = false) {
       <div class="instructions"><h2>Connect and check your app</h2>
         <ol class="link-steps">
           <li>Select <strong>Copy URL</strong> to copy the full private link.</li>
-          <li>${esc(app?.instructions||customApp.instructions)}</li>
+          <li>${esc(plainInstructions(app))}</li>
           <li>Ask your app to use one of the tools you allowed. Check for the request below.</li>
         </ol>
         ${app?.help?external(app.help,'App help'):''}
       </div>
-      ${linkFormExample(route,!app)}
+      ${mode === 'url' ? linkFormExample(route,!app) : ''}
       <div class="split"><small id="link-activity" role="status">${esc(linkActivity(S))}</small>
         ${btn('history','View activity','plain small',`data-id="${esc(a.id)}"`)}</div>
-      <details><summary>Configuration files</summary>
-        <div class="row"><label>Format<select id="client">${utilityOptions([['claude','Claude'],['vscode','VS Code'],['cursor','Grok Build / Cursor'],['gemini','Gemini CLI']], 'claude')}</select></label>
-        ${btn('copy-config','Copy configuration')}</div><small>The configuration contains your private link.</small></details>
+      ${mode === 'json' ? `<details><summary>Configuration files</summary>
+        <div class="row"><label>Format<select id="client">${utilityOptions([['claude','Claude'],['vscode','VS Code'],['cursor','Grok Build / Cursor'],['gemini','Gemini CLI']], defaultClient)}</select></label>
+        ${btn('copy-config','Copy configuration')}</div><small>The configuration contains your private link.</small></details>` : ''}
     </div>`}
     ${inDialog && (!route || !app?.remote) ? btn('swap-link',route?'Use local link':'Use cloud link','plain small') : ''}
     ${inDialog ? '' : btn('desk','Finish setup','primary')}
@@ -196,7 +213,7 @@ async function testLink() {
   out.textContent = 'Checking the link…';
   try {
     const result = await api('/test-link','POST',{url:await currentLink()});
-    out.textContent = result.ok ? `This computer responded (${result.latency_ms} ms). Follow the steps below to check that your app can connect.` :
+    out.textContent = result.ok ? `This computer responded (${formatDuration(result.latency_ms)}). Follow the steps below to check that your app can connect.` :
       'The link did not respond. Check the address and try again in a few seconds.';
     out.className = result.ok?'good':'bad';
   } catch (err) { out.textContent = err.message; out.className='bad'; }
