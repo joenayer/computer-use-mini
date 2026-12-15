@@ -583,25 +583,48 @@ async function deskAction(action,b) {
     default: await guideAction(action,b);
   }
 }
-async function copyWithInlineFeedback(text, button, toastMessage) {
-  let copied = false;
+async function writeClipboardText(text) {
+  const value = String(text ?? '');
   if (navigator.clipboard?.writeText) {
     try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
+      await navigator.clipboard.writeText(value);
+      return true;
     } catch {}
   }
-  if (!copied) {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
+  if (!document.body) return false;
+  const active = document.activeElement;
+  const sel = window.getSelection?.();
+  const savedRanges = sel ? Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i).cloneRange()) : [];
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.left = '0';
+  area.style.opacity = '0';
+  area.style.pointerEvents = 'none';
+  let copied = false;
+  try {
     document.body.append(area);
+    area.focus({ preventScroll: true });
     area.select();
-    try { copied = document.execCommand('copy'); } catch {}
+    copied = Boolean(document.execCommand?.('copy'));
+  } catch {} finally {
     area.remove();
+    try {
+      if (sel) {
+        sel.removeAllRanges();
+        for (const r of savedRanges) sel.addRange(r);
+      }
+      if (active && active !== document.body && active.isConnected && typeof active.focus === 'function') {
+        active.focus({ preventScroll: true });
+      }
+    } catch {}
   }
+  return copied;
+}
+async function copyWithInlineFeedback(text, button, toastMessage) {
+  const copied = await writeClipboardText(text);
   const labelEl = button?.querySelector?.('[data-copy-label]') || button;
   if (labelEl) {
     const restore = button.dataset.copyOrig || labelEl.textContent;

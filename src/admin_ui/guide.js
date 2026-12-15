@@ -203,10 +203,9 @@ async function currentLink() {
   return fullUrl();
 }
 async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
+  if (await writeClipboardText(text)) {
     toast('Copied to clipboard.');
-  } catch {
+  } else {
     showDialog('Copy manually',`<label>Select and copy this private value<textarea readonly rows="5" id="manual-copy">${esc(text)}</textarea></label>`);
     byId('manual-copy').select();
   }

@@ -350,6 +350,7 @@ function launchChrome(userDataDir) {
         '--disable-extensions',
         '--no-proxy-server',
         '--password-store=basic',
+        '--use-mock-keychain',
         '--window-size=1280,800',
         `--user-data-dir=${userDataDir}`,
         'about:blank',

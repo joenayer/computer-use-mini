@@ -74,24 +74,7 @@ function consoleBuildSummary() {
 }
 
 async function copyTextWithFeedback(text, button, fallbackLabel, toastMessage) {
-  let copied = false;
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    } catch {}
-  }
-  if (!copied) {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.append(area);
-    area.select();
-    try { copied = document.execCommand('copy'); } catch {}
-    area.remove();
-  }
+  const copied = await writeClipboardText(text);
   if (!copied) {
     toast('Could not copy to clipboard.', true);
     return false;

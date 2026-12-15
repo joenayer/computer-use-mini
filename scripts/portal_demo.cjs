@@ -194,15 +194,15 @@ function buildDemo(start='activity') {
     .replace(/\/\* (\w+\.(?:js|css)) \*\//g,(_,file)=>readUI(file))
     .replace('<link rel="icon" href="/favicon.ico">',`<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; object-src 'none'">`)
     .replace(/async function api\([\s\S]+?\n\}/,()=>code)
+    .replace(/async function writeClipboardText\([\s\S]+?\n\}/, "async function writeClipboardText(){ toast('Demo only. Nothing was copied.'); return false; }")
     .replace(/async function copyText\([\s\S]+?\n\}/, "async function copyText(){ toast('Demo only. Nothing was copied.'); }")
-    .replace('await navigator.clipboard.writeText(S.extension_dir);',"throw Error('Copy is unavailable in the demo.');")
     .replaceAll('localStorage.', 'demoStorage.')
     .replace("'use strict';","'use strict';\nconst demoStorage = {getItem:()=>null,setItem:()=>{}};")
     .replace('This computer responded (','Demo response (')
     .replace('Running on this computer','Demo · No live connection')
     .replace('</style>',`main.wrap{min-height:0}.demo-note{display:flex;justify-content:center;gap:8px;align-items:center;flex-wrap:wrap;background:var(--soft);color:var(--muted);font-size:12px;padding:6px 10px}.demo-note button{color:var(--accent);text-decoration:underline;text-underline-offset:3px;font-weight:600;padding:3px 0}</style>`)
     .replace('<body>','<body><div class="demo-note">Demo only · Sample data <button data-demo="samples">Try a request</button></div>')
-    .replace(/\nrefresh\(\);\nsetInterval\(/,()=>`\nconst demoReady = (${installDemo})('${start}');\nsetInterval(`);
+    .replace(/\nrefresh\(\);\n(?:startPolling|setInterval)\(/,m=>`\nconst demoReady = (${installDemo})('${start}');\n${m.includes('startPolling')?'startPolling(':'setInterval('}`);
   if (!html.includes('const demoReady') || html.includes('/api/admin') || html.includes('navigator.clipboard')) throw Error('Demo no longer matches the portal');
   return html;
 }
