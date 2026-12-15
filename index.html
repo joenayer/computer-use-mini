@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>computer-use-mini — Your AI can finally use your real computer</title>
-  <meta name="description" content="Let Claude, Gemini, ChatGPT, and Cursor use your real computer and signed-in Chrome — in the background, without losing your logins or stealing your mouse. Free &amp; open source for Windows, Linux, and macOS.">
+  <title>computer-use-mini: Your AI can finally use your real computer</title>
+  <meta name="description" content="Let Claude, Gemini, ChatGPT, and Cursor use your real computer and signed-in Chrome in the background, without losing your logins or stealing your mouse. Free &amp; open source for Windows, Linux, and macOS.">
   <meta name="author" content="Joel Mayer">
   <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="https://joenayer.github.io/computer-use-mini/">
@@ -14,8 +14,8 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="computer-use-mini">
   <meta property="og:url" content="https://joenayer.github.io/computer-use-mini/">
-  <meta property="og:title" content="computer-use-mini — Your AI can finally use your real computer">
-  <meta property="og:description" content="Let Claude, Gemini, ChatGPT, and Cursor work in your real signed-in Chrome — in the background, without losing your logins or stealing your mouse. Free &amp; open source.">
+  <meta property="og:title" content="computer-use-mini: Your AI can finally use your real computer">
+  <meta property="og:description" content="Let Claude, Gemini, ChatGPT, and Cursor work in your real signed-in Chrome in the background, without losing your logins or stealing your mouse. Free &amp; open source.">
   <meta property="og:image" content="https://joenayer.github.io/computer-use-mini/before-after-card.png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1350">
@@ -23,7 +23,7 @@
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="computer-use-mini — Your AI can finally use your real computer">
+  <meta name="twitter:title" content="computer-use-mini: Your AI can finally use your real computer">
   <meta name="twitter:description" content="Your real signed-in Chrome. Zero mouse hijacking. 1-click Take control for 2FA and double-Esc instant freeze. Free &amp; open source.">
   <meta name="twitter:image" content="https://joenayer.github.io/computer-use-mini/before-after-card.png">
   <meta name="twitter:image:alt" content="Side-by-side comparison: typical AI browser agents trapped behind login walls vs. computer-use-mini working directly in your real signed-in Chrome.">
@@ -99,7 +99,7 @@
       margin-inline: auto;
     }
 
-    /* Top Bar — matching Control Center (/ui) */
+    /* Top Bar (matching Control Center /ui) */
     header.top {
       position: sticky;
       top: 0;
@@ -846,7 +846,7 @@
           <div class="card">
             <span class="pill-tag">Real signed-in Chrome</span>
             <h3>Keep all your real logins</h3>
-            <p>Your AI works inside your real signed-in Chrome across Gmail, Stripe, Notion, and Shopify — in its own clearly labeled orange Tab Group. Zero re-logging in.</p>
+            <p>Your AI works inside your real signed-in Chrome across Gmail, Stripe, Notion, and Shopify, in its own labeled orange Tab Group. Zero re-logging in.</p>
           </div>
           <div class="card">
             <span class="pill-tag">Zero mouse hijacking</span>
@@ -948,7 +948,7 @@
           <ol>
             <li>Open the <strong>computer-use-mini</strong> Control Center on your computer and click <strong>Add AI App → Claude</strong>.</li>
             <li>Copy your private connection link and paste it into Claude's Custom Connectors settings.</li>
-            <li>Ask Claude to check your signed-in Chrome tabs, draft emails, or organize files — in the background.</li>
+            <li>Ask Claude to check your signed-in Chrome tabs, draft emails, or organize files in the background.</li>
           </ol>
         </div>
 
@@ -1148,7 +1148,7 @@
             '</div>' +
             '<div class="mock-browser">' +
               '<div class="mb-head"><span>Typical AI Browser Agent</span><span class="mb-timer bad" id="d-st">0.0s</span></div>' +
-              '<div class="chrome-strip"><span class="ctab plain">Sign in — Stripe</span></div>' +
+              '<div class="chrome-strip"><span class="ctab plain">Sign in · Stripe</span></div>' +
               '<div class="mb-body" style="justify-content:center; align-items:center; text-align:center;">' +
                 '<strong id="d-slow-msg">Opening blank browser…</strong>' +
                 '<span style="color:var(--muted); font-size:0.82rem;">No saved logins · Re-entering password · Waiting on CAPTCHA</span>' +
@@ -1182,7 +1182,7 @@
               document.getElementById('d-r1')?.classList.add('active-hit');
               document.getElementById('d-r2')?.classList.add('active-hit');
               const done = document.getElementById('d-fast-done');
-              if (done) done.textContent = '✓ Done — zero re-logins, mouse untouched (interactive walkthrough).';
+              if (done) done.textContent = '✓ Done. Zero re-logins, mouse untouched (interactive walkthrough).';
               meterFastTxt.textContent = '1.8s · Done (simulated walkthrough)';
             }
           }
@@ -1201,9 +1201,9 @@
         stage.innerHTML =
           '<div class="demo-grid-2">' +
             '<div class="mock-browser winner">' +
-              '<div class="mb-head"><span>Your Foreground Window — Untouched</span><span style="color:var(--green); font-size:0.8rem;">● Mouse stays yours</span></div>' +
+              '<div class="mb-head"><span>Your Foreground Window (Untouched)</span><span style="color:var(--green); font-size:0.8rem;">● Mouse stays yours</span></div>' +
               '<div class="mb-body">' +
-                '<div class="ui-row active-hit"><span><strong>Q4 Launch Plan.md</strong> — You keep typing normally</span><span class="mono">0 steals</span></div>' +
+                '<div class="ui-row active-hit"><span><strong>Q4 Launch Plan.md</strong> · You keep typing normally</span><span class="mono">0 steals</span></div>' +
                 '<div style="color:var(--muted); font-size:0.86rem; padding:6px 2px;">Your cursor never jumps, your active window never loses focus, and your clipboard stays clean.</div>' +
               '</div>' +
             '</div>' +
@@ -1237,7 +1237,7 @@
             '<div class="chrome-strip"><span class="tg-pill">Gemini</span><span class="ctab">Stripe · 2FA Check</span></div>' +
             '<div class="mb-body" style="padding:20px;">' +
               '<strong>Try it right now:</strong>' +
-              '<p style="margin:0; color:var(--muted);">Click <strong>Take control</strong> on the real floating pill below — or double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> on your real keyboard — to freeze the AI instantly and take over.</p>' +
+              '<p style="margin:0; color:var(--muted);">Click <strong>Take control</strong> on the real floating pill below, or double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> on your real keyboard, to freeze the AI instantly and take over.</p>' +
               '<div class="ui-row"><span>Enter 6-digit verification code</span><span class="mono" style="letter-spacing:0.18em; font-weight:700;">4 8 2 9 1 6</span></div>' +
             '</div>' +
           '</div>' +
