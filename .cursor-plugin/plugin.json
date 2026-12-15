@@ -1,0 +1,45 @@
+{
+  "name": "computer-use-mini",
+  "displayName": "Computer Use Mini",
+  "version": "0.10.27",
+  "description": "Local computer use & signed-in Chrome MCP server in one ~8 MB Rust binary (Win/Linux/macOS).",
+  "author": {
+    "name": "Joel Mayer",
+    "email": "joelnmayer@gmail.com"
+  },
+  "homepage": "https://github.com/joenayer/computer-use-mini",
+  "repository": "https://github.com/joenayer/computer-use-mini",
+  "license": "MIT OR Apache-2.0",
+  "logo": "docs/assets/logo.svg",
+  "keywords": [
+    "mcp",
+    "computer-use",
+    "chrome",
+    "browser-automation",
+    "desktop-automation",
+    "rust",
+    "streamable-http"
+  ],
+  "category": "developer-tools",
+  "tags": [
+    "mcp",
+    "computer-use",
+    "browser",
+    "desktop",
+    "rust"
+  ],
+  "variables": {
+    "type": "object",
+    "properties": {
+      "MINI_MCP_URL": {
+        "type": "string",
+        "title": "Computer Use Mini MCP URL",
+        "description": "Streamable HTTP capability URL printed by `mini-mcpd --print-url` (e.g. http://127.0.0.1:8790/mcp-<secret> or your Cloudflare Tunnel HTTPS URL)."
+      }
+    },
+    "required": [
+      "MINI_MCP_URL"
+    ]
+  },
+  "mcpServers": "./mcp.json"
+}

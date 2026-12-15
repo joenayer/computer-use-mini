@@ -1,0 +1,35 @@
+{
+  "name": "computer-use-mini",
+  "owner": {
+    "name": "Joel Mayer",
+    "email": "joelnmayer@gmail.com"
+  },
+  "metadata": {
+    "description": "Official plugin marketplace for computer-use-mini — single-binary Rust MCP server for local computer use and signed-in Chrome automation.",
+    "version": "0.10.27"
+  },
+  "plugins": [
+    {
+      "name": "computer-use-mini",
+      "source": "./",
+      "description": "Local computer use & signed-in Chrome MCP server in one ~8 MB Rust binary (Win/Linux/macOS).",
+      "version": "0.10.27",
+      "author": {
+        "name": "Joel Mayer",
+        "email": "joelnmayer@gmail.com"
+      },
+      "homepage": "https://github.com/joenayer/computer-use-mini",
+      "repository": "https://github.com/joenayer/computer-use-mini",
+      "license": "MIT OR Apache-2.0",
+      "keywords": [
+        "mcp",
+        "computer-use",
+        "chrome",
+        "browser-automation",
+        "desktop-automation",
+        "rust",
+        "streamable-http"
+      ]
+    }
+  ]
+}

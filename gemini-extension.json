@@ -1,0 +1,11 @@
+{
+  "name": "computer-use-mini",
+  "version": "0.10.27",
+  "description": "Local computer use & signed-in Chrome MCP server in one ~8 MB Rust binary (Win/Linux/macOS).",
+  "mcpServers": {
+    "computer-use-mini": {
+      "httpUrl": "${MINI_MCP_URL}",
+      "timeout": 30000
+    }
+  }
+}

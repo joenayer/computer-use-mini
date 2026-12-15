@@ -1,0 +1,30 @@
+{
+  "name": "computer-use-mini",
+  "displayName": "Computer Use Mini",
+  "version": "0.10.27",
+  "description": "Local computer use & signed-in Chrome MCP server in one ~8 MB Rust binary (Win/Linux/macOS).",
+  "author": {
+    "name": "Joel Mayer",
+    "email": "joelnmayer@gmail.com"
+  },
+  "homepage": "https://github.com/joenayer/computer-use-mini",
+  "repository": "https://github.com/joenayer/computer-use-mini",
+  "license": "MIT OR Apache-2.0",
+  "icon": ".claude-plugin/icon.png",
+  "privacyPolicyUrl": "https://github.com/joenayer/computer-use-mini/blob/main/SECURITY.md",
+  "keywords": [
+    "mcp",
+    "computer-use",
+    "chrome",
+    "browser-automation",
+    "desktop-automation",
+    "rust",
+    "streamable-http"
+  ],
+  "mcpServers": {
+    "computer-use-mini": {
+      "type": "http",
+      "url": "http://127.0.0.1:8790/${MINI_MCP_SECRET_PATH}"
+    }
+  }
+}
