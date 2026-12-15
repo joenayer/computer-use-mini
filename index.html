@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>computer-use-mini — Your AI can finally use your real computer</title>
-  <meta name="description" content="Let Claude, Gemini, ChatGPT, and Cursor use your real computer and signed-in Chrome — at lightning speed, in the background, without losing your logins or stealing your mouse. Free &amp; open source for Windows, Linux, and Mac.">
+  <meta name="description" content="Let Claude, Gemini, ChatGPT, and Cursor use your real computer and signed-in Chrome — in the background, without losing your logins or stealing your mouse. Free &amp; open source for Windows, Linux, and macOS.">
   <meta name="author" content="Joel Mayer">
   <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="https://joenayer.github.io/computer-use-mini/">
@@ -15,7 +15,7 @@
   <meta property="og:site_name" content="computer-use-mini">
   <meta property="og:url" content="https://joenayer.github.io/computer-use-mini/">
   <meta property="og:title" content="computer-use-mini — Your AI can finally use your real computer">
-  <meta property="og:description" content="At lightning speed, in the background, without losing your logins or stealing your mouse. Works with Claude, Gemini, ChatGPT, and Cursor on Windows, Linux, and Mac.">
+  <meta property="og:description" content="In the background, without losing your logins or stealing your mouse. Works with Claude, Gemini, ChatGPT, and Cursor on Windows, Linux, and macOS.">
   <meta property="og:image" content="https://joenayer.github.io/computer-use-mini/social-preview.png">
 
   <!-- Twitter Card -->
@@ -705,19 +705,19 @@
             <span>FREE &amp; OPEN SOURCE · WINDOWS · LINUX · MAC</span>
           </div>
           <h1>Your AI can finally use your <span class="accent">real computer.</span></h1>
-          <p class="hero-sub">At lightning speed, in the background, without losing your logins or stealing your mouse.</p>
+          <p class="hero-sub">In the background, without losing your logins or stealing your mouse.</p>
           <div class="hero-cta-row">
             <a class="btn primary" href="#install">Install in 1 Click</a>
             <a class="btn" href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">Star on GitHub</a>
             <a class="btn" href="https://github.com/joenayer/computer-use-mini/releases/tag/v0.10.27" target="_blank" rel="noopener">Download v0.10.27</a>
           </div>
 
-          <div class="stats-strip" aria-label="Live GitHub statistics">
+          <div class="stats-strip" aria-label="Project specifications">
             <span class="stat-item"><span class="led green"></span> Latest: <strong id="stat-version">v0.10.27</strong></span>
-            <span class="stat-item">Downloads: <strong id="stat-downloads">197+</strong></span>
-            <span class="stat-item">GitHub Stars: <strong id="stat-stars">—</strong></span>
-            <span class="stat-item">Forks: <strong id="stat-forks">1</strong></span>
+            <span class="stat-item">Platforms: <strong>Windows · Linux · macOS</strong></span>
+            <span class="stat-item">License: <strong>MIT / Apache-2.0</strong></span>
             <span class="stat-item">Works with: <strong>Claude · Gemini · ChatGPT · Cursor</strong></span>
+            <span class="stat-item" id="stat-stars-wrap" hidden>GitHub Stars: <strong id="stat-stars"></strong></span>
           </div>
         </div>
 
@@ -727,7 +727,7 @@
             <div class="scenario-tabs" role="group" aria-label="Choose a real-world scenario">
               <button class="sc-btn" type="button" data-scenario="race" aria-pressed="true">
                 <span class="sc-num">01</span>
-                <span>Watch it fly through your real Chrome (1.8s vs 11.4s race)</span>
+                <span>Skip the login wall in your real signed-in Chrome (interactive walkthrough)</span>
               </button>
               <button class="sc-btn" type="button" data-scenario="background" aria-pressed="false">
                 <span class="sc-num">02</span>
@@ -757,7 +757,7 @@
             <div class="meter-col">
               <div class="meter-top">
                 <span>computer-use-mini (your real Chrome)</span>
-                <span class="mono" style="color:var(--green);" id="meter-fast-txt">1.8s · 6.3× faster</span>
+                <span class="mono" style="color:var(--green);" id="meter-fast-txt">Simulated · Already signed in</span>
               </div>
               <div class="bar-track"><div class="bar-fill" id="meter-fast-bar" style="width:100%;"></div></div>
             </div>
@@ -782,7 +782,7 @@
 
         <div class="cards-3">
           <div class="card">
-            <span class="pill-tag">1.8s vs 11.4s</span>
+            <span class="pill-tag">Real signed-in Chrome</span>
             <h3>Keep all your real logins</h3>
             <p>Your AI works inside your real signed-in Chrome across Gmail, Stripe, Notion, and Shopify — in its own clearly labeled orange Tab Group. Zero re-logging in.</p>
           </div>
@@ -803,9 +803,9 @@
     <!-- OS AUTO-DETECTED 1-CLICK INSTALL -->
     <section class="block" id="install">
       <div class="wrap">
-        <div class="sec-kicker">Install in 30 Seconds</div>
+        <div class="sec-kicker">Quick Install</div>
         <h2>One command. Works on Windows, Mac, and Linux.</h2>
-        <p class="sec-lead">Free, open source, and runs 100% locally on your own computer. No cloud account, no monthly fee, and no tracking.</p>
+        <p class="sec-lead">Free, open source, and runs 100% locally on your own computer. No cloud account, no subscription, and no telemetry.</p>
 
         <div class="tab-bar" role="tablist" aria-label="Choose your operating system">
           <button class="tab-btn" type="button" role="tab" data-os="windows" aria-selected="false">Windows 11 / 10</button>
@@ -871,7 +871,7 @@
     <section class="block" id="clients">
       <div class="wrap">
         <div class="sec-kicker">Connect Your Favorite AI</div>
-        <h2>Works with the AI you already pay for.</h2>
+        <h2>Works with your existing AI apps.</h2>
         <p class="sec-lead">Open the local Control Center, copy your private one-click connection link, and paste it into Claude, Gemini, ChatGPT, or Cursor.</p>
 
         <div class="tab-bar" role="tablist" aria-label="Choose your AI app">
@@ -882,7 +882,7 @@
         </div>
 
         <div class="client-panel" id="client-panel-claude">
-          <strong>Connect Claude in under 60 seconds</strong>
+          <strong>Connect Claude</strong>
           <ol>
             <li>Open the <strong>computer-use-mini</strong> Control Center on your computer and click <strong>Add AI App → Claude</strong>.</li>
             <li>Copy your private connection link and paste it into Claude's Custom Connectors settings.</li>
@@ -891,7 +891,7 @@
         </div>
 
         <div class="client-panel" id="client-panel-gemini" hidden>
-          <strong>Connect Gemini in under 60 seconds</strong>
+          <strong>Connect Gemini</strong>
           <ol>
             <li>Open the <strong>computer-use-mini</strong> Control Center and click <strong>Add AI App → Gemini</strong>.</li>
             <li>Copy your private connection link and add it in Gemini's Apps &amp; Connectors settings.</li>
@@ -900,7 +900,7 @@
         </div>
 
         <div class="client-panel" id="client-panel-chatgpt" hidden>
-          <strong>Connect ChatGPT in under 60 seconds</strong>
+          <strong>Connect ChatGPT</strong>
           <ol>
             <li>Open the <strong>computer-use-mini</strong> Control Center and click <strong>Add AI App → ChatGPT</strong>.</li>
             <li>Paste your private link into ChatGPT's Connected Tools settings.</li>
@@ -909,7 +909,7 @@
         </div>
 
         <div class="client-panel" id="client-panel-cursor" hidden>
-          <strong>Connect Cursor in under 60 seconds</strong>
+          <strong>Connect Cursor</strong>
           <ol>
             <li>Open the <strong>computer-use-mini</strong> Control Center and click <strong>Add AI App → Cursor</strong>.</li>
             <li>Paste the 1-line link into Cursor Settings → Tools &amp; Integrations.</li>
@@ -985,23 +985,17 @@
         });
       });
 
-      // Live GitHub Stats with clean fallback
+      // Live GitHub Stars (shown only when >= 1)
       fetch('https://api.github.com/repos/joenayer/computer-use-mini')
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
           if (!d) return;
-          if (typeof d.stargazers_count === 'number') document.getElementById('stat-stars').textContent = String(d.stargazers_count);
-          if (typeof d.forks_count === 'number') document.getElementById('stat-forks').textContent = String(d.forks_count);
-        }).catch(function () {});
-      fetch('https://api.github.com/repos/joenayer/computer-use-mini/releases')
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (rels) {
-          if (!Array.isArray(rels)) return;
-          let total = 0;
-          rels.forEach(function (rel) {
-            (rel.assets || []).forEach(function (a) { total += (a.download_count || 0); });
-          });
-          if (total > 0) document.getElementById('stat-downloads').textContent = total.toLocaleString() + '+';
+          if (typeof d.stargazers_count === 'number' && d.stargazers_count >= 1) {
+            const wrap = document.getElementById('stat-stars-wrap');
+            const el = document.getElementById('stat-stars');
+            if (el) el.textContent = d.stargazers_count.toLocaleString();
+            if (wrap) wrap.hidden = false;
+          }
         }).catch(function () {});
 
       // Interactive Playable Demo Engine
@@ -1120,14 +1114,14 @@
             ft = Math.min(1.8, ft + 0.1);
             ftEl.textContent = ft.toFixed(1) + 's';
             meterFastBar.style.width = ((ft / 1.8) * 100) + '%';
-            meterFastTxt.textContent = ft.toFixed(1) + 's · Flying through your real Chrome';
+            meterFastTxt.textContent = ft.toFixed(1) + 's · Working in your signed-in Chrome (simulated)';
             if (ft >= 1.8) {
               ftEl.classList.add('good');
               document.getElementById('d-r1')?.classList.add('active-hit');
               document.getElementById('d-r2')?.classList.add('active-hit');
               const done = document.getElementById('d-fast-done');
-              if (done) done.textContent = '✓ Done in 1.8s — zero re-logins, mouse untouched.';
-              meterFastTxt.textContent = '1.8s · Done (6.3× faster)';
+              if (done) done.textContent = '✓ Done — zero re-logins, mouse untouched (interactive walkthrough).';
+              meterFastTxt.textContent = '1.8s · Done (simulated walkthrough)';
             }
           }
           if (st < 11.4) {
