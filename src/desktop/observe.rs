@@ -31,7 +31,114 @@ pub(super) fn clamp_timeout_ms(val: &Value) -> Option<u64> {
     None
 }
 
+fn normalize_window_id(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn token_matches_after_prefix(line: &str, prefix: &str, target: &str) -> bool {
+    let mut rest = line;
+    while let Some(idx) = rest.find(prefix) {
+        let after = &rest[idx + prefix.len()..];
+        if let Some(tail) = after.strip_prefix(target) {
+            let next_ok = tail
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+            if next_ok {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
+}
+
+fn extract_pid_from_plain_line(line: &str) -> Option<u64> {
+    for prefix in ["pid=", "(pid ", "pid: "] {
+        if let Some(idx) = line.find(prefix) {
+            let after = &line[idx + prefix.len()..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(pid) = digits.parse::<u64>() {
+                if pid > 0 {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn find_pid_for_window_id(payload: &Value, target_window_id: &Value) -> Option<u64> {
+    let target = normalize_window_id(target_window_id)?;
+    if let Some(windows) = extract_windows_array(payload) {
+        for win in &windows {
+            let wid_match = ["window_id", "windowId", "id", "hwnd"]
+                .iter()
+                .filter_map(|k| win.get(*k))
+                .filter_map(normalize_window_id)
+                .any(|cand| cand == target);
+            if wid_match {
+                let pid = win
+                    .get("pid")
+                    .or_else(|| win.get("process_id"))
+                    .or_else(|| win.get("processId"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|&p| p > 0);
+                if pid.is_some() {
+                    return pid;
+                }
+            }
+        }
+    }
+    if let Some(arr) = payload.get("content").and_then(|c| c.as_array()) {
+        for block in arr {
+            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                for line in text.lines() {
+                    let matched = token_matches_after_prefix(line, "window_id=", &target)
+                        || token_matches_after_prefix(line, "window_id: ", &target);
+                    if matched {
+                        if let Some(pid) = extract_pid_from_plain_line(line) {
+                            return Some(pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 impl CuaClient {
+    async fn resolve_pid_for_window_id(
+        &self,
+        window_id: &Value,
+        session: Option<&Value>,
+    ) -> Option<u64> {
+        let mut lw_params = serde_json::Map::new();
+        if let Some(v) = session.filter(|v| !v.is_null()) {
+            lw_params.insert("session".into(), v.clone());
+        }
+        let lw_res = self
+            .call_tool("list_windows", Value::Object(lw_params))
+            .await
+            .ok()?;
+        if is_mcp_tool_error(&lw_res) {
+            return None;
+        }
+        find_pid_for_window_id(&lw_res, window_id)
+    }
+
     /// Tool: desktop_observe
     pub async fn observe(&self, args: &Value) -> Result<Value> {
         let mode = match args.get("mode") {
@@ -104,6 +211,16 @@ impl CuaClient {
                 if let Some(dim) = effective_max_image_dimension(args) {
                     p.insert("max_image_dimension".into(), json!(dim));
                 }
+                if !has_non_null_field(args, "pid") {
+                    if let Some(wid) = args.get("window_id").filter(|v| !v.is_null()) {
+                        if let Some(pid) = self
+                            .resolve_pid_for_window_id(wid, args.get("session"))
+                            .await
+                        {
+                            p.insert("pid".into(), json!(pid));
+                        }
+                    }
+                }
                 self.call_tool("get_window_state", Value::Object(p)).await
             }
             "hybrid" => {
@@ -146,6 +263,17 @@ impl CuaClient {
                 let auto_resolve =
                     !has_non_null_field(args, "pid") && !has_non_null_field(args, "window_id");
                 let mut auto_target: Option<AutoHybridWindow> = None;
+
+                if !auto_resolve && !has_non_null_field(args, "pid") {
+                    if let Some(wid) = args.get("window_id").filter(|v| !v.is_null()) {
+                        if let Some(pid) = self
+                            .resolve_pid_for_window_id(wid, args.get("session"))
+                            .await
+                        {
+                            p.insert("pid".into(), json!(pid));
+                        }
+                    }
+                }
 
                 if auto_resolve {
                     let mut lw_params = serde_json::Map::new();
@@ -783,5 +911,58 @@ mod tests {
                 "missing valid modes list for {bad_args}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn find_pid_for_window_id_resolves_json_and_plain_text_formats() {
+        let json_payload = wrap_windows_json(json!({
+            "windows": [
+                {"pid": 100, "window_id": 12, "app": "Code", "title": "A"},
+                {"pid": 200, "window_id": 123, "app": "Firefox", "title": "B"},
+                {"pid": 300, "hwnd": "0x2a", "app": "Notepad", "title": "C"}
+            ]
+        }));
+        assert_eq!(find_pid_for_window_id(&json_payload, &json!(12)), Some(100));
+        assert_eq!(
+            find_pid_for_window_id(&json_payload, &json!("123")),
+            Some(200)
+        );
+        assert_eq!(
+            find_pid_for_window_id(&json_payload, &json!("0x2a")),
+            Some(300)
+        );
+        assert_eq!(find_pid_for_window_id(&json_payload, &json!(999)), None);
+
+        let linux_plain = json!({
+            "content": [{
+                "type": "text",
+                "text": "Found 2 windows:\n  window_id=1234 pid=5678 \"Docs\" 800x600+0+0 app=firefox\n  window_id=123 pid=9999 \"Term\" 800x600+0+0 app=konsole"
+            }]
+        });
+        assert_eq!(
+            find_pid_for_window_id(&linux_plain, &json!(123)),
+            Some(9999)
+        );
+        assert_eq!(
+            find_pid_for_window_id(&linux_plain, &json!(1234)),
+            Some(5678)
+        );
+        assert_eq!(find_pid_for_window_id(&linux_plain, &json!(12)), None);
+
+        let win_plain = json!({
+            "content": [{
+                "type": "text",
+                "text": "Found 2 window(s):\n- Gemini.exe (pid 39608) \"Gemini\" [window_id: 40764794]\n- chrome.exe (pid 97108) \"Docs\" [window_id: 2097822]"
+            }]
+        });
+        assert_eq!(
+            find_pid_for_window_id(&win_plain, &json!(40764794)),
+            Some(39608)
+        );
+        assert_eq!(
+            find_pid_for_window_id(&win_plain, &json!("2097822")),
+            Some(97108)
+        );
+        assert_eq!(find_pid_for_window_id(&win_plain, &json!(209782)), None);
     }
 }

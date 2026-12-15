@@ -481,6 +481,7 @@ pub async fn handle_rpc_for_agent(
                         let is_blocked = result_is_blocked(&val);
                         let is_err = result_is_error(&val);
                         if val.get("content").and_then(|c| c.as_array()).is_some() {
+                            coalesce_text_content_blocks(&mut val);
                             if is_blocked {
                                 if let Some(obj) = val.as_object_mut() {
                                     obj.insert("isError".to_string(), json!(true));
@@ -515,6 +516,45 @@ pub async fn handle_rpc_for_agent(
         }
     };
     Some(resp)
+}
+
+/// Coalesce multiple `"type": "text"` blocks in a pre-formatted MCP `content`
+/// array into a single text block at the position of the first text block,
+/// preserving all non-text blocks (`image`, `audio`, `resource`, etc.) in order.
+/// Leaves arrays with 0 or 1 text blocks untouched.
+pub(crate) fn coalesce_text_content_blocks(val: &mut Value) {
+    let Some(arr) = val.get_mut("content").and_then(|c| c.as_array_mut()) else {
+        return;
+    };
+    let text_count = arr
+        .iter()
+        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+        .count();
+    if text_count < 2 {
+        return;
+    }
+
+    let merged = arr
+        .iter()
+        .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut out = Vec::with_capacity(arr.len() - text_count + 1);
+    let mut inserted_merged = false;
+    for block in arr.drain(..) {
+        if block.get("type").and_then(|t| t.as_str()) == Some("text") {
+            if !inserted_merged {
+                out.push(json!({"type": "text", "text": merged}));
+                inserted_merged = true;
+            }
+        } else {
+            out.push(block);
+        }
+    }
+    *arr = out;
 }
 
 #[cfg(test)]
@@ -554,5 +594,98 @@ mod ergonomics_tests {
             "unknown tool 'completely_unrelated_xyz_tool' (call tools/list to see available tools)"
         );
         assert_eq!(suggest_closest_tool(""), None);
+    }
+
+    #[test]
+    fn coalesce_merges_multiple_text_blocks_preserving_interleaved_image() {
+        let mut val = json!({
+            "content": [
+                {"type": "text", "text": "window tree line 1\nwindow tree line 2"},
+                {"type": "image", "data": "base64png==", "mimeType": "image/png"},
+                {"type": "text", "text": "Invalidated snapshots s00000039: their element_tokens are stale."}
+            ]
+        });
+        coalesce_text_content_blocks(&mut val);
+        assert_eq!(
+            val,
+            json!({
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "window tree line 1\nwindow tree line 2\nInvalidated snapshots s00000039: their element_tokens are stale."
+                    },
+                    {"type": "image", "data": "base64png==", "mimeType": "image/png"}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn coalesce_preserves_first_text_position_and_all_non_text_order() {
+        let mut val = json!({
+            "content": [
+                {"type": "image", "data": "img0", "mimeType": "image/png"},
+                {"type": "text", "text": "part A"},
+                {"type": "audio", "data": "aud1", "mimeType": "audio/wav"},
+                {"type": "text", "text": "part B"},
+                {"type": "resource", "resource": {"uri": "file:///tmp/x"}}
+            ]
+        });
+        coalesce_text_content_blocks(&mut val);
+        assert_eq!(
+            val,
+            json!({
+                "content": [
+                    {"type": "image", "data": "img0", "mimeType": "image/png"},
+                    {"type": "text", "text": "part A\npart B"},
+                    {"type": "audio", "data": "aud1", "mimeType": "audio/wav"},
+                    {"type": "resource", "resource": {"uri": "file:///tmp/x"}}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn coalesce_leaves_single_text_block_unchanged() {
+        let original = json!({
+            "content": [
+                {"type": "text", "text": "only one block", "annotations": {"audience": ["user"]}}
+            ]
+        });
+        let mut val = original.clone();
+        coalesce_text_content_blocks(&mut val);
+        assert_eq!(val, original);
+    }
+
+    #[test]
+    fn coalesce_skips_empty_and_whitespace_secondary_text_blocks() {
+        let mut val = json!({
+            "content": [
+                {"type": "text", "text": "primary tree"},
+                {"type": "text", "text": "   \n\t  "},
+                {"type": "text", "text": ""}
+            ]
+        });
+        coalesce_text_content_blocks(&mut val);
+        assert_eq!(
+            val,
+            json!({
+                "content": [
+                    {"type": "text", "text": "primary tree"}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn coalesce_leaves_image_only_content_unchanged() {
+        let original = json!({
+            "content": [
+                {"type": "image", "data": "abc123", "mimeType": "image/png"}
+            ]
+        });
+        let mut val = original.clone();
+        coalesce_text_content_blocks(&mut val);
+        assert_eq!(val, original);
     }
 }
