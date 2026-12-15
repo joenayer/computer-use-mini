@@ -160,16 +160,18 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
             .unwrap_or(base_url);
         draw(
             &mut out,
-            &cfg,
-            tab,
-            cursor_idx,
-            eff_base,
-            port,
-            live_tunnel.as_deref(),
-            editing_url.as_deref(),
-            &providers,
-            dirty,
-            &status,
+            &DrawState {
+                cfg: &cfg,
+                tab,
+                cursor_idx,
+                base_url: eff_base,
+                port,
+                live_tunnel: live_tunnel.as_deref(),
+                editing_url: editing_url.as_deref(),
+                providers: &providers,
+                dirty,
+                status: &status,
+            },
         )?;
         if let Event::Key(k) = event::read()? {
             if k.kind != KeyEventKind::Press {
@@ -287,16 +289,18 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
                         status = "Starting Quick Tunnel (up to 12s)...".into();
                         let _ = draw(
                             &mut out,
-                            &cfg,
-                            tab,
-                            cursor_idx,
-                            eff_base,
-                            port,
-                            live_tunnel.as_deref(),
-                            None,
-                            &providers,
-                            dirty,
-                            &status,
+                            &DrawState {
+                                cfg: &cfg,
+                                tab,
+                                cursor_idx,
+                                base_url: eff_base,
+                                port,
+                                live_tunnel: live_tunnel.as_deref(),
+                                editing_url: None,
+                                providers: &providers,
+                                dirty,
+                                status: &status,
+                            },
                         );
                         match admin_http_request("POST", "/api/admin/tunnel/start", port, 15) {
                             Ok((true, body)) => {
@@ -484,20 +488,32 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw(
-    out: &mut io::Stdout,
-    cfg: &PolicyConfig,
+struct DrawState<'a> {
+    cfg: &'a PolicyConfig,
     tab: usize,
     cursor_idx: usize,
-    base_url: &str,
+    base_url: &'a str,
     port: u16,
-    live_tunnel: Option<&str>,
-    editing_url: Option<&str>,
-    providers: &TunnelProviderStatus,
+    live_tunnel: Option<&'a str>,
+    editing_url: Option<&'a str>,
+    providers: &'a TunnelProviderStatus,
     dirty: bool,
-    status: &str,
-) -> Result<()> {
+    status: &'a str,
+}
+
+fn draw(out: &mut io::Stdout, state: &DrawState<'_>) -> Result<()> {
+    let DrawState {
+        cfg,
+        tab,
+        cursor_idx,
+        base_url,
+        port,
+        live_tunnel,
+        editing_url,
+        providers,
+        dirty,
+        status,
+    } = *state;
     execute!(
         out,
         terminal::Clear(ClearType::All),

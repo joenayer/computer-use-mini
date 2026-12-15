@@ -13,6 +13,15 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+struct TabCdpCall<'a> {
+    profile: &'a ActiveProfile,
+    tab_id: &'a str,
+    method: &'a str,
+    params: Value,
+    dialog_aware: bool,
+    timeout: Option<Duration>,
+}
+
 impl BrowserEngine {
     async fn prune_dead_sessions(&self, profile: &ActiveProfile, live_target_ids: &[String]) {
         let prefix = format!("{}:", profile.kind);
@@ -102,17 +111,19 @@ impl BrowserEngine {
         Ok(targets)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn call_tab_cdp_inner(
         &self,
-        profile: &ActiveProfile,
-        tab_id: &str,
         sess: &mut Arc<TabSession>,
-        method: &str,
-        params: Value,
-        dialog_aware: bool,
-        timeout: Option<Duration>,
+        call: TabCdpCall<'_>,
     ) -> Result<Value> {
+        let TabCdpCall {
+            profile,
+            tab_id,
+            method,
+            params,
+            dialog_aware,
+            timeout,
+        } = call;
         let first = match (dialog_aware, timeout) {
             (true, Some(t)) => {
                 sess.call_dialog_aware_timeout(method, params.clone(), t)
@@ -149,8 +160,18 @@ impl BrowserEngine {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, false, None)
-            .await
+        self.call_tab_cdp_inner(
+            sess,
+            TabCdpCall {
+                profile,
+                tab_id,
+                method,
+                params,
+                dialog_aware: false,
+                timeout: None,
+            },
+        )
+        .await
     }
 
     pub(super) async fn call_tab_cdp_dialog_aware(
@@ -161,8 +182,18 @@ impl BrowserEngine {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, true, None)
-            .await
+        self.call_tab_cdp_inner(
+            sess,
+            TabCdpCall {
+                profile,
+                tab_id,
+                method,
+                params,
+                dialog_aware: true,
+                timeout: None,
+            },
+        )
+        .await
     }
 
     pub(super) async fn call_tab_cdp_dialog_aware_timeout(
@@ -174,8 +205,18 @@ impl BrowserEngine {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        self.call_tab_cdp_inner(profile, tab_id, sess, method, params, true, Some(timeout))
-            .await
+        self.call_tab_cdp_inner(
+            sess,
+            TabCdpCall {
+                profile,
+                tab_id,
+                method,
+                params,
+                dialog_aware: true,
+                timeout: Some(timeout),
+            },
+        )
+        .await
     }
 
     pub(super) async fn get_tab_session(

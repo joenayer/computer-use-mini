@@ -58,20 +58,35 @@ struct ApplyOutcome {
     restarting: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_update_pipeline(
-    client: &reqwest::Client,
-    info: &github::ReleaseInfo,
-    used_token: Option<&str>,
-    auto_cfg: &AutoUpdateConfig,
-    policy_path: &Path,
+struct UpdatePipelineParams<'a> {
+    client: &'a reqwest::Client,
+    info: &'a github::ReleaseInfo,
+    used_token: Option<&'a str>,
+    auto_cfg: &'a AutoUpdateConfig,
+    policy_path: &'a Path,
     port: u16,
     no_restart: bool,
     from_cli: bool,
-    shutdown_notify: Option<&Arc<tokio::sync::Notify>>,
-    ext_bridge: Option<&ExtensionBridge>,
+    shutdown_notify: Option<&'a Arc<tokio::sync::Notify>>,
+    ext_bridge: Option<&'a ExtensionBridge>,
+}
+
+async fn execute_update_pipeline(
+    params: UpdatePipelineParams<'_>,
     on_applying: impl FnOnce(),
 ) -> Result<ApplyOutcome> {
+    let UpdatePipelineParams {
+        client,
+        info,
+        used_token,
+        auto_cfg,
+        policy_path,
+        port,
+        no_restart,
+        from_cli,
+        shutdown_notify,
+        ext_bridge,
+    } = params;
     let asset_name = apply::platform_binary_asset_name()?;
     let sums_asset = apply::find_asset(info, apply::CHECKSUMS_ASSET_NAME)?;
     let bin_asset = apply::find_asset(info, asset_name)?;
@@ -388,16 +403,18 @@ impl UpdateManager {
         }
 
         execute_update_pipeline(
-            &self.client,
-            &info,
-            used_token.as_deref(),
-            auto_cfg,
-            policy_path,
-            self.port,
-            no_restart,
-            false,
-            Some(&self.shutdown_notify),
-            Some(&self.ext_bridge),
+            UpdatePipelineParams {
+                client: &self.client,
+                info: &info,
+                used_token: used_token.as_deref(),
+                auto_cfg,
+                policy_path,
+                port: self.port,
+                no_restart,
+                from_cli: false,
+                shutdown_notify: Some(&self.shutdown_notify),
+                ext_bridge: Some(&self.ext_bridge),
+            },
             || {
                 self.update_state(|st| {
                     st.state = "applying".to_string();
@@ -549,16 +566,18 @@ pub async fn run_cli_update(
 
     let (_, port) = crate::resolve_local_bind_url();
     let outcome = execute_update_pipeline(
-        &client,
-        &info,
-        used_token.as_deref(),
-        &auto_cfg,
-        policy_store.path(),
-        port,
-        no_restart,
-        true,
-        None,
-        None,
+        UpdatePipelineParams {
+            client: &client,
+            info: &info,
+            used_token: used_token.as_deref(),
+            auto_cfg: &auto_cfg,
+            policy_path: policy_store.path(),
+            port,
+            no_restart,
+            from_cli: true,
+            shutdown_notify: None,
+            ext_bridge: None,
+        },
         || {},
     )
     .await?;

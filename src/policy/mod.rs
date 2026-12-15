@@ -209,7 +209,6 @@ pub struct AgentProfile {
     pub name: String,
     pub enabled: bool,
     pub secret_path: String,
-    #[allow(dead_code)]
     created_at: String,
     pub preset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,7 +351,6 @@ pub struct PrimaryAgentSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyConfig {
     #[serde(default = "default_schema_version")]
-    #[allow(dead_code)]
     version: u32,
     #[serde(default = "default_true")]
     pub primary_enabled: bool,

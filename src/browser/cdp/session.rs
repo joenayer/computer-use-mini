@@ -1,4 +1,4 @@
-use super::events::{record_event, MAX_RING_EVENTS};
+use super::events::{record_event, EventSinks, MAX_RING_EVENTS};
 use anyhow::{anyhow, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -113,12 +113,14 @@ impl TabSession {
                                         record_event(
                                             method,
                                             params,
-                                            &console_bg,
-                                            &net_bg,
-                                            &dialog_bg,
-                                            &dialog_notify_bg,
-                                            &load_gen_bg,
-                                            &load_notify_bg,
+                                            &EventSinks {
+                                                console: &console_bg,
+                                                network: &net_bg,
+                                                dialog: &dialog_bg,
+                                                dialog_notify: &dialog_notify_bg,
+                                                load_gen: &load_gen_bg,
+                                                load_notify: &load_notify_bg,
+                                            },
                                         );
                                     }
                                 }

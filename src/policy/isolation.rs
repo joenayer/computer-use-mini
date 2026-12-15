@@ -11,7 +11,6 @@ pub(super) struct InputSeatConfig {
     #[serde(default)]
     pub(super) master_pointer_id: Option<u32>,
     #[serde(default)]
-    #[allow(dead_code)]
     pub(super) master_keyboard_id: Option<u32>,
     #[serde(default)]
     pub(super) status: String,
@@ -25,12 +24,10 @@ pub(super) struct VirtualMonitorConfig {
     #[serde(default = "default_mon_width")]
     pub(super) width: u32,
     #[serde(default = "default_mon_height")]
-    #[allow(dead_code)]
     pub(super) height: u32,
     #[serde(default = "default_mon_offset_x")]
     pub(super) offset_x: i32,
     #[serde(default)]
-    #[allow(dead_code)]
     pub(super) offset_y: i32,
     #[serde(default)]
     pub(super) status: String,

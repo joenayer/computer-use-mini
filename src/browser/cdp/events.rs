@@ -28,17 +28,24 @@ fn push_ring(ring: &Arc<Mutex<VecDeque<Value>>>, item: Value) {
     q.push_back(item);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn record_event(
-    method: &str,
-    params: &Value,
-    console: &Arc<Mutex<VecDeque<Value>>>,
-    network: &Arc<Mutex<VecDeque<Value>>>,
-    dialog: &Arc<Mutex<Option<Value>>>,
-    dialog_notify: &Arc<Notify>,
-    load_gen: &Arc<AtomicU64>,
-    load_notify: &Arc<Notify>,
-) {
+pub(super) struct EventSinks<'a> {
+    pub(super) console: &'a Arc<Mutex<VecDeque<Value>>>,
+    pub(super) network: &'a Arc<Mutex<VecDeque<Value>>>,
+    pub(super) dialog: &'a Arc<Mutex<Option<Value>>>,
+    pub(super) dialog_notify: &'a Arc<Notify>,
+    pub(super) load_gen: &'a Arc<AtomicU64>,
+    pub(super) load_notify: &'a Arc<Notify>,
+}
+
+pub(super) fn record_event(method: &str, params: &Value, sinks: &EventSinks<'_>) {
+    let EventSinks {
+        console,
+        network,
+        dialog,
+        dialog_notify,
+        load_gen,
+        load_notify,
+    } = *sinks;
     match method {
         "Runtime.consoleAPICalled" => {
             let kind = params.get("type").and_then(|v| v.as_str()).unwrap_or("log");
@@ -209,6 +216,15 @@ mod tests {
         let load_gen = Arc::new(AtomicU64::new(0));
         let load_notify = Arc::new(Notify::new());
 
+        let sinks = EventSinks {
+            console: &console,
+            network: &network,
+            dialog: &dialog,
+            dialog_notify: &dialog_notify,
+            load_gen: &load_gen,
+            load_notify: &load_notify,
+        };
+
         let long_url = format!("https://example.com/{}", "a".repeat(300));
         record_event(
             "Network.requestWillBeSent",
@@ -217,12 +233,7 @@ mod tests {
                 "type": "XHR",
                 "request": {"method": "GET", "url": long_url}
             }),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
         record_event(
             "Network.responseReceived",
@@ -234,12 +245,7 @@ mod tests {
                     "mimeType": "application/json"
                 }
             }),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
 
         record_event(
@@ -249,12 +255,7 @@ mod tests {
                 "type": "Fetch",
                 "request": {"method": "POST", "url": "https://example.com/fail"}
             }),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
         record_event(
             "Network.loadingFailed",
@@ -263,12 +264,7 @@ mod tests {
                 "errorText": "net::ERR_FAILED",
                 "canceled": false
             }),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
 
         let evs = network.lock().unwrap();
@@ -301,57 +297,33 @@ mod tests {
         let load_gen = Arc::new(AtomicU64::new(0));
         let load_notify = Arc::new(Notify::new());
 
+        let sinks = EventSinks {
+            console: &console,
+            network: &network,
+            dialog: &dialog,
+            dialog_notify: &dialog_notify,
+            load_gen: &load_gen,
+            load_notify: &load_notify,
+        };
+
         let long_msg = "x".repeat(900);
         record_event(
             "Runtime.consoleAPICalled",
             &json!({"type": "error", "args": [{"value": long_msg}]}),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
         record_event(
             "Runtime.exceptionThrown",
             &json!({"exceptionDetails": {"text": "y".repeat(700)}}),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
         record_event(
             "Page.javascriptDialogOpening",
             &json!({"type": "confirm", "message": "Delete?", "defaultPrompt": "", "url": "https://example.com"}),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
-        record_event(
-            "Page.domContentEventFired",
-            &json!({}),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
-        );
-        record_event(
-            "Page.loadEventFired",
-            &json!({}),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
-        );
+        record_event("Page.domContentEventFired", &json!({}), &sinks);
+        record_event("Page.loadEventFired", &json!({}), &sinks);
 
         let logs = console.lock().unwrap();
         assert_eq!(logs.len(), 2);
@@ -371,12 +343,7 @@ mod tests {
         record_event(
             "Page.javascriptDialogClosed",
             &json!({"result": true, "userInput": ""}),
-            &console,
-            &network,
-            &dialog,
-            &dialog_notify,
-            &load_gen,
-            &load_notify,
+            &sinks,
         );
         assert!(
             dialog.lock().unwrap().is_none(),

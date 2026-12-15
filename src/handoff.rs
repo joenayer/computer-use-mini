@@ -50,6 +50,15 @@ struct PendingEntry {
     tx: oneshot::Sender<HandoffResolution>,
 }
 
+pub struct HandoffRequest<'a> {
+    pub agent_id: &'a str,
+    pub tab_id: Option<String>,
+    pub url: Option<String>,
+    pub message: &'a str,
+    pub timeout_ms: Option<u64>,
+    pub notify_os: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct HandoffHub {
     inner: Arc<Mutex<HashMap<String, PendingEntry>>>,
@@ -176,23 +185,35 @@ impl HandoffHub {
         timeout_ms: Option<u64>,
         notify_os: bool,
     ) -> anyhow::Result<HandoffOutcome> {
-        self.request_with_bridge(agent_id, tab_id, url, message, timeout_ms, notify_os, None)
-            .await
+        self.request_with_bridge(
+            HandoffRequest {
+                agent_id,
+                tab_id,
+                url,
+                message,
+                timeout_ms,
+                notify_os,
+            },
+            None,
+        )
+        .await
     }
 
     /// Enqueue a human-handoff request and optionally push live `handoff_show` / `handoff_clear`
     /// notifications to the connected Chrome extension so the user can click Done right in the tab.
-    #[allow(clippy::too_many_arguments)]
     pub async fn request_with_bridge(
         &self,
-        agent_id: &str,
-        tab_id: Option<String>,
-        url: Option<String>,
-        message: &str,
-        timeout_ms: Option<u64>,
-        notify_os: bool,
+        req: HandoffRequest<'_>,
         ext_bridge: Option<&crate::ext_bridge::ExtensionBridge>,
     ) -> anyhow::Result<HandoffOutcome> {
+        let HandoffRequest {
+            agent_id,
+            tab_id,
+            url,
+            message,
+            timeout_ms,
+            notify_os,
+        } = req;
         let clean_msg = truncate_chars(message, MAX_MESSAGE_CHARS);
         if clean_msg.is_empty() {
             anyhow::bail!(
@@ -327,12 +348,14 @@ impl HandoffHub {
         let agent = agent_id.unwrap_or("primary");
         let outcome = self
             .request_with_bridge(
-                agent,
-                tab_id.clone(),
-                url,
-                msg,
-                timeout_ms,
-                true,
+                HandoffRequest {
+                    agent_id: agent,
+                    tab_id: tab_id.clone(),
+                    url,
+                    message: msg,
+                    timeout_ms,
+                    notify_os: true,
+                },
                 Some(ext_bridge),
             )
             .await?;
