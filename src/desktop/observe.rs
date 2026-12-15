@@ -352,14 +352,17 @@ impl CuaClient {
                                 .await
                             {
                                 Ok(mut desk_res) if !is_mcp_tool_error(&desk_res) => {
-                                    if auto_resolve {
-                                        prepend_hybrid_note(
-                                            &mut desk_res,
-                                            &format!(
-                                                "[hybrid auto-target] Fell back to full desktop screenshot (get_window_state error: {err_msg})."
-                                            ),
-                                        );
-                                    }
+                                    let prefix = if auto_resolve {
+                                        "[hybrid auto-target]"
+                                    } else {
+                                        "[hybrid]"
+                                    };
+                                    prepend_hybrid_note(
+                                        &mut desk_res,
+                                        &format!(
+                                            "{prefix} Fell back to full desktop screenshot (get_window_state error: {err_msg})."
+                                        ),
+                                    );
                                     Ok(desk_res)
                                 }
                                 _ => Ok(res),
@@ -378,14 +381,17 @@ impl CuaClient {
                                         "get_window_state failed ({win_err}); desktop fallback failed ({desk_err}). Hint: call desktop_observe(mode='windows') to verify pid/window_id. Valid modes: {VALID_OBSERVE_MODES}."
                                     )
                                 })?;
-                            if auto_resolve {
-                                prepend_hybrid_note(
-                                    &mut desk_res,
-                                    &format!(
-                                        "[hybrid auto-target] Fell back to full desktop screenshot (get_window_state failed: {win_err})."
-                                    ),
-                                );
-                            }
+                            let prefix = if auto_resolve {
+                                "[hybrid auto-target]"
+                            } else {
+                                "[hybrid]"
+                            };
+                            prepend_hybrid_note(
+                                &mut desk_res,
+                                &format!(
+                                    "{prefix} Fell back to full desktop screenshot (get_window_state failed: {win_err})."
+                                ),
+                            );
                             Ok(desk_res)
                         } else {
                             Err(anyhow!(
@@ -695,7 +701,7 @@ pub(super) fn annotate_plain_text_windows(text: &str, structured: Option<&Value>
             if count > 1 || pids.len() > 1 {
                 if pids.is_empty() {
                     out_lines.push(format!(
-                        "multi_instance_hint: multiple windows share app '{display_app}' — pass pid or title to target the intended window."
+                        "multi_instance_hint: multiple windows share app '{display_app}' — pass pid or window_id to target the intended window."
                     ));
                 } else {
                     let pid_list = pids
@@ -704,7 +710,7 @@ pub(super) fn annotate_plain_text_windows(text: &str, structured: Option<&Value>
                         .collect::<Vec<_>>()
                         .join(", ");
                     out_lines.push(format!(
-                        "multi_instance_hint: multiple windows share app '{display_app}' (pids: {pid_list}) — pass pid or title to target the intended window."
+                        "multi_instance_hint: multiple windows share app '{display_app}' (pids: {pid_list}) — pass pid or window_id to target the intended window."
                     ));
                 }
             }

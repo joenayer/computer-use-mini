@@ -352,9 +352,22 @@ impl CuaClient {
             obs.insert("session".into(), s.clone());
         }
         let obs_val = Value::Object(obs);
+        let observe_err_payload = |e: anyhow::Error| {
+            let mut m = mismatch(expected, None, Vec::new());
+            if let Some(obj) = m.as_object_mut() {
+                obj.insert("observe_error".into(), json!(e.to_string()));
+                obj.insert(
+                    "hint".into(),
+                    json!(format!(
+                        "Could not verify expected_title '{expected}' because desktop_observe failed ({e})."
+                    )),
+                );
+            }
+            m
+        };
         let first = match self.observe(&obs_val).await {
             Ok(p) => verify_expected_window_title(expected, &p, pid, wid).err(),
-            Err(_) => Some(mismatch(expected, None, Vec::new())),
+            Err(e) => Some(observe_err_payload(e)),
         };
         let first_err = first?;
         if first_err.get("actual_title").is_some_and(|v| !v.is_null()) {
@@ -363,7 +376,7 @@ impl CuaClient {
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         match self.observe(&obs_val).await {
             Ok(p) => verify_expected_window_title(expected, &p, pid, wid).err(),
-            Err(_) => Some(mismatch(expected, None, Vec::new())),
+            Err(e) => Some(observe_err_payload(e)),
         }
     }
 

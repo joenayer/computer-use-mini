@@ -146,20 +146,50 @@ fn unwrap_mcp_content(val: Value) -> (Value, Vec<Value>, bool) {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let mut images = Vec::new();
-        let mut text_meta: Option<Value> = None;
+        let mut texts: Vec<String> = Vec::new();
         for b in blocks {
             match b.get("type").and_then(|v| v.as_str()) {
                 Some("image") => images.push(b),
-                Some("text") if text_meta.is_none() => {
+                Some("text") => {
                     if let Some(txt) = b.get("text").and_then(|v| v.as_str()) {
-                        text_meta =
-                            Some(serde_json::from_str::<Value>(txt).unwrap_or_else(|_| json!(txt)));
+                        if !txt.trim().is_empty() {
+                            texts.push(txt.to_string());
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        return (text_meta.unwrap_or_else(|| json!({})), images, is_err);
+        let text_meta = match texts.len() {
+            0 => json!({}),
+            1 => serde_json::from_str::<Value>(&texts[0]).unwrap_or_else(|_| json!(texts[0])),
+            _ => {
+                // Preserve primary JSON payload when present, attaching extra text blocks as notes
+                let mut primary: Option<Value> = None;
+                let mut notes: Vec<String> = Vec::new();
+                for t in texts {
+                    if primary.is_none() {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&t) {
+                            if parsed.is_object() {
+                                primary = Some(parsed);
+                                continue;
+                            }
+                        }
+                    }
+                    notes.push(t);
+                }
+                match primary {
+                    Some(mut obj) => {
+                        if !notes.is_empty() {
+                            obj["notes"] = json!(notes);
+                        }
+                        obj
+                    }
+                    None => json!(notes.join("\n")),
+                }
+            }
+        };
+        return (text_meta, images, is_err);
     }
     (val, Vec::new(), false)
 }
@@ -171,7 +201,8 @@ pub(super) fn merge_act_snapshot(out: Value, snap: Value) -> Value {
     strip_redundant_snap_meta(&mut snap_meta, has_transport);
     out_meta["snapshot"] = snap_meta;
     images.extend(snap_images);
-    if !images.is_empty() {
+    let is_error = out_is_error || snap_is_error;
+    if !images.is_empty() || is_error {
         let mut content = vec![json!({
             "type": "text",
             "text": out_meta.to_string()
@@ -179,7 +210,7 @@ pub(super) fn merge_act_snapshot(out: Value, snap: Value) -> Value {
         content.extend(images);
         return json!({
             "content": content,
-            "isError": out_is_error || snap_is_error
+            "isError": is_error
         });
     }
     out_meta
@@ -188,7 +219,7 @@ pub(super) fn merge_act_snapshot(out: Value, snap: Value) -> Value {
 pub(super) fn attach_snapshot_error(out: Value, err: &anyhow::Error) -> Value {
     let (mut out_meta, images, out_is_error) = unwrap_mcp_content(out);
     out_meta["snapshot_error"] = json!(err.to_string());
-    if !images.is_empty() {
+    if !images.is_empty() || out_is_error {
         let mut content = vec![json!({
             "type": "text",
             "text": out_meta.to_string()
@@ -791,5 +822,23 @@ mod tests {
             format_frame_header_url("https://pay.stripe.com/embed?k=1#x"),
             "https://pay.stripe.com/embed"
         );
+    }
+
+    #[test]
+    fn merge_act_snapshot_and_unwrap_preserve_is_error_and_secondary_text() {
+        let out = json!({
+            "content": [
+                {"type": "text", "text": "{\"ok\":false,\"error\":\"click failed\"}"},
+                {"type": "text", "text": "extra diagnostic note"}
+            ],
+            "isError": true
+        });
+        let snap = json!({"mode": "semantic", "tree": "[1] button"});
+        let merged = merge_act_snapshot(out, snap);
+        assert_eq!(merged["isError"], true);
+        let text = merged["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["error"], "click failed");
+        assert_eq!(parsed["notes"], json!(["extra diagnostic note"]));
     }
 }

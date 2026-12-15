@@ -221,6 +221,42 @@ def check_and_prepare(target_ver: str | None):
         expected_count=1,
     )
 
+    # 12. .claude-plugin/plugin.json
+    apply_regex(
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/plugin.json",
+        r'(^\s*"version"\s*:\s*")([^"]+)(")',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+
+    # 13. .claude-plugin/marketplace.json (metadata.version + plugins[0].version)
+    apply_regex(
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/marketplace.json",
+        r'(^\s*"version"\s*:\s*")([^"]+)(")',
+        flags=re.MULTILINE,
+        expected_count=2,
+    )
+
+    # 14. .cursor-plugin/plugin.json
+    apply_regex(
+        ".cursor-plugin/plugin.json",
+        ".cursor-plugin/plugin.json",
+        r'(^\s*"version"\s*:\s*")([^"]+)(")',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+
+    # 15. gemini-extension.json
+    apply_regex(
+        "gemini-extension.json",
+        "gemini-extension.json",
+        r'(^\s*"version"\s*:\s*")([^"]+)(")',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+
     return expected, rows, planned
 
 
@@ -244,7 +280,7 @@ if arg == "--check":
         print(f"Version drift detected against Cargo.toml (v{expected}):", file=sys.stderr)
         print_table(expected, rows, sys.stderr)
         sys.exit(1)
-    print(f"Version parity OK (v{expected} across 11 version-pinned files):")
+    print(f"Version parity OK (v{expected} across 15 version-pinned files):")
     print_table(expected, rows, sys.stdout)
     sys.exit(0)
 

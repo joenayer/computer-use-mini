@@ -364,8 +364,37 @@ fn matches_windows_destructive_rm(text: &str) -> bool {
     false
 }
 
+fn contains_token_word(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let nlen = needle.len();
+    if nlen == 0 || nlen > bytes.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
+        let before_ok =
+            idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+        let after = idx + nlen;
+        let after_ok =
+            after == bytes.len() || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn find_protected_service(lower: &str) -> Option<&'static str> {
+    PROTECTED_SERVICES
+        .iter()
+        .copied()
+        .find(|&svc| contains_token_word(lower, svc))
+}
+
 fn mentions_protected_service_or_path(lower: &str) -> bool {
-    if PROTECTED_SERVICES.iter().any(|svc| lower.contains(svc)) {
+    if find_protected_service(lower).is_some() {
         return true;
     }
     static PROTECTED_PATH_MENTION_RE: OnceLock<Regex> = OnceLock::new();
@@ -437,7 +466,7 @@ pub fn check_command_guard(cmd: &str, confirm_destructive: bool) -> Option<Strin
                 "Raw block-device write via dd",
             ),
             (
-                Regex::new(r"(?i)\b(shutdown|reboot|poweroff|halt|init\s+[06])\b").unwrap(),
+                Regex::new(r"(?i)(?:^|[;&|(`{\r\n]\s*|\b(?:sudo|env|command|nohup|exec|timeout\s+\S+)\s+)(?:shutdown(?:\.exe)?|reboot|poweroff|halt|init\s+[06])(?:\s|[;&|)`}\r\n]|$)").unwrap(),
                 "System shutdown or reboot command",
             ),
             (
@@ -485,11 +514,12 @@ pub fn check_command_guard(cmd: &str, confirm_destructive: bool) -> Option<Strin
     let lower = normalized.to_lowercase();
 
     static KILL_CMD_RE: OnceLock<Regex> = OnceLock::new();
-    let kill_re =
-        KILL_CMD_RE.get_or_init(|| Regex::new(r"(?i)\b(?:kill|pkill|killall)\s+").unwrap());
-    if kill_re.is_match(&normalized) {
-        for svc in PROTECTED_SERVICES {
-            if lower.contains(svc) {
+    let kill_re = KILL_CMD_RE
+        .get_or_init(|| Regex::new(r"(?i)\b(?:kill|pkill|killall)\s+([^\n;&|)`}]+)").unwrap());
+    for cap in kill_re.captures_iter(&normalized) {
+        if let Some(m) = cap.get(1) {
+            let seg_lower = m.as_str().to_lowercase();
+            if let Some(svc) = find_protected_service(&seg_lower) {
                 return Some(format!(
                     "Protected Infrastructure Guard: command appears to target protected service '{svc}'. Re-run with confirm_destructive=true if intentional."
                 ));

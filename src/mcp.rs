@@ -101,6 +101,43 @@ fn result_is_error(v: &Value) -> bool {
     result_is_blocked(v) || v.get("isError").and_then(|b| b.as_bool()) == Some(true)
 }
 
+fn extract_result_error(v: &Value) -> Option<String> {
+    for key in ["error", "reason", "message"] {
+        if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(arr) = v.get("content").and_then(|c| c.as_array()) {
+        for block in arr {
+            if block.get("type").and_then(|t| t.as_str()) != Some("text") {
+                continue;
+            }
+            let Some(txt) = block.get("text").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            let trimmed = txt.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                for key in ["error", "reason", "message"] {
+                    if let Some(s) = parsed.get(key).and_then(|x| x.as_str()) {
+                        let inner = s.trim();
+                        if !inner.is_empty() {
+                            return Some(inner.to_string());
+                        }
+                    }
+                }
+            }
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
 fn is_valid_jsonrpc_id(v: &Value) -> bool {
     v.is_string() || v.is_number() || v.is_null()
 }
@@ -239,6 +276,7 @@ async fn dispatch_single(
             .get("reason")
             .and_then(|r| r.as_str())
             .map(|s| s.to_string()),
+        Ok(v) if !ok => extract_result_error(v),
         Err(e) => Some(e.to_string()),
         _ => None,
     };
@@ -675,6 +713,31 @@ mod ergonomics_tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn extract_result_error_reads_structured_and_mcp_content_errors() {
+        assert_eq!(
+            extract_result_error(&json!({
+                "content": [{"type": "text", "text": "Background delivery is not available for Chrome"}],
+                "isError": true
+            }))
+            .as_deref(),
+            Some("Background delivery is not available for Chrome")
+        );
+        assert_eq!(
+            extract_result_error(&json!({
+                "content": [{"type": "text", "text": "{\"ok\":false,\"error\":\"tab 42 closed\"}"}],
+                "isError": true
+            }))
+            .as_deref(),
+            Some("tab 42 closed")
+        );
+        assert_eq!(
+            extract_result_error(&json!({"error": "invalid params"})).as_deref(),
+            Some("invalid params")
+        );
+        assert_eq!(extract_result_error(&json!({"ok": true})), None);
     }
 
     #[test]

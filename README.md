@@ -119,7 +119,7 @@ Measured on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_W
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms (**7.7x faster**) |
-| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 31+ ext unit · 307+ Rust tests · 29/29 guardrails · 0 CVEs** | — |
+| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 44+ ext unit · 325+ Rust tests · 32/32 guardrails · 0 CVEs** | — |
 
 ### Same-Host Competing MCP Servers
 
@@ -185,7 +185,7 @@ Restart-ScheduledTask -TaskName "ComputerUseMini"
 
 ```bash
 cargo build --release --locked
-bash scripts/check_guardrails.sh   # 29/29 codified guardrails
+bash scripts/check_guardrails.sh   # 32/32 codified guardrails
 make verify && make verify-win
 make test-ext                      # tests/ext_unit_tests.mjs (extension JS unit tests)
 make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome hostile-DOM E2E)

@@ -443,12 +443,14 @@ impl BrowserTransport {
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .filter(|s| !s.is_empty());
         if let Some(b64) = maybe_b64 {
+            let is_err = val.get("ok").and_then(|v| v.as_bool()) == Some(false)
+                || val.get("error").is_some_and(|v| !v.is_null());
             return json!({
                 "content": [
                     {"type": "text", "text": val.to_string()},
                     {"type": "image", "data": b64, "mimeType": "image/jpeg"}
                 ],
-                "isError": false
+                "isError": is_err
             });
         }
         val
@@ -696,5 +698,22 @@ mod tests {
         let snap = build_observe_snapshot_args(&top_args, "semantic", None, true);
         assert_eq!(snap["agent_id"], "agent-real");
         assert_eq!(snap["_visual"]["name"], "Real");
+    }
+
+    #[test]
+    fn wrap_extension_response_preserves_is_error_when_screenshot_attached() {
+        let err_wrapped = BrowserTransport::wrap_extension_response(json!({
+            "ok": false,
+            "error": "element occluded",
+            "screenshot_jpeg_b64": "QUJD"
+        }));
+        assert_eq!(err_wrapped["isError"], true);
+        assert_eq!(err_wrapped["content"][1]["type"], "image");
+
+        let ok_wrapped = BrowserTransport::wrap_extension_response(json!({
+            "ok": true,
+            "screenshot_jpeg_b64": "QUJD"
+        }));
+        assert_eq!(ok_wrapped["isError"], false);
     }
 }

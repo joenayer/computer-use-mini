@@ -315,3 +315,51 @@ fn check_pid_guard_always_blocks_self_and_system_pids() {
     assert!(check_pid_guard(1, false).is_some());
     assert!(check_pid_guard(1, true).is_some());
 }
+
+#[test]
+fn guard_eliminates_shutdown_chained_pkill_and_substring_false_positives() {
+    // Real destructive shutdown/reboot/poweroff/halt/init commands remain strictly blocked
+    assert!(check_command_guard("shutdown -h now", false).is_some());
+    assert!(check_command_guard("sudo reboot", false).is_some());
+    assert!(check_command_guard("echo ok && poweroff", false).is_some());
+    assert!(check_command_guard("echo $(reboot)", false).is_some());
+    assert!(check_command_guard("shutdown.exe /s /t 0", false).is_some());
+    assert!(check_command_guard("init 0", false).is_some());
+    assert!(check_command_guard("init 6", false).is_some());
+    assert!(check_command_guard("echo ok && pkill cloudflared", false).is_some());
+    assert!(check_command_guard("pkill ssh", false).is_some());
+    assert!(check_command_guard("pkill -9 sshd", false).is_some());
+
+    // Python/JS method calls, routes, commit messages, and keyword lists are NOT OS shutdown commands
+    assert!(check_command_guard("python3 -c 'srv.shutdown()'", false).is_none());
+    assert!(check_command_guard("python3 -c 'self.server.shutdown()'", false).is_none());
+    assert!(check_command_guard(
+        "python3 -c 'if path == \"/shutdown\": httpd.shutdown()'",
+        false
+    )
+    .is_none());
+    assert!(
+        check_command_guard("git commit -m \"fix graceful shutdown handling\"", false).is_none()
+    );
+    assert!(check_command_guard("python3 -c 'kws = [\"shutdown\", \"reboot\"]'", false).is_none());
+
+    // Chained pkill targeting an unrelated process must not trip on protected service names in later commands
+    assert!(check_command_guard(
+        "pkill -x kwalletd6 2>/dev/null || true; /home/user/.local/bin/mini-mcpd --doctor",
+        false
+    )
+    .is_none());
+    assert!(check_command_guard(
+        "pkill -f \"http.server 18991\" 2>/dev/null || true; cp target/release/mini-mcpd /tmp/mini-mcpd",
+        false
+    )
+    .is_none());
+
+    // Substring matches inside unrelated words (e.g. "ssh" inside "passthrough" / "crosshatch") must not trip
+    assert!(check_command_guard("pkill passthrough", false).is_none());
+    assert!(check_command_guard(
+        "python3 -c 'import os; os.remove(\"/tmp/crosshatch\")'",
+        false
+    )
+    .is_none());
+}

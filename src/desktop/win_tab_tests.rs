@@ -722,7 +722,7 @@ fn annotate_windows_result_marks_frontmost_and_multi_instance_hint_in_plain_text
         "got: {hint_line}"
     );
     assert!(
-        hint_line.contains("pid") && hint_line.contains("title"),
+        hint_line.contains("pid") && hint_line.contains("window_id"),
         "got: {hint_line}"
     );
     assert!(
