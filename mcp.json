@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "computer-use-mini": {
+      "type": "http",
+      "url": "${MINI_MCP_URL}"
+    }
+  }
+}
