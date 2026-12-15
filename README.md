@@ -24,6 +24,8 @@ Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows Â· `~8 MB` idle RAM Â
 
 </div>
 
+<p align="center"><img src="docs/assets/demo.gif" alt="computer-use-mini 20-second demo" width="840" /></p>
+
 ## Quick Start (3 Steps, ~2 Minutes)
 
 ### 1. Install

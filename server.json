@@ -2,18 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.joenayer/computer-use-mini",
   "title": "Computer Use Mini (mini-mcpd)",
-  "description": "Give any AI agent (Gemini, ChatGPT, Claude, Cursor, VS Code) full Computer Use + Signed-In Chrome via one HTTPS MCP URL — single safe Rust binary (8.6 MB Linux / 8.1 MB Windows, ~8 MB idle RAM, 21 tools).",
+  "description": "Local computer use & signed-in Chrome MCP server in one ~8 MB Rust binary (Win/Linux/macOS).",
+  "websiteUrl": "https://github.com/joenayer/computer-use-mini",
   "repository": {
     "url": "https://github.com/joenayer/computer-use-mini",
     "source": "github"
   },
   "version": "0.10.27",
-  "remotes": [
-    {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:8790/mcp"
-    }
-  ],
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "protocolVersion": "2025-06-18",
