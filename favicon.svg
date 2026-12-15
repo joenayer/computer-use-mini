@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <!-- Tactile Swiss-Industrial Carbon Keycap -->
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="#141413" stroke="#2C2C2A" stroke-width="4"/>
+  <!-- International Rust-Vermilion tactile indicator dot -->
+  <circle cx="202" cy="54" r="14" fill="#E84A27"/>
+  <!-- Crisp warm-bone terminal-window emblem -->
+  <rect x="52" y="74" width="152" height="114" rx="14" stroke="#F5F3EE" stroke-width="12"/>
+  <line x1="54" y1="106" x2="202" y2="106" stroke="#F5F3EE" stroke-width="10"/>
+  <!-- Minimalist geometric prompt chevron -->
+  <path d="M84 128 L108 147 L84 166" stroke="#F5F3EE" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

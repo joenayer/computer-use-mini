@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://joenayer.github.io/computer-use-mini/sitemap.xml
