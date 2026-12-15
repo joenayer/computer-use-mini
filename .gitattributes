@@ -1,0 +1,6 @@
+# Exclude test harnesses, benchmarks, helper scripts, and docs from GitHub Linguist
+# language statistics so the repository reflects the core Rust codebase.
+tests/** linguist-vendored
+benchmarks/** linguist-vendored
+scripts/** linguist-vendored
+docs/** linguist-documentation
