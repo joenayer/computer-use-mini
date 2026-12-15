@@ -16,6 +16,14 @@ import {
   pruneEmptyTabGroup,
 } from "./visuals.js";
 
+function isAgentWindow(windowId) {
+  if (windowId === undefined || windowId === null) return false;
+  for (const id of agentWindows.values()) {
+    if (id === windowId) return true;
+  }
+  return false;
+}
+
 async function getValidAgentWindowId(agentId) {
   if (!agentId) return null;
   const winId = agentWindows.get(agentId);
@@ -311,7 +319,8 @@ async function rpcTabs(params = {}) {
         : "about:blank";
       const waitForLoad = params.wait_for_load !== false;
       const waitMs = params.wait_ms || 10_000;
-      const isolatedKey = agentId || (params.isolated_window ? "__isolated__" : null);
+      const useIsolated = params.current_window !== true && params.isolated_window !== false;
+      const isolatedKey = useIsolated ? (agentId || "__isolated__") : null;
 
       let tab;
       if (isolatedKey) {
@@ -378,7 +387,7 @@ async function rpcTabs(params = {}) {
         ? await chrome.tabs.update(target.id, { active: true })
         : target;
       const shouldFocus =
-        action === "claim" ? params.focused === true : params.focused !== false;
+        action === "focus" ? params.focused !== false : params.focused === true;
       if (shouldFocus) {
         await chrome.windows.update(target.windowId, { focused: true });
       }
@@ -552,6 +561,7 @@ async function rpcTabs(params = {}) {
 
 export {
   applyTabListFilterAndLimit,
+  isAgentWindow,
   verifyTabClaim,
   resolveTab,
   waitForTabComplete,

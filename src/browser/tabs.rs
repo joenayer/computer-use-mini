@@ -447,14 +447,14 @@ impl BrowserEngine {
                     verified = verify_tab_claim(tab_id, &actual_url, &actual_title, args)?;
                 }
 
-                let should_focus = if action == "claim" {
+                let should_focus = if action == "focus" {
                     args.get("focused")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true)
                 } else {
                     args.get("focused")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true)
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
                 };
 
                 if should_focus || action != "claim" {

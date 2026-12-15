@@ -8,7 +8,14 @@ import {
 } from "../extension/lib/frame_routing.js";
 import { injectedExecuteSteps } from "../extension/lib/actions_injected.js";
 import { injectedProbeBlockersCleared } from "../extension/lib/actions_cdp.js";
-import { applyTabListFilterAndLimit, verifyTabClaim } from "../extension/lib/tabs.js";
+import {
+  applyTabListFilterAndLimit,
+  isAgentWindow,
+  rpcTabs,
+  verifyTabClaim,
+} from "../extension/lib/tabs.js";
+import { rpcSnapshot } from "../extension/lib/snapshot.js";
+import { agentWindows } from "../extension/lib/state.js";
 
 let passed = 0;
 let failed = 0;
@@ -1860,6 +1867,252 @@ test("mergeChildFrameSnapshots ignores NaN, Infinity, and non-integer frameIds",
   assert.equal(merged.frames[0].frame_id, 7);
   assert.ok(merged.rows.some((r) => r.includes("[f7:1] btn Good")));
   assert.ok(!merged.rows.some((r) => r.includes("BadNaN") || r.includes("BadInf") || r.includes("BadFloat")));
+});
+
+// ---------------------------------------------------------------------------
+// Zero-Debugger, Zero-Focus-Steal Background Chrome Architecture
+// ---------------------------------------------------------------------------
+async function testAsync(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+  } catch (err) {
+    failed += 1;
+    console.error(`[FAIL] ${name}: ${err && err.stack ? err.stack : err}`);
+  }
+}
+
+async function withMockChrome(fn) {
+  const savedChrome = globalThis.chrome;
+  const savedWindows = new Map(agentWindows);
+  agentWindows.clear();
+  const calls = {
+    windowsCreate: [],
+    windowsUpdate: [],
+    tabsCreate: [],
+    tabsUpdate: [],
+    captureVisibleTab: [],
+    executeScript: [],
+    debuggerAttach: [],
+  };
+  let nextWinId = 900;
+  let nextTabId = 500;
+  const tabsById = new Map();
+  const windowsById = new Map();
+
+  const mockChrome = {
+    storage: {
+      session: { set: async () => {}, get: async () => ({}) },
+      local: { set: async () => {}, get: async () => ({}) },
+    },
+    windows: {
+      create: async (opts) => {
+        calls.windowsCreate.push(opts);
+        const wid = nextWinId++;
+        const tid = nextTabId++;
+        const tab = {
+          id: tid,
+          windowId: wid,
+          url: opts.url || "about:blank",
+          title: "Agent Tab",
+          active: true,
+          status: "complete",
+        };
+        tabsById.set(tid, tab);
+        windowsById.set(wid, { id: wid, focused: Boolean(opts.focused), tabs: [tab] });
+        return windowsById.get(wid);
+      },
+      get: async (wid) => {
+        const w = windowsById.get(wid);
+        if (!w) throw new Error(`No window ${wid}`);
+        return w;
+      },
+      update: async (wid, opts) => {
+        calls.windowsUpdate.push({ windowId: wid, opts });
+        return { id: wid, ...opts };
+      },
+    },
+    tabs: {
+      create: async (opts) => {
+        calls.tabsCreate.push(opts);
+        const tid = nextTabId++;
+        const wid = opts.windowId ?? 1;
+        const tab = {
+          id: tid,
+          windowId: wid,
+          url: opts.url || "about:blank",
+          title: "New Tab",
+          active: Boolean(opts.active),
+          status: "complete",
+        };
+        tabsById.set(tid, tab);
+        return tab;
+      },
+      get: async (tid) => {
+        const t = tabsById.get(tid);
+        if (!t) throw new Error(`No tab ${tid}`);
+        return t;
+      },
+      update: async (tid, opts) => {
+        calls.tabsUpdate.push({ tabId: tid, opts });
+        const t = tabsById.get(tid);
+        if (t) Object.assign(t, opts);
+        return t || { id: tid, ...opts };
+      },
+      query: async () => Array.from(tabsById.values()),
+      captureVisibleTab: async (wid, opts) => {
+        calls.captureVisibleTab.push({ windowId: wid, opts });
+        return "data:image/jpeg;base64,ZmFrZWpwZWc=";
+      },
+      onUpdated: { addListener: () => {}, removeListener: () => {} },
+      onRemoved: { addListener: () => {}, removeListener: () => {} },
+    },
+    scripting: {
+      executeScript: async (details) => {
+        calls.executeScript.push(details);
+        return [
+          {
+            frameId: 0,
+            result: {
+              url: "https://example.com/bg",
+              title: "Background User Tab",
+              rows: ['[1] button "Silent Read"'],
+              blockers: [],
+              total_interactive: 1,
+              som_rendered: Boolean(details.args && details.args[3]),
+            },
+          },
+        ];
+      },
+    },
+    debugger: {
+      attach: async (...args) => {
+        calls.debuggerAttach.push(args);
+        throw new Error("chrome.debugger.attach must never be called for screenshots");
+      },
+    },
+  };
+
+  globalThis.chrome = mockChrome;
+  try {
+    await fn({ calls, tabsById, windowsById });
+  } finally {
+    agentWindows.clear();
+    for (const [k, v] of savedWindows.entries()) agentWindows.set(k, v);
+    if (savedChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = savedChrome;
+  }
+}
+
+await testAsync("tabs.js: isAgentWindow + open defaults to isolated unfocused window unless current_window: true", async () => {
+  await withMockChrome(async ({ calls }) => {
+    assert.equal(isAgentWindow(900), false);
+    assert.equal(isAgentWindow(null), false);
+
+    const res1 = await rpcTabs({ action: "open", url: "https://example.com", wait_for_load: false });
+    assert.equal(calls.windowsCreate.length, 1);
+    assert.equal(calls.windowsCreate[0].focused, false);
+    assert.equal(res1.agent_id, "__isolated__");
+    assert.equal(isAgentWindow(res1.window_id), true);
+
+    // Subsequent open reuses the same unfocused agent window
+    const res2 = await rpcTabs({ action: "open", url: "https://example.org", wait_for_load: false });
+    assert.equal(calls.windowsCreate.length, 1);
+    assert.equal(res2.window_id, res1.window_id);
+    assert.equal(calls.tabsCreate.length, 1);
+    assert.equal(calls.tabsCreate[0].windowId, res1.window_id);
+
+    // Explicit current_window: true bypasses isolated window and opens in background
+    const res3 = await rpcTabs({
+      action: "open",
+      url: "https://example.net",
+      current_window: true,
+      wait_for_load: false,
+    });
+    assert.equal(res3.agent_id, null);
+    assert.equal(calls.tabsCreate.length, 2);
+    assert.equal(calls.tabsCreate[1].active, false);
+    assert.equal(calls.windowsUpdate.length, 0);
+  });
+});
+
+await testAsync("tabs.js: select and claim never focus window unless focused: true; focus defaults focused: true", async () => {
+  await withMockChrome(async ({ calls, tabsById }) => {
+    tabsById.set(77, { id: 77, windowId: 1, url: "https://user.app", title: "User Tab", active: false, status: "complete" });
+
+    const selDefault = await rpcTabs({ action: "select", tab_id: "77" });
+    assert.equal(selDefault.focused, false);
+    assert.equal(calls.windowsUpdate.length, 0);
+
+    const claimDefault = await rpcTabs({ action: "claim", tab_id: "77" });
+    assert.equal(claimDefault.focused, false);
+    assert.equal(calls.windowsUpdate.length, 0);
+
+    const selExplicit = await rpcTabs({ action: "select", tab_id: "77", focused: true });
+    assert.equal(selExplicit.focused, true);
+    assert.equal(calls.windowsUpdate.length, 1);
+    assert.deepEqual(calls.windowsUpdate[0], { windowId: 1, opts: { focused: true } });
+
+    const focusDefault = await rpcTabs({ action: "focus", tab_id: "77" });
+    assert.equal(focusDefault.focused, true);
+    assert.equal(calls.windowsUpdate.length, 2);
+  });
+});
+
+await testAsync("snapshot.js: never activates background tab in user window, skips screenshot cleanly, and never uses chrome.debugger", async () => {
+  await withMockChrome(async ({ calls, tabsById }) => {
+    const userBgTab = {
+      id: 42,
+      windowId: 1,
+      url: "https://example.com/bg",
+      title: "Background User Tab",
+      active: false,
+      status: "complete",
+    };
+    tabsById.set(42, userBgTab);
+
+    // Visual mode on user background tab -> skips screenshot, zero tab activation, zero debugger
+    const vis = await rpcSnapshot({ mode: "visual", tab_id: "42" });
+    assert.equal(vis.screenshot_skipped, "background_tab_no_focus_steal");
+    assert.equal(vis.screenshot_jpeg_b64, undefined);
+    assert.ok(vis.hint.includes("mode='semantic'"));
+    assert.equal(calls.tabsUpdate.length, 0);
+    assert.equal(calls.captureVisibleTab.length, 0);
+    assert.equal(calls.debuggerAttach.length, 0);
+
+    // Hybrid mode on user background tab -> runs semantic walk silently with wantSom=false, skips screenshot
+    const hyb = await rpcSnapshot({ mode: "hybrid", tab_id: "42" });
+    assert.equal(hyb.screenshot_skipped, "background_tab_no_focus_steal");
+    assert.equal(hyb.screenshot_jpeg_b64, undefined);
+    assert.deepEqual(hyb.rows, ['[1] button "Silent Read"']);
+    assert.equal(calls.tabsUpdate.length, 0);
+    assert.equal(calls.captureVisibleTab.length, 0);
+    assert.equal(calls.executeScript.length, 1);
+    assert.equal(calls.executeScript[0].args[3], false);
+    assert.equal(calls.debuggerAttach.length, 0);
+
+    // Agent background window tab -> captures silently via captureVisibleTab without debugger
+    agentWindows.set("__isolated__", 900);
+    const agentBgTab = {
+      id: 88,
+      windowId: 900,
+      url: "https://example.com/agent",
+      title: "Agent Tab",
+      active: false,
+      status: "complete",
+    };
+    tabsById.set(88, agentBgTab);
+    const agentVis = await rpcSnapshot({ mode: "visual", tab_id: "88" });
+    assert.equal(agentVis.screenshot_skipped, undefined);
+    assert.equal(agentVis.screenshot_jpeg_b64, "ZmFrZWpwZWc=");
+    assert.equal(calls.captureVisibleTab.length, 1);
+    assert.equal(calls.captureVisibleTab[0].windowId, 900);
+    assert.equal(calls.debuggerAttach.length, 0);
+  });
+
+  // Static check: snapshot.js never calls chrome.debugger
+  const snapSrc = readFileSync(new URL("../extension/lib/snapshot.js", import.meta.url), "utf8");
+  assert.equal(snapSrc.includes("chrome.debugger"), false, "snapshot.js must never call chrome.debugger");
 });
 
 if (failed > 0) {

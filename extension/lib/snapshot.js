@@ -19,7 +19,7 @@ import {
   executeScriptWithDialogGuard,
 } from "./debugger.js";
 import { waitIfTabPaused } from "./visuals.js";
-import { resolveTab } from "./tabs.js";
+import { isAgentWindow, resolveTab } from "./tabs.js";
 import { injectedSnapshotPass } from "./dom_walker.js";
 import { mergeChildFrameSnapshots } from "./frame_routing.js";
 
@@ -27,6 +27,8 @@ import { mergeChildFrameSnapshots } from "./frame_routing.js";
 // Serialize and pace captureVisibleTab calls across concurrent agents to avoid quota errors.
 const CAPTURE_QUOTA_MAX = 2;
 const CAPTURE_QUOTA_WINDOW_MS = 1010;
+const BG_TAB_NO_FOCUS_STEAL_HINT =
+  "Tab is in the background of your active Chrome window. Use mode='semantic' for silent background reading, or open tabs via browser_tabs(action='open') to use an isolated background window for visual screenshots without stealing focus.";
 const captureTimestamps = [];
 let captureChain = Promise.resolve();
 let captureQueuedCount = 0;
@@ -59,7 +61,7 @@ async function waitForCaptureQuotaSlot() {
   }
 }
 
-async function captureTabJpegBase64(tab, quality, knownActive = false) {
+async function captureTabJpegBase64(tab, quality, knownActive = false, allowActivate = false) {
   const contended = captureQueuedCount > 0;
   captureQueuedCount += 1;
   try {
@@ -70,7 +72,11 @@ async function captureTabJpegBase64(tab, quality, knownActive = false) {
         const currentTab = await chrome.tabs.get(tab.id);
         windowId = currentTab.windowId;
         if (!currentTab.active) {
-          await chrome.tabs.update(currentTab.id, { active: true });
+          if (isAgentWindow(windowId) || allowActivate === true) {
+            await chrome.tabs.update(currentTab.id, { active: true });
+          } else {
+            return null;
+          }
         }
       }
       const q = Math.max(10, Math.min(100, Number(quality) || 55));
@@ -187,9 +193,15 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   const diffMode = params.since === "latest";
   const rawQuality = Number(params.quality ?? params.screenshot_quality);
   const quality = Number.isFinite(rawQuality) && rawQuality > 0 ? Math.max(20, Math.min(95, Math.round(rawQuality))) : 55;
-  const wantScreenshot =
+  const allowActivate = params.allow_activate === true;
+  const canCaptureWithoutStealingFocus =
+    Boolean(tab.active) || isAgentWindow(tab.windowId) || allowActivate;
+  const requestedScreenshot =
     mode === "hybrid" || mode === "visual" || params.include_screenshot === true;
-  const wantSom = mode === "hybrid" || (params.include_screenshot === true && mode !== "visual");
+  const skippedScreenshot = requestedScreenshot && !canCaptureWithoutStealingFocus;
+  const wantScreenshot = requestedScreenshot && canCaptureWithoutStealingFocus;
+  const wantSom =
+    wantScreenshot && (mode === "hybrid" || (params.include_screenshot === true && mode !== "visual"));
 
   const existingDialog = activeDialogs.get(tab.id);
   if (existingDialog) {
@@ -204,9 +216,42 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   }
 
   if (mode === "visual") {
+    if (!canCaptureWithoutStealingFocus) {
+      return {
+        mode: "visual",
+        tab_id: String(tab.id),
+        window_id: tab.windowId,
+        url: tab.url || "",
+        title: tab.title || "",
+        diff: false,
+        tree: "",
+        rows: [],
+        screenshot_skipped: "background_tab_no_focus_steal",
+        hint: BG_TAB_NO_FOCUS_STEAL_HINT,
+      };
+    }
     const pendingCleanup = pendingSomCleanup.get(tab.id);
     if (pendingCleanup) await pendingCleanup;
-    const screenshot_jpeg_b64 = await captureTabJpegBase64(tab, quality, Boolean(tab.active));
+    const screenshot_jpeg_b64 = await captureTabJpegBase64(
+      tab,
+      quality,
+      Boolean(tab.active),
+      allowActivate
+    );
+    if (screenshot_jpeg_b64 === null) {
+      return {
+        mode: "visual",
+        tab_id: String(tab.id),
+        window_id: tab.windowId,
+        url: tab.url || "",
+        title: tab.title || "",
+        diff: false,
+        tree: "",
+        rows: [],
+        screenshot_skipped: "background_tab_no_focus_steal",
+        hint: BG_TAB_NO_FOCUS_STEAL_HINT,
+      };
+    }
     return {
       tab_id: String(tab.id),
       window_id: tab.windowId,
@@ -311,12 +356,23 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
     out.truncated = snap.truncated;
   }
 
+  if (skippedScreenshot) {
+    out.screenshot_skipped = "background_tab_no_focus_steal";
+    out.hint = BG_TAB_NO_FOCUS_STEAL_HINT;
+  }
+
   if (wantScreenshot) {
     const somRendered = Boolean(
       snap?.som_rendered || results.some((r) => r && r.result && r.result.som_rendered)
     );
     try {
-      out.screenshot_jpeg_b64 = await captureTabJpegBase64(tab, quality, tabIsActive);
+      const b64 = await captureTabJpegBase64(tab, quality, tabIsActive, allowActivate);
+      if (b64 === null) {
+        out.screenshot_skipped = "background_tab_no_focus_steal";
+        out.hint = BG_TAB_NO_FOCUS_STEAL_HINT;
+      } else {
+        out.screenshot_jpeg_b64 = b64;
+      }
     } finally {
       if (somRendered) {
         // Non-blocking cleanup: screenshot is already captured; pendingSomCleanup ensures
