@@ -1425,6 +1425,429 @@ test("visuals.js: 2-click shield takeover confirmation, timeout disarm, explicit
   }
 });
 
+// ---------------------------------------------------------------------------
+// Deterministic property/fuzz invariant tests (260 seeded cases)
+// Covers: parseFrameRef, formatFrameRef, isCrossOriginFrameUrl, mergeChildFrameSnapshots
+// ---------------------------------------------------------------------------
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick(rng, arr) {
+  return arr[Math.floor(rng() * arr.length)];
+}
+
+function randInt(rng, min, max) {
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+test("property/fuzz (80 seeded cases): parseFrameRef & formatFrameRef round-trip and adversarial frame IDs", () => {
+  const rng = mulberry32(0xc0de_f001);
+  const localRefGenerators = [
+    () => String(randInt(rng, 1, 9999)),
+    () => `el_${randInt(rng, 0, 999)}`,
+    () => `r${randInt(rng, 1, 50)}:sub${randInt(rng, 1, 50)}`,
+    () => `btn-${randInt(rng, 1, 500)}`,
+  ];
+  const adversarialInputs = [
+    null,
+    undefined,
+    "",
+    "   ",
+    "[]",
+    "[   ]",
+    "f:12",
+    "f0:12",
+    "f000:42",
+    "[f0:9]",
+    "f-1:12",
+    "f-999:1",
+    "[f-7:3]",
+    "f7:",
+    "f7:   ",
+    "fNaN:1",
+    "fInfinity:1",
+    "f1.5:2",
+    "f 7:12",
+    "f7 :12",
+    "[unclosed",
+    "unopened]",
+    0,
+    -5,
+    NaN,
+    Infinity,
+    true,
+    false,
+    {},
+    [],
+    ["f4:8"],
+    "f9999999999999999999999999999999:1",
+  ];
+
+  for (let i = 0; i < 80; i += 1) {
+    // 1. Positive frameId round-trip invariant
+    const frameId = randInt(rng, 1, 250000);
+    const localRef = pick(rng, localRefGenerators)();
+    const formatted = formatFrameRef(frameId, localRef);
+    assert.equal(formatted, `f${frameId}:${localRef}`, `case ${i}: formatFrameRef positive`);
+
+    const parsed = parseFrameRef(formatted);
+    assert.deepEqual(parsed, { frameId, localRef }, `case ${i}: parseFrameRef round-trip`);
+
+    // Case-insensitive + bracketed + padded round-trip
+    const prefix = rng() < 0.5 ? "f" : "F";
+    const padL = rng() < 0.5 ? "  " : "\t";
+    const padR = rng() < 0.5 ? " " : "\n";
+    const bracketed = `${padL}[${padR}${prefix}${frameId}:${localRef}${padL}]${padR}`;
+    assert.deepEqual(
+      parseFrameRef(bracketed),
+      { frameId, localRef },
+      `case ${i}: bracketed/case-insensitive round-trip`
+    );
+
+    // 2. Main-frame (0 / null / undefined) formatting invariant
+    const mainId = pick(rng, [0, null, undefined]);
+    const numericLocal = String(randInt(rng, 1, 9999));
+    const formattedMain = formatFrameRef(mainId, numericLocal);
+    assert.equal(formattedMain, numericLocal, `case ${i}: formatFrameRef main frame`);
+    assert.deepEqual(
+      parseFrameRef(formattedMain),
+      { frameId: null, localRef: numericLocal },
+      `case ${i}: parseFrameRef main frame`
+    );
+
+    // 3. Adversarial input invariants (never throws, valid return shape)
+    const adv =
+      i < adversarialInputs.length
+        ? adversarialInputs[i]
+        : `${pick(rng, ["f", "F", "x", "[", ""])}${pick(rng, ["-", "0", "", "abc", String(randInt(rng, -50, 50))])}${pick(rng, [":", "::", "", " "])}${pick(rng, ["", "   ", "1", "a:b", "]"])}`;
+    const res = parseFrameRef(adv);
+    assert.equal(typeof res, "object", `case ${i}: result must be object`);
+    assert.equal(typeof res.localRef, "string", `case ${i}: localRef must be string`);
+    assert.ok(
+      res.frameId === null || (typeof res.frameId === "number" && Number.isFinite(res.frameId) && res.frameId > 0),
+      `case ${i}: frameId must be null or positive finite number, got ${res.frameId} for ${JSON.stringify(adv)}`
+    );
+  }
+});
+
+test("property/fuzz (80 seeded cases): isCrossOriginFrameUrl scheme, origin, port, and invalid URL invariants", () => {
+  const rng = mulberry32(0xc0de_f002);
+  const hosts = [
+    "app.example.com",
+    "checkout.stripe.com",
+    "cdn.partner.org",
+    "127.0.0.1",
+    "localhost",
+    "sub.a.b.test",
+  ];
+  const badSchemes = [
+    "javascript:alert(1)",
+    "javascript:void(0)",
+    "data:text/html,<script>alert(1)</script>",
+    "data:text/plain;base64,SGVsbG8=",
+    "blob:https://evil.example.org/550e8400-e29b-41d4-a716-446655440000",
+    "blob:null/1234",
+    "chrome-extension://abcdefghijklmnop/popup.html",
+    "chrome://settings",
+    "about:blank",
+    "about:srcdoc",
+    "file:///etc/passwd",
+    "ftp://files.example.org/pub",
+    "ws://socket.example.org/live",
+    "wss://socket.example.org/live",
+    "mailto:user@example.org",
+    "tel:+15551234567",
+    "vbscript:msgbox(1)",
+    "filesystem:https://other.example.org/temporary/a.html",
+  ];
+  const malformed = [
+    "",
+    "   ",
+    null,
+    undefined,
+    0,
+    42,
+    true,
+    {},
+    [],
+    "not-a-url",
+    "//evil.example.org/frame",
+    "https://",
+    "http://[invalid-ipv6",
+    "http://exa mple.com/a",
+  ];
+
+  for (let i = 0; i < 80; i += 1) {
+    const schemeA = rng() < 0.5 ? "https:" : "http:";
+    const hostA = pick(rng, hosts);
+    const portA = pick(rng, ["", ":8080", ":3000", ":8443", schemeA === "https:" ? ":443" : ":80"]);
+    const pathA = `/p/${randInt(rng, 1, 999)}?k=${randInt(rng, 1, 99)}#h${i}`;
+    const mainUrl = `${schemeA}//${hostA}${portA}${pathA}`;
+
+    // Same-origin with different path/query/hash (and default port normalization) -> MUST be false
+    const defaultPort = schemeA === "https:" ? ":443" : ":80";
+    const samePort = portA === "" ? (rng() < 0.5 ? defaultPort : "") : portA === defaultPort ? "" : portA;
+    const sameOriginUrl = `${schemeA}//${hostA}${samePort}/other/${i}?x=1#frag`;
+    assert.equal(
+      isCrossOriginFrameUrl(mainUrl, sameOriginUrl),
+      false,
+      `case ${i}: same-origin must be false (${mainUrl} vs ${sameOriginUrl})`
+    );
+
+    // Cross-origin via host, port, or scheme change -> MUST be true and symmetric
+    const mutation = i % 3;
+    let crossUrl;
+    if (mutation === 0) {
+      const otherHost = hosts[(hosts.indexOf(hostA) + 1 + (i % (hosts.length - 1))) % hosts.length];
+      crossUrl = `${schemeA}//${otherHost}${portA}/embed/${i}`;
+    } else if (mutation === 1) {
+      const otherScheme = schemeA === "https:" ? "http:" : "https:";
+      crossUrl = `${otherScheme}//${hostA}/embed/${i}`;
+    } else {
+      const otherPort = portA === ":9090" ? ":9091" : ":9090";
+      crossUrl = `${schemeA}//${hostA}${otherPort}/embed/${i}`;
+    }
+    assert.equal(
+      isCrossOriginFrameUrl(mainUrl, crossUrl),
+      true,
+      `case ${i}: cross-origin must be true (${mainUrl} vs ${crossUrl})`
+    );
+    assert.equal(
+      isCrossOriginFrameUrl(crossUrl, mainUrl),
+      true,
+      `case ${i}: cross-origin must be symmetric (${crossUrl} vs ${mainUrl})`
+    );
+
+    // Malicious / non-http(s) scheme -> MUST be false
+    const badSchemeUrl = badSchemes[i % badSchemes.length];
+    assert.equal(
+      isCrossOriginFrameUrl(mainUrl, badSchemeUrl),
+      false,
+      `case ${i}: non-http(s) scheme must be rejected (${badSchemeUrl})`
+    );
+
+    // Malformed / non-string frameUrl or mainUrl -> MUST be false (never throws)
+    const badVal = malformed[i % malformed.length];
+    assert.equal(
+      isCrossOriginFrameUrl(mainUrl, badVal),
+      false,
+      `case ${i}: malformed frameUrl must be false (${JSON.stringify(badVal)})`
+    );
+    assert.equal(
+      isCrossOriginFrameUrl(badVal, crossUrl),
+      false,
+      `case ${i}: malformed mainUrl must be false (${JSON.stringify(badVal)})`
+    );
+  }
+});
+
+test("property/fuzz (100 seeded cases): mergeChildFrameSnapshots cap, origin, sanitization, and blocker-dedup invariants", () => {
+  const rng = mulberry32(0xc0de_f003);
+  const blockerPool = [
+    "cookie_banner",
+    "captcha_iframe",
+    "login_wall",
+    "paywall",
+    "modal_backdrop",
+    "age_gate",
+    "newsletter_popup",
+  ];
+  const maliciousUrls = [
+    "javascript:alert(1)",
+    "data:text/html,<b>x</b>",
+    "chrome-extension://abcdefghijklmnop/frame.html",
+    "about:blank",
+    "file:///etc/hosts",
+    "blob:https://evil.example.org/abc",
+    "not-a-url",
+    "",
+  ];
+
+  for (let c = 0; c < 100; c += 1) {
+    const mainScheme = rng() < 0.7 ? "https:" : "http:";
+    const mainHost = `host-${c % 5}.example.com`;
+    const mainUrl = `${mainScheme}//${mainHost}/page/${c}?token=main`;
+
+    const mainRowCount = randInt(rng, 0, 4);
+    const mainRows = [];
+    for (let r = 1; r <= mainRowCount; r += 1) {
+      mainRows.push(`[${r}] button "Main ${c}-${r}"`);
+    }
+    const mainBlockers = [];
+    const mainBlockerCount = randInt(rng, 0, 4);
+    for (let b = 0; b < mainBlockerCount; b += 1) {
+      mainBlockers.push(pick(rng, blockerPool));
+    }
+    const mainResult = {
+      url: mainUrl,
+      rows: [...mainRows],
+      blockers: [...mainBlockers],
+    };
+
+    const entryCount = randInt(rng, 0, 18);
+    const frameEntries = [];
+    const expectedForbiddenOrigins = new Set([new URL(mainUrl).origin]);
+
+    for (let e = 0; e < entryCount; e += 1) {
+      const kind = rng();
+      if (kind < 0.1) {
+        // Malformed entry
+        frameEntries.push(pick(rng, [null, undefined, { frameId: 500 + e, result: null }, { frameId: "7", result: { url: "https://x.example.org/", rows: ['[1] button "X"'] } }]));
+        continue;
+      }
+      if (kind < 0.22) {
+        // Adversarial frameId (0, -0, negative integers)
+        frameEntries.push({
+          frameId: pick(rng, [0, -0, -1, -randInt(rng, 2, 50)]),
+          result: {
+            url: `https://adv-${e}.example.org/f`,
+            rows: ['[1] button "Adversarial"'],
+            blockers: ["should_never_appear_adv"],
+          },
+        });
+        continue;
+      }
+      if (kind < 0.36) {
+        // Same-origin child frame (must be skipped along with its blockers)
+        frameEntries.push({
+          frameId: 100 + e,
+          result: {
+            url: `${mainScheme}//${mainHost}/same-origin-${e}?q=1`,
+            rows: ['[1] input "Same Origin"'],
+            blockers: ["should_never_appear_same_origin"],
+          },
+        });
+        continue;
+      }
+      if (kind < 0.5) {
+        // Malicious / non-http(s) URL scheme (must be skipped along with its blockers)
+        frameEntries.push({
+          frameId: 200 + e,
+          result: {
+            url: pick(rng, maliciousUrls),
+            rows: ['[1] button "Malicious"'],
+            blockers: ["should_never_appear_malicious"],
+          },
+        });
+        continue;
+      }
+
+      // Valid cross-origin frame (sometimes empty rows, sometimes large row count)
+      const frameId = e + 1;
+      const crossUrl = `https://widget-${c}-${e}.partner.org/embed/${e}?secret=tok_${e}#frag_${e}`;
+      const rowCount = rng() < 0.15 ? 0 : randInt(rng, 1, 14);
+      const rows = [];
+      for (let r = 1; r <= rowCount; r += 1) {
+        if (rng() < 0.1) rows.push(pick(rng, [null, ""]));
+        rows.push(`[${r}] button "W${frameId}-${r}"`);
+      }
+      const blockers = [];
+      const bCount = randInt(rng, 0, 4);
+      for (let b = 0; b < bCount; b += 1) {
+        blockers.push(rng() < 0.2 ? pick(rng, ["", null, 42]) : pick(rng, blockerPool));
+      }
+      frameEntries.push({
+        frameId,
+        result: { url: crossUrl, rows, blockers },
+      });
+    }
+
+    // Exercise default caps on most cases and custom tighter caps on every 5th case
+    const useCustomCaps = c % 5 === 0;
+    const opts = useCustomCaps
+      ? { maxFrames: randInt(rng, 2, 6), maxRowsPerFrame: randInt(rng, 2, 5), maxTotalChildRows: randInt(rng, 5, 15) }
+      : {};
+    const maxFramesLimit = useCustomCaps ? opts.maxFrames : 8;
+    const maxRowsPerFrameLimit = useCustomCaps ? opts.maxRowsPerFrame : 40;
+    const maxTotalChildRowsLimit = useCustomCaps ? opts.maxTotalChildRows : 160;
+
+    const merged = mergeChildFrameSnapshots(mainResult, frameEntries, mainUrl, opts);
+
+    // Invariant 1: Input arrays not mutated & main rows preserved at start
+    assert.deepEqual(mainResult.rows, mainRows, `case ${c}: mainResult.rows must not be mutated`);
+    assert.deepEqual(mainResult.blockers, mainBlockers, `case ${c}: mainResult.blockers must not be mutated`);
+    assert.deepEqual(
+      merged.rows.slice(0, mainRows.length),
+      mainRows,
+      `case ${c}: main rows must be preserved verbatim at prefix`
+    );
+
+    // Invariant 2: 8-frame cap (or configured maxFrames) strictly enforced
+    assert.ok(
+      merged.frames.length <= maxFramesLimit,
+      `case ${c}: frames.length (${merged.frames.length}) exceeded cap ${maxFramesLimit}`
+    );
+
+    // Invariant 3: Per-frame and total child row caps strictly enforced
+    let totalChildRows = 0;
+    const frameIdsInOutput = new Set();
+    for (const f of merged.frames) {
+      assert.ok(typeof f.frame_id === "number" && f.frame_id > 0, `case ${c}: invalid frame_id ${f.frame_id}`);
+      assert.equal(
+        isCrossOriginFrameUrl(mainUrl, f.url),
+        true,
+        `case ${c}: merged frame must be cross-origin http(s): ${f.url}`
+      );
+      assert.ok(
+        !expectedForbiddenOrigins.has(new URL(f.url).origin),
+        `case ${c}: same-origin leaked into merged.frames`
+      );
+      assert.ok(
+        f.count >= 1 && f.count <= maxRowsPerFrameLimit,
+        `case ${c}: frame count ${f.count} outside [1, ${maxRowsPerFrameLimit}]`
+      );
+      totalChildRows += f.count;
+      frameIdsInOutput.add(f.frame_id);
+    }
+    assert.ok(
+      totalChildRows <= maxTotalChildRowsLimit,
+      `case ${c}: totalChildRows (${totalChildRows}) exceeded cap ${maxTotalChildRowsLimit}`
+    );
+
+    // Invariant 4: Child rows headers strip query/hash & rewritten refs round-trip via parseFrameRef
+    const childRows = merged.rows.slice(mainRows.length);
+    let currentFrameId = null;
+    for (const row of childRows) {
+      if (row === "[truncated: frame_cap]") continue;
+      if (row.startsWith("# frame f")) {
+        const hm = /^# frame f(\d+) \((.+)\)$/.exec(row);
+        assert.ok(hm, `case ${c}: malformed frame header row: ${row}`);
+        currentFrameId = Number.parseInt(hm[1], 10);
+        const headerUrl = hm[2];
+        assert.ok(frameIdsInOutput.has(currentFrameId), `case ${c}: header frameId ${currentFrameId} not in frames`);
+        assert.ok(!headerUrl.includes("?"), `case ${c}: header URL leaked query string: ${headerUrl}`);
+        assert.ok(!headerUrl.includes("#"), `case ${c}: header URL leaked hash fragment: ${headerUrl}`);
+      } else {
+        const rm = /^\[(f\d+:\d+)\]/.exec(row);
+        assert.ok(rm, `case ${c}: child row missing rewritten [f<id>:<n>] ref: ${row}`);
+        const parsed = parseFrameRef(rm[1]);
+        assert.equal(parsed.frameId, currentFrameId, `case ${c}: ref frameId mismatch for row ${row}`);
+      }
+    }
+
+    // Invariant 5: Blocker deduplication & zero leakage from skipped frames
+    const uniqueBlockers = new Set(merged.blockers);
+    assert.equal(
+      uniqueBlockers.size,
+      merged.blockers.length,
+      `case ${c}: duplicate blockers found: ${JSON.stringify(merged.blockers)}`
+    );
+    for (const b of merged.blockers) {
+      assert.equal(typeof b, "string", `case ${c}: non-string blocker leaked: ${JSON.stringify(b)}`);
+      assert.ok(b.length > 0, `case ${c}: empty blocker leaked`);
+      assert.ok(!b.startsWith("should_never_appear_"), `case ${c}: skipped-frame blocker leaked: ${b}`);
+    }
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
