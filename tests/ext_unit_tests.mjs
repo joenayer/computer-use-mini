@@ -1196,6 +1196,235 @@ test("transport.js & background.js: graceful daemon_restarting defers reconnect 
   assert.ok(bgSrc.includes("deferReconnectForRestart("));
 });
 
+import { injectedUpdateVisualIndicator } from "../extension/lib/visuals.js";
+
+test("visuals.js: 2-click shield takeover confirmation, timeout disarm, explicit button, double-Escape, and zero onActivated takeover", () => {
+  // Static check: chrome.tabs.onActivated must never trigger takeover
+  const visualsSrc = readFileSync(new URL("../extension/lib/visuals.js", import.meta.url), "utf8");
+  const bgSrc = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+  assert.equal(visualsSrc.includes("onActivated"), false, "visuals.js must not bind chrome.tabs.onActivated");
+  assert.equal(bgSrc.includes("onActivated"), false, "background.js must not bind chrome.tabs.onActivated");
+
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevChrome = globalThis.chrome;
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+  const prevDateNow = Date.now;
+
+  const sentMessages = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  let nowMs = 10_000;
+
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const children = [];
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      id: "",
+      className: "",
+      title: "",
+      _text: "",
+      style: { cssText: "" },
+      children,
+      shadowRoot: null,
+      parentNode: null,
+      get textContent() { return this._text; },
+      set textContent(v) {
+        this._text = String(v ?? "");
+        if (v === "") children.length = 0;
+      },
+      setAttribute(k, v) {
+        const s = String(v);
+        attrs.set(k, s);
+        if (k === "id") this.id = s;
+        if (k === "class") this.className = s;
+      },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      append(...nodes) {
+        for (const n of nodes) {
+          n.parentNode = this;
+          children.push(n);
+        }
+      },
+      appendChild(n) { n.parentNode = this; children.push(n); return n; },
+      remove() {
+        if (this.parentNode) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+      },
+      attachShadow() {
+        this.shadowRoot = makeNode("#shadow");
+        return this.shadowRoot;
+      },
+      addEventListener(type, fn, opts) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        const list = listeners.get(type);
+        list.push(fn);
+        if (opts?.signal) {
+          opts.signal.addEventListener("abort", () => {
+            const idx = list.indexOf(fn);
+            if (idx >= 0) list.splice(idx, 1);
+          }, { once: true });
+        }
+      },
+      dispatch(type, evt = {}) {
+        const e = {
+          type,
+          isTrusted: true,
+          repeat: false,
+          preventDefault() { this.defaultPrevented = true; },
+          stopPropagation() { this.propagationStopped = true; },
+          stopImmediatePropagation() { this.immediateStopped = true; },
+          ...evt,
+        };
+        for (const fn of [...(listeners.get(type) || [])]) fn(e);
+        return e;
+      },
+      querySelector(sel) {
+        const match = (n) => {
+          if (sel.startsWith(".")) {
+            const cls = sel.slice(1);
+            return String(n.className || "").split(/\s+/).includes(cls);
+          }
+          if (sel.startsWith("[") && sel.endsWith("]")) {
+            return n.getAttribute(sel.slice(1, -1)) !== null;
+          }
+          return false;
+        };
+        const walk = (root) => {
+          for (const c of root.children) {
+            if (match(c)) return c;
+            const found = walk(c);
+            if (found) return found;
+          }
+          return null;
+        };
+        return walk(this);
+      },
+    };
+    return node;
+  };
+
+  try {
+    const winListeners = new Map();
+    const docEl = makeNode("html");
+    const headEl = makeNode("head");
+    globalThis.window = {
+      addEventListener(type, fn, opts) {
+        if (!winListeners.has(type)) winListeners.set(type, []);
+        const list = winListeners.get(type);
+        list.push(fn);
+        if (opts?.signal) {
+          opts.signal.addEventListener("abort", () => {
+            const idx = list.indexOf(fn);
+            if (idx >= 0) list.splice(idx, 1);
+          }, { once: true });
+        }
+      },
+      dispatch(type, evt = {}) {
+        const e = {
+          type,
+          isTrusted: true,
+          repeat: false,
+          preventDefault() { this.defaultPrevented = true; },
+          stopPropagation() { this.propagationStopped = true; },
+          stopImmediatePropagation() { this.immediateStopped = true; },
+          ...evt,
+        };
+        for (const fn of [...(winListeners.get(type) || [])]) fn(e);
+        return e;
+      },
+    };
+    globalThis.document = {
+      documentElement: docEl,
+      head: headEl,
+      createElement: (tag) => makeNode(tag),
+      getElementById: (id) => docEl.children.find((c) => c.id === id) || null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+    globalThis.chrome = {
+      runtime: { sendMessage: (m) => sentMessages.push(m) },
+    };
+    globalThis.setTimeout = (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    };
+    globalThis.clearTimeout = (id) => { timers.delete(id); };
+    Date.now = () => nowMs;
+
+    const visual = { enabled: true, show_border: true, show_cursor: false, name: "Agent", color: "#E84A27" };
+    injectedUpdateVisualIndicator(visual, null, { mode: "working" });
+
+    const host = globalThis.document.getElementById("__mini_mcp_ind__");
+    assert.ok(host, "expected visual overlay host element");
+    const shield = host.shadowRoot.querySelector(".shield");
+    const dock = host.shadowRoot.querySelector(".dock");
+    assert.ok(shield && dock, "expected shield and dock inside shadowRoot");
+
+    // (a) Single click on shield arms confirmation WITHOUT triggering takeover
+    shield.dispatch("click", { isTrusted: true });
+    assert.equal(sentMessages.length, 0, "single click must NOT trigger takeover");
+    assert.equal(host.getAttribute("data-takeover-armed"), "1");
+    assert.equal(dock.className, "dock armed");
+    assert.ok(dock.querySelector(".sub").textContent.includes("click again within 3.5s"));
+    assert.equal(dock.querySelector("[data-mini-takeover]").textContent, "Take Over");
+    assert.equal(timers.size, 1, "expected 3.5s disarm timer to be scheduled");
+    const [timerId, timerEntry] = Array.from(timers.entries())[0];
+    assert.equal(timerEntry.ms, 3500);
+
+    // (c) Timeout disarms without triggering takeover
+    timers.delete(timerId);
+    timerEntry.fn();
+    assert.equal(sentMessages.length, 0, "timeout must NOT trigger takeover");
+    assert.equal(host.getAttribute("data-takeover-armed"), "0");
+    assert.equal(dock.className, "dock");
+    assert.equal(dock.querySelector("[data-mini-takeover]").textContent, "Take control");
+
+    // (b) First click arms, second click within window triggers takeover
+    shield.dispatch("click", { isTrusted: true });
+    assert.equal(sentMessages.length, 0);
+    assert.equal(host.getAttribute("data-takeover-armed"), "1");
+    shield.dispatch("click", { isTrusted: true });
+    assert.equal(sentMessages.length, 1);
+    assert.deepEqual(sentMessages[0], { type: "mini_control", action: "take_control" });
+    assert.equal(host.getAttribute("data-takeover-armed"), "0");
+    assert.equal(timers.size, 0, "confirm timer must be cleared after second click");
+
+    // Explicit Take Over button triggers takeover immediately
+    dock.querySelector("[data-mini-takeover]").dispatch("click", { isTrusted: true });
+    assert.equal(sentMessages.length, 2);
+    assert.deepEqual(sentMessages[1], { type: "mini_control", action: "take_control" });
+
+    // (d) Double-Escape still works as emergency stop (repeat-guarded)
+    globalThis.window.dispatch("keydown", { key: "Escape", isTrusted: true, repeat: false });
+    assert.equal(sentMessages.length, 2, "single Escape must not trigger takeover");
+    nowMs += 200;
+    globalThis.window.dispatch("keydown", { key: "Escape", isTrusted: true, repeat: true });
+    assert.equal(sentMessages.length, 2, "key-repeat Escape must not trigger takeover");
+    globalThis.window.dispatch("keydown", { key: "Escape", isTrusted: true, repeat: false });
+    assert.equal(sentMessages.length, 3, "second Escape within 450ms must trigger emergency stop");
+    assert.deepEqual(sentMessages[2], { type: "mini_control", action: "take_control" });
+
+    // Clean up abort controller
+    globalThis.window.__mcpVisualAbort?.abort();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.chrome = prevChrome;
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+    Date.now = prevDateNow;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

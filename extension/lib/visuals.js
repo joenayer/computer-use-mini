@@ -132,7 +132,7 @@ async function refreshTabOverlay(tabId) {
 }
 
 function injectedUpdateVisualIndicator(visual, point, control) {
-  const ID = "__mini_mcp_ind__", VER = "6";
+  const ID = "__mini_mcp_ind__", VER = "7";
   const mode = control?.mode || "working";
   if (mode === "remove" || (!visual && mode === "working") || (visual && !visual.enabled && mode === "working")) {
     try { window.__mcpVisualAbort?.abort(); } catch (_err) { /* abort controller already closed */ }
@@ -169,7 +169,10 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     const ac = new AbortController();
     window.__mcpVisualAbort = ac;
     const { signal } = ac;
+    const CONFIRM_MS = 3500;
+    let confirmTimer = null;
     signal.addEventListener("abort", () => {
+      if (confirmTimer !== null) { clearTimeout(confirmTimer); confirmTimer = null; }
       if (window.__mcpCursorRaf) { cancelAnimationFrame(window.__mcpCursorRaf); delete window.__mcpCursorRaf; }
       delete window.__mcpCursorPos;
       document.getElementById(ID)?.remove();
@@ -192,8 +195,9 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     const style = document.createElement("style");
     style.textContent = [
       ":host{all:initial}.shield,.frame,.cursor-layer{position:fixed;inset:0;pointer-events:none}",
-      ".shield{background:transparent;transition:background 160ms ease}.shield.active{pointer-events:auto;cursor:pointer;background:rgba(20,20,19,.035)}",
-      ".dock{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);pointer-events:auto;font-family:-apple-system,BlinkMacSystemFont,'DM Sans','Segoe UI',system-ui,sans-serif;background:#141413;color:#F5F3EE;border:1px solid #2C2C2A;border-radius:999px;box-shadow:0 10px 30px rgba(20,20,19,.32),0 1px 0 rgba(245,243,238,.06) inset;display:flex;align-items:center;gap:10px;padding:7px 10px 7px 14px;max-width:min(560px,calc(100vw - 32px));box-sizing:border-box;transition:border-color 180ms ease}",
+      ".shield{background:transparent;transition:background 160ms ease}.shield.active{pointer-events:auto;cursor:pointer;background:rgba(20,20,19,.035)}.shield.active.armed{background:rgba(245,158,11,.06)}",
+      ".dock{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);pointer-events:auto;font-family:-apple-system,BlinkMacSystemFont,'DM Sans','Segoe UI',system-ui,sans-serif;background:#141413;color:#F5F3EE;border:1px solid #2C2C2A;border-radius:999px;box-shadow:0 10px 30px rgba(20,20,19,.32),0 1px 0 rgba(245,243,238,.06) inset;display:flex;align-items:center;gap:10px;padding:7px 10px 7px 14px;max-width:min(560px,calc(100vw - 32px));box-sizing:border-box;transition:border-color 180ms ease,box-shadow 180ms ease}",
+      ".dock.armed{border-color:#F59E0B;box-shadow:0 10px 30px rgba(245,158,11,.25),0 0 0 1px rgba(245,158,11,.45)}",
       ".dock.card{border-radius:14px;flex-direction:column;align-items:stretch;padding:12px 14px;gap:8px;min-width:340px}",
       ".row,.left,.actions{display:flex;align-items:center;gap:8px}.row{justify-content:space-between;gap:10px}.left{min-width:0}.actions{gap:6px;flex:none}",
       ".dot{width:8px;height:8px;border-radius:50%;flex:none}.dot.pulse{animation:miniPulse 1.6s ease-in-out infinite}",
@@ -206,12 +210,46 @@ function injectedUpdateVisualIndicator(visual, point, control) {
       ".ring{position:fixed;width:20px;height:20px;border-radius:50%;border:2px solid transparent;opacity:.9;transform:scale(.4);transition:transform 320ms ease-out,opacity 320ms ease-out;pointer-events:none}",
     ].join("");
 
-    const shield = mk("div", "shield", undefined, { title: "Click anywhere to take control from the agent" });
+    const setArmedUi = (armed) => {
+      host.setAttribute("data-takeover-armed", armed ? "1" : "0");
+      const sh = shadow.querySelector(".shield"), dk = shadow.querySelector(".dock");
+      if (sh && host.getAttribute("data-shield-active") === "1") {
+        sh.className = armed ? "shield active armed" : "shield active";
+        sh.title = armed ? "Click again now to confirm takeover" : "Agent is active — click twice to take over";
+      }
+      if (!dk || dk.getAttribute("data-mode") !== "working") return;
+      dk.className = armed ? "dock armed" : "dock";
+      dk.style.borderColor = armed ? "#F59E0B" : "#2C2C2A";
+      const sub = dk.querySelector(".sub"), takeBtn = dk.querySelector("[data-mini-takeover]");
+      if (sub) sub.textContent = armed ? "Agent is active — click again within 3.5s to take over" : "Working · click twice or Esc ×2 to take over";
+      if (takeBtn) { takeBtn.textContent = armed ? "Take Over" : "Take control"; takeBtn.className = armed ? "btn-done" : "btn-ghost"; }
+    };
+    const disarmTakeover = () => {
+      if (confirmTimer !== null) { clearTimeout(confirmTimer); confirmTimer = null; }
+      if (host.getAttribute("data-takeover-armed") === "1") setArmedUi(false);
+    };
+    const armTakeover = () => {
+      if (host.getAttribute("data-shield-active") !== "1") return;
+      if (confirmTimer !== null) clearTimeout(confirmTimer);
+      setArmedUi(true);
+      confirmTimer = setTimeout(() => { confirmTimer = null; setArmedUi(false); }, CONFIRM_MS);
+    };
+    host.__mcpDisarmTakeover = disarmTakeover;
+
+    const shield = mk("div", "shield", undefined, { title: "Agent is active — click twice to take over" });
     for (const ev of ["pointerdown", "mousedown", "mouseup", "auxclick", "dblclick"]) {
       shield.addEventListener(ev, (e) => { if (e.isTrusted) { e.preventDefault(); e.stopPropagation(); } }, { signal });
     }
     shield.addEventListener("click", (e) => {
-      if (e.isTrusted) { e.preventDefault(); e.stopPropagation(); sendControl({ action: "take_control" }); }
+      if (!e.isTrusted) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (host.getAttribute("data-takeover-armed") === "1") {
+        disarmTakeover();
+        sendControl({ action: "take_control" });
+      } else {
+        armTakeover();
+      }
     }, { signal });
 
     const dock = mk("div", "dock");
@@ -230,6 +268,7 @@ function injectedUpdateVisualIndicator(visual, point, control) {
         lastEscAt = 0;
         e.preventDefault();
         e.stopImmediatePropagation();
+        disarmTakeover();
         sendControl({ action: "take_control" });
       } else {
         lastEscAt = now;
@@ -257,7 +296,8 @@ function injectedUpdateVisualIndicator(visual, point, control) {
 
   const shieldActive = mode === "working";
   host.setAttribute("data-shield-active", shieldActive ? "1" : "0");
-  if (shield) shield.className = shieldActive ? "shield active" : "shield";
+  if (!shieldActive) host.__mcpDisarmTakeover?.();
+  if (shield) shield.className = shieldActive ? (host.getAttribute("data-takeover-armed") === "1" ? "shield active armed" : "shield active") : "shield";
   if (frame) frame.style.boxShadow = showBorder ? `inset 0 0 0 2.5px ${accent}` : "none";
 
   // 3-state inline SVG favicon badge (active: #06b6d4, handoff/paused: #facc15, done: #22c55e)
@@ -302,9 +342,14 @@ function injectedUpdateVisualIndicator(visual, point, control) {
     };
 
     if (mode === "working") {
-      addBar("dot pulse", accent, name, "Working · click or Esc ×2 to take control", [
-        mk("button", "btn-ghost", "Take control", { title: "Pause agent so you can sign in or interact with this tab (Esc ×2)", onClick: () => sendControl({ action: "take_control" }) }),
-        mk("button", "btn-x", "×", { title: "Disconnect agent from this tab (Esc ×2 to pause)", aria: "Disconnect agent from this tab", onClick: () => sendControl({ action: "disconnect" }) }),
+      const takeBtn = mk("button", "btn-ghost", "Take control", {
+        title: "Pause agent so you can sign in or interact with this tab (Esc ×2)",
+        onClick: () => { host.__mcpDisarmTakeover?.(); sendControl({ action: "take_control" }); },
+      });
+      takeBtn.setAttribute("data-mini-takeover", "1");
+      addBar("dot pulse", accent, name, "Working · click twice or Esc ×2 to take over", [
+        takeBtn,
+        mk("button", "btn-x", "×", { title: "Disconnect agent from this tab (Esc ×2 to pause)", aria: "Disconnect agent from this tab", onClick: () => { host.__mcpDisarmTakeover?.(); sendControl({ action: "disconnect" }); } }),
       ]);
     } else if (mode === "user_control") {
       addBar("dot", "#15803D", "You're in control", `${name} paused`, [
@@ -483,4 +528,5 @@ export {
   pauseTabForHuman, resumeTabForAgent, releaseAllOverlaysOnDisconnect, pruneEmptyTabGroup,
   cleanupTabVisualsAndDebugger, disconnectAgentFromTab, waitIfTabPaused,
   refreshTabOverlay, applyVisualIndicator, getControlledTabsSnapshot,
+  injectedUpdateVisualIndicator,
 };
