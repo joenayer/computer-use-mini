@@ -148,22 +148,32 @@ try {
         $VbsPath = Join-Path $InstallRoot 'launch-headless.vbs'
         $EscapedRoot = $InstallRoot.Replace('"', '""')
         $EscapedDest = $DestPath.Replace('"', '""')
+        $EscapedBak = "$DestPath.bak".Replace('"', '""')
         $VbsBody = @"
+On Error Resume Next
+Set wmi = GetObject("winmgmts:\\.\root\cimv2")
+Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = 'mini-mcpd.exe'")
+If procs.Count > 0 Then WScript.Quit 0
+Set fso = CreateObject("Scripting.FileSystemObject")
+If (Not fso.FileExists("$EscapedDest")) And fso.FileExists("$EscapedBak") Then
+    fso.CopyFile "$EscapedBak", "$EscapedDest", True
+End If
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = "$EscapedRoot"
 sh.Run """$EscapedDest""", 0, False
 "@
         Set-Content -Path $VbsPath -Value $VbsBody -Encoding Unicode
         $Action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //NoLogo `"$VbsPath`"" -WorkingDirectory $InstallRoot
-        $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-        $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-        Register-ScheduledTask -TaskName 'ComputerUseMiniMcp' -Action $Action -Trigger $Trigger -Settings $Settings -Description 'computer-use-mini (mini-mcpd) headless MCP server' -Force | Out-Null
+        $TriggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+        $TriggerWatchdog = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName 'ComputerUseMiniMcp' -Action $Action -Trigger @($TriggerLogon, $TriggerWatchdog) -Settings $Settings -Description 'computer-use-mini (mini-mcpd) headless self-healing MCP server' -Force | Out-Null
         try {
             Start-ScheduledTask -TaskName 'ComputerUseMiniMcp'
         } catch {
             Write-Warning "Registered Scheduled Task 'ComputerUseMiniMcp' but could not start it immediately: $($_.Exception.Message)"
         }
-        Write-Host "Registered headless Scheduled Task 'ComputerUseMiniMcp'."
+        Write-Host "Registered headless self-healing Scheduled Task 'ComputerUseMiniMcp' (startup + 1-minute watchdog)."
     }
 
     # The GUI launcher starts the local service on demand, even without a logon task.

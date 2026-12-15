@@ -507,14 +507,6 @@ if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {{
 Stop-RunningDaemon
 Start-Sleep -Milliseconds 300
 
-try {{
-    if (Test-Path -LiteralPath $backupPath) {{ Remove-Item -LiteralPath $backupPath -Force }}
-    Copy-Item -LiteralPath $exePath -Destination $backupPath -Force
-    Move-Item -LiteralPath $stagedPath -Destination $exePath -Force
-}} catch {{
-    exit 1
-}}
-
 function Start-Daemon {{
     if (Test-Path -LiteralPath $vbsPath) {{
         Start-Process -FilePath 'wscript.exe' -ArgumentList '//B', '//NoLogo', ('"' + $vbsPath + '"') -WindowStyle Hidden
@@ -525,6 +517,18 @@ function Start-Daemon {{
             Start-Process -FilePath $exePath -WindowStyle Hidden
         }}
     }}
+}}
+
+try {{
+    if (Test-Path -LiteralPath $backupPath) {{ Remove-Item -LiteralPath $backupPath -Force }}
+    Copy-Item -LiteralPath $exePath -Destination $backupPath -Force
+    Move-Item -LiteralPath $stagedPath -Destination $exePath -Force
+}} catch {{
+    if ((-not (Test-Path -LiteralPath $exePath)) -and (Test-Path -LiteralPath $backupPath)) {{
+        try {{ Copy-Item -LiteralPath $backupPath -Destination $exePath -Force }} catch {{}}
+    }}
+    Start-Daemon
+    exit 1
 }}
 
 Start-Daemon

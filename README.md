@@ -178,7 +178,7 @@ mv -f ~/.local/bin/mini-mcpd.bak ~/.local/bin/mini-mcpd && systemctl --user rest
 ```powershell
 # Windows
 Move-Item -Force "$env:LOCALAPPDATA\computer-use-mini\bin\mini-mcpd.exe.bak" "$env:LOCALAPPDATA\computer-use-mini\bin\mini-mcpd.exe"
-Restart-ScheduledTask -TaskName "ComputerUseMini"
+Start-ScheduledTask -TaskName "ComputerUseMiniMcp"
 ```
 
 ## Build from Source & Environment Variables
