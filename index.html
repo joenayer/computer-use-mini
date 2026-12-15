@@ -15,14 +15,18 @@
   <meta property="og:site_name" content="computer-use-mini">
   <meta property="og:url" content="https://joenayer.github.io/computer-use-mini/">
   <meta property="og:title" content="computer-use-mini — Your AI can finally use your real computer">
-  <meta property="og:description" content="In the background, without losing your logins or stealing your mouse. Works with Claude, Gemini, ChatGPT, and Cursor on Windows, Linux, and macOS.">
-  <meta property="og:image" content="https://joenayer.github.io/computer-use-mini/social-preview.png">
+  <meta property="og:description" content="Let Claude, Gemini, ChatGPT, and Cursor work in your real signed-in Chrome — in the background, without losing your logins or stealing your mouse. Free &amp; open source.">
+  <meta property="og:image" content="https://joenayer.github.io/computer-use-mini/before-after-card.png">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1350">
+  <meta property="og:image:alt" content="Side-by-side comparison: typical AI browser agents trapped behind login walls vs. computer-use-mini working directly in your real signed-in Chrome.">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="computer-use-mini — Your AI can finally use your real computer">
-  <meta name="twitter:description" content="Your real Chrome. Your real logins. 1-click Take Control for 2FA and double-Esc instant freeze. Free &amp; open source.">
-  <meta name="twitter:image" content="https://joenayer.github.io/computer-use-mini/social-preview.png">
+  <meta name="twitter:description" content="Your real signed-in Chrome. Zero mouse hijacking. 1-click Take control for 2FA and double-Esc instant freeze. Free &amp; open source.">
+  <meta name="twitter:image" content="https://joenayer.github.io/computer-use-mini/before-after-card.png">
+  <meta name="twitter:image:alt" content="Side-by-side comparison: typical AI browser agents trapped behind login walls vs. computer-use-mini working directly in your real signed-in Chrome.">
 
   <style>
     /* Exact docs/BRAND.md & src/admin_ui/portal.css Design Tokens */
@@ -533,6 +537,40 @@
       font-size: 1rem;
     }
 
+    /* Launch Video Showcase */
+    .video-frame {
+      border: 1px solid var(--edge);
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--carbon);
+      box-shadow: 0 12px 32px rgba(20, 20, 19, 0.14);
+    }
+    .video-frame video {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 16 / 9;
+      background: var(--carbon);
+    }
+    .video-meta {
+      padding: 12px 16px;
+      background: var(--soft);
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .video-meta-links {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
     /* Benefit Cards */
     .cards-3 {
       display: grid;
@@ -682,6 +720,7 @@
 
       <nav class="links" aria-label="Primary">
         <a href="#demo">Live Demo</a>
+        <a href="#launch-video">Launch Video</a>
         <a href="#why">Why It's Faster</a>
         <a href="#install">Install</a>
         <a href="#clients">AI Apps</a>
@@ -768,6 +807,29 @@
               </div>
               <div class="bar-track"><div class="bar-fill bad" id="meter-slow-bar" style="width:28%;"></div></div>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 27S NARRATED LAUNCH VIDEO -->
+    <section class="block" id="launch-video">
+      <div class="wrap">
+        <div class="sec-kicker">27s Launch Video · With Audio</div>
+        <h2>Watch the 27s Launch Video (with audio)</h2>
+        <p class="sec-lead">See how computer-use-mini runs in your real signed-in Chrome, stays out of your way in the background, and hands back control with one click or a double-tap of Esc.</p>
+
+        <div class="video-frame">
+          <video controls playsinline preload="metadata" poster="before-after-card.png">
+            <source src="launch-video-16x9-narrated.mp4" type="video/mp4">
+            Your browser does not support HTML5 video. <a href="./launch-video-16x9-narrated.mp4">Download the 27s launch video (MP4)</a>.
+          </video>
+          <div class="video-meta">
+            <span class="mono">1080p · 27s · Founder voiceover</span>
+            <span class="video-meta-links">
+              <a href="./launch-video-16x9-narrated.mp4" target="_blank" rel="noopener">Direct MP4</a>
+              <a href="./speed-race-10s.mp4" target="_blank" rel="noopener">10s Speed Race MP4</a>
+            </span>
           </div>
         </div>
       </div>
