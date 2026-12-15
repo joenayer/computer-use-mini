@@ -20,6 +20,8 @@
 
 Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows · `~8 MB` idle RAM · zero Node · zero Docker · zero `unsafe`).
 
+**[Live Interactive Demo](https://joenayer.github.io/computer-use-mini/)** · **[Watch 27s Narrated Launch Video](https://joenayer.github.io/computer-use-mini/launch-video-16x9-narrated.mp4)** · **[Releases](https://github.com/joenayer/computer-use-mini/releases)**
+
 [Quick Start](#quick-start) · [Beginner Guides](docs/guides/README.md) · [Clients](#connect-any-ai-client) · [Control Center](#control-center--chrome-bridge) · [Benchmarks](#benchmarks) · [21 Tools](#tool-surface-21-tools) · [Security](#security-model)
 
 </div>
