@@ -3,11 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>computer-use-mini — Single-Binary Rust Computer Use &amp; Signed-In Chrome MCP</title>
-  <meta name="description" content="Free, open-source single Rust binary (~8 MB, zero unsafe, zero Docker) giving Gemini, Claude, ChatGPT, Cursor, and Cline full local Computer Use and real signed-in Chrome access via one HTTPS MCP URL.">
-  <meta name="keywords" content="computer-use-mini, mini-mcpd, MCP server, Model Context Protocol, Rust computer use, signed-in Chrome MCP, OpenAI Skydive alternative, Claude Computer Use Windows Linux, Playwright MCP alternative">
+  <title>computer-use-mini — Your AI can finally use your real computer</title>
+  <meta name="description" content="Let Claude, Gemini, ChatGPT, and Cursor use your real computer and signed-in Chrome — at lightning speed, in the background, without losing your logins or stealing your mouse. Free &amp; open source for Windows, Linux, and Mac.">
   <meta name="author" content="Joel Mayer">
-  <meta name="theme-color" content="#141413">
+  <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="https://joenayer.github.io/computer-use-mini/">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
 
@@ -15,1295 +14,1213 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="computer-use-mini">
   <meta property="og:url" content="https://joenayer.github.io/computer-use-mini/">
-  <meta property="og:title" content="computer-use-mini — One HTTPS Link for Local Computer Use &amp; Signed-In Chrome">
-  <meta property="og:description" content="Single zero-unsafe Rust binary (~8 MB idle RAM, 5.21 ms snapshots, 59%–72% fewer tokens). Works with Gemini, Claude, ChatGPT, Cursor, and Cline on Windows, Linux, and macOS.">
+  <meta property="og:title" content="computer-use-mini — Your AI can finally use your real computer">
+  <meta property="og:description" content="At lightning speed, in the background, without losing your logins or stealing your mouse. Works with Claude, Gemini, ChatGPT, and Cursor on Windows, Linux, and Mac.">
   <meta property="og:image" content="https://joenayer.github.io/computer-use-mini/social-preview.png">
-  <meta property="og:image:width" content="1280">
-  <meta property="og:image:height" content="640">
-  <meta property="og:image:alt" content="computer-use-mini — Single-binary Rust MCP server for local computer use and signed-in Chrome">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="computer-use-mini — Local Computer Use &amp; Signed-In Chrome via One HTTPS URL">
-  <meta name="twitter:description" content="~8 MB zero-unsafe Rust binary. 5.21 ms snapshots, 1.58 ms / ~65-token diffs, floating Take Control 2FA pill, double-Escape stop. Free &amp; MIT / Apache-2.0.">
+  <meta name="twitter:title" content="computer-use-mini — Your AI can finally use your real computer">
+  <meta name="twitter:description" content="Your real Chrome. Your real logins. 1-click Take Control for 2FA and double-Esc instant freeze. Free &amp; open source.">
   <meta name="twitter:image" content="https://joenayer.github.io/computer-use-mini/social-preview.png">
 
-  <!-- Structured Data: SoftwareApplication + FAQPage -->
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "SoftwareApplication",
-        "name": "computer-use-mini",
-        "alternateName": "mini-mcpd",
-        "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "Windows, Linux, macOS",
-        "softwareVersion": "0.10.27",
-        "license": "MIT / Apache-2.0",
-        "url": "https://joenayer.github.io/computer-use-mini/",
-        "downloadUrl": "https://github.com/joenayer/computer-use-mini/releases/tag/v0.10.27",
-        "codeRepository": "https://github.com/joenayer/computer-use-mini",
-        "description": "Single safe Rust binary (~8 MB idle RAM, 21 tools, zero Docker) giving Gemini, ChatGPT, Claude, Cursor, Cline, or any MCP agent full local Computer Use and signed-in Chrome access via one HTTPS URL.",
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        }
-      },
-      {
-        "@type": "FAQPage",
-        "mainEntity": [
-          {
-            "@type": "Question",
-            "name": "Is computer-use-mini a free open-source alternative to OpenAI Skydive or Claude Computer Use on Windows and Linux?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. computer-use-mini is dual-licensed under MIT and Apache-2.0, completely free, and runs natively on Windows 11, Linux (X11/AT-SPI2), and macOS as a single ~8 MB zero-unsafe Rust binary. It works with Gemini, Claude, ChatGPT, Cursor, Cline, and any Streamable HTTP MCP client without Docker or vendor lock-in."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Does it use my real Chrome logins?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. Its lightweight Chrome MV3 bridge connects over localhost WebSocket (zero --remote-debugging-port flags) to your real signed-in Chrome profile. Agent tabs live in color-coded Tab Groups with a floating Take Control pill for instant 2FA or CAPTCHA handoff, plus an optional isolated agent profile via CDP."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "How are downloads and privacy handled?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Release binaries are built transparently in CI with SHA256SUMS.txt verification and hosted directly on GitHub Releases. Everything runs locally on 127.0.0.1:8790 with zero telemetry, zero cloud accounts, loopback-only Control Center (/ui), symlink-aware Protected Path Guard, and a rotating local audit.jsonl log."
-            }
-          }
-        ]
-      }
-    ]
-  }
-  </script>
-
   <style>
+    /* Exact docs/BRAND.md & src/admin_ui/portal.css Design Tokens */
     :root {
-      --bg: #141413;
-      --paper: #1b1c1d;
-      --soft: #232425;
-      --code-bg: #101110;
-      --ink: #fafafa;
-      --muted: #a6aaae;
-      --dim: #767a7f;
-      --line: #2d2f31;
-      --edge: #44474a;
+      color-scheme: light;
+      --paper: #ffffff;
+      --soft: #f7f8f8;
+      --ink: #202224;
+      --muted: #63676c;
+      --line: #e1e3e5;
+      --edge: #878c92;
+      --accent: #c23b19;
       --led: #e84a27;
-      --led-hover: #f25835;
+      --green: #10704c;
+      --green-ext: #15803d;
+      --amber: #99570a;
+      --bad: #b22d21;
+      --action: #c43c18;
+      --action-hover: #a83011;
+      --on-action: #ffffff;
+      --carbon: #141413;
+      --carbon-edge: #2c2c2a;
+      --bone: #f5f3ee;
+      --som-red: #ff3b30;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --max: 1120px;
+    }
+
+    :root.dark {
+      color-scheme: dark;
+      --paper: #1e1f20;
+      --soft: #28292a;
+      --ink: #fafafa;
+      --muted: #b7babc;
+      --line: #3d4042;
+      --edge: #767a7f;
       --accent: #ff8966;
+      --led: #e84a27;
       --green: #75d9ac;
+      --green-ext: #15803d;
       --amber: #f8bf74;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, -apple-system, sans-serif;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --radius: 8px;
-      --radius-sm: 6px;
-      --max: 1080px;
+      --bad: #ff9482;
+      --action: #ff8966;
+      --action-hover: #ff9d7e;
+      --on-action: #241914;
     }
 
     *, *::before, *::after { box-sizing: border-box; }
-
     html {
-      background: var(--bg);
+      background: var(--paper);
       color: var(--ink);
       font-family: var(--sans);
       font-size: 16px;
-      line-height: 1.6;
+      line-height: 1.55;
       -webkit-font-smoothing: antialiased;
       scroll-behavior: smooth;
     }
+    body { margin: 0; background: var(--paper); color: var(--ink); }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; background: none; border: 0; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--ink);
+    .wrap {
+      width: min(var(--max), calc(100% - 40px));
+      margin-inline: auto;
     }
 
-    a {
-      color: var(--accent);
-      text-decoration: none;
-    }
-    a:hover { text-decoration: underline; }
-
-    code, pre, .mono {
-      font-family: var(--mono);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .container {
-      width: 100%;
-      max-width: var(--max);
-      margin: 0 auto;
-      padding: 0 24px;
-    }
-
-    /* Navigation */
-    .nav {
+    /* Top Bar — matching Control Center (/ui) */
+    header.top {
       position: sticky;
       top: 0;
-      z-index: 40;
-      background: rgba(20, 20, 19, 0.94);
+      z-index: 50;
+      background: color-mix(in srgb, var(--paper) 92%, transparent);
+      backdrop-filter: blur(8px);
       border-bottom: 1px solid var(--line);
     }
-    .nav-inner {
+    .top-inner {
+      min-height: 64px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 60px;
-      gap: 16px;
+      gap: 20px;
     }
     .brand {
       display: inline-flex;
       align-items: center;
       gap: 10px;
-      color: var(--ink);
       font-weight: 700;
-      font-size: 15px;
-      letter-spacing: -0.02em;
+      font-size: 1.08rem;
+      letter-spacing: -0.025em;
+      color: var(--ink);
       text-decoration: none;
     }
     .brand:hover { text-decoration: none; }
-    .brand img {
-      width: 26px;
-      height: 26px;
-      display: block;
-    }
-    .nav-links {
+    nav.links {
       display: flex;
       align-items: center;
       gap: 22px;
-      font-size: 14px;
+      font-size: 0.92rem;
+      font-weight: 500;
     }
-    .nav-links a {
-      color: var(--muted);
-      transition: color 0.15s ease;
-    }
-    .nav-links a:hover {
-      color: var(--ink);
-      text-decoration: none;
-    }
-    .nav-cta {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 7px 13px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--edge);
-      background: var(--paper);
-      color: var(--ink) !important;
-      font-size: 13px;
-      font-weight: 600;
-    }
-    .nav-cta:hover {
-      border-color: var(--muted);
-      background: var(--soft);
-    }
-
-    /* Hero */
-    .hero {
-      padding: 64px 0 40px;
-      border-bottom: 1px solid var(--line);
-    }
-    .eyebrow {
-      display: inline-flex;
+    nav.links a { color: var(--muted); }
+    nav.links a:hover { color: var(--ink); text-decoration: none; }
+    .top-actions {
+      display: flex;
       align-items: center;
       gap: 8px;
-      padding: 4px 10px;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      background: var(--paper);
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--muted);
-      margin-bottom: 20px;
     }
-    .led-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--led);
-      display: inline-block;
-      flex-shrink: 0;
-    }
-    .green-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--green);
-      display: inline-block;
-      flex-shrink: 0;
-    }
-    h1 {
-      margin: 0 0 18px;
-      font-size: clamp(2.1rem, 4.6vw, 3.35rem);
-      line-height: 1.08;
-      letter-spacing: -0.03em;
-      font-weight: 700;
-      max-width: 820px;
-    }
-    h1 .accent-word {
-      color: var(--led);
-    }
-    .hero-sub {
-      margin: 0 0 28px;
-      font-size: clamp(1rem, 1.8vw, 1.18rem);
-      color: var(--muted);
-      max-width: 700px;
-      line-height: 1.6;
-    }
-    .hero-sub strong {
-      color: var(--ink);
-      font-weight: 600;
-    }
-    .hero-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      align-items: center;
-      margin-bottom: 32px;
-    }
+
+    /* Buttons */
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      padding: 11px 18px;
-      border-radius: var(--radius-sm);
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: background 0.15s ease, border-color 0.15s ease;
-      text-decoration: none !important;
-    }
-    .btn-primary {
-      background: var(--led);
-      color: #ffffff;
-    }
-    .btn-primary:hover {
-      background: var(--led-hover);
-    }
-    .btn-secondary {
+      gap: 7px;
+      padding: 9px 16px;
+      border-radius: 8px;
+      border: 1px solid var(--edge);
       background: var(--paper);
       color: var(--ink);
-      border-color: var(--edge);
+      font-size: 0.92rem;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background-color 140ms ease, border-color 140ms ease, transform 140ms var(--ease-out);
     }
-    .btn-secondary:hover {
-      background: var(--soft);
-      border-color: var(--muted);
+    .btn:hover { background: var(--soft); text-decoration: none; }
+    .btn:active { transform: scale(0.98); }
+    .btn.primary {
+      background: var(--action);
+      border-color: var(--action);
+      color: var(--on-action);
     }
+    .btn.primary:hover { background: var(--action-hover); border-color: var(--action-hover); }
+    .btn.small { padding: 6px 12px; font-size: 0.85rem; border-radius: 7px; }
 
-    /* Live GitHub Stats Bar */
-    .stats-bar {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 1px;
-      background: var(--line);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: hidden;
+    /* Hero + Interactive Demo Above the Fold */
+    .hero {
+      padding: 40px 0 36px;
+      border-bottom: 1px solid var(--line);
     }
-    .stat-cell {
-      background: var(--paper);
-      padding: 16px 18px;
+    .hero-head {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      align-items: flex-start;
+      gap: 14px;
+      margin-bottom: 26px;
     }
-    .stat-label {
-      font-size: 12px;
+    .kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--soft);
+      border: 1px solid var(--line);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+    .led {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--led);
+      flex: none;
+    }
+    .led.green { background: var(--green); }
+    h1 {
+      margin: 0;
+      font-size: clamp(2.1rem, 4.4vw, 3.35rem);
+      font-weight: 700;
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      max-width: 860px;
+    }
+    h1 .accent { color: var(--accent); }
+    .hero-sub {
+      margin: 0;
+      font-size: clamp(1.02rem, 1.8vw, 1.2rem);
       color: var(--muted);
+      max-width: 720px;
+    }
+    .hero-cta-row {
       display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+    }
+
+    /* Live GitHub Stats Strip */
+    .stats-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 18px;
+      margin-top: 8px;
+      padding: 10px 14px;
+      border-radius: 9px;
+      background: var(--soft);
+      border: 1px solid var(--line);
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .stat-item {
+      display: inline-flex;
       align-items: center;
       gap: 6px;
     }
-    .stat-value {
+    .stat-item strong {
+      color: var(--ink);
       font-family: var(--mono);
       font-variant-numeric: tabular-nums;
-      font-size: 22px;
-      font-weight: 700;
-      color: var(--ink);
-      letter-spacing: -0.02em;
-    }
-    .stat-meta {
-      font-size: 11px;
-      color: var(--dim);
-      font-family: var(--mono);
     }
 
+    /* Interactive Demo Card */
+    .demo-shell {
+      border: 1px solid var(--edge);
+      border-radius: 14px;
+      background: var(--paper);
+      overflow: hidden;
+    }
+    .demo-controls {
+      padding: 14px 16px;
+      background: var(--soft);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .scenario-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .sc-btn {
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--muted);
+      font-size: 0.86rem;
+      font-weight: 600;
+      line-height: 1.35;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+    }
+    .sc-btn:hover { border-color: var(--edge); color: var(--ink); }
+    .sc-btn[aria-pressed="true"] {
+      border-color: var(--led);
+      background: color-mix(in srgb, var(--led) 7%, var(--paper));
+      color: var(--ink);
+    }
+    .sc-num {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--accent);
+      margin-top: 2px;
+      flex: none;
+    }
+
+    .custom-task-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .custom-task-row input {
+      flex: 1;
+      min-width: 0;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--edge);
+      background: var(--paper);
+      font-size: 0.92rem;
+    }
+    .esc-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    kbd {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--carbon);
+      color: var(--bone);
+      border: 1px solid var(--carbon-edge);
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+
+    /* Demo Stage */
+    .demo-stage {
+      padding: 18px;
+      position: relative;
+      min-height: 360px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .demo-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    .mock-browser {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--paper);
+      display: flex;
+      flex-direction: column;
+    }
+    .mock-browser.winner { border-color: var(--edge); }
+    .mb-head {
+      padding: 9px 12px;
+      background: var(--soft);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+    .mb-timer {
+      font-family: var(--mono);
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+    .mb-timer.good { color: var(--green); }
+    .mb-timer.bad { color: var(--bad); }
+
+    .chrome-strip {
+      background: color-mix(in srgb, var(--soft) 80%, var(--line));
+      padding: 6px 10px 0;
+      display: flex;
+      align-items: flex-end;
+      gap: 6px;
+      border-bottom: 1px solid var(--line);
+      font-size: 0.75rem;
+    }
+    .tg-pill {
+      padding: 2px 7px;
+      margin-bottom: 4px;
+      border-radius: 5px;
+      background: var(--led);
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.7rem;
+    }
+    .ctab {
+      padding: 5px 10px;
+      border-radius: 6px 6px 0 0;
+      background: var(--paper);
+      font-weight: 600;
+      border-top: 2px solid var(--led);
+    }
+    .ctab.plain {
+      background: transparent;
+      border-top-color: transparent;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .mb-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      position: relative;
+      flex: 1;
+      font-size: 0.85rem;
+    }
+    .ui-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: var(--soft);
+      position: relative;
+    }
+    .ui-row.active-hit {
+      border-color: var(--green);
+      background: color-mix(in srgb, var(--green) 8%, var(--paper));
+    }
+    .som-tag {
+      position: absolute;
+      top: -8px;
+      left: -3px;
+      background: #111;
+      color: #fff;
+      border: 1px solid var(--som-red);
+      border-radius: 2px;
+      font: 700 10px/11px var(--mono);
+      padding: 1px 3px;
+      opacity: 0;
+      transition: opacity 160ms ease;
+    }
+    .som-visible .som-tag { opacity: 1; }
+    .som-visible .ui-row { box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.55); }
+
+    .bar-track {
+      height: 6px;
+      background: var(--line);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--green);
+      transition: width 120ms linear;
+    }
+    .bar-fill.bad { background: var(--bad); }
+
+    /* Real Floating Takeover Pill inside Demo */
+    .floating-dock {
+      margin-top: auto;
+      align-self: center;
+      background: var(--carbon);
+      color: var(--bone);
+      border: 1.5px solid var(--carbon-edge);
+      border-radius: 999px;
+      padding: 7px 10px 7px 14px;
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      box-shadow: 0 10px 28px rgba(20, 20, 19, 0.22);
+      font-size: 0.84rem;
+    }
+    .floating-dock.needs-help { border-color: var(--led); }
+    .floating-dock.user-control { border-color: var(--green-ext); }
+    .dock-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--led);
+      flex: none;
+    }
+    .floating-dock.user-control .dock-dot { background: var(--green-ext); }
+    .dock-sub { color: #a8a49c; font-size: 0.78rem; }
+    .dock-btn {
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #232321;
+      color: var(--bone);
+      border: 1px solid #383835;
+    }
+    .dock-btn:hover { background: #2e2e2b; }
+    .dock-btn.primary { background: var(--led); border-color: var(--led); color: #fff; }
+    .dock-btn.green { background: var(--green-ext); border-color: var(--green-ext); color: #fff; }
+
+    /* Speed & Token Race Summary Bar */
+    .race-meter {
+      padding: 12px 16px;
+      border-top: 1px solid var(--line);
+      background: var(--soft);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      font-size: 0.84rem;
+    }
+    .meter-col { display: flex; flex-direction: column; gap: 5px; }
+    .meter-top { display: flex; justify-content: space-between; font-weight: 600; }
+
     /* Sections */
-    section {
-      padding: 60px 0;
+    section.block {
+      padding: 56px 0;
       border-bottom: 1px solid var(--line);
     }
-    section:last-of-type {
-      border-bottom: none;
-    }
-    .section-head {
-      margin-bottom: 28px;
-    }
-    .section-kicker {
+    .sec-kicker {
       font-family: var(--mono);
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
+      font-size: 0.78rem;
+      font-weight: 700;
       color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
       margin-bottom: 8px;
     }
     h2 {
       margin: 0 0 10px;
-      font-size: clamp(1.45rem, 2.8vw, 2rem);
-      line-height: 1.2;
-      letter-spacing: -0.025em;
+      font-size: clamp(1.5rem, 2.8vw, 2.1rem);
       font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
     }
-    .section-desc {
-      margin: 0;
+    .sec-lead {
+      margin: 0 0 28px;
       color: var(--muted);
       max-width: 680px;
-      font-size: 15px;
+      font-size: 1rem;
     }
 
-    /* Install & Client Tabs */
-    .panel {
-      background: var(--paper);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: hidden;
-    }
-    .tab-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 10px 14px;
-      background: var(--soft);
-      border-bottom: 1px solid var(--line);
-    }
-    .tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .tab-btn {
-      appearance: none;
-      background: transparent;
-      border: 1px solid transparent;
-      color: var(--muted);
-      font-family: var(--sans);
-      font-size: 13px;
-      font-weight: 600;
-      padding: 6px 12px;
-      border-radius: var(--radius-sm);
-      cursor: pointer;
-      transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-    }
-    .tab-btn:hover {
-      color: var(--ink);
-      background: rgba(255,255,255,0.04);
-    }
-    .tab-btn[aria-selected="true"] {
-      background: var(--bg);
-      color: var(--ink);
-      border-color: var(--edge);
-    }
-    .os-pill {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--green);
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 9px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--bg);
-    }
-    .panel-body {
-      padding: 20px;
-    }
-    .tab-pane { display: none; }
-    .tab-pane.active { display: block; }
-
-    .cmd-group {
-      margin-bottom: 16px;
-    }
-    .cmd-group:last-child { margin-bottom: 0; }
-    .cmd-label {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      margin-bottom: 8px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .code-row {
-      display: flex;
-      align-items: stretch;
-      background: var(--code-bg);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      overflow: hidden;
-    }
-    .code-row pre {
-      margin: 0;
-      padding: 13px 16px;
-      font-size: 13px;
-      line-height: 1.55;
-      color: var(--ink);
-      overflow-x: auto;
-      flex: 1;
-      white-space: pre;
-    }
-    .copy-btn {
-      appearance: none;
-      background: var(--soft);
-      border: none;
-      border-left: 1px solid var(--line);
-      color: var(--muted);
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 0 14px;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: color 0.15s ease, background 0.15s ease;
-    }
-    .copy-btn:hover {
-      color: var(--ink);
-      background: #2e3032;
-    }
-    .copy-btn.copied {
-      color: var(--green);
-    }
-
-    /* Direct Release Downloads */
-    .dl-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 12px;
-      margin-top: 18px;
-    }
-    .dl-card {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      padding: 14px 16px;
-      background: var(--bg);
-      border: 1px solid var(--line);
-      border-radius: var(--radius-sm);
-      color: var(--ink);
-      text-decoration: none !important;
-      transition: border-color 0.15s ease, background 0.15s ease;
-    }
-    .dl-card:hover {
-      border-color: var(--led);
-      background: #18191a;
-    }
-    .dl-title {
-      font-size: 14px;
-      font-weight: 600;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .dl-file {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--accent);
-      word-break: break-all;
-    }
-    .dl-meta {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--dim);
-    }
-
-    .sub-heading {
-      margin: 28px 0 12px;
-      font-size: 16px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-    }
-
-    /* Demo Frame */
-    .demo-frame {
-      background: var(--paper);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      overflow: hidden;
-    }
-    .demo-chrome {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 14px;
-      background: var(--soft);
-      border-bottom: 1px solid var(--line);
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .demo-dots {
-      display: flex;
-      gap: 6px;
-      align-items: center;
-    }
-    .demo-dots span {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: var(--edge);
-      display: block;
-    }
-    .demo-dots span:first-child { background: var(--led); }
-    .demo-img-wrap {
-      background: #0d0d0c;
-      padding: 12px;
-      text-align: center;
-    }
-    .demo-img-wrap img {
-      display: block;
-      width: 100%;
-      max-width: 920px;
-      height: auto;
-      margin: 0 auto;
-      border-radius: 4px;
-      border: 1px solid var(--line);
-    }
-
-    /* Feature Grid */
-    .feature-grid {
+    /* Benefit Cards */
+    .cards-3 {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 14px;
-      margin-top: 24px;
+      gap: 16px;
     }
     .card {
-      background: var(--paper);
+      padding: 22px;
       border: 1px solid var(--line);
-      border-radius: var(--radius);
-      padding: 20px;
-    }
-    .card-kicker {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--accent);
-      margin-bottom: 8px;
+      border-radius: 12px;
+      background: var(--paper);
       display: flex;
-      align-items: center;
-      gap: 6px;
+      flex-direction: column;
+      gap: 8px;
     }
     .card h3 {
-      margin: 0 0 8px;
-      font-size: 16px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-    }
-    .card p {
       margin: 0;
-      font-size: 14px;
-      color: var(--muted);
-      line-height: 1.55;
+      font-size: 1.08rem;
+      font-weight: 700;
+      letter-spacing: -0.015em;
     }
-
-    /* Benchmarks Table */
-    .table-wrap {
-      overflow-x: auto;
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      background: var(--paper);
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 14px;
-      text-align: left;
-    }
-    thead {
+    .card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    .pill-tag {
+      align-self: flex-start;
+      padding: 3px 9px;
+      border-radius: 999px;
       background: var(--soft);
-      border-bottom: 1px solid var(--line);
-    }
-    th {
-      padding: 13px 16px;
-      font-weight: 600;
-      font-size: 13px;
-      color: var(--ink);
-      white-space: nowrap;
-    }
-    td {
-      padding: 13px 16px;
-      border-top: 1px solid var(--line);
-      color: var(--muted);
-      vertical-align: top;
-    }
-    td:first-child {
-      color: var(--ink);
-      font-weight: 500;
-    }
-    th.col-us, td.col-us {
-      background: rgba(232, 74, 39, 0.06);
-      color: var(--ink);
-    }
-    td.col-us strong {
-      color: var(--green);
+      border: 1px solid var(--line);
       font-family: var(--mono);
-      font-variant-numeric: tabular-nums;
-    }
-    .bench-notes {
-      margin-top: 14px;
-      font-size: 13px;
-      color: var(--dim);
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 10px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--accent);
     }
 
-    /* FAQ */
-    .faq-list {
-      display: grid;
-      gap: 10px;
-    }
-    details.faq-item {
-      background: var(--paper);
+    /* Tabs & Install Box */
+    .tab-bar {
+      display: inline-flex;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 9px;
+      background: var(--soft);
       border: 1px solid var(--line);
-      border-radius: var(--radius);
-      padding: 16px 20px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
     }
-    details.faq-item[open] {
-      border-color: var(--edge);
-    }
-    details.faq-item summary {
-      cursor: pointer;
+    .tab-btn {
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-size: 0.88rem;
       font-weight: 600;
-      font-size: 15px;
-      color: var(--ink);
-      list-style: none;
+      color: var(--muted);
+    }
+    .tab-btn[aria-selected="true"] {
+      background: var(--paper);
+      color: var(--accent);
+      border: 1px solid var(--line);
+    }
+    .cmd-box {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-    }
-    details.faq-item summary::-webkit-details-marker { display: none; }
-    details.faq-item summary::after {
-      content: "+";
+      padding: 13px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--soft);
       font-family: var(--mono);
-      font-size: 18px;
-      color: var(--accent);
-      line-height: 1;
+      font-size: 0.88rem;
+      overflow-x: auto;
+      margin-bottom: 12px;
     }
-    details.faq-item[open] summary::after {
-      content: "−";
+    .cmd-box code { white-space: nowrap; }
+
+    .dl-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 20px;
     }
-    details.faq-item p {
-      margin: 12px 0 0;
-      font-size: 14.5px;
-      color: var(--muted);
-      line-height: 1.65;
+    .dl-card {
+      padding: 14px 16px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--paper);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .dl-card:hover { border-color: var(--accent); text-decoration: none; }
+    .dl-card span { font-size: 0.8rem; color: var(--muted); }
+
+    /* Client Setup Grid */
+    .client-panel {
+      padding: 20px 22px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--soft);
+    }
+    .client-panel ol {
+      margin: 10px 0 0;
+      padding-left: 20px;
+      display: grid;
+      gap: 8px;
+      font-size: 0.94rem;
     }
 
-    /* Footer */
     footer {
-      border-top: 1px solid var(--line);
-      padding: 36px 0 48px;
-      font-size: 13px;
-      color: var(--dim);
+      padding: 32px 0;
+      font-size: 0.86rem;
+      color: var(--muted);
     }
-    .footer-inner {
+    .foot-inner {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-    }
-    .footer-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 18px;
-    }
-    .footer-links a {
-      color: var(--muted);
-    }
-    .footer-links a:hover {
-      color: var(--ink);
+      gap: 14px;
     }
 
-    @media (max-width: 820px) {
-      .stats-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .feature-grid { grid-template-columns: 1fr; }
-      .nav-links .hide-sm { display: none; }
-      .hero { padding: 44px 0 32px; }
-      section { padding: 44px 0; }
+    @media (max-width: 860px) {
+      .scenario-tabs, .demo-grid-2, .cards-3 { grid-template-columns: 1fr; }
+      .dl-grid { grid-template-columns: 1fr 1fr; }
+      nav.links { display: none; }
+      .race-meter { grid-template-columns: 1fr; }
+      .custom-task-row { flex-direction: column; align-items: stretch; }
+    }
+    @media (max-width: 520px) {
+      .dl-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
-
-  <header class="nav">
-    <div class="container nav-inner">
-      <a class="brand" href="./">
-        <img src="./favicon.svg" alt="computer-use-mini icon" width="26" height="26">
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="#">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="28" height="28" fill="none" aria-hidden="true">
+          <rect x="10" y="10" width="236" height="236" rx="52" fill="#141413" stroke="#2C2C2A" stroke-width="4"/>
+          <circle cx="202" cy="54" r="14" fill="#E84A27"/>
+          <rect x="52" y="74" width="152" height="114" rx="14" stroke="#F5F3EE" stroke-width="12"/>
+          <line x1="54" y1="106" x2="202" y2="106" stroke="#F5F3EE" stroke-width="10"/>
+          <path d="M84 128 L108 147 L84 166" stroke="#F5F3EE" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
         <span>computer-use-mini</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a class="hide-sm" href="#install">Install</a>
-        <a class="hide-sm" href="#demo">Demo</a>
-        <a class="hide-sm" href="#benchmarks">Benchmarks</a>
-        <a class="hide-sm" href="#faq">FAQ</a>
-        <a class="nav-cta" href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-          GitHub
-        </a>
+
+      <nav class="links" aria-label="Primary">
+        <a href="#demo">Live Demo</a>
+        <a href="#why">Why It's Faster</a>
+        <a href="#install">Install</a>
+        <a href="#clients">AI Apps</a>
+        <a href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">GitHub</a>
       </nav>
+
+      <div class="top-actions">
+        <button class="btn small" id="theme-toggle" type="button" aria-label="Toggle dark mode">Dark</button>
+        <a class="btn primary small" href="#install">Get It Free</a>
+      </div>
     </div>
   </header>
 
   <main>
-    <!-- Hero -->
-    <section class="hero">
-      <div class="container">
-        <div class="eyebrow">
-          <span class="led-dot" aria-hidden="true"></span>
-          <span>Zero-unsafe Rust · MCP 2025-06-18 · MIT / Apache-2.0</span>
-        </div>
-        <h1>One HTTPS link for local <span class="accent-word">Computer Use</span> &amp; signed-in Chrome.</h1>
-        <p class="hero-sub">
-          Give <strong>Gemini, Claude, ChatGPT, Cursor, or Cline</strong> full shell, persistent PTY, ripgrep filesystem, background desktop GUI, and your real signed-in Chrome — inside a single <strong>~8 MB Rust binary</strong> with zero Docker and zero Node.
-        </p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="#install">Install in 1 Command</a>
-          <a class="btn btn-secondary" href="https://github.com/joenayer/computer-use-mini/releases/tag/v0.10.27" target="_blank" rel="noopener">Download v0.10.27 Binaries</a>
-          <a class="btn btn-secondary" href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">View Source on GitHub</a>
-        </div>
-
-        <!-- Live GitHub Stats Bar -->
-        <div class="stats-bar" aria-label="Live repository statistics">
-          <div class="stat-cell">
-            <span class="stat-label"><span class="led-dot" aria-hidden="true"></span> Latest Release</span>
-            <span class="stat-value" id="stat-version">v0.10.27</span>
-            <span class="stat-meta">8.6 MB Linux · 8.1 MB Win</span>
+    <!-- HERO + ABOVE-THE-FOLD PLAYABLE DEMO -->
+    <section class="hero" id="demo">
+      <div class="wrap">
+        <div class="hero-head">
+          <div class="kicker">
+            <span class="led"></span>
+            <span>FREE &amp; OPEN SOURCE · WINDOWS · LINUX · MAC</span>
           </div>
-          <div class="stat-cell">
-            <span class="stat-label"><span class="green-dot" aria-hidden="true"></span> Release Downloads</span>
-            <span class="stat-value" id="stat-downloads">197</span>
-            <span class="stat-meta">across GitHub Releases</span>
-          </div>
-          <div class="stat-cell">
-            <span class="stat-label">GitHub Stars</span>
-            <span class="stat-value" id="stat-stars">0</span>
-            <span class="stat-meta" id="stat-cache-note">live via GitHub API</span>
-          </div>
-          <div class="stat-cell">
-            <span class="stat-label">GitHub Forks</span>
-            <span class="stat-value" id="stat-forks">1</span>
-            <span class="stat-meta">open source · MIT / Apache-2.0</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Install & Download -->
-    <section id="install">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">01 · Install &amp; Connect</div>
-          <h2>Up and running in under two minutes</h2>
-          <p class="section-desc">Install the single binary, run <code>mini-mcpd --gui</code> to open the localhost Control Center, and paste your private HTTPS capability URL into any AI client.</p>
-        </div>
-
-        <div class="panel">
-          <div class="tab-bar">
-            <div class="tabs" role="tablist" aria-label="Install method">
-              <button class="tab-btn" role="tab" aria-selected="true" data-group="os" data-tab="os-linux">Linux</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-group="os" data-tab="os-macos">macOS</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-group="os" data-tab="os-windows">Windows</button>
-            </div>
-            <span class="os-pill" id="os-detected-pill"><span class="green-dot" aria-hidden="true"></span> <span id="os-detected-label">Auto-detected OS</span></span>
+          <h1>Your AI can finally use your <span class="accent">real computer.</span></h1>
+          <p class="hero-sub">At lightning speed, in the background, without losing your logins or stealing your mouse.</p>
+          <div class="hero-cta-row">
+            <a class="btn primary" href="#install">Install in 1 Click</a>
+            <a class="btn" href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">Star on GitHub</a>
+            <a class="btn" href="https://github.com/joenayer/computer-use-mini/releases/tag/v0.10.27" target="_blank" rel="noopener">Download v0.10.27</a>
           </div>
 
-          <div class="panel-body">
-            <!-- Linux -->
-            <div class="tab-pane active" data-group="os" id="os-linux">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Quick Install (curl · SHA-256 verified)</span><span>x86_64</span></div>
-                <div class="code-row">
-                  <pre>curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh</pre>
-                  <button class="copy-btn" data-copy="curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh">Copy</button>
-                </div>
-              </div>
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Homebrew (Linuxbrew)</span><span>Tap</span></div>
-                <div class="code-row">
-                  <pre>brew install joenayer/tap/computer-use-mini</pre>
-                  <button class="copy-btn" data-copy="brew install joenayer/tap/computer-use-mini">Copy</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- macOS -->
-            <div class="tab-pane" data-group="os" id="os-macos">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Homebrew (Recommended)</span><span>Tap</span></div>
-                <div class="code-row">
-                  <pre>brew install joenayer/tap/computer-use-mini</pre>
-                  <button class="copy-btn" data-copy="brew install joenayer/tap/computer-use-mini">Copy</button>
-                </div>
-              </div>
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Quick Install (curl)</span><span>Shell</span></div>
-                <div class="code-row">
-                  <pre>curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh</pre>
-                  <button class="copy-btn" data-copy="curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh">Copy</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Windows -->
-            <div class="tab-pane" data-group="os" id="os-windows">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Quick Install (PowerShell · Headless Start Menu + Tray)</span><span>Windows 11 / 10</span></div>
-                <div class="code-row">
-                  <pre>irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex</pre>
-                  <button class="copy-btn" data-copy="irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex">Copy</button>
-                </div>
-              </div>
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Scoop Package Manager</span><span>Bucket</span></div>
-                <div class="code-row">
-                  <pre>scoop bucket add joenayer https://github.com/joenayer/scoop-bucket &amp;&amp; scoop install computer-use-mini</pre>
-                  <button class="copy-btn" data-copy="scoop bucket add joenayer https://github.com/joenayer/scoop-bucket && scoop install computer-use-mini">Copy</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Direct Release Binary Downloads -->
-            <h3 class="sub-heading">Direct Release Binary Downloads (<span class="mono" id="dl-version-tag">v0.10.27</span>)</h3>
-            <div class="dl-grid">
-              <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/computer-use-mini-linux-x86_64.tar.gz">
-                <span class="dl-title">Linux x86_64 <span>↓</span></span>
-                <span class="dl-file">computer-use-mini-linux-x86_64.tar.gz</span>
-                <span class="dl-meta">3.8 MB archive · 8.6 MB binary</span>
-              </a>
-              <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/computer-use-mini-windows-x86_64.zip">
-                <span class="dl-title">Windows x86_64 <span>↓</span></span>
-                <span class="dl-file">computer-use-mini-windows-x86_64.zip</span>
-                <span class="dl-meta">3.7 MB archive · 8.1 MB binary</span>
-              </a>
-              <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/computer-use-mini-chrome-extension.zip">
-                <span class="dl-title">Chrome MV3 Bridge <span>↓</span></span>
-                <span class="dl-file">computer-use-mini-chrome-extension.zip</span>
-                <span class="dl-meta">79 KB · Signed-in Chrome bridge</span>
-              </a>
-              <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/SHA256SUMS.txt">
-                <span class="dl-title">SHA-256 Checksums <span>↓</span></span>
-                <span class="dl-file">SHA256SUMS.txt</span>
-                <span class="dl-meta">Verify release integrity</span>
-              </a>
-            </div>
+          <div class="stats-strip" aria-label="Live GitHub statistics">
+            <span class="stat-item"><span class="led green"></span> Latest: <strong id="stat-version">v0.10.27</strong></span>
+            <span class="stat-item">Downloads: <strong id="stat-downloads">197+</strong></span>
+            <span class="stat-item">GitHub Stars: <strong id="stat-stars">—</strong></span>
+            <span class="stat-item">Forks: <strong id="stat-forks">1</strong></span>
+            <span class="stat-item">Works with: <strong>Claude · Gemini · ChatGPT · Cursor</strong></span>
           </div>
         </div>
 
-        <!-- AI Client Setup Tabs -->
-        <h3 class="sub-heading" style="margin-top: 32px;">Connect Your AI Client (1 Step)</h3>
-        <div class="panel">
-          <div class="tab-bar">
-            <div class="tabs" role="tablist" aria-label="AI client setup">
-              <button class="tab-btn" role="tab" aria-selected="true" data-group="client" data-tab="client-claude">Claude Code / Desktop</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-group="client" data-tab="client-cursor">Cursor</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-group="client" data-tab="client-gemini">Gemini CLI / Web</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-group="client" data-tab="client-chatgpt">ChatGPT</button>
-              <button class="tab-btn" role="tab" aria-selected="false" data-group="client" data-tab="client-cline">Cline</button>
+        <!-- PLAYABLE INTERACTIVE LIVE DEMO -->
+        <div class="demo-shell" aria-label="Playable real-world demo">
+          <div class="demo-controls">
+            <div class="scenario-tabs" role="group" aria-label="Choose a real-world scenario">
+              <button class="sc-btn" type="button" data-scenario="race" aria-pressed="true">
+                <span class="sc-num">01</span>
+                <span>Watch it fly through your real Chrome (1.8s vs 11.4s race)</span>
+              </button>
+              <button class="sc-btn" type="button" data-scenario="background" aria-pressed="false">
+                <span class="sc-num">02</span>
+                <span>Work in the background without stealing your mouse</span>
+              </button>
+              <button class="sc-btn" type="button" data-scenario="tfa" aria-pressed="false">
+                <span class="sc-num">03</span>
+                <span>Hit 2FA → click Take Control or double-tap Esc on your keyboard</span>
+              </button>
             </div>
+
+            <form class="custom-task-row" id="custom-task-form">
+              <input id="custom-task-input" type="text" placeholder="Try your own task: e.g. Export this week's Stripe payouts and draft a Gmail summary…" aria-label="Custom task">
+              <button class="btn primary small" type="submit">Run Live</button>
+              <span class="esc-hint" title="Press Escape twice quickly on your real keyboard to freeze">
+                Instant freeze: <kbd>Esc</kbd> <kbd>Esc</kbd>
+              </span>
+            </form>
           </div>
-          <div class="panel-body">
-            <div class="tab-pane active" data-group="client" id="client-claude">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Claude Code (Streamable HTTP)</span><span>CLI</span></div>
-                <div class="code-row">
-                  <pre>claude mcp add --transport http computer-use-mini "$(mini-mcpd --print-url)"</pre>
-                  <button class="copy-btn" data-copy='claude mcp add --transport http computer-use-mini "$(mini-mcpd --print-url)"'>Copy</button>
-                </div>
-              </div>
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Claude Desktop / Claude.ai</span><span>Config generator</span></div>
-                <div class="code-row">
-                  <pre>mini-mcpd --mcp-config --client claude</pre>
-                  <button class="copy-btn" data-copy="mini-mcpd --mcp-config --client claude">Copy</button>
-                </div>
-              </div>
-            </div>
 
-            <div class="tab-pane" data-group="client" id="client-cursor">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Generate ready-to-paste ~/.cursor/mcp.json block</span><span>Streamable HTTP</span></div>
-                <div class="code-row">
-                  <pre>mini-mcpd --mcp-config --client cursor</pre>
-                  <button class="copy-btn" data-copy="mini-mcpd --mcp-config --client cursor">Copy</button>
-                </div>
-              </div>
-            </div>
+          <div class="demo-stage" id="demo-stage">
+            <!-- Dynamically populated by interactive engine -->
+          </div>
 
-            <div class="tab-pane" data-group="client" id="client-gemini">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Gemini CLI (uses Streamable HTTP httpUrl)</span><span>CLI</span></div>
-                <div class="code-row">
-                  <pre>gemini mcp add --transport http -s user computer-use-mini "$(mini-mcpd --print-url)"</pre>
-                  <button class="copy-btn" data-copy='gemini mcp add --transport http -s user computer-use-mini "$(mini-mcpd --print-url)"'>Copy</button>
-                </div>
+          <!-- Live Speed & Token Race Bar -->
+          <div class="race-meter">
+            <div class="meter-col">
+              <div class="meter-top">
+                <span>computer-use-mini (your real Chrome)</span>
+                <span class="mono" style="color:var(--green);" id="meter-fast-txt">1.8s · 6.3× faster</span>
               </div>
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Gemini Web / Mobile Custom MCP Connector</span><span>Single HTTPS URL</span></div>
-                <div class="code-row">
-                  <pre>mini-mcpd --gui  # Click "Start Quick Tunnel" → "Copy URL" → paste in Gemini MCP Connectors</pre>
-                  <button class="copy-btn" data-copy="mini-mcpd --gui">Copy</button>
-                </div>
-              </div>
+              <div class="bar-track"><div class="bar-fill" id="meter-fast-bar" style="width:100%;"></div></div>
             </div>
-
-            <div class="tab-pane" data-group="client" id="client-chatgpt">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>ChatGPT Custom MCP Connector (Settings → Connectors → Add MCP Server)</span><span>Single HTTPS URL</span></div>
-                <div class="code-row">
-                  <pre>mini-mcpd --gui  # Start Quick Tunnel (or named Cloudflare Tunnel) → Copy URL → Paste into ChatGPT</pre>
-                  <button class="copy-btn" data-copy="mini-mcpd --gui">Copy</button>
-                </div>
+            <div class="meter-col">
+              <div class="meter-top">
+                <span>Typical AI Browser Agent (blank login wall)</span>
+                <span class="mono" style="color:var(--bad);" id="meter-slow-txt">11.4s · Still signing in…</span>
               </div>
-            </div>
-
-            <div class="tab-pane" data-group="client" id="client-cline">
-              <div class="cmd-group">
-                <div class="cmd-label"><span>Cline (VS Code / Streamable HTTP MCP Settings)</span><span>JSON Snippet</span></div>
-                <div class="code-row">
-                  <pre>{
-  "mcpServers": {
-    "computer-use-mini": {
-      "type": "streamableHttp",
-      "url": "http://127.0.0.1:8790/mcp-YOUR-SECRET-PATH"
-    }
-  }
-}</pre>
-                  <button class="copy-btn" data-copy='{"mcpServers":{"computer-use-mini":{"type":"streamableHttp","url":"http://127.0.0.1:8790/mcp-YOUR-SECRET-PATH"}}}'>Copy</button>
-                </div>
-              </div>
+              <div class="bar-track"><div class="bar-fill bad" id="meter-slow-bar" style="width:28%;"></div></div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Demo & Architecture -->
-    <section id="demo">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">02 · Live Demo &amp; Safety Architecture</div>
-          <h2>20-second demo: signed-in Chrome + local workstation</h2>
-          <p class="section-desc">Watch <code>mini-mcpd</code> connect a cloud AI agent to your local machine and signed-in browser with zero OAuth dance, color-coded tab groups, and instant human takeover.</p>
-        </div>
+    <!-- WHY IT'S DIFFERENT (ZERO JARGON) -->
+    <section class="block" id="why">
+      <div class="wrap">
+        <div class="sec-kicker">Why People Switch</div>
+        <h2>Built for how you actually work.</h2>
+        <p class="sec-lead">Other AI computer tools trap your assistant in a slow, logged-out sandbox or hijack your mouse cursor. computer-use-mini connects straight to your real apps and stays out of your way.</p>
 
-        <div class="demo-frame">
-          <div class="demo-chrome">
-            <div class="demo-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <span>mini-mcpd · http://127.0.0.1:8790/ui</span>
-            <span>21 tools · 0 unsafe</span>
-          </div>
-          <div class="demo-img-wrap">
-            <img src="./demo.gif" alt="computer-use-mini 20-second demo showing signed-in Chrome bridge, Control Center, and instant human takeover" width="840" loading="lazy">
-          </div>
-        </div>
-
-        <div class="feature-grid">
+        <div class="cards-3">
           <div class="card">
-            <div class="card-kicker"><span class="led-dot" aria-hidden="true"></span> RUST · ZERO UNSAFE</div>
-            <h3>~8 MB Single Binary</h3>
-            <p>Compiled with <code>[lints.rust] unsafe_code = "forbid"</code> (8.6 MB Linux / 8.1 MB Windows, ~8 MB idle RAM). Replaces 3–6 Python, Node, and Docker containers with 21 strict-schema tools in under 5,000 schema tokens.</p>
+            <span class="pill-tag">1.8s vs 11.4s</span>
+            <h3>Keep all your real logins</h3>
+            <p>Your AI works inside your real signed-in Chrome across Gmail, Stripe, Notion, and Shopify — in its own clearly labeled orange Tab Group. Zero re-logging in.</p>
           </div>
           <div class="card">
-            <div class="card-kicker"><span class="green-dot" aria-hidden="true"></span> CHROME MV3 BRIDGE</div>
-            <h3>Real Signed-In Chrome</h3>
-            <p>Connects over loopback WebSocket (<code>ws://127.0.0.1:8790/ws/ext</code>) with zero <code>--remote-debugging-port</code> flags. Supports cross-origin iframes, Shadow DOM, stale-ref recovery, and dual-profile CDP fallback.</p>
+            <span class="pill-tag">Zero mouse hijacking</span>
+            <h3>Runs quietly in the background</h3>
+            <p>Keep writing, coding, or presenting in your foreground window while your AI clicks, fills forms, and exports reports behind the scenes.</p>
           </div>
           <div class="card">
-            <div class="card-kicker"><span class="led-dot" aria-hidden="true"></span> HUMAN-IN-THE-LOOP</div>
-            <h3>Floating "Take control" Pill &amp; Esc ×2</h3>
-            <p>Every agent tab shows a color-coded Tab Group and floating Control Pill (<code>Working…</code> / <code>Take control</code> / <code>Done</code>) for 2FA or CAPTCHAs. Press <strong>Escape twice</strong> anytime for an immediate emergency stop.</p>
-          </div>
-          <div class="card">
-            <div class="card-kicker">CONTROL CENTER (/UI)</div>
-            <h3>Per-Agent Least-Privilege Links</h3>
-            <p>Mint separate high-entropy capability URLs per client (e.g., <em>Gemini Research — Read-Only</em> vs. <em>Claude Code — Shell + FS</em>) and toggle any of the 21 tools (<code>Off / RO / Scoped / Full</code>) live with zero restart.</p>
-          </div>
-          <div class="card">
-            <div class="card-kicker">BACKGROUND DESKTOP GUI</div>
-            <h3>Zero Focus Stealing</h3>
-            <p>Windows UIA (<code>CREATE_NO_WINDOW</code>, <code>MainWindowHandle=0</code>) and Linux X11/AT-SPI2 automation with fail-closed <code>expected_title</code> window verification so agents never type into the wrong app.</p>
-          </div>
-          <div class="card">
-            <div class="card-kicker">DEFENSE IN DEPTH</div>
-            <h3>Protected Paths &amp; Audit Log</h3>
-            <p>Symlink-aware Protected Path Guard (40-hop resolution), SSRF IP blocking across redirects, command evasion guards, atomic file edits with 64 MB rollback, and a rotating <code>audit.jsonl</code> trail.</p>
+            <span class="pill-tag">Take control · Esc ×2</span>
+            <h3>You are always in charge</h3>
+            <p>Hit a 2FA code or approval screen? Click the floating <strong>Take control</strong> pill, finish the step, and click <strong>Done</strong>. Or double-tap <strong>Esc</strong> anytime to freeze instantly.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Same-Host Benchmarks -->
-    <section id="benchmarks">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">03 · Same-Host Benchmarks</div>
-          <h2>6× faster snapshots. 59%–72% fewer LLM tokens.</h2>
-          <p class="section-desc">Measured on the same host against Playwright MCP and Chrome DevTools MCP across real DOM snapshots, screenshots, and execution-verified multi-step browser tasks.</p>
+    <!-- OS AUTO-DETECTED 1-CLICK INSTALL -->
+    <section class="block" id="install">
+      <div class="wrap">
+        <div class="sec-kicker">Install in 30 Seconds</div>
+        <h2>One command. Works on Windows, Mac, and Linux.</h2>
+        <p class="sec-lead">Free, open source, and runs 100% locally on your own computer. No cloud account, no monthly fee, and no tracking.</p>
+
+        <div class="tab-bar" role="tablist" aria-label="Choose your operating system">
+          <button class="tab-btn" type="button" role="tab" data-os="windows" aria-selected="false">Windows 11 / 10</button>
+          <button class="tab-btn" type="button" role="tab" data-os="macos" aria-selected="false">macOS</button>
+          <button class="tab-btn" type="button" role="tab" data-os="linux" aria-selected="true">Linux</button>
         </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th class="col-us">computer-use-mini</th>
-                <th>@playwright/mcp</th>
-                <th>chrome-devtools-mcp</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Tool Scope</td>
-                <td class="col-us"><strong>Shell / PTY / FS / Browser / GUI / Batch</strong></td>
-                <td>Browser only</td>
-                <td>Browser only</td>
-              </tr>
-              <tr>
-                <td>Idle / Warm RAM</td>
-                <td class="col-us"><strong>~8 MB idle</strong> (10.8–18.9 MB warm)</td>
-                <td>116.3–325.6 MB</td>
-                <td>125.3–387.9 MB</td>
-              </tr>
-              <tr>
-                <td>Full Page Snapshot (HN)</td>
-                <td class="col-us"><strong>5.21 ms</strong> (~2,533 tokens)</td>
-                <td>32.4 ms (~10,983 tokens)</td>
-                <td>33.4 ms (~8,979 tokens)</td>
-              </tr>
-              <tr>
-                <td>Incremental Diff Snapshot</td>
-                <td class="col-us"><strong>1.58 ms / ~65 tokens</strong> (<code>since="latest"</code>)</td>
-                <td>Not supported</td>
-                <td>Not supported</td>
-              </tr>
-              <tr>
-                <td>End-to-End LLM Tokens (T1–T5)</td>
-                <td class="col-us"><strong>64,924 tok</strong> (59%–72% fewer)</td>
-                <td>156,928 tok</td>
-                <td>233,700 tok</td>
-              </tr>
-              <tr>
-                <td>Screenshot Latency &amp; Size</td>
-                <td class="col-us"><strong>23.32 ms / 66.2 KB</strong> (WebP)</td>
-                <td>37.7 ms / 207.9 KB</td>
-                <td>38.2 ms / 455.9 KB</td>
-              </tr>
-              <tr>
-                <td>Static Read (<code>fast_fetch</code> ×4)</td>
-                <td class="col-us"><strong>87.4 ms · 0 MB browser RAM</strong></td>
-                <td>~1,005 MB Chromium</td>
-                <td>~1,031 MB Chromium</td>
-              </tr>
-              <tr>
-                <td>Tools / Schema Footprint</td>
-                <td class="col-us"><strong>21 tools / ~4,016 tok</strong> (16.1 KB)</td>
-                <td>25 tools / ~5,300 tok</td>
-                <td>29–33 tools / ~5,823+ tok</td>
-              </tr>
-            </tbody>
-          </table>
+        <div id="os-panel-windows" hidden>
+          <div class="cmd-box">
+            <code>irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex</code>
+            <button class="btn small copy-btn" type="button" data-copy="irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex">Copy</button>
+          </div>
+          <div class="cmd-box">
+            <code>scoop bucket add joenayer https://github.com/joenayer/scoop-bucket &amp;&amp; scoop install computer-use-mini</code>
+            <button class="btn small copy-btn" type="button" data-copy="scoop bucket add joenayer https://github.com/joenayer/scoop-bucket && scoop install computer-use-mini">Copy</button>
+          </div>
         </div>
-        <div class="bench-notes">
-          <span>Execution-verified across T1–T5 browser tasks (100% pass rate) with <code>browser-5</code> policy vs. <code>@playwright/mcp</code> and <code>chrome-devtools-mcp</code>.</span>
-          <a href="https://github.com/joenayer/computer-use-mini/blob/main/benchmarks/RESULTS.md" target="_blank" rel="noopener">Read full benchmark methodology →</a>
+
+        <div id="os-panel-macos" hidden>
+          <div class="cmd-box">
+            <code>brew install joenayer/tap/computer-use-mini</code>
+            <button class="btn small copy-btn" type="button" data-copy="brew install joenayer/tap/computer-use-mini">Copy</button>
+          </div>
+          <div class="cmd-box">
+            <code>curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh</code>
+            <button class="btn small copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh">Copy</button>
+          </div>
+        </div>
+
+        <div id="os-panel-linux">
+          <div class="cmd-box">
+            <code>curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh</code>
+            <button class="btn small copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh">Copy</button>
+          </div>
+          <div class="cmd-box">
+            <code>brew install joenayer/tap/computer-use-mini</code>
+            <button class="btn small copy-btn" type="button" data-copy="brew install joenayer/tap/computer-use-mini">Copy</button>
+          </div>
+        </div>
+
+        <div class="dl-grid" aria-label="Direct v0.10.27 downloads">
+          <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/computer-use-mini-windows-x86_64.zip">
+            <strong>Windows (.zip)</strong>
+            <span class="mono">v0.10.27 · Direct download</span>
+          </a>
+          <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/computer-use-mini-linux-x86_64.tar.gz">
+            <strong>Linux (.tar.gz)</strong>
+            <span class="mono">v0.10.27 · Direct download</span>
+          </a>
+          <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/computer-use-mini-chrome-extension.zip">
+            <strong>Chrome Extension (.zip)</strong>
+            <span class="mono">v0.10.27 · Signed-in Chrome</span>
+          </a>
+          <a class="dl-card" href="https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/SHA256SUMS.txt">
+            <strong>SHA256SUMS.txt</strong>
+            <span class="mono">v0.10.27 · Checksums</span>
+          </a>
         </div>
       </div>
     </section>
 
-    <!-- FAQ -->
-    <section id="faq">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">04 · Frequently Asked Questions</div>
-          <h2>Common questions</h2>
+    <!-- AI CLIENT TABS -->
+    <section class="block" id="clients">
+      <div class="wrap">
+        <div class="sec-kicker">Connect Your Favorite AI</div>
+        <h2>Works with the AI you already pay for.</h2>
+        <p class="sec-lead">Open the local Control Center, copy your private one-click connection link, and paste it into Claude, Gemini, ChatGPT, or Cursor.</p>
+
+        <div class="tab-bar" role="tablist" aria-label="Choose your AI app">
+          <button class="tab-btn" type="button" role="tab" data-client="claude" aria-selected="true">Claude</button>
+          <button class="tab-btn" type="button" role="tab" data-client="gemini" aria-selected="false">Gemini</button>
+          <button class="tab-btn" type="button" role="tab" data-client="chatgpt" aria-selected="false">ChatGPT</button>
+          <button class="tab-btn" type="button" role="tab" data-client="cursor" aria-selected="false">Cursor</button>
         </div>
 
-        <div class="faq-list">
-          <details class="faq-item" open>
-            <summary>Is computer-use-mini a free open-source alternative to OpenAI Skydive / Claude Computer Use on Windows &amp; Linux?</summary>
-            <p>Yes. <code>computer-use-mini</code> is completely free, dual-licensed under <strong>MIT and Apache-2.0</strong>, and runs natively on Windows 11, Linux (X11/AT-SPI2), and macOS as a single ~8 MB Rust binary. Unlike vendor-locked desktop agents, it speaks standard Streamable HTTP MCP (<code>2025-06-18</code>) so you can connect Gemini, Claude, ChatGPT, Cursor, Cline, or any MCP-compatible model to the exact same workstation.</p>
-          </details>
-          <details class="faq-item">
-            <summary>Does it use my real Chrome logins, and what happens on 2FA or CAPTCHA screens?</summary>
-            <p>Yes. The lightweight Chrome MV3 extension bridges directly to your real signed-in Chrome profile over localhost WebSocket (<code>ws://127.0.0.1:8790/ws/ext</code>) without needing <code>--remote-debugging-port</code>. Agent tabs stay isolated in color-coded Tab Groups with a floating <strong>Take control</strong> pill: click it (or let the agent call <code>action="ask_user"</code>) to handle 2FA or CAPTCHAs yourself, then click <strong>Done</strong> to resume. Pressing <strong>Escape twice</strong> immediately halts all agent actions.</p>
-          </details>
-          <details class="faq-item">
-            <summary>How are downloads, updates, and privacy handled?</summary>
-            <p>Every binary is built in CI with published <code>SHA256SUMS.txt</code> checksums and served directly from GitHub Releases (<code>mini-mcpd --update</code> verifies SHA-256 before swapping and keeps a <code>.bak</code> rollback binary). There is zero telemetry, zero external database, and zero cloud account required. The Control Center (<code>/ui</code>) is strictly loopback-only (<code>127.0.0.1:8790</code>), remote access uses high-entropy capability URLs over your own Cloudflare Tunnel, and every tool call is logged locally to a rotating <code>audit.jsonl</code> file.</p>
-          </details>
-          <details class="faq-item">
-            <summary>Why choose computer-use-mini over Playwright MCP or Docker-based computer use?</summary>
-            <p>Docker and multi-process Node/Python stacks typically burn 500 MB–2 GB of RAM, launch clean unauthenticated browsers that break on login walls, and send massive DOM dumps that drain your LLM context window. <code>computer-use-mini</code> runs in ~8 MB of idle RAM, delivers 5.21 ms snapshots (1.58 ms / ~65-token incremental diffs), cuts end-to-end LLM token usage by 59%–72%, and unifies Shell, Persistent PTY, Filesystem, Signed-In Browser, and Desktop GUI in one binary.</p>
-          </details>
+        <div class="client-panel" id="client-panel-claude">
+          <strong>Connect Claude in under 60 seconds</strong>
+          <ol>
+            <li>Open the <strong>computer-use-mini</strong> Control Center on your computer and click <strong>Add AI App → Claude</strong>.</li>
+            <li>Copy your private connection link and paste it into Claude's Custom Connectors settings.</li>
+            <li>Ask Claude to check your signed-in Chrome tabs, draft emails, or organize files — in the background.</li>
+          </ol>
+        </div>
+
+        <div class="client-panel" id="client-panel-gemini" hidden>
+          <strong>Connect Gemini in under 60 seconds</strong>
+          <ol>
+            <li>Open the <strong>computer-use-mini</strong> Control Center and click <strong>Add AI App → Gemini</strong>.</li>
+            <li>Copy your private connection link and add it in Gemini's Apps &amp; Connectors settings.</li>
+            <li>Even from your phone, ask Gemini to run tasks on your home or office computer safely.</li>
+          </ol>
+        </div>
+
+        <div class="client-panel" id="client-panel-chatgpt" hidden>
+          <strong>Connect ChatGPT in under 60 seconds</strong>
+          <ol>
+            <li>Open the <strong>computer-use-mini</strong> Control Center and click <strong>Add AI App → ChatGPT</strong>.</li>
+            <li>Paste your private link into ChatGPT's Connected Tools settings.</li>
+            <li>Start giving ChatGPT real tasks in your signed-in browser with 1-click 2FA handoff.</li>
+          </ol>
+        </div>
+
+        <div class="client-panel" id="client-panel-cursor" hidden>
+          <strong>Connect Cursor in under 60 seconds</strong>
+          <ol>
+            <li>Open the <strong>computer-use-mini</strong> Control Center and click <strong>Add AI App → Cursor</strong>.</li>
+            <li>Paste the 1-line link into Cursor Settings → Tools &amp; Integrations.</li>
+            <li>Let Cursor test your live web app in your real signed-in Chrome without breaking your flow.</li>
+          </ol>
         </div>
       </div>
     </section>
   </main>
 
   <footer>
-    <div class="container footer-inner">
-      <div>
-        <strong>computer-use-mini</strong> (<code>mini-mcpd</code>) · Dual-licensed under MIT / Apache-2.0.
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/joenayer/computer-use-mini/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/joenayer/computer-use-mini/blob/main/docs/CLIENTS.md" target="_blank" rel="noopener">Client Guides</a>
-        <a href="https://github.com/joenayer/computer-use-mini/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
-        <a href="https://github.com/joenayer/computer-use-mini/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener">Privacy</a>
-      </div>
+    <div class="wrap foot-inner">
+      <span><strong>computer-use-mini</strong> · Free &amp; Open Source (MIT / Apache-2.0)</span>
+      <span>
+        <a href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">GitHub</a> ·
+        <a href="https://github.com/joenayer/computer-use-mini/releases/tag/v0.10.27" target="_blank" rel="noopener">Releases (v0.10.27)</a> ·
+        <a href="./speed-race-10s.mp4" target="_blank" rel="noopener">10s Speed Race MP4</a>
+      </span>
     </div>
   </footer>
 
   <script>
     (function () {
-      // 1. Tabs (OS + AI Clients)
-      function activateTab(group, tabId) {
-        document.querySelectorAll('.tab-btn[data-group="' + group + '"]').forEach(function (btn) {
-          btn.setAttribute('aria-selected', btn.getAttribute('data-tab') === tabId ? 'true' : 'false');
+      // Theme toggle (matches Control Center BRAND.md light/dark)
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('theme-toggle');
+      const savedTheme = localStorage.getItem('cum-theme');
+      if (savedTheme === 'dark') { root.classList.add('dark'); themeBtn.textContent = 'Light'; }
+      themeBtn.addEventListener('click', function () {
+        const isDark = root.classList.toggle('dark');
+        themeBtn.textContent = isDark ? 'Light' : 'Dark';
+        localStorage.setItem('cum-theme', isDark ? 'dark' : 'light');
+      });
+
+      // OS Auto-detection
+      const ua = navigator.userAgent.toLowerCase();
+      const detectedOs = ua.includes('win') ? 'windows' : (ua.includes('mac') ? 'macos' : 'linux');
+      function selectOs(os) {
+        document.querySelectorAll('[data-os]').forEach(function (b) {
+          b.setAttribute('aria-selected', String(b.dataset.os === os));
         });
-        document.querySelectorAll('.tab-pane[data-group="' + group + '"]').forEach(function (pane) {
-          pane.classList.toggle('active', pane.id === tabId);
+        ['windows', 'macos', 'linux'].forEach(function (k) {
+          const el = document.getElementById('os-panel-' + k);
+          if (el) el.hidden = (k !== os);
         });
       }
+      selectOs(detectedOs);
+      document.querySelectorAll('[data-os]').forEach(function (b) {
+        b.addEventListener('click', function () { selectOs(b.dataset.os); });
+      });
 
-      document.querySelectorAll('.tab-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          activateTab(btn.getAttribute('data-group'), btn.getAttribute('data-tab'));
+      // AI Client Tabs
+      document.querySelectorAll('[data-client]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          const c = b.dataset.client;
+          document.querySelectorAll('[data-client]').forEach(function (x) {
+            x.setAttribute('aria-selected', String(x.dataset.client === c));
+          });
+          ['claude', 'gemini', 'chatgpt', 'cursor'].forEach(function (k) {
+            const el = document.getElementById('client-panel-' + k);
+            if (el) el.hidden = (k !== c);
+          });
         });
       });
 
-      // 2. Auto-detect visitor OS
-      var ua = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '';
-      var detectedOs = 'os-linux';
-      var detectedLabel = 'Detected: Linux';
-      if (/win/i.test(ua)) {
-        detectedOs = 'os-windows';
-        detectedLabel = 'Detected: Windows';
-      } else if (/mac|darwin|iphone|ipad/i.test(ua)) {
-        detectedOs = 'os-macos';
-        detectedLabel = 'Detected: macOS';
-      }
-      activateTab('os', detectedOs);
-      var osLabelEl = document.getElementById('os-detected-label');
-      if (osLabelEl) osLabelEl.textContent = detectedLabel;
-
-      // 3. Copy-to-clipboard buttons
+      // Copy buttons
       document.querySelectorAll('.copy-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          var text = btn.getAttribute('data-copy') || '';
-          if (!text) return;
-          var done = function () {
-            var orig = btn.textContent;
-            btn.textContent = 'Copied';
-            btn.classList.add('copied');
-            setTimeout(function () {
-              btn.textContent = orig;
-              btn.classList.remove('copied');
-            }, 1600);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(done).catch(done);
-          } else {
-            var ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            try { document.execCommand('copy'); } catch (e) {}
-            document.body.removeChild(ta);
-            done();
-          }
+          navigator.clipboard?.writeText(btn.dataset.copy || '');
+          const orig = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(function () { btn.textContent = orig; }, 1400);
         });
       });
 
-      // 4. Live GitHub Stats Bar with 10-minute localStorage cache
-      var CACHE_KEY = 'cum_gh_stats_v1';
-      var CACHE_TTL_MS = 10 * 60 * 1000;
-      var FALLBACK = { stars: 0, forks: 1, downloads: 197, version: 'v0.10.27' };
+      // Live GitHub Stats with clean fallback
+      fetch('https://api.github.com/repos/joenayer/computer-use-mini')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d) return;
+          if (typeof d.stargazers_count === 'number') document.getElementById('stat-stars').textContent = String(d.stargazers_count);
+          if (typeof d.forks_count === 'number') document.getElementById('stat-forks').textContent = String(d.forks_count);
+        }).catch(function () {});
+      fetch('https://api.github.com/repos/joenayer/computer-use-mini/releases')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rels) {
+          if (!Array.isArray(rels)) return;
+          let total = 0;
+          rels.forEach(function (rel) {
+            (rel.assets || []).forEach(function (a) { total += (a.download_count || 0); });
+          });
+          if (total > 0) document.getElementById('stat-downloads').textContent = total.toLocaleString() + '+';
+        }).catch(function () {});
 
-      function renderStats(data) {
-        var fmt = function (n) { return typeof n === 'number' ? n.toLocaleString() : String(n); };
-        var elStars = document.getElementById('stat-stars');
-        var elForks = document.getElementById('stat-forks');
-        var elDownloads = document.getElementById('stat-downloads');
-        var elVersion = document.getElementById('stat-version');
-        if (elStars) elStars.textContent = fmt(data.stars);
-        if (elForks) elForks.textContent = fmt(data.forks);
-        if (elDownloads) elDownloads.textContent = fmt(data.downloads);
-        if (elVersion && data.version) elVersion.textContent = data.version;
+      // Interactive Playable Demo Engine
+      const stage = document.getElementById('demo-stage');
+      const meterFastTxt = document.getElementById('meter-fast-txt');
+      const meterSlowTxt = document.getElementById('meter-slow-txt');
+      const meterFastBar = document.getElementById('meter-fast-bar');
+      const meterSlowBar = document.getElementById('meter-slow-bar');
+      let activeTimers = [];
+      let pausedByUser = false;
+      let currentScenario = 'race';
+      let lastEsc = 0;
+
+      function clearTimers() {
+        activeTimers.forEach(clearInterval);
+        activeTimers.forEach(clearTimeout);
+        activeTimers = [];
       }
 
-      function loadStats() {
-        try {
-          var raw = localStorage.getItem(CACHE_KEY);
-          if (raw) {
-            var cached = JSON.parse(raw);
-            if (cached && cached.ts && (Date.now() - cached.ts) < CACHE_TTL_MS && cached.data) {
-              renderStats(cached.data);
-              return;
-            }
-          }
-        } catch (e) {}
+      function setDockMode(mode) {
+        const dock = document.getElementById('live-dock');
+        if (!dock) return;
+        const title = dock.querySelector('.dock-title');
+        const sub = dock.querySelector('.dock-sub');
+        const btn = dock.querySelector('.dock-btn');
+        if (mode === 'user_control') {
+          pausedByUser = true;
+          clearTimers();
+          dock.className = 'floating-dock user-control';
+          title.textContent = "You're in control";
+          sub.textContent = 'AI paused · press Done to resume';
+          btn.textContent = 'Done';
+          btn.className = 'dock-btn green';
+        } else if (mode === 'needs_help') {
+          pausedByUser = false;
+          dock.className = 'floating-dock needs-help';
+          title.textContent = 'Gemini needs your help';
+          sub.textContent = 'Complete 2FA · or press Esc ×2';
+          btn.textContent = 'Take control';
+          btn.className = 'dock-btn primary';
+        } else {
+          pausedByUser = false;
+          dock.className = 'floating-dock';
+          title.textContent = 'Gemini';
+          sub.textContent = 'Working · click Take control or Esc ×2';
+          btn.textContent = 'Take control';
+          btn.className = 'dock-btn';
+        }
+      }
 
-        Promise.all([
-          fetch('https://api.github.com/repos/joenayer/computer-use-mini').then(function (r) { return r.ok ? r.json() : null; }),
-          fetch('https://api.github.com/repos/joenayer/computer-use-mini/releases?per_page=100').then(function (r) { return r.ok ? r.json() : null; })
-        ]).then(function (results) {
-          var repo = results[0];
-          var releases = results[1];
-          if (!repo && !Array.isArray(releases)) return;
-          var totalDl = FALLBACK.downloads;
-          var latestVer = FALLBACK.version;
-          if (Array.isArray(releases) && releases.length > 0) {
-            totalDl = releases.reduce(function (sum, rel) {
-              var assets = Array.isArray(rel.assets) ? rel.assets : [];
-              return sum + assets.reduce(function (aSum, a) { return aSum + (a.download_count || 0); }, 0);
-            }, 0);
-            if (releases[0] && releases[0].tag_name) latestVer = releases[0].tag_name;
+      function attachDockListeners() {
+        const btn = document.querySelector('#live-dock .dock-btn');
+        if (!btn) return;
+        btn.addEventListener('click', function () {
+          if (pausedByUser) {
+            runScenario(currentScenario);
+          } else {
+            setDockMode('user_control');
           }
-          var fresh = {
-            stars: repo && typeof repo.stargazers_count === 'number' ? repo.stargazers_count : FALLBACK.stars,
-            forks: repo && typeof repo.forks_count === 'number' ? repo.forks_count : FALLBACK.forks,
-            downloads: totalDl,
-            version: latestVer
-          };
-          renderStats(fresh);
-          try {
-            localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: fresh }));
-          } catch (e) {}
-        }).catch(function () {
-          renderStats(FALLBACK);
         });
       }
 
-      loadStats();
+      // Real Double-Escape Kill Switch!
+      window.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || e.repeat) return;
+        const now = Date.now();
+        if (now - lastEsc <= 450) {
+          lastEsc = 0;
+          setDockMode('user_control');
+        } else {
+          lastEsc = now;
+        }
+      });
+
+      function runRace(customTask) {
+        const label = customTask || "Export this week's Stripe payouts";
+        stage.innerHTML =
+          '<div class="demo-grid-2">' +
+            '<div class="mock-browser winner">' +
+              '<div class="mb-head"><span>computer-use-mini · Real Chrome</span><span class="mb-timer" id="d-ft">0.0s</span></div>' +
+              '<div class="chrome-strip"><span class="tg-pill">Gemini</span><span class="ctab">Stripe · Payouts</span><span class="ctab plain">Gmail</span></div>' +
+              '<div class="mb-body" id="d-fast-vp">' +
+                '<div class="ui-row" id="d-r1"><span><strong>Task:</strong> ' + label.replace(/</g, '&lt;') + '</span><span class="mono" style="color:var(--green);">Signed in</span><span class="som-tag">[1]</span></div>' +
+                '<div class="ui-row" id="d-r2"><span>Dec 14 · Payout •••• 4821</span><span class="mono">$14,820.00</span><span class="som-tag">[2]</span></div>' +
+                '<div class="ui-row" id="d-r3"><span>Dec 11 · Payout •••• 4821</span><span class="mono">$9,415.50</span><span class="som-tag">[3]</span></div>' +
+                '<div id="d-fast-done" style="color:var(--green); font-weight:700; min-height:22px;"></div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="mock-browser">' +
+              '<div class="mb-head"><span>Typical AI Browser Agent</span><span class="mb-timer bad" id="d-st">0.0s</span></div>' +
+              '<div class="chrome-strip"><span class="ctab plain">Sign in — Stripe</span></div>' +
+              '<div class="mb-body" style="justify-content:center; align-items:center; text-align:center;">' +
+                '<strong id="d-slow-msg">Opening blank browser…</strong>' +
+                '<span style="color:var(--muted); font-size:0.82rem;">No saved logins · Re-entering password · Waiting on CAPTCHA</span>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="floating-dock" id="live-dock">' +
+            '<span class="dock-dot"></span>' +
+            '<strong class="dock-title">Gemini</strong>' +
+            '<span class="dock-sub">Working · click Take control or Esc ×2</span>' +
+            '<button type="button" class="dock-btn">Take control</button>' +
+          '</div>';
+        attachDockListeners();
+
+        let ft = 0, st = 0;
+        const ftEl = document.getElementById('d-ft');
+        const stEl = document.getElementById('d-st');
+        const slowMsg = document.getElementById('d-slow-msg');
+        const vp = document.getElementById('d-fast-vp');
+
+        activeTimers.push(setTimeout(function () { vp && vp.classList.add('som-visible'); }, 250));
+        activeTimers.push(setInterval(function () {
+          if (pausedByUser) return;
+          if (ft < 1.8) {
+            ft = Math.min(1.8, ft + 0.1);
+            ftEl.textContent = ft.toFixed(1) + 's';
+            meterFastBar.style.width = ((ft / 1.8) * 100) + '%';
+            meterFastTxt.textContent = ft.toFixed(1) + 's · Flying through your real Chrome';
+            if (ft >= 1.8) {
+              ftEl.classList.add('good');
+              document.getElementById('d-r1')?.classList.add('active-hit');
+              document.getElementById('d-r2')?.classList.add('active-hit');
+              const done = document.getElementById('d-fast-done');
+              if (done) done.textContent = '✓ Done in 1.8s — zero re-logins, mouse untouched.';
+              meterFastTxt.textContent = '1.8s · Done (6.3× faster)';
+            }
+          }
+          if (st < 11.4) {
+            st = Math.min(11.4, st + 0.3);
+            stEl.textContent = st.toFixed(1) + 's';
+            meterSlowBar.style.width = ((st / 11.4) * 32) + '%';
+            meterSlowTxt.textContent = st.toFixed(1) + 's · Still signing in…';
+            if (st > 3.5 && st <= 7.5) slowMsg.textContent = 'Typing password into login wall…';
+            else if (st > 7.5) slowMsg.textContent = 'Blocked by CAPTCHA at ' + st.toFixed(1) + 's…';
+          }
+        }, 120));
+      }
+
+      function runBackground() {
+        stage.innerHTML =
+          '<div class="demo-grid-2">' +
+            '<div class="mock-browser winner">' +
+              '<div class="mb-head"><span>Your Foreground Window — Untouched</span><span style="color:var(--green); font-size:0.8rem;">● Mouse stays yours</span></div>' +
+              '<div class="mb-body">' +
+                '<div class="ui-row active-hit"><span><strong>Q4 Launch Plan.md</strong> — You keep typing normally</span><span class="mono">0 steals</span></div>' +
+                '<div style="color:var(--muted); font-size:0.86rem; padding:6px 2px;">Your cursor never jumps, your active window never loses focus, and your clipboard stays clean.</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="mock-browser">' +
+              '<div class="mb-head"><span>Background Signed-In Tabs</span><span class="mono" style="color:var(--green);">4 active</span></div>' +
+              '<div class="mb-body">' +
+                '<div class="ui-row active-hit"><span><strong>Gmail</strong> · Drafting 4 partner replies</span><span style="color:var(--green);">Signed in</span></div>' +
+                '<div class="ui-row active-hit"><span><strong>Stripe</strong> · Exporting weekly payouts</span><span style="color:var(--green);">Signed in</span></div>' +
+                '<div class="ui-row active-hit"><span><strong>Notion</strong> · Updating launch checklist</span><span style="color:var(--green);">Signed in</span></div>' +
+                '<div class="ui-row active-hit"><span><strong>Shopify</strong> · Checking low-stock SKUs</span><span style="color:var(--green);">Signed in</span></div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="floating-dock" id="live-dock">' +
+            '<span class="dock-dot"></span>' +
+            '<strong class="dock-title">Gemini</strong>' +
+            '<span class="dock-sub">Running in background · Esc ×2 to pause</span>' +
+            '<button type="button" class="dock-btn">Take control</button>' +
+          '</div>';
+        attachDockListeners();
+        meterFastBar.style.width = '100%';
+        meterFastTxt.textContent = '0 mouse steals · 4 signed-in apps active';
+        meterSlowBar.style.width = '22%';
+        meterSlowTxt.textContent = 'Hijacks your cursor & locks your screen';
+      }
+
+      function runTfa() {
+        stage.innerHTML =
+          '<div class="mock-browser winner">' +
+            '<div class="mb-head"><span>Stripe · Two-Step Verification</span><span style="color:var(--accent); font-weight:700;">● Paused for your approval</span></div>' +
+            '<div class="chrome-strip"><span class="tg-pill">Gemini</span><span class="ctab">Stripe · 2FA Check</span></div>' +
+            '<div class="mb-body" style="padding:20px;">' +
+              '<strong>Try it right now:</strong>' +
+              '<p style="margin:0; color:var(--muted);">Click <strong>Take control</strong> on the real floating pill below — or double-tap <kbd>Esc</kbd> <kbd>Esc</kbd> on your real keyboard — to freeze the AI instantly and take over.</p>' +
+              '<div class="ui-row"><span>Enter 6-digit verification code</span><span class="mono" style="letter-spacing:0.18em; font-weight:700;">4 8 2 9 1 6</span></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="floating-dock needs-help" id="live-dock">' +
+            '<span class="dock-dot"></span>' +
+            '<strong class="dock-title">Gemini needs your help</strong>' +
+            '<span class="dock-sub">Complete 2FA · or press Esc ×2</span>' +
+            '<button type="button" class="dock-btn primary">Take control</button>' +
+          '</div>';
+        attachDockListeners();
+        meterFastBar.style.width = '100%';
+        meterFastTxt.textContent = '1-click Take control · Esc ×2 instant freeze';
+        meterSlowBar.style.width = '15%';
+        meterSlowTxt.textContent = 'Crashes or gets stuck on 2FA / CAPTCHA';
+      }
+
+      function runScenario(name, customTask) {
+        clearTimers();
+        pausedByUser = false;
+        currentScenario = name;
+        document.querySelectorAll('.sc-btn').forEach(function (b) {
+          b.setAttribute('aria-pressed', String(b.dataset.scenario === name));
+        });
+        if (name === 'race') runRace(customTask);
+        else if (name === 'background') runBackground();
+        else runTfa();
+      }
+
+      document.querySelectorAll('.sc-btn').forEach(function (b) {
+        b.addEventListener('click', function () { runScenario(b.dataset.scenario); });
+      });
+
+      document.getElementById('custom-task-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        const val = document.getElementById('custom-task-input').value.trim();
+        runScenario('race', val || "Export this week's Stripe payouts");
+      });
+
+      runScenario('race');
     })();
   </script>
 </body>
