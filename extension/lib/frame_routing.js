@@ -100,7 +100,7 @@ export function mergeChildFrameSnapshots(mainResult, frameEntries, mainUrl, opti
       : DEFAULT_MAX_TOTAL_CHILD_ROWS;
 
   for (const entry of frameEntries) {
-    if (!entry || typeof entry.frameId !== "number" || entry.frameId <= 0) {
+    if (!entry || !Number.isInteger(entry.frameId) || entry.frameId <= 0) {
       continue;
     }
     const res = entry.result;

@@ -1353,7 +1353,7 @@ if CI_ROLLBACK_OUT="$(python3 - <<'PY'
 import pathlib, re, sys
 
 errors = []
-expected_total = 29
+expected_total = 31
 
 readme_path = pathlib.Path("README.md")
 if not readme_path.is_file():

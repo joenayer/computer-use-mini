@@ -1848,6 +1848,20 @@ test("property/fuzz (100 seeded cases): mergeChildFrameSnapshots cap, origin, sa
   }
 });
 
+test("mergeChildFrameSnapshots ignores NaN, Infinity, and non-integer frameIds", () => {
+  const main = { url: "https://main.example/app", rows: ["[1] btn Main"], blockers: [] };
+  const merged = mergeChildFrameSnapshots(main, [
+    { frameId: NaN, url: "https://evil.example/a", result: { url: "https://evil.example/a", rows: ["[1] btn BadNaN"] } },
+    { frameId: Infinity, url: "https://evil.example/b", result: { url: "https://evil.example/b", rows: ["[1] btn BadInf"] } },
+    { frameId: 2.5, url: "https://evil.example/c", result: { url: "https://evil.example/c", rows: ["[1] btn BadFloat"] } },
+    { frameId: 7, url: "https://good.example/d", result: { url: "https://good.example/d", rows: ["[1] btn Good"] } },
+  ]);
+  assert.equal(merged.frames.length, 1);
+  assert.equal(merged.frames[0].frame_id, 7);
+  assert.ok(merged.rows.some((r) => r.includes("[f7:1] btn Good")));
+  assert.ok(!merged.rows.some((r) => r.includes("BadNaN") || r.includes("BadInf") || r.includes("BadFloat")));
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
