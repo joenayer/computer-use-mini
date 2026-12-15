@@ -538,3 +538,66 @@ pub(super) async fn handle_update_apply(
         }),
     )
 }
+
+#[derive(serde::Deserialize)]
+struct AutoRestartReq {
+    enabled: bool,
+}
+
+pub(super) async fn handle_service_auto_restart(headers: &HeaderMap, body: Body) -> AdminResponse {
+    let bytes = match read_body_with_limit(headers, body, 16 * 1024).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let req: AutoRestartReq = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) => return AdminResponse::json_err(StatusCode::BAD_REQUEST, "Invalid JSON"),
+    };
+    match tokio::task::spawn_blocking(move || {
+        crate::updater::apply::set_auto_restart_enabled(req.enabled)
+    })
+    .await
+    {
+        Ok(Ok(enabled)) => {
+            crate::guard::log_audit(
+                "service_auto_restart_updated",
+                json!({ "enabled": enabled }),
+            );
+            AdminResponse::json_ok(json!({
+                "ok": true,
+                "auto_restart_enabled": enabled
+            }))
+        }
+        Ok(Err(e)) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => AdminResponse::json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+pub(super) async fn handle_service_shutdown(state: &Arc<AppState>) -> AdminResponse {
+    let _ = tokio::task::spawn_blocking(|| crate::updater::apply::set_auto_restart_enabled(false))
+        .await;
+    crate::guard::log_audit("service_shutdown", json!({ "source": "control_center" }));
+    crate::guard::flush_audit();
+
+    let updater = state.updater.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        #[cfg(unix)]
+        if std::env::var_os("INVOCATION_ID").is_some() {
+            let status = tokio::process::Command::new("systemctl")
+                .args(["--user", "stop", "mini-mcpd.service"])
+                .status()
+                .await;
+            if status.map(|s| s.success()).unwrap_or(false) {
+                return;
+            }
+        }
+        updater.request_shutdown();
+    });
+
+    AdminResponse::json_ok(json!({
+        "ok": true,
+        "shutting_down": true,
+        "auto_restart_enabled": false
+    }))
+}

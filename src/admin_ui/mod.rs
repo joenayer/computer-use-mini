@@ -256,6 +256,12 @@ impl AdminControl {
             }
             (&Method::POST, "/api/admin/tunnel/start") => self.handle_tunnel_start().await,
             (&Method::POST, "/api/admin/tunnel/stop") => self.handle_tunnel_stop().await,
+            (&Method::POST, "/api/admin/service/auto-restart") => {
+                handlers_update::handle_service_auto_restart(&headers, req.into_body()).await
+            }
+            (&Method::POST, "/api/admin/service/shutdown") => {
+                handlers_update::handle_service_shutdown(&self.state).await
+            }
             (&Method::POST, "/api/admin/test-link") => {
                 let primary_url = self.effective_primary_url();
                 handlers::handle_test_link(
@@ -458,6 +464,7 @@ impl AdminControl {
             "local_url": bind_url,
             "cws_url": cws_url,
             "is_public_https": self.base_url.starts_with("https://"),
+            "auto_restart_enabled": crate::updater::apply::is_auto_restart_enabled(),
             "tunnel_active": tunnel_url.is_some(),
             "tunnel_url": tunnel_url,
             "tunnel_providers": tunnel_providers,

@@ -149,12 +149,14 @@ try {
         $EscapedRoot = $InstallRoot.Replace('"', '""')
         $EscapedDest = $DestPath.Replace('"', '""')
         $EscapedBak = "$DestPath.bak".Replace('"', '""')
+        $EscapedFlag = (Join-Path $InstallRoot 'disabled.flag').Replace('"', '""')
         $VbsBody = @"
 On Error Resume Next
+Set fso = CreateObject("Scripting.FileSystemObject")
+If fso.FileExists("$EscapedFlag") Then WScript.Quit 0
 Set wmi = GetObject("winmgmts:\\.\root\cimv2")
 Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = 'mini-mcpd.exe'")
 If procs.Count > 0 Then WScript.Quit 0
-Set fso = CreateObject("Scripting.FileSystemObject")
 If (Not fso.FileExists("$EscapedDest")) And fso.FileExists("$EscapedBak") Then
     fso.CopyFile "$EscapedBak", "$EscapedDest", True
 End If

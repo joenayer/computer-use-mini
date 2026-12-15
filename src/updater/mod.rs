@@ -212,6 +212,10 @@ impl UpdateManager {
         self.op_lock.try_lock().is_err()
     }
 
+    pub fn request_shutdown(&self) {
+        self.shutdown_notify.notify_waiters();
+    }
+
     pub fn status_json(&self) -> Value {
         let auto_enabled = self.policy.snapshot().auto_update.enabled;
         let mut st = self.state.read().unwrap_or_else(|e| e.into_inner()).clone();

@@ -476,4 +476,55 @@ mod route_update_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn admin_service_auto_restart_toggles_and_validates_json() {
+        let (state, dir) = make_test_state();
+        let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let req_post = |body: &str| {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/api/admin/service/auto-restart")
+                .header("host", "127.0.0.1:8790")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            handle_admin_request(
+                state.clone(),
+                peer,
+                req,
+                "https://mini.example.com".to_string(),
+                "https://mini.example.com/mcp-primary-test".to_string(),
+            )
+        };
+
+        let bad = req_post("not-json").await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        let off = req_post(r#"{"enabled":false}"#).await;
+        assert_eq!(off.status(), StatusCode::OK);
+        let off_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(off.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(off_body["ok"], true);
+        assert_eq!(off_body["auto_restart_enabled"], false);
+        assert!(!crate::updater::apply::is_auto_restart_enabled());
+
+        let on = req_post(r#"{"enabled":true}"#).await;
+        assert_eq!(on.status(), StatusCode::OK);
+        let on_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(on.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(on_body["ok"], true);
+        assert_eq!(on_body["auto_restart_enabled"], true);
+        assert!(crate::updater::apply::is_auto_restart_enabled());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

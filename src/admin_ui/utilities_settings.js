@@ -12,9 +12,15 @@ function utilityComputerDetails() {
 }
 
 function utilityComputer() {
+  const autoRestart = S?.auto_restart_enabled !== false;
   return `<h2>This computer</h2><div class="setting-sheet">
     ${utilityInfo('Connection checks','Check this computer, Chrome and remote access.',
         btn('desk-activity','Run checks','small','data-section="doctor"'))}
+    ${utilityInfo('Auto-restart',
+        autoRestart ? 'On — restarts automatically within a minute if stopped.' : 'Paused — stays off when you stop it.',
+        utilityButton('util-auto-restart-toggle', autoRestart ? 'Turn off' : 'Turn on'))}
+    ${utilityInfo('Shut down app','Stop the background app and pause auto-restart until you open it again.',
+        utilityButton('util-service-shutdown', 'Shut down', { variant: 'danger' }))}
     ${utilityComputerDetails()}</div>`;
 }
 
@@ -458,6 +464,20 @@ async function utilitiesSettingsAction(action, button) {
       return;
     case 'util-update-apply':
       if (!updating && !utilityUpdateBusy) await utilityApplyUpdate();
+      return;
+    case 'util-auto-restart-toggle': {
+      const next = S?.auto_restart_enabled === false;
+      const res = await api('/service/auto-restart', 'POST', { enabled: next });
+      if (res) S.auto_restart_enabled = Boolean(res.auto_restart_enabled);
+      render();
+      toast(S.auto_restart_enabled ? 'Auto-restart turned on.' : 'Auto-restart paused.');
+      return;
+    }
+    case 'util-service-shutdown':
+      if (!await confirmAction('Shut down Computer Use Mini?', 'Agents and the Chrome extension will disconnect until you start the app again. Auto-restart will stay paused until you reopen it.', 'Shut down')) return;
+      await api('/service/shutdown', 'POST');
+      stopPolling();
+      toast('Shutting down. Reopen Computer Use Mini anytime to start it again.');
       return;
   }
 }

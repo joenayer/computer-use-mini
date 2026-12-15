@@ -17,9 +17,49 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
+const WATCHDOG_DISABLED_FLAG: &str = "disabled.flag";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Resolve `<install_root>/disabled.flag` alongside `launch-headless.vbs`.
+/// When present, the Windows 1-minute watchdog skips restarting `mini-mcpd.exe`
+/// until the user re-enables auto-restart or manually starts the app again.
+pub fn watchdog_disabled_flag_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let parent = exe.parent()?;
+    let root = if parent
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+    {
+        parent.parent().unwrap_or(parent)
+    } else {
+        parent
+    };
+    Some(root.join(WATCHDOG_DISABLED_FLAG))
+}
+
+pub fn is_auto_restart_enabled() -> bool {
+    !watchdog_disabled_flag_path().is_some_and(|p| p.exists())
+}
+
+pub fn set_auto_restart_enabled(enabled: bool) -> Result<bool> {
+    let path = watchdog_disabled_flag_path()
+        .ok_or_else(|| anyhow!("could not determine install directory for auto-restart flag"))?;
+    if enabled {
+        if path.exists() {
+            fs::remove_file(&path)
+                .with_context(|| format!("failed to remove {}", path.display()))?;
+        }
+    } else {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&path, b"paused\n")
+            .with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    Ok(enabled)
+}
 
 pub(crate) fn binary_asset_name_for(os: &str, arch: &str) -> Result<&'static str> {
     match (os, arch) {

@@ -720,6 +720,7 @@ async fn async_main() -> anyhow::Result<()> {
         )
         .init();
 
+    let _ = updater::apply::set_auto_restart_enabled(true);
     let port = configured_port();
     let host = std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let secret_path = read_secret_path();
