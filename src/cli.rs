@@ -16,6 +16,7 @@ pub(crate) enum McpClient {
     Cursor,
     Vscode,
     Gemini,
+    Codex,
 }
 
 impl McpClient {
@@ -25,8 +26,9 @@ impl McpClient {
             "cursor" => Ok(Self::Cursor),
             "vscode" | "vs-code" => Ok(Self::Vscode),
             "gemini" => Ok(Self::Gemini),
+            "codex" | "codex-cli" => Ok(Self::Codex),
             other => anyhow::bail!(
-                "unknown --client '{other}'. Supported clients: claude, cursor, vscode, gemini"
+                "unknown --client '{other}'. Supported clients: claude, cursor, vscode, gemini, codex"
             ),
         }
     }
@@ -37,6 +39,7 @@ impl McpClient {
             Self::Cursor => "cursor",
             Self::Vscode => "vscode",
             Self::Gemini => "gemini",
+            Self::Codex => "codex",
         }
     }
 }
@@ -121,7 +124,7 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
             args,
             &mut i,
             "--client",
-            "claude, cursor, vscode, or gemini",
+            "claude, cursor, vscode, gemini, or codex",
         )? {
             if out.client.is_some() {
                 anyhow::bail!("duplicate --client flag");
@@ -139,7 +142,7 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
             out.port = Some(parse_port_value(v)?);
         } else {
             anyhow::bail!(
-                "unexpected argument '{}' for --mcp-config. Expected optional --client <claude|cursor|vscode|gemini>, --agent <id>, --local, and/or --port <port>",
+                "unexpected argument '{}' for --mcp-config. Expected optional --client <claude|cursor|vscode|gemini|codex>, --agent <id>, --local, and/or --port <port>",
                 args[i]
             );
         }
@@ -403,7 +406,7 @@ pub(crate) fn build_mcp_config_json(url: &str, client: Option<McpClient>) -> Val
         }
         Some(McpClient::Cursor) => json!({"mcpServers": {"computer-use-mini": {"url": url}}}),
         Some(McpClient::Gemini) => json!({"mcpServers": {"computer-use-mini": {"httpUrl": url}}}),
-        Some(McpClient::Claude) | None => {
+        Some(McpClient::Codex) | Some(McpClient::Claude) | None => {
             json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
         }
     }

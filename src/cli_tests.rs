@@ -46,6 +46,15 @@ fn mcp_config_client_agent_parsing_and_formatting() {
         json!({"mcpServers": {"computer-use-mini": {"httpUrl": url}}})
     );
 
+    let codex = parse_mcp_config_args(&["--client".into(), "codex".into()]).unwrap();
+    assert_eq!(codex.client, Some(McpClient::Codex));
+    assert_eq!(codex.client.unwrap().as_str(), "codex");
+    assert_eq!(
+        build_mcp_config_json(url, codex.client),
+        json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
+    );
+    assert_eq!(McpClient::parse("codex-cli").unwrap(), McpClient::Codex);
+
     let mut pol = policy::PolicyConfig::default();
     pol.agents.push(policy::AgentProfile::test_fixture(
         "agent-1",

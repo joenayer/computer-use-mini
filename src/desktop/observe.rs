@@ -4,8 +4,8 @@ use super::window_select::{
     extract_mcp_error_text, extract_windows_array, filter_and_annotate_windows_result,
     format_auto_hybrid_header, has_non_null_field, is_mcp_tool_error,
     is_phantom_popup_only_response, is_window_active, prepend_hybrid_note,
-    select_auto_hybrid_window, should_fallback_hybrid_to_desktop, window_app_name,
-    AutoHybridWindow,
+    resolve_missing_hybrid_target, select_auto_hybrid_window, should_fallback_hybrid_to_desktop,
+    window_app_name, AutoHybridWindow,
 };
 use super::CuaClient;
 use anyhow::{anyhow, Result};
@@ -259,15 +259,8 @@ impl CuaClient {
                     !has_non_null_field(args, "pid") && !has_non_null_field(args, "window_id");
                 let mut auto_target: Option<AutoHybridWindow> = None;
 
-                if !auto_resolve && !has_non_null_field(args, "pid") {
-                    if let Some(wid) = args.get("window_id").filter(|v| !v.is_null()) {
-                        if let Some(pid) = self
-                            .resolve_pid_for_window_id(wid, args.get("session"))
-                            .await
-                        {
-                            p.insert("pid".into(), json!(pid));
-                        }
-                    }
+                if !auto_resolve {
+                    resolve_missing_hybrid_target(self, args, &mut p).await;
                 }
 
                 if auto_resolve {

@@ -1405,7 +1405,20 @@ def main() -> int:
             cur_json = json.loads(cur.stdout)
             assert isinstance(cur_json, dict) and "mcpServers" in cur_json, f"missing 'mcpServers' key: {cur_json}"
 
-            return "--doctor ok, vscode(servers) + cursor(mcpServers) JSON ok"
+            cdx = subprocess.run(
+                [BINARY_PATH, "--mcp-config", "--client", "codex"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert cdx.returncode == 0, f"--mcp-config codex exit={cdx.returncode}: {cdx.stderr}"
+            cdx_json = json.loads(cdx.stdout)
+            assert (
+                isinstance(cdx_json, dict)
+                and cdx_json.get("mcpServers", {}).get("computer-use-mini", {}).get("type") == "http"
+            ), f"bad codex config: {cdx_json}"
+
+            return "--doctor ok, vscode(servers) + cursor(mcpServers) + codex(http) JSON ok"
 
         runner.run_test("cli.doctor_and_mcp_config", test_cli_doctor_and_mcp_config)
 

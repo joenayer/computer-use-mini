@@ -180,6 +180,84 @@ pub(super) fn has_non_null_field(args: &Value, key: &str) -> bool {
     matches!(args.get(key), Some(v) if !v.is_null())
 }
 
+pub(super) fn find_window_id_for_pid(payload: &Value, target_pid: u64) -> Option<Value> {
+    if target_pid == 0 {
+        return None;
+    }
+    if let Some(windows) = extract_windows_array(payload) {
+        for win in &windows {
+            let pid_match = ["pid", "process_id", "processId"]
+                .iter()
+                .filter_map(|k| win.get(*k).and_then(|v| v.as_u64()))
+                .any(|p| p == target_pid);
+            if pid_match {
+                for key in ["window_id", "windowId", "id", "hwnd"] {
+                    if let Some(val) = win.get(key).filter(|v| !v.is_null()) {
+                        return Some(val.clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(arr) = payload.get("content").and_then(|c| c.as_array()) {
+        let needle_eq = format!("pid={target_pid}");
+        let needle_sp = format!("(pid {target_pid})");
+        for block in arr {
+            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                for line in text.lines() {
+                    if line.contains(&needle_eq) || line.contains(&needle_sp) {
+                        for marker in ["window_id: ", "window_id="] {
+                            if let Some(pos) = line.find(marker) {
+                                let digits: String = line[pos + marker.len()..]
+                                    .chars()
+                                    .take_while(|c| c.is_ascii_digit())
+                                    .collect();
+                                if let Ok(wid) = digits.parse::<u64>() {
+                                    return Some(json!(wid));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) async fn resolve_missing_hybrid_target(
+    client: &super::CuaClient,
+    args: &Value,
+    params: &mut serde_json::Map<String, Value>,
+) {
+    let has_pid = has_non_null_field(args, "pid");
+    let has_wid = has_non_null_field(args, "window_id");
+    if has_pid == has_wid {
+        return;
+    }
+    let mut lp = serde_json::Map::new();
+    if let Some(s) = args.get("session").filter(|v| !v.is_null()) {
+        lp.insert("session".into(), s.clone());
+    }
+    let Ok(lw) = client.call_tool("list_windows", Value::Object(lp)).await else {
+        return;
+    };
+    if is_mcp_tool_error(&lw) {
+        return;
+    }
+    if !has_pid {
+        if let Some(wid) = args.get("window_id").filter(|v| !v.is_null()) {
+            if let Some(pid) = super::observe::find_pid_for_window_id(&lw, wid) {
+                params.insert("pid".into(), json!(pid));
+            }
+        }
+    } else if let Some(pid) = args.get("pid").and_then(|v| v.as_u64()).filter(|&n| n > 0) {
+        if let Some(wid) = find_window_id_for_pid(&lw, pid) {
+            params.insert("window_id".into(), wid);
+        }
+    }
+}
+
 pub(super) fn should_fallback_hybrid_to_desktop(args: &Value, err_msg: &str) -> bool {
     if !has_non_null_field(args, "pid") && !has_non_null_field(args, "window_id") {
         return true;
@@ -859,5 +937,36 @@ mod tests {
         assert!(win_flt.contains("total_windows=3"));
         assert!(win_flt.contains("returned_windows=2"));
         assert!(win_flt.contains("filtered=true"));
+    }
+
+    #[test]
+    fn find_window_id_for_pid_handles_json_and_text_formats() {
+        let json_payload = json!({
+            "windows": [
+                {"pid": 1234, "window_id": 99001},
+                {"process_id": 5678, "hwnd": 44556}
+            ]
+        });
+        assert_eq!(
+            find_window_id_for_pid(&json_payload, 1234),
+            Some(json!(99001))
+        );
+        assert_eq!(
+            find_window_id_for_pid(&json_payload, 5678),
+            Some(json!(44556))
+        );
+        assert_eq!(find_window_id_for_pid(&json_payload, 9999), None);
+        let text_payload = json!({
+            "content": [{"type": "text", "text": "- chrome.exe (pid 28872) \"Docs\" [window_id: 330550]\n  window_id=73400332 pid=7193 \"Dolphin\""}]
+        });
+        assert_eq!(
+            find_window_id_for_pid(&text_payload, 28872),
+            Some(json!(330550))
+        );
+        assert_eq!(
+            find_window_id_for_pid(&text_payload, 7193),
+            Some(json!(73400332))
+        );
+        assert_eq!(find_window_id_for_pid(&text_payload, 0), None);
     }
 }

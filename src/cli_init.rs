@@ -71,7 +71,7 @@ pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
             args,
             &mut i,
             "--client",
-            "gemini, claude, cursor, or vscode",
+            "gemini, claude, cursor, vscode, or codex",
         )? {
             opts.client = McpClient::parse(val)?;
         } else if let Some(val) = take_flag_value(args, &mut i, "--url", "<https://...>")? {
@@ -113,7 +113,7 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
         );
         opts.preset = normalize_init_preset(&raw_preset)?;
         let raw_client = prompt_line(
-            "Primary AI client (gemini / claude / cursor / vscode)",
+            "Primary AI client (gemini / claude / cursor / vscode / codex)",
             opts.client.as_str(),
         );
         opts.client = McpClient::parse(&raw_client)?;
