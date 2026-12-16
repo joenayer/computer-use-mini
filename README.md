@@ -32,6 +32,19 @@ Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows Â· `~8 MB` idle RAM Â
 
 ## Quick Start (3 Steps, ~2 Minutes)
 
+### Package Managers (Homebrew & Scoop)
+
+```bash
+# macOS / Linux (Homebrew)
+brew install joenayer/tap/computer-use-mini
+```
+
+```powershell
+# Windows (Scoop)
+scoop bucket add joenayer https://github.com/joenayer/scoop-bucket
+scoop install computer-use-mini
+```
+
 ### 1. Install
 Copy and paste one command for your computer:
 
