@@ -16,6 +16,8 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-63676c?style=flat-square&logoColor=white" alt="MIT OR Apache-2.0 License" /></a>
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-joenayer-computer-use-mini-460036dd/badge.svg)](https://www.tensorblock.co/mcp/servers/github-joenayer-computer-use-mini-460036dd)
+
 **One HTTPS link for local computer use and your real signed-in Chrome.**
 
 Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows · `~8 MB` idle RAM · zero Node · zero Docker · zero `unsafe`).
