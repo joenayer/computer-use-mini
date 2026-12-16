@@ -1,0 +1,99 @@
+# GTM_ENDSTATE.md — Granular 10,000-Star Launch & Distribution Checklist
+
+Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
+
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **10 merged external PRs** · **103+ total external PRs** · **28 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts).
+
+## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
+- [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
+- [x] **Scoop Bucket (`joenayer/scoop-bucket`)**: `scoop bucket add joenayer https://github.com/joenayer/scoop-bucket && scoop install computer-use-mini` (verified live on Windows).
+- [x] **`cargo-binstall` Metadata**: `[package.metadata.binstall]` Linux/Windows/macOS overrides in `Cargo.toml` (verified via PR #18).
+- [ ] **WinGet CLA (`microsoft/winget-pkgs#508635`)**: Owner reply `@microsoft-github-policy-service agree` on PR #508635.
+- [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` to clear `validationDefender` (`08. Installation Validation`).
+- [ ] **`crates.io` Publish (`mini-mcpd`)**: Run `cargo login` on Mini Linux (`~/.cargo/credentials.toml`), then `cargo publish` (manifest & package list verified clean).
+- [ ] **AUR Publish (`computer-use-mini-bin`)**: Add `~/.ssh/aur` key + create AUR repo, then push `packages/aur/` (`PKGBUILD` SHA256 verified against `v0.10.27` `SHA256SUMS.txt`).
+- [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install.
+- [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
+
+## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
+### Merged (10 Confirmed)
+- [x] `hashgraph-online/awesome-codex-plugins#971` (verified merged Dec 16, 2026).
+- [x] `hashgraph-online/awesome-ai-plugins#1906` (verified merged).
+- [x] `Piebald-AI/awesome-gemini-cli#547` (verified merged).
+- [x] `Piebald-AI/awesome-gemini-cli-extensions#238` (verified merged).
+- [x] `TensorBlock/awesome-mcp-servers#9805` (verified merged).
+- [x] `Sagargupta16/awesome-mcp-servers#1139` (verified merged).
+- [x] `tolkonepiu/best-of-mcp-servers#1168` (verified merged).
+- [x] `abordage/awesome-mcp#437` (verified merged).
+- [x] `michielhdoteth/awesome-ai-agent-tools#435` (verified merged).
+- [x] `marcelscruz/dev-resources#1799` (verified merged).
+
+### Confirmed Live Directories (5)
+- [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
+- [x] `glama.ai/mcp/servers/joenayer/computer-use-mini` (verified live).
+- [x] `ai-powered.com/mcp/computer-use-mini` (verified live).
+- [x] `claudepluginhub.com/plugins/joenayer-computer-use-mini` (verified live).
+- [x] `libhunt.com/r/computer-use-mini` (verified live).
+
+### High-Priority Open PRs Pending Merge
+- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; full entry + generated catalog + GitHub Pages index/counts pushed (`7f2d8fc`).
+- [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
+- [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open.
+- [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
+- [ ] `0xNyk/awesome-hermes-agent#796` (6.1k+ stars) — open.
+- [ ] `libukai/awesome-agent-skills#351` (5.2k+ stars) — open, clean.
+- [ ] `kyrolabs/awesome-agents#1159` (3k+ stars) — open, clean.
+- [ ] `andyrewlee/awesome-agent-orchestrators#495` (2.6k+ stars) — open, clean.
+- [ ] `Picrew/awesome-agent-harness#190` (2k+ stars) — open, clean.
+- [ ] `composio-community/awesome-claude-plugins#1045` (2k+ stars) — open, clean.
+- [ ] `steel-dev/awesome-web-agents#262` (1.6k+ stars) — open, clean.
+- [ ] `dariubs/awesome-workflow-automation#219` (1.2k+ stars) — open, clean.
+- [ ] `showlab/Awesome-GUI-Agent#82` (1.2k+ stars) — open, clean 5-line diff.
+- [ ] `0xSojalSec/LLMs-local#27` (1.2k+ stars) — open, clean.
+- [ ] `Puliczek/awesome-mcp-security#586` (755+ stars) — open, clean.
+- [ ] `wsxiaoys/awesome-ai-coding#193` (766+ stars) — open, clean.
+- [ ] `0voice/awesome-ai-tools#331` (460+ stars) — open, table row formatted.
+- [ ] `Agent-Tools/awesome-autonomous-web#59` (423+ stars) — open, clean.
+- [ ] `LangGPT/awesome-claude-code#237` (278+ stars) — open, clean.
+- [ ] `GetBindu/awesome-claude-code-and-skills#496` (226+ stars) — open, clean.
+- [ ] `bilalonur/awesome-llm-os#7` (171+ stars) — open, clean.
+- [ ] `AlexMili/Awesome-MCP#511` (163+ stars) — open, 2/2 CI green.
+- [ ] `ithiria894/awesome-claude-code-workflows#52` (140+ stars) — open.
+- [ ] `aliammari1/awesome-ai-tools#793` (124+ stars) — open, clean.
+- [ ] `Kilo-Org/kilo-marketplace#1147` — review recommended by bot, awaiting maintainer merge.
+- [ ] `toolsdk-ai/toolsdk-mcp-registry#2129` — open, runtime enum noted.
+
+### Age / Star-Gated Lists (Auto-Unlock Later)
+- [ ] `heilcheng/awesome-agent-skills` — unlocks at 20 stars + >14 days old.
+- [ ] `kaushikb11/awesome-llm-agents` — unlocks at 25 stars.
+- [ ] `rust-unofficial/awesome-rust` — unlocks at 50 stars.
+- [ ] `hesreallyhim/awesome-claude-code` — unlocks Dec 21 or 100 stars.
+- [ ] `ChromeDevTools/awesome-chrome-devtools` — unlocks Dec 21.
+- [ ] `JackyST0/awesome-agent-skills` — unlocks at 512 stars.
+
+## P2 — High-Intent Conversion Assets & Competitive Positioning
+- [x] **Flagship Website (`gh-pages`)**: Interactive demo, 27s narrated launch video, `before-after-card.png` OG/Twitter card, and `#compare` table vs OpenAI Skydive, `browser-use`, and Playwriter (verified live at `cee5aa7`).
+- [x] **`README.md` Hero Bar, Install Commands & Competitor Table**: Homebrew/Scoop/`cargo-binstall`, `gpt-6.2-sol` benchmark, and OpenAI Skydive / `browser-use` / Playwriter comparison table (verified merged via PR #20).
+- [x] **Codex Plugin Manifest Validation**: `.codex-plugin/plugin.json` with `interface.composerIcon` & `interface.logo` (verified merged via PR #19).
+- [x] **Discussion #2 Workflow Recipes**: Seeded with 2 copy-paste recipes (signed-in SaaS export & background PTY + live Chrome console check).
+- [ ] **GitHub Star Milestones**: 10 stars -> 25 stars (unlocks `awesome-llm-agents`) -> 50 stars (unlocks `awesome-rust`) -> 100 stars (unlocks `awesome-claude-code`) -> 1,000 stars -> 10,000 stars.
+
+## P3 — Launch-Day Community Blasts (Run Once P0 Installers Are Green)
+- [ ] **Show HN** (`copy/tuesday-9am-launch-pack.md`, anti-AI-slop audited).
+- [ ] **Reddit Launch Posts**: `r/LocalLLaMA`, `r/ClaudeAI`, `r/rust`, `r/webdev`, `r/selfhosted`.
+- [ ] **Dev.to / Hashnode Articles**: `01-devto-launch-guide.md`, `02-openai-skydive-open-source-alternative.md`, `03-playwright-mcp-vs-chrome-extension-bridge.md`.
+- [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
+
+## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
+- [x] **28 Live Technical Replies**: Across `claude-code`, `codex`, `gemini-cli`, `browser-use`, `playwriter` (`#140`, `#149`, `#151`, `#157`), `playwright-mcp` (`#1907`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
+- [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
+
+## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
+- [x] **Wave 1 (5 sent)**: `tldr.tech`, `bensbites.com`, `console.dev`, `changelog.com`, `ui.dev`.
+- [x] **Wave 2 (11 sent)**: `latent.space`, `pragmaticengineer.com`, `rair-lab.com`, `turingpost.com`, `lastweekinai.com`, `pointer.io`, `interconnects.ai`, `cooperpress.com`, `cassidoo.co`, `fireship.dev`, `therundown.ai`.
+- [ ] **Follow-Up Wave (Post-Chrome Web Store + WinGet)**: Only send if user explicitly re-enables email outreach.
+
+## P6 — Secondary Polish
+- [ ] **`flake.nix` for Nix/NixOS**: `nix run github:joenayer/computer-use-mini`.
+- [ ] **Expanded Client Guides**: Additional setup guides in `docs/guides/`.
+- [ ] **Good-First-Issue Triage**: Merge community PRs for `#5` (Arch AUR) and `#6` (Wayland guide) if contributed.

@@ -21,6 +21,9 @@
 - [ ] **WinGet (`microsoft/winget-pkgs#508635`), `crates.io` & AUR (`computer-use-mini-bin`)**: Complete owner CLA comment + Microsoft Defender scan review for PR #508635, `cargo login` publish for `mini-mcpd`, and AUR SSH push.
 
 ## P3 — Chrome Web Store, Awesome Lists & Community Launch
+
+> Granular trackable GTM & 10,000-star distribution checklist: [docs/GTM_ENDSTATE.md](docs/GTM_ENDSTATE.md).
+
 - [x] **Flagship Website (`gh-pages`), `README.md` & 10 Merged Awesome-List PRs**: Interactive demo, 27s narrated launch video, 5 live directories (`mcpservers.org`, `glama.ai`, `ai-powered.com`, `claudepluginhub.com`, `libhunt.com`), and 10 merged external PRs (verified Dec 16, 2026).
 - [ ] **Chrome Web Store Submission (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Publish draft extension via the Chrome Web Store Developer Dashboard (manual owner action).
 - [ ] **Community Issues (#5 Arch AUR PKGBUILD, #6 Wayland Guide) & Launch Blasts**: Merge community PRs for Arch Linux AUR and Wayland setup docs, then run launch-day posts (Show HN, r/LocalLLaMA, r/ClaudeAI, r/rust, Dev.to) once 1-click registries are green.

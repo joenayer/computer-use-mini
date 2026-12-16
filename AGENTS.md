@@ -4,6 +4,7 @@
 Before starting any task, read `AGENTS.md`, [`CONSTRAINTS.md`](CONSTRAINTS.md), and [`ENDSTATE.md`](ENDSTATE.md) (ordered strictly by priority—tackle the highest-priority unchecked `- [ ]` item in `ENDSTATE.md` first).
 
 ## Architecture
+- **Granular GTM Checklist**: See [docs/GTM_ENDSTATE.md](docs/GTM_ENDSTATE.md) for the full ROI-ordered distribution, registry, awesome-list, community, and newsletter checklist.
 - **GTM End-State & Quality Contract**: See [ENDSTATE.md](ENDSTATE.md) for the prioritized 10,000-star distribution roadmap and [CONSTRAINTS.md](CONSTRAINTS.md) for the codified quality contract.
 - Single native Rust binary (`src/main.rs`, `src/cli.rs`, `src/cli_doctor.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
 - 21 strict-schema annotated tools across modular subsystems:
