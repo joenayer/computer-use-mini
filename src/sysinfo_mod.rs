@@ -513,8 +513,42 @@ async fn probe_docker() -> Result<Value, &'static str> {
     Ok(json!(parse_docker_containers(&dk)))
 }
 
+fn tailscale_fallback_candidates() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &[
+            r"C:\Program Files\Tailscale\tailscale.exe",
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        &["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        &[]
+    }
+}
+
 async fn probe_tailscale() -> Result<Value, &'static str> {
-    let ts = run_quick_async("tailscale", &["ip", "-4"]).await?;
+    let ts = match run_quick_async("tailscale", &["ip", "-4"]).await {
+        Ok(out) => out,
+        Err("command not found") => {
+            let mut found = None;
+            for cand in tailscale_fallback_candidates() {
+                if std::path::Path::new(cand).is_file() {
+                    found = Some(*cand);
+                    break;
+                }
+            }
+            match found {
+                Some(bin) => run_quick_async(bin, &["ip", "-4"]).await?,
+                None => return Err("command not found"),
+            }
+        }
+        Err(e) => return Err(e),
+    };
     let first_line = ts
         .lines()
         .map(str::trim)
