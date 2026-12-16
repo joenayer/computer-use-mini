@@ -36,7 +36,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
-- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; fixed `onboarding.type: "cli"`, `url_onboarding: false`, and `README.md` count `33 -> 34` (`1ae1355`), replied to reviewer.
+- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; fixed `onboarding.type: "cli"`, `url_onboarding: false`, `README.md` count `33 -> 34` (`1ae1355`), and removed last `URL onboarding` wording in table cell (`ebaf7a9`).
 - [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
 - [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
 - [ ] `bh-rat/awesome-mcp-enterprise#225` (122 stars) — open, added under `Security & Governance`.
