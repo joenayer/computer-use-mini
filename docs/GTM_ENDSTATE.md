@@ -13,6 +13,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **`crates.io` Publish (`mini-mcpd`)**: Run `cargo login` on Mini Linux (`~/.cargo/credentials.toml`), then `cargo publish` (manifest & package list verified clean).
 - [ ] **AUR Publish (`computer-use-mini-bin`)**: Add `~/.ssh/aur` key + create AUR repo, then push `packages/aur/` (`PKGBUILD` SHA256 verified against `v0.10.27` `SHA256SUMS.txt`).
 - [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install.
+- [ ] **Official MCP Registry (`io.github.joenayer/computer-use-mini`)**: Run `mcp-publisher login github` (`server.json` already passes `mcp-publisher validate`), then `mcp-publisher publish`.
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
@@ -41,6 +42,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
 - [ ] `bh-rat/awesome-mcp-enterprise#225` (122 stars) — open, added under `Security & Governance`.
 - [ ] `philfung/awesome-computer-use#32` (25 stars) — open, added under `Frameworks`.
+- [ ] `karanb192/awesome-claude-skills#1059` (631 stars) — open, added under `Skill Collections`.
+- [ ] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars) — open, added under `Computer Use & Desktop Agents`.
 - [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open.
 - [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
 - [ ] `0xNyk/awesome-hermes-agent#796` (6.1k+ stars) — open.
