@@ -39,6 +39,8 @@
       "Automate a multi-step browser workflow in my signed-in Chrome profile"
     ],
     "brandColor": "#111827",
-    "screenshots": []
+    "screenshots": [],
+    "composerIcon": "./docs/assets/icon.png",
+    "logo": "./docs/assets/icon.png"
   }
 }
