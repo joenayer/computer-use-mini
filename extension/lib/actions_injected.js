@@ -6,6 +6,7 @@ function injectedExecuteSteps(steps) {
   const INTERACTIVE_SEL =
     'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],' +
     '[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],' +
+    '[role="combobox"],[role="listbox"],[role="option"],[role="switch"],[role="slider"],[role="spinbutton"],' +
     '[contenteditable="true"],[onclick]';
   const SKIP_TAGS = new Set(["HEAD", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
 
@@ -495,11 +496,14 @@ function injectedExecuteSteps(steps) {
       shiftKey,
       metaKey,
     };
-    target.dispatchEvent(new win.KeyboardEvent("keydown", opts));
-    target.dispatchEvent(new win.KeyboardEvent("keypress", opts));
+    const kdNotCancelled = target.dispatchEvent(new win.KeyboardEvent("keydown", opts));
+    const kpNotCancelled = target.dispatchEvent(new win.KeyboardEvent("keypress", opts));
     target.dispatchEvent(new win.KeyboardEvent("keyup", opts));
     if (
       opts.key === "Enter" &&
+      kdNotCancelled &&
+      kpNotCancelled &&
+      target.tagName !== "TEXTAREA" &&
       !ctrlKey &&
       !altKey &&
       !shiftKey &&

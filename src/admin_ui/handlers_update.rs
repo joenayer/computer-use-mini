@@ -512,11 +512,15 @@ pub(super) async fn handle_update_apply(
             return AdminResponse::json_err(StatusCode::BAD_REQUEST, "invalid release version tag");
         }
     }
-    if state.updater.is_busy() {
+    let Some(op_guard) = state.updater.try_acquire_op_lock() else {
         return AdminResponse::json_err(StatusCode::CONFLICT, "update already in progress");
-    }
+    };
     if req.no_restart {
-        return match state.updater.apply_now(version, true).await {
+        return match state
+            .updater
+            .apply_now_with_guard(op_guard, version, true)
+            .await
+        {
             Ok(status) => AdminResponse::json_ok(status),
             Err(e) => AdminResponse::json_err(StatusCode::BAD_GATEWAY, e.to_string()),
         };
@@ -524,7 +528,10 @@ pub(super) async fn handle_update_apply(
     let updater = state.updater.clone();
     let version_for_task = version.clone();
     tokio::spawn(async move {
-        if let Err(e) = updater.apply_now(version_for_task, false).await {
+        if let Err(e) = updater
+            .apply_now_with_guard(op_guard, version_for_task, false)
+            .await
+        {
             tracing::warn!(error = %e, "Admin update apply failed");
         }
     });
@@ -574,9 +581,27 @@ pub(super) async fn handle_service_auto_restart(headers: &HeaderMap, body: Body)
 }
 
 pub(super) async fn handle_service_shutdown(state: &Arc<AppState>) -> AdminResponse {
-    let _ = tokio::task::spawn_blocking(|| crate::updater::apply::set_auto_restart_enabled(false))
-        .await;
-    crate::guard::log_audit("service_shutdown", json!({ "source": "control_center" }));
+    let auto_restart_enabled = match tokio::task::spawn_blocking(|| {
+        crate::updater::apply::set_auto_restart_enabled(false)
+    })
+    .await
+    {
+        Ok(Ok(enabled)) => enabled,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "Failed to disable auto-restart flag during shutdown");
+            tokio::task::spawn_blocking(crate::updater::apply::is_auto_restart_enabled)
+                .await
+                .unwrap_or(true)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "Failed to join auto-restart shutdown task");
+            true
+        }
+    };
+    crate::guard::log_audit(
+        "service_shutdown",
+        json!({ "source": "control_center", "auto_restart_enabled": auto_restart_enabled }),
+    );
     crate::guard::flush_audit();
 
     let updater = state.updater.clone();
@@ -598,6 +623,6 @@ pub(super) async fn handle_service_shutdown(state: &Arc<AppState>) -> AdminRespo
     AdminResponse::json_ok(json!({
         "ok": true,
         "shutting_down": true,
-        "auto_restart_enabled": false
+        "auto_restart_enabled": auto_restart_enabled
     }))
 }

@@ -2115,6 +2115,21 @@ await testAsync("snapshot.js: never activates background tab in user window, ski
   assert.equal(snapSrc.includes("chrome.debugger"), false, "snapshot.js must never call chrome.debugger");
 });
 
+test("actions_injected: INTERACTIVE_SEL covers all ARIA roles and Enter respects preventDefault & textarea", () => {
+  const injSrc = readFileSync(new URL("../extension/lib/actions_injected.js", import.meta.url), "utf8");
+  for (const role of ["combobox", "listbox", "option", "switch", "slider", "spinbutton"]) {
+    assert.ok(
+      injSrc.includes(`[role="${role}"]`),
+      `actions_injected.js INTERACTIVE_SEL missing [role="${role}"]`
+    );
+  }
+  assert.ok(injSrc.includes("kdNotCancelled"), "dispatchKey must check keydown preventDefault()");
+  assert.ok(injSrc.includes('target.tagName !== "TEXTAREA"'), "dispatchKey must not requestSubmit on TEXTAREA");
+
+  const bgSrc = readFileSync(new URL("../extension/background.js", import.meta.url), "utf8");
+  assert.ok(bgSrc.includes("bootPromise = null;"), "ensureBooted must reset rejected bootPromise");
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

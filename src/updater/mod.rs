@@ -182,7 +182,7 @@ pub struct UpdateManager {
     port: u16,
     shutdown_notify: Arc<tokio::sync::Notify>,
     state: RwLock<UpdateStatus>,
-    op_lock: tokio::sync::Mutex<()>,
+    op_lock: Arc<tokio::sync::Mutex<()>>,
     client: reqwest::Client,
 }
 
@@ -203,13 +203,13 @@ impl UpdateManager {
             port,
             shutdown_notify,
             state: RwLock::new(UpdateStatus::initial(enabled)),
-            op_lock: tokio::sync::Mutex::new(()),
+            op_lock: Arc::new(tokio::sync::Mutex::new(())),
             client,
         }
     }
 
-    pub fn is_busy(&self) -> bool {
-        self.op_lock.try_lock().is_err()
+    pub fn try_acquire_op_lock(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.op_lock.clone().try_lock_owned().ok()
     }
 
     pub fn request_shutdown(&self) {
@@ -317,7 +317,17 @@ impl UpdateManager {
         target_version: Option<String>,
         no_restart: bool,
     ) -> Result<Value> {
-        let _op = self.op_lock.lock().await;
+        let op = self.op_lock.clone().lock_owned().await;
+        self.apply_now_with_guard(op, target_version, no_restart)
+            .await
+    }
+
+    pub async fn apply_now_with_guard(
+        &self,
+        _op: tokio::sync::OwnedMutexGuard<()>,
+        target_version: Option<String>,
+        no_restart: bool,
+    ) -> Result<Value> {
         let auto_cfg = self.policy.snapshot().auto_update;
         let policy_path = self.policy.path().to_path_buf();
 

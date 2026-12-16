@@ -23,3 +23,8 @@ benchmarks/results*.json
 .vscode/
 .idea/
 .guardrails.local.regex
+unsloth_compiled_cache/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.log

@@ -363,3 +363,17 @@ fn guard_eliminates_shutdown_chained_pkill_and_substring_false_positives() {
     )
     .is_none());
 }
+
+#[test]
+fn guard_blocks_windows_concatenated_slash_flags_and_find_pre_path_options() {
+    assert!(check_command_guard(r"rd /s/q C:\Windows", false).is_some());
+    assert!(
+        check_command_guard(r"del /f/s/q C:\Windows\System32\drivers\etc\hosts", false).is_some()
+    );
+    assert!(check_command_guard(r#"rmdir /q/s "C:\Program Files""#, false).is_some());
+    assert!(check_command_guard("find -O3 /etc -delete", false).is_some());
+    assert!(check_command_guard("find -follow /etc -delete", false).is_some());
+    // Safe non-protected paths still allowed
+    assert!(check_command_guard(r"rd /s/q D:\tmp\scratch", false).is_none());
+    assert!(check_command_guard("find -O3 /tmp/scratch -delete", false).is_none());
+}

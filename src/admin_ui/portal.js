@@ -3,7 +3,7 @@ const main = byId('main');
 const modal = byId('modal');
 const review = byId('review');
 const promptBox = byId('confirm');
-let S, P, page = 'desk', offline = false, busy = false, reading = 0, toastTimer;
+let S, P, page = 'desk', offline = false, shuttingDown = false, busy = false, reading = 0, toastTimer;
 let compact = false, initial = true, renderedKey;
 let navKey = '', sysKey = '';
 let agentQuery = '', agentPage = 0;
@@ -125,7 +125,9 @@ function renderRequests() {
   if (modal.open) setHtml(byId('modal-requests'), notice);
 }
 function closeDialog() {
-  modal.close();
+  if (modal.open) modal.close();
+  if (review.open) review.close();
+  if (promptBox.open) promptBox.close();
 }
 for (const dialog of [modal,review]) {
   dialog.addEventListener('close', () => {
@@ -172,6 +174,7 @@ async function savePolicy(next, revision = S.revision) {
   return saved;
 }
 function connectionLabel() {
+  if (shuttingDown) return 'Shut down';
   if (offline) return 'Reconnecting…';
   if (S.tunnel_active) return 'Quick Tunnel';
   return S.is_public_https ? 'Cloud address' : 'This computer';
@@ -194,7 +197,7 @@ function renderBar() {
     sysKey = sysHtml;
     setHtml(byId('system'), sysHtml);
   }
-  byId('footer-status').textContent = offline ? 'Offline' : 'Running on this computer';
+  byId('footer-status').textContent = shuttingDown ? 'Shut down' : (offline ? 'Offline' : 'Running on this computer');
 }
 function routeHash() {
   if (page === 'activity') return `#activity/${utilityActivitySection}`;
@@ -279,6 +282,16 @@ function syncStatus(next) {
     if (review.open && !S.pending_handoffs.some(h=>h.id===review.dataset.id)) {
       review.close();
       toast('This request expired or was answered elsewhere.');
+    }
+  }
+  if (S.auto_restart_enabled !== next.auto_restart_enabled) {
+    S.auto_restart_enabled = next.auto_restart_enabled;
+    if (page === 'settings' && utilitySettingsSection === 'computer') {
+      const focusedAction = document.activeElement?.dataset?.action;
+      render();
+      if (focusedAction) {
+        document.querySelector(`[data-action="${focusedAction}"]`)?.focus({ preventScroll: true });
+      }
     }
   }
   if (JSON.stringify(S.update) !== JSON.stringify(next.update)) {
@@ -716,9 +729,9 @@ document.addEventListener('keydown', event => {
 });
 let pollTimer = null;
 function startPolling() {
-  if (pollTimer !== null || document.hidden) return;
+  if (shuttingDown || pollTimer !== null || document.hidden) return;
   pollTimer = setInterval(() => {
-    if (!document.hidden && !busy) refresh(true);
+    if (!shuttingDown && !document.hidden && !busy) refresh(true);
   }, 5000);
 }
 function stopPolling() {
@@ -733,7 +746,7 @@ document.addEventListener('visibilitychange', () => {
     stopPolling();
   } else {
     resumeToast();
-    if (S && !busy) refresh(true);
+    if (!shuttingDown && S && !busy) refresh(true);
     startPolling();
   }
 });

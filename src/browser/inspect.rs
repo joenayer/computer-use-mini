@@ -5,7 +5,7 @@ use super::{
     BrowserEngine, DIALOG_PROBE_TIMEOUT,
 };
 use crate::guard;
-use crate::updater::github::sha256_hex;
+use crate::updater::github::sha256_file_hex;
 use anyhow::{anyhow, Result};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
@@ -38,10 +38,12 @@ fn is_in_progress_download(name: &str) -> bool {
 
 fn resolve_downloads_dir(dir_override: Option<&str>) -> Result<PathBuf> {
     if let Some(raw) = dir_override.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(reason) = crate::guard::check_path_guard(raw, false) {
+        let expanded = crate::fs_ops::expand_path(raw);
+        let expanded_str = expanded.to_string_lossy();
+        if let Some(reason) = crate::guard::check_path_guard(&expanded_str, false) {
             return Err(anyhow!("downloads dir blocked: {reason}"));
         }
-        return Ok(crate::fs_ops::expand_path(raw));
+        return Ok(expanded);
     }
     for var in ["HOME", "USERPROFILE"] {
         if let Some(base) = std::env::var_os(var).filter(|v| !v.is_empty()) {
@@ -143,9 +145,8 @@ async fn inspect_downloads(mode: &str, args: &Value) -> Result<Value> {
             break;
         }
         let cur_top = completed.first().map(|e| (e.path.clone(), e.size_bytes));
-        if in_progress.is_empty()
-            && (cur_top.is_some() && prev_top == cur_top || cur_top.is_none() && !has_filter)
-        {
+        let empty_ok = cur_top.is_none() && !has_filter && mode != "wait_download";
+        if in_progress.is_empty() && ((cur_top.is_some() && prev_top == cur_top) || empty_ok) {
             settled = true;
             break;
         }
@@ -169,8 +170,8 @@ async fn inspect_downloads(mode: &str, args: &Value) -> Result<Value> {
             .filter(|e| e.size_bytes <= MAX_SHA256_BYTES)
         {
             let p = top.path.clone();
-            if let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&p)).await {
-                sha256 = Some(sha256_hex(&bytes));
+            if let Ok(Ok(digest)) = tokio::task::spawn_blocking(move || sha256_file_hex(&p)).await {
+                sha256 = Some(digest);
             }
         }
     }
@@ -832,6 +833,21 @@ mod tests {
     fn resolve_downloads_dir_blocks_protected_and_traversal_paths() {
         assert!(resolve_downloads_dir(Some("/etc")).is_err());
         assert!(resolve_downloads_dir(Some("/tmp/../etc")).is_err());
+        assert!(resolve_downloads_dir(Some("~/../../etc")).is_err());
+    }
+
+    #[tokio::test]
+    async fn wait_download_does_not_settle_immediately_on_empty_dir() {
+        let dir = make_temp_dl_dir("empty_wait");
+        let res = inspect_downloads(
+            "wait_download",
+            &json!({ "dir": dir.to_string_lossy(), "timeout_ms": 150 }),
+        )
+        .await
+        .expect("wait_download empty dir");
+        assert_eq!(res["settled"], false);
+        assert_eq!(res["timed_out"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -890,7 +906,7 @@ mod tests {
         assert_eq!(res["in_progress_count"], 0);
         assert_eq!(res["count"], 1);
         assert_eq!(res["files"][0]["name"], "export.csv");
-        assert_eq!(res["sha256"], sha256_hex(payload));
+        assert_eq!(res["sha256"], crate::updater::github::sha256_hex(payload));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

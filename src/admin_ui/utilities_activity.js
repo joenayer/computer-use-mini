@@ -139,7 +139,7 @@ async function utilityLoadActivity(section, force = false) {
   if (!path) return;
   const key = utilityActivityKey(section);
   const previous = utilityActivityData.get(key);
-  if (previous?.pending || previous && !force) return;
+  if (previous?.pending || (previous && !previous.error && !force)) return;
   const item = { pending: true, data: previous?.data };
   if (section === 'audit') {
     for (const cachedKey of utilityActivityData.keys()) {

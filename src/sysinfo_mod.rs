@@ -76,10 +76,22 @@ const MAX_PROBE_ENTRIES: usize = 40;
 
 #[cfg(target_os = "linux")]
 fn read_linux_self_proc() -> (Option<f64>, Option<u64>) {
-    let rss_mb = std::fs::read_to_string("/proc/self/statm")
+    // Parse VmRSS (kB) from /proc/self/status so RSS is accurate across 4K, 16K, and 64K kernels.
+    let rss_mb = std::fs::read_to_string("/proc/self/status")
         .ok()
-        .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .map(|pages| (pages as f64 * 4096.0 / 1_048_576.0 * 100.0).round() / 100.0);
+        .and_then(|s| {
+            s.lines().find_map(|line| {
+                let rest = line.strip_prefix("VmRSS:")?.trim();
+                let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+                Some((kb as f64 / 1024.0 * 100.0).round() / 100.0)
+            })
+        })
+        .or_else(|| {
+            std::fs::read_to_string("/proc/self/statm")
+                .ok()
+                .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
+                .map(|pages| (pages as f64 * 4096.0 / 1_048_576.0 * 100.0).round() / 100.0)
+        });
     let cpu_ticks = std::fs::read_to_string("/proc/self/stat")
         .ok()
         .and_then(|s| {

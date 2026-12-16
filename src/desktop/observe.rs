@@ -28,6 +28,16 @@ pub(super) fn clamp_timeout_ms(val: &Value) -> Option<u64> {
         };
         return Some(clamped);
     }
+    if let Some(f) = val.as_f64().filter(|f| f.is_finite()) {
+        let clamped = if f <= MIN_OBSERVE_TIMEOUT_MS as f64 {
+            MIN_OBSERVE_TIMEOUT_MS
+        } else if f >= MAX_OBSERVE_TIMEOUT_MS as f64 {
+            MAX_OBSERVE_TIMEOUT_MS
+        } else {
+            f.round() as u64
+        };
+        return Some(clamped);
+    }
     None
 }
 
@@ -64,21 +74,6 @@ fn token_matches_after_prefix(line: &str, prefix: &str, target: &str) -> bool {
     false
 }
 
-fn extract_pid_from_plain_line(line: &str) -> Option<u64> {
-    for prefix in ["pid=", "(pid ", "pid: "] {
-        if let Some(idx) = line.find(prefix) {
-            let after = &line[idx + prefix.len()..];
-            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(pid) = digits.parse::<u64>() {
-                if pid > 0 {
-                    return Some(pid);
-                }
-            }
-        }
-    }
-    None
-}
-
 pub(super) fn find_pid_for_window_id(payload: &Value, target_window_id: &Value) -> Option<u64> {
     let target = normalize_window_id(target_window_id)?;
     if let Some(windows) = extract_windows_array(payload) {
@@ -108,7 +103,7 @@ pub(super) fn find_pid_for_window_id(payload: &Value, target_window_id: &Value) 
                     let matched = token_matches_after_prefix(line, "window_id=", &target)
                         || token_matches_after_prefix(line, "window_id: ", &target);
                     if matched {
-                        if let Some(pid) = extract_pid_from_plain_line(line) {
+                        if let Some(pid) = extract_pid_from_line(line).filter(|&p| p > 0) {
                             return Some(pid);
                         }
                     }
@@ -435,12 +430,14 @@ impl CuaClient {
 fn effective_max_image_dimension_with_default(args: &Value, default_dim: u64) -> Option<u64> {
     match args
         .get("max_image_dimension")
-        .or_else(|| args.get("max_dim"))
-        .or_else(|| args.get("max_width"))
+        .filter(|v| !v.is_null())
+        .or_else(|| args.get("max_dim").filter(|v| !v.is_null()))
+        .or_else(|| args.get("max_width").filter(|v| !v.is_null()))
     {
         Some(v) => match v.as_u64() {
             Some(0) => None,
-            other => other,
+            Some(n) => Some(n),
+            None => Some(default_dim),
         },
         None => Some(default_dim),
     }
@@ -970,5 +967,31 @@ mod tests {
             Some(97108)
         );
         assert_eq!(find_pid_for_window_id(&win_plain, &json!(209782)), None);
+
+        // Ensure `appid=999` is not misparsed as `pid=999`
+        let word_boundary_plain = json!({
+            "content": [{
+                "type": "text",
+                "text": "window_id=777 appid=999 pid=4321 \"App\""
+            }]
+        });
+        assert_eq!(
+            find_pid_for_window_id(&word_boundary_plain, &json!(777)),
+            Some(4321)
+        );
+    }
+
+    #[test]
+    fn observe_null_max_image_dimension_and_float_timeout_handled() {
+        assert_eq!(
+            effective_max_image_dimension(&json!({"max_image_dimension": null})),
+            Some(1440)
+        );
+        assert_eq!(
+            effective_max_image_dimension(&json!({"max_image_dimension": 0})),
+            None
+        );
+        assert_eq!(clamp_timeout_ms(&json!(1500.4)), Some(1500));
+        assert_eq!(clamp_timeout_ms(&json!(50.0)), Some(MIN_OBSERVE_TIMEOUT_MS));
     }
 }

@@ -285,15 +285,35 @@ fn matches_destructive_find(text: &str) -> bool {
         if !has_delete {
             continue;
         }
+        let mut seen_path = false;
         for tok in &tokens {
             if tok.starts_with('-') {
-                // Flags before paths (e.g. -L, -H, -P) can precede search roots;
+                if seen_path {
+                    break;
+                }
+                // Flags before paths (e.g. -L, -H, -P, -O0..-O3, -follow) can precede search roots;
                 // stop once we hit an expression predicate like -name or -delete.
+                let lc = tok.to_ascii_lowercase();
+                if matches!(
+                    lc.as_str(),
+                    "-h" | "-l"
+                        | "-p"
+                        | "-o0"
+                        | "-o1"
+                        | "-o2"
+                        | "-o3"
+                        | "-follow"
+                        | "-xdev"
+                        | "-mount"
+                ) {
+                    continue;
+                }
                 if tok.len() > 2 {
                     break;
                 }
                 continue;
             }
+            seen_path = true;
             if is_protected_target_arg(tok) {
                 return true;
             }
@@ -321,6 +341,23 @@ fn matches_windows_destructive_rm(text: &str) -> bool {
 
         for tok in split_shell_tokens(args_str) {
             let lower = tok.to_ascii_lowercase();
+            // Handle cmd.exe concatenated slash flags like `/s/q`, `/f/s/q`, `/q/s`
+            if lower.starts_with('/') && lower.len() > 1 {
+                let parts: Vec<&str> = lower[1..].split('/').collect();
+                if !parts.is_empty()
+                    && parts
+                        .iter()
+                        .all(|p| matches!(*p, "f" | "s" | "q" | "p" | "a"))
+                {
+                    if parts.contains(&"f") {
+                        has_force = true;
+                    }
+                    if parts.contains(&"s") {
+                        has_recursive = true;
+                    }
+                    continue;
+                }
+            }
             if matches!(
                 lower.as_str(),
                 "/f" | "-f" | "-fo" | "-for" | "-forc" | "-force"
@@ -639,7 +676,14 @@ pub(crate) fn resolve_canonical_path(raw: &str) -> Result<PathBuf, &'static str>
                     use std::os::windows::fs::MetadataExt;
                     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
                     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                        fs::read_link(&candidate).ok()
+                        if hops >= MAX_SYMLINK_HOPS {
+                            return Err("symlink loop or excessive symlink depth");
+                        }
+                        match fs::read_link(&candidate) {
+                            Ok(target) => Some(target),
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => None,
+                            Err(_) => return Err("unreadable reparse point"),
+                        }
                     } else {
                         None
                     }

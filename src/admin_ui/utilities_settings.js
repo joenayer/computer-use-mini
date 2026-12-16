@@ -420,6 +420,7 @@ async function utilitiesSettingsAction(action, button) {
     case 'util-policy-reload':
       if (!await confirmAction('Reload access policy?', 'The app will read the settings saved in its access policy file.', 'Reload settings')) return;
       await api('/reload', 'POST');
+      utilityDrafts.clear();
       await refresh();
       toast('Access policy reloaded.');
       return;
@@ -470,13 +471,18 @@ async function utilitiesSettingsAction(action, button) {
       const res = await api('/service/auto-restart', 'POST', { enabled: next });
       if (res) S.auto_restart_enabled = Boolean(res.auto_restart_enabled);
       render();
+      document.querySelector('[data-action="util-auto-restart-toggle"]')?.focus({ preventScroll: true });
       toast(S.auto_restart_enabled ? 'Auto-restart turned on.' : 'Auto-restart paused.');
       return;
     }
     case 'util-service-shutdown':
       if (!await confirmAction('Shut down Computer Use Mini?', 'Agents and the Chrome extension will disconnect until you start the app again. Auto-restart will stay paused until you reopen it.', 'Shut down')) return;
       await api('/service/shutdown', 'POST');
+      shuttingDown = true;
+      offline = true;
+      if (S) S.auto_restart_enabled = false;
       stopPolling();
+      render();
       toast('Shutting down. Reopen Computer Use Mini anytime to start it again.');
       return;
   }

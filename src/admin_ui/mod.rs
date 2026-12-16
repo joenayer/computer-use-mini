@@ -431,13 +431,14 @@ impl AdminControl {
         let policy_snap = self.state.policy.snapshot();
         let configured_ext_dir = policy_snap.auto_update.extension_dir.clone();
         let sysmon = self.state.sysmon.clone();
-        let ((rss_mb, cpu_pct), tunnel_providers, extension_dir) =
+        let ((rss_mb, cpu_pct), tunnel_providers, extension_dir, auto_restart_enabled) =
             tokio::task::spawn_blocking(move || {
                 (
                     sysmon.self_process_stats(),
                     detect_tunnel_providers(),
                     crate::updater::apply::resolve_extension_dir(configured_ext_dir.as_deref())
                         .map(|p| p.to_string_lossy().into_owned()),
+                    crate::updater::apply::is_auto_restart_enabled(),
                 )
             })
             .await
@@ -450,6 +451,7 @@ impl AdminControl {
                     cloudflared_install_cmd: "",
                 },
                 None,
+                true,
             ));
         let (prot_paths, prot_services) = guard::protected_lists();
         let (bind_url, _) = crate::resolve_local_bind_url();
@@ -464,7 +466,7 @@ impl AdminControl {
             "local_url": bind_url,
             "cws_url": cws_url,
             "is_public_https": self.base_url.starts_with("https://"),
-            "auto_restart_enabled": crate::updater::apply::is_auto_restart_enabled(),
+            "auto_restart_enabled": auto_restart_enabled,
             "tunnel_active": tunnel_url.is_some(),
             "tunnel_url": tunnel_url,
             "tunnel_providers": tunnel_providers,

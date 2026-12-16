@@ -22,11 +22,9 @@ const WATCHDOG_DISABLED_FLAG: &str = "disabled.flag";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Resolve `<install_root>/disabled.flag` alongside `launch-headless.vbs`.
-/// When present, the Windows 1-minute watchdog skips restarting `mini-mcpd.exe`
-/// until the user re-enables auto-restart or manually starts the app again.
-pub fn watchdog_disabled_flag_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+/// Resolve `<install_root>` from an executable path (if placed under `bin/`, return its parent;
+/// otherwise return the executable's directory).
+pub(crate) fn resolve_install_root(exe: &Path) -> Option<PathBuf> {
     let parent = exe.parent()?;
     let root = if parent
         .file_name()
@@ -36,7 +34,15 @@ pub fn watchdog_disabled_flag_path() -> Option<PathBuf> {
     } else {
         parent
     };
-    Some(root.join(WATCHDOG_DISABLED_FLAG))
+    Some(root.to_path_buf())
+}
+
+/// Resolve `<install_root>/disabled.flag` alongside `launch-headless.vbs`.
+/// When present, the Windows 1-minute watchdog skips restarting `mini-mcpd.exe`
+/// until the user re-enables auto-restart or manually starts the app again.
+pub fn watchdog_disabled_flag_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(resolve_install_root(&exe)?.join(WATCHDOG_DISABLED_FLAG))
 }
 
 pub fn is_auto_restart_enabled() -> bool {
@@ -511,10 +517,7 @@ pub async fn apply_staged_binary_and_restart(
         }
 
         let ps_escape = |p: &Path| p.to_string_lossy().replace('\'', "''");
-        let install_root = current_exe
-            .parent()
-            .and_then(|p| p.parent())
-            .unwrap_or_else(|| current_exe.parent().unwrap_or_else(|| Path::new(".")));
+        let install_root = resolve_install_root(&current_exe).unwrap_or_else(|| PathBuf::from("."));
         let vbs_path = install_root.join("launch-headless.vbs");
         let backup_path = PathBuf::from(format!("{}.bak", current_exe.display()));
         let old_pid = std::process::id();

@@ -52,6 +52,7 @@ function normalizeRpcError(err) {
 }
 
 async function handleSocketMessage(raw) {
+  await ensureBooted();
   let msg;
   try {
     msg = JSON.parse(typeof raw === "string" ? raw : String(raw));
@@ -179,6 +180,7 @@ chrome.commands?.onCommand?.addListener((command) => {
   if (command !== "stop-agent") return;
   (async () => {
     try {
+      await ensureBooted();
       const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       const tabId = activeTab?.id;
       if (typeof tabId !== "number") return;
@@ -206,6 +208,7 @@ const POPUP_ONLY_MESSAGES = new Set([
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
+      await ensureBooted();
       if (!sender || sender.id !== chrome.runtime.id) {
         sendResponse({ ok: false, error: "Unauthorized sender" });
         return;
@@ -335,10 +338,15 @@ let bootPromise = null;
 function ensureBooted() {
   if (!bootPromise) {
     bootPromise = (async () => {
-      updateBadge(false);
-      await restoreAgentWindows();
-      ensureKeepaliveAlarm();
-      await connect();
+      try {
+        updateBadge(false);
+        await restoreAgentWindows();
+        ensureKeepaliveAlarm();
+        await connect();
+      } catch (err) {
+        bootPromise = null;
+        throw err;
+      }
     })();
   }
   return bootPromise;

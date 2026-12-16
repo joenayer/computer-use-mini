@@ -257,6 +257,32 @@ def check_and_prepare(target_ver: str | None):
         expected_count=1,
     )
 
+    # 16. .codex-plugin/plugin.json
+    apply_regex(
+        ".codex-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        r'(^\s*"version"\s*:\s*")([^"]+)(")',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+
+    # 17. plugins/claude-directory/.claude-plugin/plugin.json
+    apply_regex(
+        "plugins/claude-directory/.claude-plugin/plugin.json",
+        "plugins/claude-directory/.claude-plugin/plugin.json",
+        r'(^\s*"version"\s*:\s*")([^"]+)(")',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+
+    # 18. llms-install.md
+    apply_regex(
+        "llms-install.md",
+        "llms-install.md",
+        r'(`computer-use-mini`\s*\(`v)([0-9]+\.[0-9]+\.[0-9]+)(`\))',
+        expected_count=1,
+    )
+
     return expected, rows, planned
 
 
@@ -280,7 +306,7 @@ if arg == "--check":
         print(f"Version drift detected against Cargo.toml (v{expected}):", file=sys.stderr)
         print_table(expected, rows, sys.stderr)
         sys.exit(1)
-    print(f"Version parity OK (v{expected} across 15 version-pinned files):")
+    print(f"Version parity OK (v{expected} across {len(rows)} version-pinned files):")
     print_table(expected, rows, sys.stdout)
     sys.exit(0)
 
@@ -311,6 +337,6 @@ if any(not r[2] for r in check_rows) or check_expected != new_ver:
 if changed_files:
     print(f"Updated {len(changed_files)} file(s) to v{new_ver}: {', '.join(changed_files)}")
 else:
-    print(f"All 11 version-pinned files already at v{new_ver} (no changes needed).")
+    print(f"All {len(check_rows)} version-pinned files already at v{new_ver} (no changes needed).")
 print_table(check_expected, check_rows, sys.stdout)
 PY
