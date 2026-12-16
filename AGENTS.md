@@ -1,6 +1,7 @@
 # AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.27)
 
 ## Architecture
+- **GTM End-State & Quality Contract**: See [ENDSTATE.md](ENDSTATE.md) for the prioritized 10,000-star distribution roadmap and [CONSTRAINTS.md](CONSTRAINTS.md) for the codified quality contract.
 - Single native Rust binary (`src/main.rs`, `src/cli.rs`, `src/cli_doctor.rs`) serving Streamable HTTP MCP (`2025-06-18`) over an auto-persisted constant-time secret path while optionally proxying `/mcp` + OAuth endpoints to `OAUTH_UPSTREAM`.
 - 21 strict-schema annotated tools across modular subsystems:
   - System (`src/sysinfo_mod.rs`), Shell/PTY (`src/shell/`)
