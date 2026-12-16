@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **10 merged external PRs** · **103+ total external PRs** · **28 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts).
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **10 merged external PRs** · **104+ total external PRs** · **29 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts).
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -36,8 +36,9 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
-- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; full entry + generated catalog + GitHub Pages index/counts pushed (`7f2d8fc`).
+- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; full entry, catalog, and Pages counts pushed (`7f2d8fc`), CI `OPEN (CLEAN)`.
 - [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
+- [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
 - [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open.
 - [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
 - [ ] `0xNyk/awesome-hermes-agent#796` (6.1k+ stars) — open.
@@ -85,7 +86,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **28 Live Technical Replies**: Across `claude-code`, `codex`, `gemini-cli`, `browser-use`, `playwriter` (`#140`, `#149`, `#151`, `#157`), `playwright-mcp` (`#1907`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
+- [x] **29 Live Technical Replies**: Across `claude-code`, `codex`, `gemini-cli`, `browser-use`, `playwriter` (`#140`, `#149`, `#151`, `#153`, `#157`), `playwright-mcp` (`#1907`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
