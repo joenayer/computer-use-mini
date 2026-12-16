@@ -702,6 +702,38 @@
     @media (max-width: 520px) {
       .dl-grid { grid-template-columns: 1fr; }
     }
+    .cmp-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--paper);
+      margin-top: 24px;
+    }
+    .cmp-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      text-align: left;
+    }
+    .cmp-table th, .cmp-table td {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+    .cmp-table tr:last-child td { border-bottom: none; }
+    .cmp-table th {
+      background: var(--soft);
+      font-size: 0.84rem;
+      letter-spacing: 0.02em;
+      color: var(--ink);
+    }
+    .cmp-table th.cmp-hi, .cmp-table td.cmp-hi {
+      background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+    }
+    .cmp-table th.cmp-hi { color: var(--accent); }
+    .cmp-table td:first-child { font-weight: 600; color: var(--ink); white-space: nowrap; }
+    .cmp-table td { color: var(--muted); }
+    .cmp-table td.cmp-hi { color: var(--ink); font-weight: 500; }
   </style>
 </head>
 <body>
@@ -858,6 +890,73 @@
             <h3>You are always in charge</h3>
             <p>Hit a 2FA code or approval screen? Click the floating <strong>Take control</strong> pill, finish the step, and click <strong>Done</strong>. Or double-tap <strong>Esc</strong> anytime to freeze instantly.</p>
           </div>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- COMPARISON VS COMPETING TOOLS -->
+    <section class="block" id="compare">
+      <div class="wrap">
+        <div class="sec-kicker">Side-by-Side</div>
+        <h2>How it compares to other computer-use tools.</h2>
+        <p class="sec-lead">One local Rust binary with signed-in Chrome, background desktop UI, persistent PTYs, and your own tunnel or Tailscale domain.</p>
+        <div class="cmp-wrap">
+          <table class="cmp-table">
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th class="cmp-hi">computer-use-mini</th>
+                <th>OpenAI Skydive</th>
+                <th>browser-use</th>
+                <th>Playwriter</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>License &amp; hosting</td>
+                <td class="cmp-hi">MIT / Apache-2.0, 100% local</td>
+                <td>Closed-source, OpenAI-hosted</td>
+                <td>MIT (Python)</td>
+                <td>MIT (Node.js / TS)</td>
+              </tr>
+              <tr>
+                <td>Runtime footprint</td>
+                <td class="cmp-hi">Single ~8 MB Rust binary</td>
+                <td>Hosted / OpenAI client</td>
+                <td>Python + Playwright / Chromium</td>
+                <td>Node.js + Chrome extension</td>
+              </tr>
+              <tr>
+                <td>Signed-in Chrome</td>
+                <td class="cmp-hi">MV3 extension + CDP fallback, Control Pill</td>
+                <td>Managed browser session</td>
+                <td>Launches or attaches Chromium</td>
+                <td>Chrome extension + CDP relay</td>
+              </tr>
+              <tr>
+                <td>Scope</td>
+                <td class="cmp-hi">Browser + Desktop GUI + PTY + FS + batch</td>
+                <td>Browser / computer-use sandbox</td>
+                <td>Browser automation</td>
+                <td>Browser automation</td>
+              </tr>
+              <tr>
+                <td>Remote access &amp; guardrails</td>
+                <td class="cmp-hi">Own Cloudflare Tunnel / Tailscale, per-agent URLs, audit log</td>
+                <td>OpenAI-managed</td>
+                <td>Self-managed</td>
+                <td>Hosted relay (playwriter.dev)</td>
+              </tr>
+              <tr>
+                <td>Clients</td>
+                <td class="cmp-hi">Any Streamable HTTP MCP client</td>
+                <td>OpenAI ecosystem</td>
+                <td>Python SDK / MCP</td>
+                <td>CLI / MCP</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
