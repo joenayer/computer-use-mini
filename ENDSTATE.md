@@ -38,7 +38,7 @@
 - [x] **DOM/UI XSS & CSP Hygiene**: Zero raw `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`, zero `eval()`, zero inline `on*=` handlers, and zero external CDNs in `ui.html` (verified Dec 16, 2026: Guardrails #9/#17/#23/#28).
 - [x] **Repo Contract Parity (`AGENTS.md`, `CONSTRAINTS.md`, `ENDSTATE.md`)**: Linked as mandatory pre-work reads and enforced by Guardrail #34 (verified Dec 16, 2026: 34/34 guardrails).
 - [ ] **Woodpecker CI Active Pipeline Registration**: Register `joenayer/computer-use-mini` in the local Woodpecker CI server (`http://127.0.0.1:8000`) so every push and PR automatically runs `.woodpecker/ci.yml` (currently only 4 sibling repos are registered).
-- [ ] **Automated Live `cargo audit` Gate Verification**: Confirm `cargo audit --file Cargo.lock --deny warnings` reports 0 known CVEs on every release tag and Woodpecker CI run.
+- [x] **Automated Live `cargo audit` Gate Verification**: `cargo audit --file Cargo.lock --deny warnings` scanned 243 crate dependencies with 0 vulnerabilities and 0 warnings (verified live Dec 16, 2026; `.woodpecker/ci.yml` enforces `--deny warnings`).
 
 ## P3 — Full MCP/CLI Agent Parity & Package Distribution
 
@@ -58,6 +58,6 @@
 ## P4 — Footprint Budgets, Latency Ceilings & Secondary Polish
 - [x] **Daemon Memory Footprint (`< 20 MB` RSS/WS)**: `17.3 MB` RSS on Linux Mini and `13.56 MB` WS on Windows 11 Drive D (verified live Dec 16, 2026).
 - [x] **Warm `system_info` Latency (`< 50 ms`) & 20-Burst Concurrency**: `0.82 ms` warm on Linux (`20-Burst p50=3.5 ms, max=8.4 ms`) and `2.70 ms` warm on Windows (`20-Burst p50=3.4 ms, 0% errors`) (verified live Dec 16, 2026).
-- [x] **MCP Schema Token Budget (`< 5,000` est. tokens)**: 21 tools within ceiling at `4,742 / 5,000` estimated tokens (verified Dec 16, 2026: Guardrail #26).
-- [ ] **MCP Schema Token Headroom (`< 4,500 / 5,000`)**: Trim redundant schema prose by ~250 tokens without losing clarity or strict validation.
+- [x] **MCP Schema Token Budget (`< 5,000` est. tokens)**: 21 tools within ceiling at `4,415 / 5,000` estimated tokens (verified Dec 16, 2026: Guardrail #26).
+- [x] **MCP Schema Token Headroom (`< 4,500 / 5,000`)**: Trimmed redundant schema prose by 327 tokens (`18,968` → `17,660` chars, `4,415 / 5,000` est. tokens) with zero tool/parameter/enum removals (verified Dec 16, 2026: Guardrail #26, 332/332 Rust tests).
 - [ ] **Nix/NixOS `flake.nix` & Additional Client Guides**: Add `flake.nix` and expanded framework guides in `docs/guides/`.

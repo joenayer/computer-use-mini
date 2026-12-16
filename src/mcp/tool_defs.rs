@@ -12,9 +12,10 @@ fn ann(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -
 }
 
 #[cfg(windows)]
-const SHELL_EXEC_DESC: &str = "Run a PowerShell command (optional cwd, env, timeout_ms); guarded against destructive ops unless confirm_destructive=true.";
+const SHELL_EXEC_DESC: &str =
+    "Run a PowerShell command (cwd, env, timeout_ms); guarded unless confirm_destructive=true.";
 #[cfg(not(windows))]
-const SHELL_EXEC_DESC: &str = "Run a /bin/bash command (optional sudo=true, cwd, env, timeout_ms); guarded against destructive ops unless confirm_destructive=true.";
+const SHELL_EXEC_DESC: &str = "Run a /bin/bash command (sudo, cwd, env, timeout_ms); guarded unless confirm_destructive=true.";
 
 pub fn tool_definitions() -> Value {
     static DEFS: OnceLock<Value> = OnceLock::new();
@@ -49,30 +50,30 @@ fn build_tool_definitions() -> Value {
     json!([
         {
             "name": "about_this_machine",
-            "description": "READ FIRST: host briefing, tool groups, and infrastructure guardrails.",
+            "description": "READ FIRST: host briefing, tools, and guardrails.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "system_info",
-            "description": "Live host snapshot: CPU, RAM, disks, ports, services, Docker, Tailscale IP.",
+            "description": "Host snapshot: CPU, RAM, disks, ports, services, Docker, Tailscale.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sections": {"type": "array", "items": {"type": "string"}, "description": "Optional filter: hardware, disks, ports, services, docker, tailscale, mcp"}
+                    "sections": {"type": "array", "items": {"type": "string"}, "description": "Filter: hardware, disks, ports, services, docker, tailscale, mcp"}
                 }
             }
         },
         {
             "name": "shell_exec",
-            "description": "Run a /bin/bash command (optional sudo=true, cwd, env, timeout_ms); guarded against destructive ops unless confirm_destructive=true.",
+            "description": "Run a /bin/bash command (sudo, cwd, env, timeout_ms); guarded unless confirm_destructive=true.",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string"},
-                    "sudo": {"type": "boolean", "description": "Run as root via non-interactive sudo (audited)"},
+                    "sudo": {"type": "boolean", "description": "Non-interactive sudo"},
                     "cwd": {"type": "string"},
                     "env": {"type": "object", "additionalProperties": {"type": "string"}},
                     "timeout_ms": {"type": "integer", "default": 30000},
@@ -84,7 +85,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "pty_start",
-            "description": "Start a persistent interactive PTY session (bash, python3, ssh, TUI, servers) across calls.",
+            "description": "Start a persistent PTY session (bash, python3, ssh, TUI, servers).",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
@@ -100,7 +101,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "pty_io",
-            "description": "Send input to or read ANSI-cleaned output from a PTY session.",
+            "description": "Send input or read ANSI-cleaned PTY output.",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -110,8 +111,8 @@ fn build_tool_definitions() -> Value {
                     "send_enter": {"type": "boolean", "default": false},
                     "read_mode": {"type": "string", "enum": ["new", "tail", "all"], "default": "new"},
                     "wait_ms": {"type": "integer"},
-                    "wait_for": {"type": "string", "description": "Regex match to return early"},
-                    "wait_idle_ms": {"type": "integer", "description": "Idle ms to return early"},
+                    "wait_for": {"type": "string", "description": "Regex early return"},
+                    "wait_idle_ms": {"type": "integer", "description": "Idle ms early return"},
                     "signal": {"type": "string", "enum": ["SIGINT", "SIGTERM", "EOF"]},
                     "max_output_chars": {"type": "integer", "default": 16000},
                     "cols": {"type": "integer"},
@@ -123,7 +124,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "pty_manage",
-            "description": "List PTY sessions, inspect top processes, or kill a PTY/PID (protected infra guarded).",
+            "description": "List PTYs, top processes, or kill PTY/PID (guarded).",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -139,7 +140,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "fs_read",
-            "description": "Read text (offset/limit, negative=tail), PDF, DOCX, XLSX, images, batch paths, or fetch URL.",
+            "description": "Read text (negative offset=tail), PDF, DOCX, XLSX, images, batch, or URL.",
             "annotations": ann(true, false, true, true),
             "inputSchema": {
                 "type": "object",
@@ -150,13 +151,13 @@ fn build_tool_definitions() -> Value {
                     "offset": {"type": "integer", "default": 0},
                     "limit": {"type": "integer", "default": 500},
                     "max_chars": {"type": "integer", "default": 32000},
-                    "mode": {"type": "string", "enum": ["full", "outline"], "default": "full", "description": "Use 'outline' for code symbols & line numbers"}
+                    "mode": {"type": "string", "enum": ["full", "outline"], "default": "full", "description": "'outline' for code symbols"}
                 }
             }
         },
         {
             "name": "fs_write",
-            "description": "Write (atomic), append, mkdir, move, delete, or render PDF (write_pdf) with symlink path guard.",
+            "description": "Write, append, mkdir, move, delete, or render PDF (write_pdf).",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -172,7 +173,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "fs_edit",
-            "description": "Atomic surgical search/replace (single or edits[]) returning unified diff + rollback_id, or undo.",
+            "description": "Atomic search/replace (single or edits[]) with diff + rollback_id, or undo.",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -204,7 +205,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "fs_search",
-            "description": "Ripgrep-speed file/content search with gitignore, regex/literal, and glob filter.",
+            "description": "Ripgrep file/content search with regex/literal and glob.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
@@ -223,7 +224,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "fs_list",
-            "description": "Fast directory tree listing or single-file metadata (size, kind, mode).",
+            "description": "Directory tree listing or single-file metadata.",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
@@ -237,7 +238,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_tabs",
-            "description": "Manage browser tabs (extension-first, CDP fallback; fail-closed expected_url/expected_title). Cleanup: release (keep open), close, or finish (user default); all=true for all agent tabs.",
+            "description": "Manage browser tabs (extension-first, CDP fallback). Cleanup: release, close, or finish; all=true for all agent tabs.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
@@ -262,7 +263,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_snapshot",
-            "description": "Semantic ARIA+DOM snapshot (Shadow DOM, iframes, [N]/[f<id>:<N>] refs), since='latest' diff, and hybrid SoM mode.",
+            "description": "ARIA+DOM snapshot ([N]/[f<id>:<N>] refs), since='latest' diff, or hybrid SoM.",
             "annotations": ann(true, false, true, true),
             "inputSchema": {
                 "type": "object",
@@ -272,7 +273,7 @@ fn build_tool_definitions() -> Value {
                     "mode": {"type": "string", "enum": ["semantic", "hybrid", "visual"], "default": "semantic"},
                     "tab_id": {"type": "string"},
                     "query": {"type": "string"},
-                    "since": {"type": "string", "description": "Pass 'latest' for +/- diff"},
+                    "since": {"type": "string", "description": "'latest' for diff"},
                     "max_elements": {"type": "integer", "default": 150},
                     "viewport_only": {"type": "boolean", "default": false},
                     "include_screenshot": {"type": "boolean", "default": false},
@@ -283,7 +284,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_act",
-            "description": "Interact with a tab (click, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_for, emulate, block_urls, ask_user). Use steps[]+observe to batch.",
+            "description": "Act on a tab (click, fill, type, press_key, select, upload, dialog, hover, scroll, navigate, wait_for, emulate, block_urls, ask_user). Use steps[]+observe.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
@@ -292,7 +293,7 @@ fn build_tool_definitions() -> Value {
                     "profile": {"type": "string", "enum": ["auto", "user", "agent"], "default": "auto"},
                     "tab_id": {"type": "string"},
                     "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "navigate", "wait_ms", "wait_for", "emulate", "block_urls", "ask_user"]},
-                    "message": {"type": "string", "description": "Human prompt for action='ask_user' (2FA, CAPTCHA, approval)"},
+                    "message": {"type": "string", "description": "Prompt for ask_user"},
                     "ref": {"type": "integer"},
                     "selector": {"type": "string"},
                     "url": {"type": "string"},
@@ -320,13 +321,12 @@ fn build_tool_definitions() -> Value {
                     "delta_x": {"type": "integer"},
                     "delta_y": {"type": "integer"},
                     "ms": {"type": "integer"},
-                    "url_not_contains": {"type": "string", "description": "wait_for: URL no longer contains substring"},
-                    "blocker_cleared": {"type": "boolean", "description": "wait_for: resolve when blockers clear"},
-                    "force": {"type": "boolean", "description": "Bypass click occlusion guard"},
-                    "timeout_ms": {"type": "integer", "description": "Timeout ms (wait_for 5000, auto-wait 1500)"},
+                    "url_not_contains": {"type": "string"},
+                    "blocker_cleared": {"type": "boolean"},
+                    "force": {"type": "boolean"},
+                    "timeout_ms": {"type": "integer"},
                     "steps": {
                         "type": "array",
-                        "description": "Sequential actions batch",
                         "items": {
                             "type": "object",
                             "properties": {"action": {"type": "string"}},
@@ -339,15 +339,14 @@ fn build_tool_definitions() -> Value {
                             {"type": "boolean"},
                             {"type": "string", "enum": ["diff", "semantic", "hybrid"]}
                         ],
-                        "default": false,
-                        "description": "Post-action observe: false, true|'diff', 'semantic', or 'hybrid'"
+                        "default": false
                     }
                 }
             }
         },
         {
             "name": "browser_eval",
-            "description": "Run async JS in a tab or authenticated fetch_url using tab cookies.",
+            "description": "Run async JS in a tab or authenticated fetch_url.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
@@ -358,13 +357,13 @@ fn build_tool_definitions() -> Value {
                     "expression": {"type": "string"},
                     "fetch_url": {"type": "string"},
                     "method": {"type": "string", "default": "GET"},
-                    "body": {"type": "string", "description": "Optional request body string"}
+                    "body": {"type": "string"}
                 }
             }
         },
         {
             "name": "browser_inspect",
-            "description": "Extract page text, fast_fetch, youtube_transcript, workspace_export, WebMCP, console/network, cookies, perf, PDF, or downloads.",
+            "description": "Inspect page text, fast_fetch, youtube_transcript, workspace_export, WebMCP, console/network, cookies, perf, PDF, or downloads.",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
@@ -375,8 +374,8 @@ fn build_tool_definitions() -> Value {
                     "mode": {"type": "string", "enum": ["text", "fast_fetch", "console", "network", "cookies", "set_cookies", "sync_cookies", "perf", "pdf", "youtube_transcript", "workspace_export", "webmcp", "downloads", "wait_download"], "default": "text"},
                     "bypass_sw": {"type": "boolean", "default": false},
                     "url": {"type": "string"},
-                    "urls": {"type": "array", "items": {"type": "string"}, "description": "Up to 8 URLs for fast_fetch"},
-                    "domain": {"type": "string", "description": "Cookie domain filter"},
+                    "urls": {"type": "array", "items": {"type": "string"}},
+                    "domain": {"type": "string"},
                     "cookies": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
                     "source_profile": {"type": "string", "enum": ["user", "agent"], "default": "user"},
                     "filter": {"type": "string"},
@@ -384,16 +383,16 @@ fn build_tool_definitions() -> Value {
                     "clear": {"type": "boolean", "default": false},
                     "max_chars": {"type": "integer", "default": 24000},
                     "output_path": {"type": "string"},
-                    "dir": {"type": "string", "description": "Downloads dir override"},
-                    "filename_contains": {"type": "string", "description": "Download name filter"},
-                    "timeout_ms": {"type": "integer", "description": "Wait timeout ms (max 30000)"},
+                    "dir": {"type": "string"},
+                    "filename_contains": {"type": "string"},
+                    "timeout_ms": {"type": "integer"},
                     "confirm_destructive": {"type": "boolean", "default": false}
                 }
             }
         },
         {
             "name": "desktop_observe",
-            "description": "Inspect desktop apps/windows via background accessibility driver (windows, apps, window, hybrid, desktop, zoom, screen, cursor, health).",
+            "description": "Inspect desktop windows/apps via accessibility driver (windows, apps, window, hybrid, desktop, zoom, screen, cursor, health).",
             "annotations": ann(true, false, true, false),
             "inputSchema": {
                 "type": "object",
@@ -408,7 +407,7 @@ fn build_tool_definitions() -> Value {
                     "include_accessibility_tree": {"type": "boolean"},
                     "max_elements": {"type": "integer"},
                     "max_image_dimension": {"type": "integer"},
-                    "filter": {"type": "string", "description": "Substring filter for mode='windows' or 'apps'"},
+                    "filter": {"type": "string", "description": "Filter windows/apps"},
                     "limit": {"type": "integer", "default": 50},
                     "x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}
                 }
@@ -416,7 +415,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_act",
-            "description": "Background desktop actions (single or steps[] with observe; never steals focus). Use select_tab for WinForms/WPF tabs.",
+            "description": "Background desktop actions (single or steps[]+observe; never steals focus). Use select_tab for WinForms/WPF.",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -425,7 +424,7 @@ fn build_tool_definitions() -> Value {
                     "pid": {"type": "integer"},
                     "window_id": {"type": "integer"},
                     "window_title": {"type": "string"},
-                    "expected_title": {"type": "string", "description": "Fail closed if target window title mismatches"},
+                    "expected_title": {"type": "string"},
                     "tab": {"type": "string"},
                     "index": {"type": "integer"},
                     "ms": {"type": "integer"},
@@ -455,7 +454,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_clipboard",
-            "description": "Read or write the system clipboard (plain text, image_path, or file_path).",
+            "description": "Read or write clipboard (text, image_path, file_path).",
             "annotations": ann(false, false, false, false),
             "inputSchema": {
                 "type": "object",
@@ -470,7 +469,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_advanced",
-            "description": "Direct driver ops: run_script, parse_visual_regions, recording, session/cursor config, permissions, browser_prepare/get_browser_state.",
+            "description": "Driver ops: run_script, parse_visual_regions, recording, config, permissions, browser_prepare.",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
@@ -484,7 +483,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "batch",
-            "description": "Run sequential or parallel tool calls with ${{steps.<id>.<field>}} chaining and retries (0..3).",
+            "description": "Run sequential/parallel calls with ${{steps.<id>.<field>}} chaining and retries (0..3).",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",
