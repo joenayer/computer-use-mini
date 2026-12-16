@@ -36,9 +36,11 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
-- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; full entry, catalog, and Pages counts pushed (`7f2d8fc`), CI `OPEN (CLEAN)`.
+- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; fixed `onboarding.type: "cli"`, `url_onboarding: false`, and `README.md` count `33 -> 34` (`1ae1355`), replied to reviewer.
 - [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
 - [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
+- [ ] `bh-rat/awesome-mcp-enterprise#225` (122 stars) — open, added under `Security & Governance`.
+- [ ] `philfung/awesome-computer-use#32` (25 stars) — open, added under `Frameworks`.
 - [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open.
 - [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
 - [ ] `0xNyk/awesome-hermes-agent#796` (6.1k+ stars) — open.
@@ -59,7 +61,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `GetBindu/awesome-claude-code-and-skills#496` (226+ stars) — open, clean.
 - [ ] `bilalonur/awesome-llm-os#7` (171+ stars) — open, clean.
 - [ ] `AlexMili/Awesome-MCP#511` (163+ stars) — open, 2/2 CI green.
-- [ ] `ithiria894/awesome-claude-code-workflows#52` (140+ stars) — open.
+- [ ] `ithiria894/awesome-claude-code-workflows#52` (140+ stars) — updated to multi-primitive workflow recipe per `CONTRIBUTING.md` (`1993cf9`).
 - [ ] `aliammari1/awesome-ai-tools#793` (124+ stars) — open, clean.
 - [ ] `Kilo-Org/kilo-marketplace#1147` — review recommended by bot, awaiting maintainer merge.
 - [ ] `toolsdk-ai/toolsdk-mcp-registry#2129` — open, runtime enum noted.
