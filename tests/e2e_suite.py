@@ -31,8 +31,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+IS_WINDOWS = os.name == "nt"
 REPO_ROOT = Path(__file__).resolve().parent.parent
-BINARY_PATH = os.environ.get("MINI_MCPD_BIN", str(REPO_ROOT / "target" / "release" / "mini-mcpd"))
+
+
+def resolve_default_binary() -> str:
+    env_bin = os.environ.get("MINI_MCPD_BIN", "").strip()
+    if env_bin:
+        return env_bin
+    exe_name = "mini-mcpd.exe" if IS_WINDOWS else "mini-mcpd"
+    candidates = [REPO_ROOT / "target" / "release" / exe_name]
+    if IS_WINDOWS:
+        candidates.append(Path(r"D:\computer-use-mini\bin\mini-mcpd.exe"))
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            candidates.append(Path(local_app) / "Programs" / "computer-use-mini" / "mini-mcpd.exe")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    which_bin = shutil.which(exe_name)
+    if which_bin:
+        return which_bin
+    return str(candidates[0])
+
+
+BINARY_PATH = resolve_default_binary()
 STAGING_HOST = "127.0.0.1"
 STAGING_PORT = 8795
 BASE_URL = f"http://{STAGING_HOST}:{STAGING_PORT}"
@@ -181,6 +204,22 @@ class SuiteRunner:
 
 
 def get_rss_mb(pid: int) -> Optional[float]:
+    if IS_WINDOWS:
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                text=True,
+                timeout=5,
+            )
+            for line in out.strip().splitlines():
+                parts = [p.strip('"') for p in line.split('","')]
+                if len(parts) >= 5:
+                    mem_str = parts[4].replace(",", "").replace(" K", "").strip()
+                    if mem_str.isdigit():
+                        return int(mem_str) / 1024.0
+        except Exception:
+            return None
+        return None
     try:
         with open(f"/proc/{pid}/status", "r", encoding="utf-8") as f:
             for line in f:
@@ -251,10 +290,21 @@ def resolve_live_secret_path(explicit: Optional[str]) -> str:
             seg = trimmed.rsplit("/", 1)[1]
             if seg:
                 return f"/{seg}"
+    secret_file = Path.home() / ".config" / "computer-use-mini" / "secret-path"
+    if secret_file.is_file():
+        trimmed = secret_file.read_text(encoding="utf-8").strip()
+        if trimmed:
+            return trimmed if trimmed.startswith("/") else f"/{trimmed}"
     return "/mcp"
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(description="mini-mcpd E2E test suite")
     parser.add_argument(
         "--live-url",
@@ -524,13 +574,22 @@ def main() -> int:
         # 4. Shell & Protected Infrastructure Guard
         # ------------------------------------------------------------------
         def test_shell_happy():
-            is_err, val, txt, _ = runner.call_tool("shell_exec", {"command": "echo e2e_shell_ok && uname -s"})
-            assert not is_err and isinstance(val, dict), txt
-            assert val["exit_code"] == 0, val
-            assert "e2e_shell_ok" in val["stdout"] and "Linux" in val["stdout"], val
+            if IS_WINDOWS:
+                cmd = "Write-Output 'e2e_shell_ok'; [System.Environment]::OSVersion.Platform"
+                is_err, val, txt, _ = runner.call_tool("shell_exec", {"command": cmd})
+                assert not is_err and isinstance(val, dict), txt
+                assert val["exit_code"] == 0, val
+                assert "e2e_shell_ok" in val["stdout"] and "Win32NT" in val["stdout"], val
+            else:
+                is_err, val, txt, _ = runner.call_tool("shell_exec", {"command": "echo e2e_shell_ok && uname -s"})
+                assert not is_err and isinstance(val, dict), txt
+                assert val["exit_code"] == 0, val
+                assert "e2e_shell_ok" in val["stdout"] and "Linux" in val["stdout"], val
             return f"exit=0, dur={val['duration_ms']}ms"
 
         def test_shell_sudo():
+            if IS_WINDOWS:
+                return "skipped (Windows does not use Unix sudo)"
             is_err, val, txt, _ = runner.call_tool("shell_exec", {"command": "whoami", "sudo": True})
             assert not is_err and isinstance(val, dict), txt
             assert val["exit_code"] == 0, val
@@ -567,8 +626,9 @@ def main() -> int:
         # ------------------------------------------------------------------
         def test_pty_lifecycle():
             nonlocal active_pty_id
+            py_cmd = "python -i -q" if IS_WINDOWS else "python3 -i -q"
             is_err, val, txt, _ = runner.call_tool(
-                "pty_start", {"command": "python3 -i -q", "cols": 120, "rows": 40, "wait_ms": 500}
+                "pty_start", {"command": py_cmd, "cols": 120, "rows": 40, "wait_ms": 500}
             )
             assert not is_err and isinstance(val, dict), txt
             sid = val["session_id"]
@@ -702,10 +762,11 @@ def main() -> int:
             return "write/append/read/edit/multi-hunk/rollback/search/list/move/delete ok"
 
         def test_fs_protected_guard():
-            for p in ["/", "/etc", "/usr"]:
+            protected = ["C:\\", "C:\\Windows", "C:\\Program Files"] if IS_WINDOWS else ["/", "/etc", "/usr"]
+            for p in protected:
                 _, val, txt, _ = runner.call_tool("fs_write", {"action": "delete", "path": p})
                 assert isinstance(val, dict) and val.get("blocked") is True, f"{p}: {txt}"
-            return "3/3 protected paths blocked"
+            return f"{len(protected)}/{len(protected)} protected paths blocked"
 
         runner.run_test("tool.fs_full_crud_edit_rollback_search_list", test_fs_full)
         runner.run_test("security.fs_protected_path_blocks", test_fs_protected_guard)
@@ -1107,7 +1168,7 @@ def main() -> int:
             ssrf_urls = [
                 "http://127.0.0.1:8790/health",
                 "http://169.254.169.254/latest/meta-data/",
-                "file:///etc/passwd",
+                "file:///C:/Windows/win.ini" if IS_WINDOWS else "file:///etc/passwd",
             ]
             for target in ssrf_urls:
                 is_err, val, txt, _ = runner.call_tool(
@@ -1115,7 +1176,7 @@ def main() -> int:
                 )
                 blocked = is_err or (isinstance(val, dict) and val.get("blocked") is True)
                 assert blocked, f"SSRF NOT BLOCKED for {target}: is_err={is_err} val={val} txt={txt[:200]}"
-                assert "root:x:0:0" not in txt, f"sensitive file leaked for {target}"
+                assert "root:x:0:0" not in txt and "[fonts]" not in txt.lower(), f"sensitive file leaked for {target}"
             return f"{len(ssrf_urls)}/{len(ssrf_urls)} SSRF targets blocked"
 
         def test_browser_tabs_two_phase_finish():
@@ -1234,15 +1295,20 @@ def main() -> int:
         def test_desktop_observe_hybrid():
             is_err, _, wtxt, _ = runner.call_tool("desktop_observe", {"mode": "windows"})
             assert not is_err and wtxt, wtxt[:200]
-            m = re.search(r"\bpid=(\d+)", wtxt)
+            m = re.search(r"\bpid[=\s]+(\d+)", wtxt)
             assert m, f"no window pid found in desktop_observe(windows): {wtxt[:300]}"
             pid = int(m.group(1))
+            obs_args: Dict[str, Any] = {"mode": "hybrid", "pid": pid}
+            wid_m = re.search(r"\bwindow_id[:=]\s*(\d+)", wtxt)
+            if wid_m:
+                obs_args["window_id"] = int(wid_m.group(1))
             is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
-                "desktop_observe", {"mode": "hybrid", "pid": pid}
+                "desktop_observe", obs_args
             )
             assert not is_err, raw_txt[:300]
             text_chars, mime, img_bytes = validate_hybrid_blocks(blocks)
-            return f"pid={pid}, text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
+            wid_desc = f", window_id={obs_args['window_id']}" if "window_id" in obs_args else ""
+            return f"pid={pid}{wid_desc}, text={text_chars}c, img={mime} ({img_bytes}B), dt={dt_ms:.1f}ms"
 
         def test_desktop_observe_hybrid_auto_window():
             is_err, blocks, _, raw_txt, dt_ms = runner.call_tool_raw(
