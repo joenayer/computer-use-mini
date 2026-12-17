@@ -10,6 +10,7 @@ steps:
     environment:
       CARGO_TERM_COLOR: always
     commands:
+      - apt-get update -qq && apt-get install -y -qq --no-install-recommends nodejs
       - bash scripts/check_guardrails.sh
       - rustup component add rustfmt clippy
       - cargo fmt --all -- --check
