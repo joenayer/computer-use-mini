@@ -12,6 +12,8 @@
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-10704c?style=flat-square&logo=rust&logoColor=white" alt="unsafe_code = forbid" /></a>
   <a href="server.json"><img src="https://img.shields.io/badge/MCP-2025--06--18-202224?style=flat-square&logoColor=white" alt="MCP 2025-06-18" /></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/release-v0.10.27-c23b19?style=flat-square&logoColor=white" alt="v0.10.27" /></a>
+  <a href="https://crates.io/crates/mini-mcpd"><img src="https://img.shields.io/crates/v/mini-mcpd?style=flat-square&color=c23b19&logo=rust&logoColor=white" alt="crates.io" /></a>
+  <a href="https://registry.modelcontextprotocol.io/v0/servers?search=computer-use-mini"><img src="https://img.shields.io/badge/MCP%20Registry-live-10704c?style=flat-square&logoColor=white" alt="Official MCP Registry" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-28292a?style=flat-square&logoColor=white" alt="Linux | Windows | macOS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-63676c?style=flat-square&logoColor=white" alt="MIT OR Apache-2.0 License" /></a>
 </p>
@@ -32,7 +34,13 @@ Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows Â· `~8 MB` idle RAM Â
 
 ## Quick Start (3 Steps, ~2 Minutes)
 
-### Package Managers (Homebrew, Scoop & Arch AUR)
+### Package Managers (crates.io, Homebrew, Scoop & Arch AUR)
+
+```bash
+# Any OS with Rust / Cargo (or prebuilt via cargo-binstall)
+cargo install mini-mcpd
+cargo binstall mini-mcpd
+```
 
 ```bash
 # macOS / Linux (Homebrew)
@@ -222,7 +230,7 @@ Start-ScheduledTask -TaskName "ComputerUseMiniMcp"
 
 ```bash
 cargo build --release --locked
-bash scripts/check_guardrails.sh   # 32/32 codified guardrails
+bash scripts/check_guardrails.sh   # 37/37 codified guardrails
 make verify && make verify-win
 make test-ext                      # tests/ext_unit_tests.mjs (extension JS unit tests)
 make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome hostile-DOM E2E)

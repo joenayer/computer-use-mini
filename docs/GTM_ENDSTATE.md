@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **124+ total external PRs** · **47 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **36/36 guardrails**.
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **129+ total external PRs** · **50 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **37/37 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -40,6 +40,12 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 
 ### High-Priority Open PRs Pending Merge
 - [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
+- [ ] `ikaijua/Awesome-AITools#2103` (6,445 stars) — open, added to `### Browser & Computer Automation` (EN + CN) leveraging live `crates.io` & Official MCP Registry (Wave 38).
+- [ ] `ai-boost/awesome-harness-engineering#741` (5,382 stars) — open, added to `### Skills & MCP` framed around harness engineering token budget & safety guardrails (Wave 38).
+- [ ] `toolleeo/awesome-cli-apps-in-a-csv#885` (2,705 stars) — open, added to `data/apps.csv` under `ai` (Wave 38).
+- [ ] `Jenqyang/Awesome-AI-Agents#1171` (1,289 stars) — open, added to `### Tools` leveraging live `crates.io` & Official MCP Registry (Wave 38).
+- [ ] `unpluggedcoder/awesome-rust-tools#100` (747 stars) — open, added alphabetically under `## Dev-Utilities` with `cargo install mini-mcpd` (Wave 38).
+- [ ] *(Scheduled unlock `2026-12-21`)* `hesreallyhim/awesome-claude-code` (60.1k+ stars) — eligible once repo reaches 14-day age gate.
 - [ ] `xyNNN/awesome-chrome#334` (133 stars) — open, added under `## Developer Tools` (Wave 37).
 - [ ] `collabnix/awesome-mcp-lists#687` (45 stars) — open, added under `### Web & Content` (Wave 37).
 - [ ] `cdxeve/awesome-computer-use-agents#26` (20 stars) — open, added under `### Desktop / OS Agents` (Wave 37).
