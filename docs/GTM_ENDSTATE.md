@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **10 merged external PRs** · **104+ total external PRs** · **29 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts).
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **111+ total external PRs** · **36 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts).
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,9 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged (10 Confirmed)
+### Merged (12 Confirmed)
+- [x] `haoruilee/awesome-agent-native-services#476` (563 stars, verified merged Dec 16, 2026).
+- [x] `AlexMili/Awesome-MCP#511` (163 stars, verified merged Dec 17, 2026).
 - [x] `hashgraph-online/awesome-codex-plugins#971` (verified merged Dec 16, 2026).
 - [x] `hashgraph-online/awesome-ai-plugins#1906` (verified merged).
 - [x] `Piebald-AI/awesome-gemini-cli#547` (verified merged).
@@ -37,7 +39,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
-- [ ] `haoruilee/awesome-agent-native-services#476` (563 stars) — maintainer **Go** on `#481`; fixed `onboarding.type: "cli"`, `url_onboarding: false`, `README.md` count `33 -> 34` (`1ae1355`), and removed last `URL onboarding` wording in table cell (`ebaf7a9`).
+- [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, `skills/computer-use-mini/SKILL.md` + MIT `LICENSE`.
+- [ ] `alvinreal/awesome-openclaw#166` (752 stars) — open, added under `Plugins & Channel Integrations`.
 - [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
 - [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
 - [ ] `bh-rat/awesome-mcp-enterprise#225` (122 stars) — open, added under `Security & Governance`.
@@ -64,7 +67,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `LangGPT/awesome-claude-code#237` (278+ stars) — open, clean.
 - [ ] `GetBindu/awesome-claude-code-and-skills#496` (226+ stars) — open, clean.
 - [ ] `bilalonur/awesome-llm-os#7` (171+ stars) — open, clean.
-- [x] `AlexMili/Awesome-MCP#511` (163+ stars) — **MERGED** Dec 17, 2026.
 - [ ] `ithiria894/awesome-claude-code-workflows#52` (140+ stars) — updated to multi-primitive workflow recipe per `CONTRIBUTING.md` (`1993cf9`).
 - [ ] `aliammari1/awesome-ai-tools#793` (124+ stars) — open, clean.
 - [ ] `Kilo-Org/kilo-marketplace#1147` — review recommended by bot, awaiting maintainer merge.
@@ -83,11 +85,12 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] **`README.md` Hero Bar, Install Commands & Competitor Table**: Homebrew/Scoop/`cargo-binstall`, `gpt-6.2-sol` benchmark, and OpenAI Skydive / `browser-use` / Playwriter comparison table (verified merged via PR #20).
 - [x] **Codex Plugin Manifest Validation**: `.codex-plugin/plugin.json` with `interface.composerIcon` & `interface.logo` (verified merged via PR #19).
 - [x] **Discussion #2 Workflow Recipes**: Seeded with 2 copy-paste recipes (signed-in SaaS export & background PTY + live Chrome console check).
+- [x] **Gemini Computer Use (Mac-Only) Counter-Positioning**: Added Gemini Computer Use column to `README.md` + `gh-pages` `#compare` and staged `copy/gemini-computer-use-windows-angle.md` + `articles/04-gemini-computer-use-for-windows-and-linux.md` targeting Windows/Linux/non-US Gemini users.
 - [ ] **GitHub Star Milestones**: 10 stars -> 25 stars (unlocks `awesome-llm-agents`) -> 50 stars (unlocks `awesome-rust`) -> 100 stars (unlocks `awesome-claude-code`) -> 1,000 stars -> 10,000 stars.
 
 ## P3 — Launch-Day Community Blasts (Run Once P0 Installers Are Green)
 - [ ] **Show HN** (`copy/tuesday-9am-launch-pack.md`, anti-AI-slop audited).
-- [ ] **Reddit Launch Posts**: `r/LocalLLaMA`, `r/ClaudeAI`, `r/rust`, `r/webdev`, `r/selfhosted`.
+- [ ] **Reddit Launch Posts**: `r/GeminiAI`, `r/GoogleGeminiAI`, `r/windows`, `r/LocalLLaMA`, `r/ClaudeAI`, `r/rust`, `r/webdev`, `r/selfhosted` (lead with `copy/gemini-computer-use-windows-angle.md`).
 - [ ] **Dev.to / Hashnode Articles**: `01-devto-launch-guide.md`, `02-openai-skydive-open-source-alternative.md`, `03-playwright-mcp-vs-chrome-extension-bridge.md`.
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
