@@ -2,17 +2,17 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **151+ total external PRs** · **70 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **154+ total external PRs** · **72 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
 - [x] **Scoop Bucket (`joenayer/scoop-bucket`)**: `scoop bucket add joenayer https://github.com/joenayer/scoop-bucket && scoop install computer-use-mini` (verified live on Windows).
 - [x] **`cargo-binstall` Metadata**: `[package.metadata.binstall]` Linux/Windows/macOS overrides in `Cargo.toml` (verified via PR #18).
 - [x] **WinGet CLA (`microsoft/winget-pkgs#508635`)**: Signed via `@microsoft-github-policy-service agree` (verified live Dec 16, 2026: `license/cla` check `SUCCESS`).
-- [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: `denelon` triggered `@wingetbot run` (Dec 17, 2026 `19:09:33Z`); `license/cla` & `07. Installers Scan` PASS, `08. Installation Validation` still failing. Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` (requires Microsoft account sign-in).
+- [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: `denelon` triggered `@wingetbot run` (Dec 17, 2026 `19:09:33Z`); `license/cla` & `07. Installers Scan` PASS, `08. Installation Validation` still failing. Moderator approval pending (`microsoft-github-policy-service[bot]`, Dec 17 `20:55:12Z`). Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` (verified Microsoft login wall).
 - [x] **`crates.io` Publish (`mini-mcpd`)**: Published `mini-mcpd v0.10.27` live at `https://crates.io/crates/mini-mcpd` (verified live Dec 16, 2026: `cargo publish --locked`, 543.0 KiB compressed; `cargo install mini-mcpd` + `cargo binstall mini-mcpd` live).
 - [ ] **AUR Publish (`computer-use-mini-bin`)**: `~/.ssh/aur` (ed25519) key and `~/.ssh/config` generated; add public key at `https://aur.archlinux.org/account/` and create AUR repo, then push `packaging/aur/`.
-- [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install (requires Google account password re-verification on Developer Console).
+- [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install (verified re-auth wall on both `authuser=0` password challenge and `authuser=1` passkey/re-verify).
 - [x] **Official MCP Registry (`io.github.joenayer/computer-use-mini`)**: Published `io.github.joenayer/computer-use-mini@0.10.27` live to `https://registry.modelcontextprotocol.io` (verified live Dec 16, 2026 via `mcp-publisher publish`).
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
@@ -37,6 +37,13 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `abordage/awesome-mcp#437` (verified merged).
 - [x] `michielhdoteth/awesome-ai-agent-tools#435` (verified merged).
 - [x] `marcelscruz/dev-resources#1799` (verified merged).
+
+### Wave 26 Submitted PRs & Wave 58 Technical Replies (Dec 17, 2026)
+- [ ] `walkinglabs/awesome-harness-engineering#251` (4,911 stars, Browser, MCP & Tool Integration).
+- [ ] `Egv2/awesome-agentos#63` (119 stars, Computer-Use & Desktop Automation).
+- [ ] `PierrunoYT/awesome-ai-dev-tools#206` (84 stars, Agent Extensions).
+- [x] Technical reply on `anthropics/claude-code#112149` (comment `7821683669`, MV3 content-script routing vs. `chrome.debugger` infobar shift).
+- [x] Technical reply on `openai/codex#67613` (comment `7821684006`, UIA `since='latest'` diffs + batching vs. per-step screenshots).
 
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
