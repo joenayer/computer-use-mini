@@ -900,13 +900,14 @@
       <div class="wrap">
         <div class="sec-kicker">Side-by-Side</div>
         <h2>How it compares to other computer-use tools.</h2>
-        <p class="sec-lead">One local Rust binary with signed-in Chrome, background desktop UI, persistent PTYs, and your own tunnel or Tailscale domain.</p>
+        <p class="sec-lead">Want Gemini App computer use on Windows or Linux (outside the Apple Silicon Mac-only rollout)? One local Rust binary gives Gemini, Claude, ChatGPT, or Codex signed-in Chrome, background desktop UI, and persistent PTYs over one HTTPS MCP URL.</p>
         <div class="cmp-wrap">
           <table class="cmp-table">
             <thead>
               <tr>
                 <th>Dimension</th>
                 <th class="cmp-hi">computer-use-mini</th>
+                <th>Gemini Computer Use</th>
                 <th>OpenAI Skydive</th>
                 <th>browser-use</th>
                 <th>Playwriter</th>
@@ -914,8 +915,17 @@
             </thead>
             <tbody>
               <tr>
+                <td>OS &amp; availability</td>
+                <td class="cmp-hi">Windows, Linux, macOS (Intel + Apple Silicon), global</td>
+                <td>Apple Silicon Mac only (US/IN/JP/KR personal)</td>
+                <td>macOS (Windows planned), paid Pro/Business</td>
+                <td>Cross-platform (Python)</td>
+                <td>Cross-platform (Node.js)</td>
+              </tr>
+              <tr>
                 <td>License &amp; hosting</td>
-                <td class="cmp-hi">MIT / Apache-2.0, 100% local</td>
+                <td class="cmp-hi">MIT, 100% local &amp; self-hosted</td>
+                <td>Closed-source, Google Mac app</td>
                 <td>Closed-source, OpenAI-hosted</td>
                 <td>MIT (Python)</td>
                 <td>MIT (Node.js / TS)</td>
@@ -923,6 +933,7 @@
               <tr>
                 <td>Runtime footprint</td>
                 <td class="cmp-hi">Single ~8 MB Rust binary</td>
+                <td>Native Mac desktop app</td>
                 <td>Hosted / OpenAI client</td>
                 <td>Python + Playwright / Chromium</td>
                 <td>Node.js + Chrome extension</td>
@@ -930,6 +941,7 @@
               <tr>
                 <td>Signed-in Chrome</td>
                 <td class="cmp-hi">MV3 extension + CDP fallback, Control Pill</td>
+                <td>Virtual display over Mac apps</td>
                 <td>Managed browser session</td>
                 <td>Launches or attaches Chromium</td>
                 <td>Chrome extension + CDP relay</td>
@@ -937,6 +949,7 @@
               <tr>
                 <td>Scope</td>
                 <td class="cmp-hi">Browser + Desktop GUI + PTY + FS + batch</td>
+                <td>Mac GUI apps + files + web</td>
                 <td>Browser / computer-use sandbox</td>
                 <td>Browser automation</td>
                 <td>Browser automation</td>
@@ -944,13 +957,15 @@
               <tr>
                 <td>Remote access &amp; guardrails</td>
                 <td class="cmp-hi">Own Cloudflare Tunnel / Tailscale, per-agent URLs, audit log</td>
+                <td>Same Wi-Fi/BT Mac app only</td>
                 <td>OpenAI-managed</td>
                 <td>Self-managed</td>
                 <td>Hosted relay (playwriter.dev)</td>
               </tr>
               <tr>
                 <td>Clients</td>
-                <td class="cmp-hi">Any Streamable HTTP MCP client</td>
+                <td class="cmp-hi">Any Streamable HTTP MCP client (Gemini, Claude, ChatGPT, Codex, Cursor)</td>
+                <td>Gemini Mac app only</td>
                 <td>OpenAI ecosystem</td>
                 <td>Python SDK / MCP</td>
                 <td>CLI / MCP</td>
