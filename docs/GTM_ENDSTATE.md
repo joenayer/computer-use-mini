@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **147+ total external PRs** · **64 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **149+ total external PRs** · **67 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -39,6 +39,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
+- [ ] `github/awesome-copilot#7256` (42,195 stars) — open, added `skills/computer-use-mini/SKILL.md` + regenerated `docs/README.skills.md` (`npm run skill:validate` 477/477 PASS, `npm run build` PASS) (Wave 44).
+- [ ] `rothgar/awesome-tuis#1105` (21,275 stars) — open, added alphabetically under `AI Agents` highlighting `mini-mcpd --tui` (Wave 44).
 - [ ] `serhii-londar/open-source-mac-os-apps#3058` (52,379 stars) — open, added alphabetically to `applications.json` (`development`, `utilities`) (Wave 43).
 - [ ] `davila7/claude-code-templates#2155` (35,071 stars) — open, added external plugin `cli-tool/components/plugins/productivity/computer-use-mini/source.json` pinned to `849b4af` (Wave 43).
 - [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
@@ -86,7 +88,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `karanb192/awesome-claude-skills#1059` (631 stars) — open, added under `Skill Collections`.
 - [ ] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars) — open, added under `Computer Use & Desktop Agents`.
 - [ ] `awesome-opencode/awesome-opencode#1169` (1.1k+ stars) — open, added `data/projects/computer-use-mini.yaml`.
-- [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open.
+- [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open; Greptile flagged 1,000-star minimum (`resources/style-guide.md` §1) — hold further pushes until 1,000★ milestone.
 - [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
 - [ ] `0xNyk/awesome-hermes-agent#796` (6.1k+ stars) — open.
 - [ ] `libukai/awesome-agent-skills#351` (5.2k+ stars) — open, clean.
@@ -137,7 +139,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **64 Live Technical Replies**: Across `claude-code` (`#114964`, `#117986`), `codex` (`#68733`), `gemini-cli` (`#30825`), `modelcontextprotocol/servers` (`#5971`), `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`, `#1912`), `trycua/cua` (`#9518`, `#9638`, `#9642`, `#9645`, `#9658`, `#9659`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`), `Skyvern-AI/skyvern` (`#10052`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 17, 2026; Wave 43 added `#9645`, `#9659`, `#10052` and resolved Greptile trilingual/Taiwan wording feedback on `WenyuChiou/awesome-agentic-ai-zh#466` in `ab489cd`).
+- [x] **67 Live Technical Replies**: Across `claude-code` (`#114964`, `#117593`, `#117657`, `#117986`), `codex` (`#68733`), `gemini-cli` (`#30825`), `modelcontextprotocol/servers` (`#5971`), `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`, `#1912`), `trycua/cua` (`#9518`, `#9638`, `#9642`, `#9645`, `#9658`, `#9659`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`, `#9712`), `Skyvern-AI/skyvern` (`#10052`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 17, 2026; Wave 44 added `trycua/cua#9712`, `anthropics/claude-code#117657`, and `anthropics/claude-code#117593`).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
