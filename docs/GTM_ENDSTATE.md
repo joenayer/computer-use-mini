@@ -117,6 +117,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `helloianneo/awesome-claude-code-skills` — unlocks at >10 stars.
 - [ ] `heilcheng/awesome-agent-skills` — unlocks at 20 stars + >14 days old.
 - [ ] `kaushikb11/awesome-llm-agents` — unlocks at 25 stars.
+- [ ] `NipunaRanasinghe/awesome-ai-agents` (`EMERGING.md`, 71 stars) — unlocks Jan 6, 2027 (>=30 days old).
 - [ ] `tonyzedginidze/awesome-opensource-ai` (5,120 stars) — unlocks at 25 stars + >=30 days old (Jan 2027).
 - [ ] `ejboy/awesome-efficient-devtools` — unlocks at >=30 days old (Jan 2027) for AI-Assisted Development.
 - [ ] `0PandaDEV/awesome-windows` (3,289 stars) — unlocks at 50 stars.
@@ -141,7 +142,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **69 Live Technical Replies**: Across `claude-code` (`#114964`, `#117593`, `#117657`, `#117986`), `codex` (`#68733`), `gemini-cli` (`#30825`), `modelcontextprotocol/servers` (`#5971`), `browser-use` (`#6635`, `#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`, `#1912`), `trycua/cua` (`#9518`, `#9638`, `#9642`, `#9645`, `#9658`, `#9659`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`, `#9712`), `Skyvern-AI/skyvern` (`#10052`, `#10117`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 17, 2026; Wave 51 added `browser-use/browser-use#6635`).
+- [x] **69 Live Technical Replies**: Across `claude-code` (`#114964`, `#117593`, `#117657`, `#117986`), `codex` (`#68733`), `gemini-cli` (`#30825`), `modelcontextprotocol/servers` (`#5971`), `browser-use` (`#6635`, `#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`, `#1912`), `trycua/cua` (`#9518`, `#9638`, `#9642`, `#9645`, `#9658`, `#9659`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`, `#9712`; maintainer opened `#9719` referencing our Wayland/niri notes), `Skyvern-AI/skyvern` (`#10052`, `#10117`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 17, 2026; Wave 51 added `browser-use/browser-use#6635`).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
