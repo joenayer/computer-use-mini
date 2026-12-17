@@ -62,11 +62,10 @@ steps:
       - ./target/release/mini-mcpd --version
       - ./target/release/mini-mcpd --check
       - |
-        STAGE="dist/computer-use-mini-linux-x86_64"
-        rm -rf "${STAGE}"
-        mkdir -p "${STAGE}"
-        cp target/release/mini-mcpd LICENSE README.md "${STAGE}/"
-        tar -C "${STAGE}" -czf "dist/computer-use-mini-linux-x86_64.tar.gz" mini-mcpd LICENSE README.md
+        rm -rf dist/computer-use-mini-linux-x86_64
+        mkdir -p dist/computer-use-mini-linux-x86_64
+        cp target/release/mini-mcpd LICENSE README.md dist/computer-use-mini-linux-x86_64/
+        tar -C dist/computer-use-mini-linux-x86_64 -czf dist/computer-use-mini-linux-x86_64.tar.gz mini-mcpd LICENSE README.md
         python3 -c 'import pathlib, zipfile; root = pathlib.Path("extension"); out = pathlib.Path("dist/computer-use-mini-chrome-extension.zip"); skip = {"__pycache__"}; zf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED); [zf.write(p, p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and not any(part.startswith(".") or part in skip for part in p.relative_to(root).parts) and not p.name.endswith(("~", ".tmp", ".swp", ".bak"))]; zf.close()'
         (cd dist && sha256sum computer-use-mini-linux-x86_64.tar.gz computer-use-mini-chrome-extension.zip > SHA256SUMS.txt)
         ls -lh dist/
