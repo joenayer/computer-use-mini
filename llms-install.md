@@ -1,21 +1,36 @@
 # Installing `computer-use-mini` (`mini-mcpd`)
 
-This guide is written for AI coding agents (Cline, Claude Code, Cursor, Gemini CLI) installing and configuring `computer-use-mini` (`v0.10.27`) on a user's machine.
+This guide is written for AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, OpenCode, Windsurf, VS Code, Zed, Cline) installing and configuring `computer-use-mini` (`v0.10.27`) on a user's machine.
 
-`mini-mcpd` is a single zero-`unsafe` Rust binary exposing 21 tools over **Streamable HTTP MCP (`2025-06-18`)** using a constant-time high-entropy capability URL. It does **not** use `stdio` transport.
+`mini-mcpd` is a single zero-`unsafe` Rust binary exposing 21 tools (`4,415 / 5,000` est. schema tokens, `~8–17 MB` RAM) over **Streamable HTTP MCP (`2025-06-18`)** using a constant-time high-entropy capability URL. It is registered in the Official MCP Registry as `io.github.joenayer/computer-use-mini` and does **not** use `stdio` transport.
 
 ## 1. Install the `mini-mcpd` Binary
 
-Run the official installer for the host OS:
+Choose the cleanest package manager for the host OS:
 
-- **macOS / Linux:**
+- **Rust (`crates.io` / `cargo-binstall`):**
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh
+  cargo binstall mini-mcpd   # prebuilt binary
+  # or build from source:
+  cargo install mini-mcpd
   ```
-- **Windows (PowerShell):**
+- **Homebrew (macOS / Linux):**
+  ```bash
+  brew install joenayer/tap/computer-use-mini
+  ```
+- **Scoop (Windows):**
   ```powershell
-  irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex
+  scoop bucket add joenayer https://github.com/joenayer/scoop-bucket
+  scoop install computer-use-mini
   ```
+- **Nix / NixOS (`flake.nix`):**
+  ```bash
+  nix run github:joenayer/computer-use-mini
+  ```
+- **Arch Linux AUR (`packaging/aur/`):** `computer-use-mini-bin`
+- **Direct OS Installers:**
+  - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh`
+  - Windows (PowerShell): `irm https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.ps1 | iex`
 
 Verify the binary is on `PATH`:
 ```bash
@@ -33,40 +48,35 @@ mini-mcpd --print-url
 
 Store the printed URL (for example, `http://127.0.0.1:8790/mcp-<secret>`) — this is the sole endpoint required for MCP clients. Never log or commit the secret URL to public files.
 
-## 3. Configure the MCP Client
+## 3. Configure Any of the 9 Supported MCP Clients (Atomic `--write`)
 
-### Cline (`cline_mcp_settings.json`)
-
-Add a Streamable HTTP entry to the user's Cline MCP settings (`cline_mcp_settings.json`), substituting the URL from `mini-mcpd --print-url`:
-
-```json
-{
-  "mcpServers": {
-    "computer-use-mini": {
-      "url": "http://127.0.0.1:8790/mcp-YOUR-SECRET-PATH",
-      "type": "streamableHttp",
-      "disabled": false,
-      "autoApprove": []
-    }
-  }
-}
-```
-
-### Other Clients (Auto-Generated Snippets)
-
-`mini-mcpd` prints ready-to-paste client configs directly:
+`mini-mcpd` supports all 9 native client formats (`claude`, `cursor`, `vscode`, `gemini`, `codex`, `opencode`, `windsurf`, `zed`, `cline`) and can atomically merge into each client's config file (writing a `.bak` backup and preserving existing sibling servers):
 
 ```bash
-mini-mcpd --mcp-config --client claude   # Claude Code / Claude Desktop
-mini-mcpd --mcp-config --client cursor   # Cursor / Windsurf
-mini-mcpd --mcp-config --client gemini   # Gemini CLI (uses httpUrl)
-mini-mcpd --mcp-config --client vscode   # VS Code Copilot MCP
+# Preview changes without modifying disk:
+mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> --dry-run
+
+# Atomically write to the client's default config path:
+mini-mcpd --mcp-config --client claude   --write   # Claude Code / Claude Desktop
+mini-mcpd --mcp-config --client cursor   --write   # Cursor (~/.cursor/mcp.json)
+mini-mcpd --mcp-config --client windsurf --write   # Windsurf (uses serverUrl)
+mini-mcpd --mcp-config --client vscode   --write   # VS Code Copilot MCP ("servers")
+mini-mcpd --mcp-config --client gemini   --write   # Gemini CLI (uses httpUrl)
+mini-mcpd --mcp-config --client codex    --write   # OpenAI Codex CLI (~/.codex/mcp.json)
+mini-mcpd --mcp-config --client opencode --write   # OpenCode (~/.config/opencode/opencode.json)
+mini-mcpd --mcp-config --client zed      --write   # Zed ("source": "custom")
+mini-mcpd --mcp-config --client cline    --write   # Cline (cline_mcp_settings.json)
 ```
+
+Optional flags for custom setups:
+- `--output <path>`: write to a custom config file path instead of the client default.
+- `--server-name <name>`: register under a custom server key (default: `computer-use-mini`).
+- `--local`, `--agent <id>`, `--port <port>`: target a specific agent RBAC profile or local port.
 
 ## 4. Optional Capabilities
 
 - **Signed-In Chrome Automation**: Open `mini-mcpd --gui` (Control Center at `http://127.0.0.1:8790/ui`) and follow **Set up Chrome** to load the MV3 bridge extension (`extension/`), or let `mini-mcpd` fall back to managed CDP.
-- **Desktop GUI Automation (`desktop_*` tools)**: Requires a separate `cua-driver` HTTP service listening at `CUA_MCP_URL` (default `http://127.0.0.1:8791/mcp`). Shell, PTY, filesystem, browser, system, and batch tools work out of the box with `mini-mcpd` alone.
+- **Desktop GUI Automation (`desktop_*` tools)**: Works with the local OS accessibility driver (`CUA_MCP_URL`, default `http://127.0.0.1:8791/mcp`). Shell, PTY, filesystem, browser, system, and batch tools work out of the box with `mini-mcpd` alone.
 - **Remote HTTPS Access (Cloud AI Clients)**: Click **Start Quick Tunnel** in `/ui`, or configure a named Cloudflare Tunnel via `MINI_MCP_PUBLIC_URL`.
 
 ## 5. Verify Installation
