@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **149+ total external PRs** · **67 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **13 merged external PRs** · **149+ total external PRs** · **67 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged (12 Confirmed)
+### Merged (13 Confirmed)
+- [x] `NHTanvir/awesome-ai-dev-tools#12` (24 stars, verified merged Dec 17, 2026).
 - [x] `haoruilee/awesome-agent-native-services#476` (563 stars, verified merged Dec 16, 2026).
 - [x] `AlexMili/Awesome-MCP#511` (163 stars, verified merged Dec 17, 2026).
 - [x] `hashgraph-online/awesome-codex-plugins#971` (verified merged Dec 16, 2026).
@@ -39,7 +40,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
-- [ ] `github/awesome-copilot#7256` (42,195 stars) — open, added `skills/computer-use-mini/SKILL.md` + regenerated `docs/README.skills.md` (`npm run skill:validate` 477/477 PASS, `npm run build` PASS) (Wave 44).
+- [ ] `github/awesome-copilot#7256` (42,195 stars) — open, added `skills/computer-use-mini/SKILL.md` + regenerated `docs/README.skills.md`; all CI checks green, addressed Copilot review (trust-boundary warning & MV3 extension load steps in `cdfdd81`) (Wave 44–45).
 - [ ] `rothgar/awesome-tuis#1105` (21,275 stars) — open, added alphabetically under `AI Agents` highlighting `mini-mcpd --tui` (Wave 44).
 - [ ] `serhii-londar/open-source-mac-os-apps#3058` (52,379 stars) — open, added alphabetically to `applications.json` (`development`, `utilities`) (Wave 43).
 - [ ] `davila7/claude-code-templates#2155` (35,071 stars) — open, added external plugin `cli-tool/components/plugins/productivity/computer-use-mini/source.json` pinned to `849b4af` (Wave 43).
@@ -58,7 +59,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `hanishrao/collective-ai-tools#822` (266 stars) — open, added alphabetically under `## Developer Tools` with `#free` `#opensource` `#mcp` tags (Wave 41).
 - [ ] `Agenta-AI/awesome-ai-agent-platforms#85` (185 stars) — open, added alphabetically under `## Browser agents` next to Browser Use & Skyvern (Wave 41).
 - [ ] `0xWelt/awesome-agent-ecosystem#614` (128 stars) — open, added `contents/agent-services/infrastructure/computer-use-mini.md` (Wave 41).
-- [ ] `NHTanvir/awesome-ai-dev-tools#12` (24 stars) — open, added `computer-use-mini` to `data/tools.toml` (`browser-agents`) and regenerated docs (`scripts/validate.py`: 149 tools, 0 problems) (Wave 40).
 - [ ] `JustInCache/awesome-mcp-collection#149` (22 stars) — open, added to `### 🌐 Web & Search` table (Wave 40).
 - [ ] `HA2345567/awesome-autonomus-ai-agents#97` (17 stars) — open, added to `### 5.1. Vision & Control (Browser / Computer / GUI Use)` (Wave 40).
 - [ ] `launchapp-dev/awesome-ai-coding-tools#168` (13 stars) — open, added alphabetically under `## Model Context Protocol (MCP)` (Wave 40).
@@ -67,7 +67,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `punkpeye/awesome-mcp-devtools#573` (493 stars) — open, added under `### Development Tools` highlighting `--mcp-config --write` + `crates.io` (Wave 39).
 - [ ] `alternbits/awesome-ai-agents#121` (158 stars) — open, added `data/computer-use-mini.yml` per `CONTRIBUTING.md` (Wave 39).
 - [ ] *(Scheduled unlock `2026-12-21`)* `hesreallyhim/awesome-claude-code` (60.1k+ stars) — eligible once repo reaches 14-day age gate.
-- [ ] `xyNNN/awesome-chrome#334` (133 stars) — open, added under `## Developer Tools` (Wave 37).
+- [ ] `xyNNN/awesome-chrome#334` (133 stars) — open; owner requested live Chrome Web Store listing link before merging (Wave 45 acknowledged).
 - [ ] `collabnix/awesome-mcp-lists#687` (45 stars) — open, added under `### Web & Content` (Wave 37).
 - [ ] `cdxeve/awesome-computer-use-agents#26` (20 stars) — open, added under `### Desktop / OS Agents` (Wave 37).
 - [ ] `Epistates/awesome-mcp-devtools#42` (14 stars) — open, added under `### Development Tools` (Wave 37).
@@ -80,7 +80,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `thechampagne/awesome-windows#255` (318 stars) — open, added under `Developer Tools` (Wave 33).
 - [ ] `cuongtk8/awesome-linux-apps#146` (272 stars) — open, added under `Utilities` (Wave 33).
 - [ ] `jaywcjlove/awesome-rust-apps#61` (177 stars) — open, added under `AI & Machine Learning` (Wave 33).
-- [ ] `alvinreal/awesome-openclaw#166` (752 stars) — open, added under `Plugins & Channel Integrations`.
+- [ ] `alvinreal/awesome-openclaw#166` (752 stars) — open; shortened entry to one factual sentence (`8e5dcd2`) and replied with OpenClaw Streamable HTTP MCP config + `v0.10.27` details (Wave 45).
 - [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
 - [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
 - [ ] `bh-rat/awesome-mcp-enterprise#225` (122 stars) — open, added under `Security & Governance`.
