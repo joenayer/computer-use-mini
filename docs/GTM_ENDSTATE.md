@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **13 merged external PRs** · **150+ total external PRs** · **68 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **13 merged external PRs** · **151+ total external PRs** · **68 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -11,7 +11,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] **WinGet CLA (`microsoft/winget-pkgs#508635`)**: Signed via `@microsoft-github-policy-service agree` (verified live Dec 16, 2026: `license/cla` check `SUCCESS`).
 - [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` (requires Microsoft account sign-in) to clear `validationDefender` (`08. Installation Validation`).
 - [x] **`crates.io` Publish (`mini-mcpd`)**: Published `mini-mcpd v0.10.27` live at `https://crates.io/crates/mini-mcpd` (verified live Dec 16, 2026: `cargo publish --locked`, 543.0 KiB compressed; `cargo install mini-mcpd` + `cargo binstall mini-mcpd` live).
-- [ ] **AUR Publish (`computer-use-mini-bin`)**: Add `~/.ssh/aur` key + create AUR repo, then push `packaging/aur/` (`PKGBUILD` SHA256 verified against `v0.10.27` `SHA256SUMS.txt`).
+- [ ] **AUR Publish (`computer-use-mini-bin`)**: `~/.ssh/aur` (ed25519) key and `~/.ssh/config` generated; add public key at `https://aur.archlinux.org/account/` and create AUR repo, then push `packaging/aur/`.
 - [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install (requires Google account password re-verification on Developer Console).
 - [x] **Official MCP Registry (`io.github.joenayer/computer-use-mini`)**: Published `io.github.joenayer/computer-use-mini@0.10.27` live to `https://registry.modelcontextprotocol.io` (verified live Dec 16, 2026 via `mcp-publisher publish`).
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
@@ -40,6 +40,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
+- [ ] `acvnace/awesome-vibe-coding-resources#481` — open, repo starred with `@joenayer`, fresh PR using exact suggested entry + author disclosure (Wave 48).
 - [ ] `github/awesome-copilot#7256` (42,195 stars) — open, added `skills/computer-use-mini/SKILL.md` + regenerated `docs/README.skills.md`; all CI checks green, Copilot re-review resolved both comments (0 open issues in `cdfdd81`), awaiting human maintainer approval (Wave 44–46).
 - [ ] `rust-boom/rust-boom#37` (1,745 stars) — open, added `resources/applications/remote/computer-use-mini.md` + regenerated catalog (`npm run catalog && npm run check && npm test` 35/35 PASS, 77.6% Rust verified) (Wave 46).
 - [ ] `rothgar/awesome-tuis#1105` (21,275 stars) — open, added alphabetically under `AI Agents` highlighting `mini-mcpd --tui` (Wave 44).
