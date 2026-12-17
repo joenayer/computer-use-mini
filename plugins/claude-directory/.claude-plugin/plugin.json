@@ -1,7 +1,7 @@
 {
   "name": "computer-use-mini",
   "displayName": "Computer Use Mini",
-  "version": "0.10.27",
+  "version": "0.10.28",
   "description": "Skill and workflow guide for controlling local Linux, macOS, and Windows machines plus signed-in Chrome via the Computer Use Mini Streamable HTTP MCP server.",
   "author": {
     "name": "Joel Mayer",

@@ -1,6 +1,6 @@
 # Maintainer: Joel Nayer <joenayer@users.noreply.github.com>
 pkgname=computer-use-mini-bin
-pkgver=0.10.27
+pkgver=0.10.28
 pkgrel=1
 pkgdesc="Native Rust MCP server for local desktop and signed-in Chrome browser automation (prebuilt binary)"
 arch=('x86_64')

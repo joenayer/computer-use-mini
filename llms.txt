@@ -1,4 +1,4 @@
-# computer-use-mini (`mini-mcpd` v0.10.27)
+# computer-use-mini (`mini-mcpd` v0.10.28)
 
 > Give any AI agent (Gemini, ChatGPT, Claude, Codex, Cursor, Windsurf, VS Code, OpenCode, Zed, Cline, or custom cloud agents) full Computer Use + Signed-In Chrome via a single HTTPS MCP URL in one ~8.6 MB Linux / ~8.1 MB Windows safe Rust binary (`~8–17 MB` RAM, zero Node, zero Docker, zero `unsafe`).
 
@@ -13,7 +13,7 @@
 
 - [README.md](README.md): Product overview, 4-pillar moat, verified benchmarks, comparison matrix, quick install, and 21-tool surface.
 - [llms-install.md](llms-install.md): Agent-oriented step-by-step installation and atomic client wiring guide.
-- [server.json](server.json): Official MCP Registry manifest (`io.github.joenayer/computer-use-mini` v0.10.27).
+- [server.json](server.json): Official MCP Registry manifest (`io.github.joenayer/computer-use-mini` v0.10.28).
 - [docs/CLIENTS.md](docs/CLIENTS.md): 1-step connection guides for Gemini (Web + Gemini CLI), Claude (Claude.ai, Claude Desktop, Claude Code), ChatGPT, Codex, Cursor, Windsurf, VS Code, OpenCode, Zed, and Cline.
 - [docs/USE_CASES.md](docs/USE_CASES.md): Copy-pasteable workflows for single-URL cloud agents, signed-in Chrome automation, multi-agent RBAC, remote phone-to-PC control, and local-LLM rigs.
 - [ARCHITECTURE.md](ARCHITECTURE.md): Subsystem architecture, dual-profile browser engine, and module layout.

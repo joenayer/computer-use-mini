@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Official plugin marketplace for computer-use-mini — single-binary Rust MCP server for local computer use and signed-in Chrome automation.",
-    "version": "0.10.27"
+    "version": "0.10.28"
   },
   "plugins": [
     {
       "name": "computer-use-mini",
       "source": "./",
       "description": "Local computer use & signed-in Chrome MCP server in one ~8 MB Rust binary (Win/Linux/macOS).",
-      "version": "0.10.27",
+      "version": "0.10.28",
       "author": {
         "name": "Joel Mayer",
         "email": "joelnmayer@gmail.com"

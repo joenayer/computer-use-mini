@@ -1,4 +1,4 @@
-# AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.27)
+# AGENTS.md — computer-use-mini (`mini-mcpd` v0.10.28)
 
 ## Mandatory Pre-Work Read
 Before starting any task, read `AGENTS.md`, [`CONSTRAINTS.md`](CONSTRAINTS.md), and [`ENDSTATE.md`](ENDSTATE.md) (ordered strictly by priority—tackle the highest-priority unchecked `- [ ]` item in `ENDSTATE.md` first).
