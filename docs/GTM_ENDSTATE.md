@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **111+ total external PRs** · **36 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts).
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **114+ total external PRs** · **38 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #10 6/6 PASS** · **35/35 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -39,7 +39,10 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
-- [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, `skills/computer-use-mini/SKILL.md` + MIT `LICENSE`.
+- [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
+- [ ] `thechampagne/awesome-windows#255` (318 stars) — open, added under `Developer Tools` (Wave 33).
+- [ ] `cuongtk8/awesome-linux-apps#146` (272 stars) — open, added under `Utilities` (Wave 33).
+- [ ] `jaywcjlove/awesome-rust-apps#61` (177 stars) — open, added under `AI & Machine Learning` (Wave 33).
 - [ ] `alvinreal/awesome-openclaw#166` (752 stars) — open, added under `Plugins & Channel Integrations`.
 - [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
 - [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
@@ -95,7 +98,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **29 Live Technical Replies**: Across `claude-code`, `codex`, `gemini-cli`, `browser-use`, `playwriter` (`#140`, `#149`, `#151`, `#153`, `#157`), `playwright-mcp` (`#1907`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
+- [x] **38 Live Technical Replies**: Across `claude-code`, `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`), `trycua/cua` (`#9664`, `#9666`, `#9669`, `#9670`), `vercel-labs/agent-desktop` (`#904`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
@@ -104,6 +107,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Follow-Up Wave (Post-Chrome Web Store + WinGet)**: Only send if user explicitly re-enables email outreach.
 
 ## P6 — Secondary Polish
-- [ ] **`flake.nix` for Nix/NixOS**: `nix run github:joenayer/computer-use-mini`.
-- [ ] **Expanded Client Guides**: Additional setup guides in `docs/guides/`.
-- [ ] **Good-First-Issue Triage**: Merge community PRs for `#5` (Arch AUR) and `#6` (Wayland guide) if contributed.
+- [x] **`flake.nix` for Nix/NixOS**: `nix run github:joenayer/computer-use-mini` + `nixosModules.default` (verified Dec 16, 2026, enforced by Guardrail #35).
+- [x] **Expanded Client Guides**: Added `docs/guides/05-wayland-desktop-setup.md`, `docs/guides/06-framework-integrations.md`, and `docs/CLIENTS.md` (verified Dec 16, 2026, Issue #6 closed).
+- [ ] **Good-First-Issue Triage**: Merge community PR for `#5` (Arch AUR) if contributed (`#6` Wayland guide closed).
