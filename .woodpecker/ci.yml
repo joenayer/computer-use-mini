@@ -5,17 +5,15 @@ when:
   - event: tag
 
 steps:
-  - name: check-and-test
-    image: rust:1.98-bookworm
-    environment:
-      CARGO_TERM_COLOR: always
+  - name: guardrails-and-extension
+    image: node:22-bookworm
     commands:
-      - apt-get update -qq && apt-get install -y -qq --no-install-recommends nodejs
       - bash scripts/check_guardrails.sh
-      - rustup component add rustfmt clippy
-      - cargo fmt --all -- --check
-      - cargo clippy --locked --all-targets -- -D warnings
-      - cargo test --locked
+      - for f in extension/*.js extension/lib/*.js src/admin_ui/*.js; do node --check "$f"; done
+      - test -f extension/popup.html
+      - node tests/admin_portal.cjs
+      - node --check tests/hostile_dom_e2e.mjs
+      - node tests/ext_unit_tests.mjs
       - python3 -m json.tool server.json > /dev/null
       - python3 -m json.tool extension/manifest.json > /dev/null
       - bash -n scripts/*.sh
@@ -24,6 +22,16 @@ steps:
       - python3 benchmarks/run_mcp_bench.py --help > /dev/null
       - python3 benchmarks/bench_transport.py --help > /dev/null
 
+  - name: check-and-test
+    image: rust:1.98-bookworm
+    environment:
+      CARGO_TERM_COLOR: always
+    commands:
+      - rustup component add rustfmt clippy
+      - cargo fmt --all -- --check
+      - cargo clippy --locked --all-targets -- -D warnings
+      - cargo test --locked
+
   - name: windows-clippy-check
     image: rust:1.98-bookworm
     environment:
@@ -31,15 +39,6 @@ steps:
     commands:
       - rustup component add clippy
       - rustup target add x86_64-pc-windows-gnu && cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
-
-  - name: extension-check
-    image: node:22-alpine
-    commands:
-      - for f in extension/*.js extension/lib/*.js src/admin_ui/*.js; do node --check "$f"; done
-      - test -f extension/popup.html
-      - node tests/admin_portal.cjs
-      - node --check tests/hostile_dom_e2e.mjs
-      - node tests/ext_unit_tests.mjs
 
   - name: security-audit
     image: rust:1.98-bookworm
