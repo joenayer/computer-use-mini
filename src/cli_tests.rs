@@ -154,7 +154,7 @@ fn mcp_config_local_flag_ignores_public_base_url_and_supports_client_agent_port(
             agent: Some("agent-1".into()),
             local: true,
             port: Some(9876),
-            help: false,
+            ..Default::default()
         }
     );
 
@@ -366,4 +366,51 @@ fn doctor_parses_loginctl_linger_output() {
     assert_eq!(parse_linger_output("Linger=yes\n"), Some(true));
     assert_eq!(parse_linger_output("Linger=no\n"), Some(false));
     assert_eq!(parse_linger_output("Other=yes\n"), None);
+}
+
+#[test]
+fn mcp_config_write_and_dry_run_arg_parsing() {
+    let parsed = parse_mcp_config_args(&[
+        "--client".into(),
+        "cursor".into(),
+        "--write".into(),
+        "--output".into(),
+        "/tmp/custom-mcp.json".into(),
+        "--server-name=mini-linux".into(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.client, Some(McpClient::Cursor));
+    assert!(parsed.write);
+    assert!(!parsed.dry_run);
+    assert_eq!(
+        parsed.output.as_deref(),
+        Some(std::path::Path::new("/tmp/custom-mcp.json"))
+    );
+    assert_eq!(parsed.server_name.as_deref(), Some("mini-linux"));
+
+    let dry = parse_mcp_config_args(&["--client=zed".into(), "--dry-run".into()]).unwrap();
+    assert!(dry.dry_run);
+    assert!(!dry.write);
+
+    let apply = parse_mcp_config_args(&["--client=gemini".into(), "--apply".into()]).unwrap();
+    assert!(apply.write);
+
+    assert!(parse_mcp_config_args(&["--write".into()]).is_err());
+    assert!(parse_mcp_config_args(&["--dry-run".into()]).is_err());
+    assert!(parse_mcp_config_args(&["--output".into(), "/tmp/a.json".into()]).is_err());
+    assert!(parse_mcp_config_args(&[
+        "--client=claude".into(),
+        "--server-name".into(),
+        "bad name".into(),
+    ])
+    .is_err());
+
+    assert_eq!(
+        build_mcp_config_json_named(
+            "http://127.0.0.1:8787/mcp-x",
+            Some(McpClient::Cursor),
+            "mini-linux"
+        ),
+        json!({"mcpServers": {"mini-linux": {"url": "http://127.0.0.1:8787/mcp-x"}}})
+    );
 }
