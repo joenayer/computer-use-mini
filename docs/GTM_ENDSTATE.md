@@ -8,12 +8,12 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
 - [x] **Scoop Bucket (`joenayer/scoop-bucket`)**: `scoop bucket add joenayer https://github.com/joenayer/scoop-bucket && scoop install computer-use-mini` (verified live on Windows).
 - [x] **`cargo-binstall` Metadata**: `[package.metadata.binstall]` Linux/Windows/macOS overrides in `Cargo.toml` (verified via PR #18).
-- [ ] **WinGet CLA (`microsoft/winget-pkgs#508635`)**: Owner reply `@microsoft-github-policy-service agree` on PR #508635.
-- [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` to clear `validationDefender` (`08. Installation Validation`).
-- [ ] **`crates.io` Publish (`mini-mcpd`)**: Run `cargo login` on Mini Linux (`~/.cargo/credentials.toml`), then `cargo publish` (manifest & package list verified clean).
-- [ ] **AUR Publish (`computer-use-mini-bin`)**: Add `~/.ssh/aur` key + create AUR repo, then push `packages/aur/` (`PKGBUILD` SHA256 verified against `v0.10.27` `SHA256SUMS.txt`).
-- [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install.
-- [ ] **Official MCP Registry (`io.github.joenayer/computer-use-mini`)**: Run `mcp-publisher login github` (`server.json` already passes `mcp-publisher validate`), then `mcp-publisher publish`.
+- [x] **WinGet CLA (`microsoft/winget-pkgs#508635`)**: Signed via `@microsoft-github-policy-service agree` (verified live Dec 16, 2026: `license/cla` check `SUCCESS`).
+- [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` (requires Microsoft account sign-in) to clear `validationDefender` (`08. Installation Validation`).
+- [x] **`crates.io` Publish (`mini-mcpd`)**: Published `mini-mcpd v0.10.27` live at `https://crates.io/crates/mini-mcpd` (verified live Dec 16, 2026: `cargo publish --locked`, 543.0 KiB compressed; `cargo install mini-mcpd` + `cargo binstall mini-mcpd` live).
+- [ ] **AUR Publish (`computer-use-mini-bin`)**: Add `~/.ssh/aur` key + create AUR repo, then push `packaging/aur/` (`PKGBUILD` SHA256 verified against `v0.10.27` `SHA256SUMS.txt`).
+- [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install (requires Google account password re-verification on Developer Console).
+- [x] **Official MCP Registry (`io.github.joenayer/computer-use-mini`)**: Published `io.github.joenayer/computer-use-mini@0.10.27` live to `https://registry.modelcontextprotocol.io` (verified live Dec 16, 2026 via `mcp-publisher publish`).
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
