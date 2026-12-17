@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **116+ total external PRs** · **42 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **35/35 guardrails**.
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **120+ total external PRs** · **44 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **36/36 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -40,6 +40,10 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 
 ### High-Priority Open PRs Pending Merge
 - [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
+- [ ] `laolaoshiren/claude-code-skills-zh#87` (944 stars) — open, added under `💻 开发效率` with full Chinese developer value & PR template (Wave 36).
+- [ ] `gendotnew/chrome-extensions#159` (483 stars) — open, added under `## Developer` (Wave 36).
+- [ ] `skyming/awesome-ai-agent#75` (343 stars) — open, added under `## 开源项目` (Wave 36).
+- [ ] `frangelbarrera/awesome-ai-agents#146` (23 stars) — open, added under `## 6. PC Control and Desktop Automation` (Wave 36).
 - [ ] `JayLZhou/Awesome-Agent-Skills#125` (161 stars) — open, added to Ecosystem Platforms and Resources (Wave 35).
 - [ ] `Albertchamberlain/Awesome-MCP#305` (30 stars) — open, validated `data/catalog.yaml` + `README.md` + `pytest` passing (Wave 35).
 - [ ] `thechampagne/awesome-windows#255` (318 stars) — open, added under `Developer Tools` (Wave 33).
@@ -102,7 +106,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **42 Live Technical Replies**: Across `claude-code` (`#114964`), `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`), `trycua/cua` (`#9664`, `#9666`, `#9668`, `#9669`, `#9670`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
+- [x] **44 Live Technical Replies**: Across `claude-code` (`#114964`), `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1911`), `trycua/cua` (`#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
@@ -113,4 +117,4 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 ## P6 — Secondary Polish
 - [x] **`flake.nix` for Nix/NixOS**: `nix run github:joenayer/computer-use-mini` + `nixosModules.default` (verified Dec 16, 2026, enforced by Guardrail #35).
 - [x] **Expanded Client Guides**: Added `docs/guides/05-wayland-desktop-setup.md`, `docs/guides/06-framework-integrations.md`, and `docs/CLIENTS.md` (verified Dec 16, 2026, Issue #6 closed).
-- [ ] **Good-First-Issue Triage**: Merge community PR for `#5` (Arch AUR) if contributed (`#6` Wayland guide closed).
+- [x] **Good-First-Issue Triage**: Shipped `packaging/aur/PKGBUILD` + `.SRCINFO` closing `#5` (Arch AUR) and `docs/guides/05-wayland-desktop-setup.md` closing `#6` (Wayland guide) — 0 open issues remaining.
