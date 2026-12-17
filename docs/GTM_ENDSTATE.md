@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **135+ total external PRs** · **54 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **37/37 guardrails**.
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **139+ total external PRs** · **56 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **37/37 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -48,6 +48,10 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `mcpHQ/awesome-mcp-servers#1693` (138 stars) — open, validated `data/servers.json` + regenerated `README.md`/`llms.txt`/`llms-full.txt` (`npm run validate && generate && check-generated` PASS).
 - [ ] `AIAnytime/Awesome-MCP-Servers#1204` (99 stars) — open, added `servers/computer-use-mini.json` + regenerated `README.md` (`lint.py` PASS).
 - [ ] `slavakurilyak/awesome-ai-agents#1385` (3,103 stars) — project submission issue opened per `CONTRIBUTING.md`.
+- [ ] `NHTanvir/awesome-ai-dev-tools#12` (24 stars) — open, added `computer-use-mini` to `data/tools.toml` (`browser-agents`) and regenerated docs (`scripts/validate.py`: 149 tools, 0 problems) (Wave 40).
+- [ ] `JustInCache/awesome-mcp-collection#149` (22 stars) — open, added to `### 🌐 Web & Search` table (Wave 40).
+- [ ] `HA2345567/awesome-autonomus-ai-agents#97` (17 stars) — open, added to `### 5.1. Vision & Control (Browser / Computer / GUI Use)` (Wave 40).
+- [ ] `launchapp-dev/awesome-ai-coding-tools#168` (13 stars) — open, added alphabetically under `## Model Context Protocol (MCP)` (Wave 40).
 - [ ] `jim-schwoebel/awesome_ai_agents#660` (2,036 stars) — open, added alphabetically under `## Building -> ### Tools` (Wave 39).
 - [ ] `rohitg00/awesome-devops-mcp-servers#535` (1,032 stars) — open, added under `### 📂 Browser Automation` with Rust/OS legend badges (Wave 39).
 - [ ] `punkpeye/awesome-mcp-devtools#573` (493 stars) — open, added under `### Development Tools` highlighting `--mcp-config --write` + `crates.io` (Wave 39).
