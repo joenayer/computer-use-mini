@@ -162,14 +162,17 @@ Full benchmark methodology and results: **[benchmarks/RESULTS.md](benchmarks/RES
 
 ### How `computer-use-mini` Compares to Computer-Use & Browser Agent Tools
 
-| Dimension | `computer-use-mini` | OpenAI Skydive | `browser-use` | Playwriter |
-| :--- | :--- | :--- | :--- | :--- |
-| **License & Control** | **MIT / Apache-2.0**, 100% local & self-hosted | Closed-source, OpenAI-hosted | MIT (Python) | MIT (Node.js / TS) |
-| **Runtime Footprint** | **Single ~8 MB Rust binary** (no Node, Python, or Docker) | Hosted / OpenAI client | Python + Playwright / Chromium | Node.js + Chrome extension |
-| **Signed-In Chrome** | **MV3 extension + CDP fallback**, floating Control Pill (`Take control` / `Done`) | Managed browser session | Launches or attaches Chromium | Chrome extension + CDP relay |
-| **Scope** | **Browser + background Desktop GUI + persistent PTY + FS + `batch`** | Browser / computer-use sandbox | Browser automation | Browser automation |
-| **Remote Access & Guardrails** | **Own Cloudflare Tunnel / Tailscale**, per-agent capability URLs, `/ui` tool gates, `audit.jsonl` | OpenAI-managed | Self-managed | Hosted relay (`playwriter.dev`) |
-| **Clients** | **Any Streamable HTTP MCP client** (Claude, Codex, Gemini, Cursor, VS Code) | OpenAI ecosystem | Python SDK / MCP | CLI / MCP |
+Want **Gemini App computer use on Windows or Linux** (or outside the Apple Silicon Mac-only rollout)? Connect `mini-mcpd` as a custom Streamable HTTP MCP server in Gemini and control your real Windows 11, Linux, or macOS machine from any Gemini chat.
+
+| Dimension | `computer-use-mini` | Gemini Computer Use | OpenAI Skydive | `browser-use` | Playwriter |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **OS & Availability** | **Windows, Linux, macOS (Intel + Apple Silicon), global** | Apple Silicon Mac only (macOS 15+, US/IN/JP/KR personal) | macOS (Windows planned), paid Pro/Business | Cross-platform (Python) | Cross-platform (Node.js) |
+| **License & Control** | **MIT**, 100% local & self-hosted | Closed-source, Google Mac app | Closed-source, OpenAI-hosted | MIT (Python) | MIT (Node.js / TS) |
+| **Runtime Footprint** | **Single ~8 MB Rust binary** (no Node, Python, or Docker) | Native Mac desktop app | Hosted / OpenAI client | Python + Playwright / Chromium | Node.js + Chrome extension |
+| **Signed-In Chrome** | **MV3 extension + CDP fallback**, floating Control Pill (`Take control` / `Done`) | Virtual display over Mac apps | Managed browser session | Launches or attaches Chromium | Chrome extension + CDP relay |
+| **Scope** | **Browser + background Desktop GUI + persistent PTY + FS + `batch`** | Mac GUI apps + files + web | Browser / computer-use sandbox | Browser automation | Browser automation |
+| **Remote Access & Guardrails** | **Own Cloudflare Tunnel / Tailscale**, per-agent capability URLs, `/ui` tool gates, `audit.jsonl` | Same Wi-Fi/BT Mac app only | OpenAI-managed | Self-managed | Hosted relay (`playwriter.dev`) |
+| **Clients** | **Any Streamable HTTP MCP client** (Gemini, Claude, ChatGPT, Codex, Cursor, OpenCode) | Gemini Mac app only | OpenAI ecosystem | Python SDK / MCP | CLI / MCP |
 
 ## Tool Surface (21 Tools)
 
