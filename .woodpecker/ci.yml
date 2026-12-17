@@ -37,6 +37,7 @@ steps:
     environment:
       CARGO_TERM_COLOR: always
     commands:
+      - apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64
       - rustup component add clippy
       - rustup target add x86_64-pc-windows-gnu && cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 
