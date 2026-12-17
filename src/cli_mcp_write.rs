@@ -34,12 +34,18 @@ pub(crate) fn validate_server_name(raw: &str) -> Result<String> {
 
 /// Resolves the standard user-level MCP configuration file path for a given client.
 pub(crate) fn default_client_config_path(client: McpClient) -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            anyhow::anyhow!("could not determine home directory (HOME/USERPROFILE unset)")
-        })?;
+    #[cfg(windows)]
+    let home_env = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()));
+    #[cfg(not(windows))]
+    let home_env = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+
+    let home = home_env.map(PathBuf::from).ok_or_else(|| {
+        anyhow::anyhow!("could not determine home directory (HOME/USERPROFILE unset)")
+    })?;
     Ok(default_client_config_path_with_env(
         client,
         &home,
@@ -200,7 +206,22 @@ pub(crate) fn apply_mcp_config_write(
     url: &str,
     dry_run: bool,
 ) -> Result<WriteReport> {
-    let existed = target.exists();
+    let existed = match std::fs::symlink_metadata(target) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                bail!(
+                    "refusing to overwrite {}: target path is a directory",
+                    target.display()
+                );
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(e)
+                .with_context(|| format!("failed to inspect config path {}", target.display()));
+        }
+    };
     let existing_raw = if existed {
         Some(
             std::fs::read_to_string(target)
@@ -413,6 +434,19 @@ mod tests {
             false
         )
         .is_err());
+
+        // 6. Directory target is refused cleanly
+        let dir_target = tmp.join("a_directory");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        let dir_err = apply_mcp_config_write(
+            &dir_target,
+            McpClient::Zed,
+            "mini-linux",
+            "http://127.0.0.1:8787/mcp-1",
+            false,
+        )
+        .unwrap_err();
+        assert!(dir_err.to_string().contains("directory"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

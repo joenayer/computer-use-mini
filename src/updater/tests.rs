@@ -424,3 +424,60 @@ fn loopback_update_base_url_fails_closed_for_non_loopback_and_credentials() {
         None
     ));
 }
+
+#[test]
+fn windows_swap_script_handles_disabled_flag_cli_and_rollback_safely() {
+    use crate::updater::apply::{build_windows_swap_script, WindowsSwapSpec};
+    use std::path::Path;
+
+    let exe = Path::new(r"D:\user's dir\computer-use-mini\bin\mini-mcpd.exe");
+    let staged = Path::new(r"D:\user's dir\staging\mini-mcpd.exe");
+    let backup = Path::new(r"D:\user's dir\computer-use-mini\bin\mini-mcpd.exe.bak");
+    let staging = Path::new(r"D:\user's dir\staging");
+    let root = Path::new(r"D:\user's dir\computer-use-mini");
+
+    let daemon_script = build_windows_swap_script(&WindowsSwapSpec {
+        old_pid: 4242,
+        current_exe: exe,
+        verified_staged_bin: staged,
+        backup_path: backup,
+        staging_dir: staging,
+        install_root: root,
+        port: 8787,
+        restart_after_swap: true,
+    });
+    assert!(daemon_script.contains("$restartAfterSwap = $true"));
+    assert!(daemon_script.contains("D:\\user''s dir\\computer-use-mini"));
+    assert!(daemon_script.contains("disabled.flag"));
+    assert!(daemon_script.contains("WaitForExit(5000)"));
+    assert!(daemon_script.contains("Invoke-WithRetry"));
+    assert!(daemon_script.contains("wscript.exe"));
+    assert!(daemon_script.contains("last_update.log"));
+    assert!(daemon_script.contains("} finally {"));
+
+    let cli_stopped_script = build_windows_swap_script(&WindowsSwapSpec {
+        old_pid: 9999,
+        current_exe: exe,
+        verified_staged_bin: staged,
+        backup_path: backup,
+        staging_dir: staging,
+        install_root: root,
+        port: 8787,
+        restart_after_swap: false,
+    });
+    assert!(cli_stopped_script.contains("$restartAfterSwap = $false"));
+    assert!(cli_stopped_script.contains("Swap completed without restart"));
+}
+
+#[test]
+fn write_ps1_with_utf8_bom_prepends_bom_bytes() {
+    use crate::updater::apply::write_ps1_with_utf8_bom;
+
+    let tmp = std::env::temp_dir().join(format!("mini_mcp_bom_test_{}.ps1", std::process::id()));
+    let body = "Write-Host 'café'\n";
+    write_ps1_with_utf8_bom(&tmp, body).expect("write_ps1_with_utf8_bom");
+    let raw = std::fs::read(&tmp).expect("read back ps1");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(raw.starts_with(&[0xEF, 0xBB, 0xBF]));
+    assert_eq!(&raw[3..], body.as_bytes());
+}

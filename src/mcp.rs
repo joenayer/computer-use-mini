@@ -488,6 +488,12 @@ pub async fn handle_rpc_for_agent(
                     had_blocked,
                     elapsed_us,
                 );
+                let batch_err_summary = if is_err && !had_blocked {
+                    batch::summarize_first_batch_error(&val)
+                        .or_else(|| Some("step failed".to_string()))
+                } else {
+                    None
+                };
                 state.metrics.record_activity(
                     agent_id,
                     "batch",
@@ -497,11 +503,7 @@ pub async fn handle_rpc_for_agent(
                         "batch",
                         &batch_args,
                         had_blocked,
-                        if is_err && !had_blocked {
-                            Some("step failed")
-                        } else {
-                            None
-                        },
+                        batch_err_summary.as_deref(),
                     ),
                 );
                 let mut content = vec![json!({

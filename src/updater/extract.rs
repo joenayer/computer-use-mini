@@ -377,6 +377,14 @@ pub fn resolve_extension_dir(configured: Option<&str>) -> Option<PathBuf> {
             candidates.push(dir.join("extension"));
         }
     }
+    #[cfg(windows)]
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        candidates.push(
+            PathBuf::from(local_app_data)
+                .join("computer-use-mini")
+                .join("extension"),
+        );
+    }
     candidates.push(
         guard::user_home_dir()
             .join(".local")
@@ -462,20 +470,36 @@ pub fn swap_extension_dir_atomic(src_root: &Path, ext_dir: &Path) -> Result<()> 
     let name_str = dir_name.to_string_lossy();
     let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
     let sibling_stage = parent.join(format!(".{name_str}.new-{suffix}"));
-    let backup_dir = parent.join(format!("{name_str}.bak"));
 
     if let Err(e) = copy_dir_recursive(src_root, &sibling_stage) {
         let _ = fs::remove_dir_all(&sibling_stage);
         return Err(e);
     }
 
-    if backup_dir.exists() {
-        let _ = fs::remove_dir_all(&backup_dir);
+    let mut backup_dir = parent.join(format!("{name_str}.bak"));
+    if backup_dir.exists() && fs::remove_dir_all(&backup_dir).is_err() {
+        backup_dir = parent.join(format!("{name_str}.bak-{suffix}"));
     }
 
     let had_existing = ext_dir.exists();
     if had_existing {
-        if let Err(e) = fs::rename(ext_dir, &backup_dir) {
+        let mut last_err = None;
+        let max_attempts = if cfg!(windows) { 5 } else { 1 };
+        for attempt in 0..max_attempts {
+            match fs::rename(ext_dir, &backup_dir) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt + 1 < max_attempts {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+        }
+        if let Some(e) = last_err {
             let _ = fs::remove_dir_all(&sibling_stage);
             return Err(e).with_context(|| {
                 format!(

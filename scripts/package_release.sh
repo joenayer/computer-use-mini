@@ -135,7 +135,7 @@ EXT_ARCHIVE="${OUT_DIR}/computer-use-mini-chrome-extension.zip"
 SUMS_FILE="${OUT_DIR}/SHA256SUMS.txt"
 
 echo "=== [3/3] Packaging canonical release assets into ${OUT_DIR} ==="
-tar -C "${ROOT_DIR}/target/release" -czf "$LINUX_ARCHIVE" mini-mcpd
+tar -czf "$LINUX_ARCHIVE" -C "${ROOT_DIR}/target/release" mini-mcpd -C "${ROOT_DIR}" LICENSE README.md
 
 python3 - "$WIN_BIN" "$WIN_ARCHIVE" "${ROOT_DIR}/extension" "$EXT_ARCHIVE" <<'PY'
 import pathlib, sys, zipfile

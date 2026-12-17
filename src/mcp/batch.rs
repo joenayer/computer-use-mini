@@ -336,6 +336,11 @@ where
                     "batch calls[{i}].args must be a JSON object"
                 ));
             }
+            if parallel && value_contains_step_template(a) {
+                return batch_validation_err(format!(
+                    "batch calls[{i}].args uses ${{{{steps.*}}}} templates, which are not supported when parallel=true (set parallel=false for step chaining)"
+                ));
+            }
         }
     }
 
@@ -500,6 +505,65 @@ where
     )
 }
 
+fn value_contains_step_template(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.contains("${{steps."),
+        Value::Array(arr) => arr.iter().any(value_contains_step_template),
+        Value::Object(map) => map.values().any(value_contains_step_template),
+        _ => false,
+    }
+}
+
+/// Extract a concise error summary from a `batch` response payload for activity logs.
+pub(crate) fn summarize_first_batch_error(val: &Value) -> Option<String> {
+    if let Some(rows) = val.get("batch_results").and_then(|v| v.as_array()) {
+        for row in rows {
+            if row.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                let tool = row.get("tool").and_then(|v| v.as_str()).unwrap_or("step");
+                let label = row
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        row.get("index")
+                            .and_then(|v| v.as_u64())
+                            .map(|n| format!("#{n}"))
+                    })
+                    .unwrap_or_else(|| "step".to_string());
+                let detail = row
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        row.get("result")
+                            .and_then(|r| r.get("content"))
+                            .and_then(|c| c.as_array())
+                            .and_then(|arr| {
+                                arr.iter().find_map(|b| {
+                                    (b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                                        .then(|| b.get("text").and_then(|t| t.as_str()))
+                                        .flatten()
+                                })
+                            })
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.chars().take(120).collect::<String>())
+                    })
+                    .unwrap_or_else(|| "failed".to_string());
+                return Some(format!("{label} ({tool}): {detail}"));
+            }
+        }
+    }
+    val.get("error")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(140).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,5 +679,36 @@ mod tests {
         for row in par_body["batch_results"].as_array().unwrap() {
             assert!(row["duration_ms"].is_u64());
         }
+    }
+
+    #[tokio::test]
+    async fn parallel_batch_rejects_step_templates_upfront() {
+        let args = json!({
+            "parallel": true,
+            "calls": [
+                {"id": "s1", "tool": "fs_list", "args": {"path": "."}},
+                {"id": "s2", "tool": "fs_read", "args": {"path": "${{steps.s1.first}}"}}
+            ]
+        });
+        let (body, _, is_err, had_blocked) =
+            handle_batch_with(&args, |_t, _a| async { Ok(json!({"ok": true})) }).await;
+        assert!(is_err);
+        assert!(!had_blocked);
+        let msg = summarize_first_batch_error(&body).expect("error summary");
+        assert!(msg.contains("parallel=true"));
+    }
+
+    #[test]
+    fn summarize_first_batch_error_extracts_step_context() {
+        let payload = json!({
+            "batch_results": [
+                {"index": 0, "id": "ok_step", "tool": "fs_list", "ok": true},
+                {"index": 1, "id": "read_cfg", "tool": "fs_read", "ok": false, "error": "file not found"}
+            ]
+        });
+        assert_eq!(
+            summarize_first_batch_error(&payload).as_deref(),
+            Some("read_cfg (fs_read): file not found")
+        );
     }
 }

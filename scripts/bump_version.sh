@@ -283,6 +283,45 @@ def check_and_prepare(target_ver: str | None):
         expected_count=1,
     )
 
+    # 19. llms.txt (header + server.json bullet)
+    apply_regex(
+        "llms.txt",
+        "llms.txt (header)",
+        r'(^# computer-use-mini \(`mini-mcpd` v)(\d+\.\d+\.\d+)(\))',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+    apply_regex(
+        "llms.txt",
+        "llms.txt (server.json)",
+        r'(`io\.github\.joenayer/computer-use-mini` v)(\d+\.\d+\.\d+)(\))',
+        expected_count=1,
+    )
+
+    # 20. packaging/aur/PKGBUILD
+    apply_regex(
+        "packaging/aur/PKGBUILD",
+        "packaging/aur/PKGBUILD (pkgver)",
+        r'(^pkgver=)(\d+\.\d+\.\d+)($)',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+
+    # 21. packaging/aur/.SRCINFO (pkgver + 3 source lines with 2 occurrences each or 1)
+    apply_regex(
+        "packaging/aur/.SRCINFO",
+        "packaging/aur/.SRCINFO (pkgver)",
+        r'(^\tpkgver = )(\d+\.\d+\.\d+)($)',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+    apply_regex(
+        "packaging/aur/.SRCINFO",
+        "packaging/aur/.SRCINFO (source URLs)",
+        r'(-|v)(\d+\.\d+\.\d+)(\.tar\.gz::|/computer-use-mini-linux-x86_64\.tar\.gz|\.service::|/systemd/mini-mcpd\.service|::https://raw\.githubusercontent\.com|/LICENSE-APACHE)',
+        expected_count=6,
+    )
+
     return expected, rows, planned
 
 
