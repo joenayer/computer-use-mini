@@ -169,6 +169,37 @@ pub fn find_asset<'a>(release: &'a ReleaseInfo, name: &str) -> Result<&'a Releas
         })
 }
 
+#[cfg(unix)]
+fn is_managed_by_systemd_user_service() -> bool {
+    if std::env::var_os("INVOCATION_ID").is_none() {
+        return false;
+    }
+    let Ok(out) = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "-p",
+            "MainPID",
+            "--value",
+            "mini-mcpd.service",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let main_pid = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u32>()
+        .unwrap_or(0);
+    main_pid != 0 && main_pid == std::process::id()
+}
+
 #[cfg(any(unix, test))]
 pub(crate) fn sh_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
@@ -472,7 +503,7 @@ pub async fn apply_staged_binary_and_restart(
             return Ok(true);
         }
 
-        let systemd_active = std::env::var_os("INVOCATION_ID").is_some();
+        let systemd_active = is_managed_by_systemd_user_service();
         let args: Vec<String> = if systemd_active {
             Vec::new()
         } else {

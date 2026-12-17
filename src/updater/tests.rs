@@ -368,3 +368,59 @@ fn unix_rollback_watchdog_script_handles_systemd_and_standalone_safely() {
         }
     }
 }
+
+#[test]
+fn loopback_update_base_url_fails_closed_for_non_loopback_and_credentials() {
+    use crate::updater::github;
+    assert_eq!(
+        github::parse_loopback_base_url("http://127.0.0.1:18799/"),
+        Some("http://127.0.0.1:18799".to_string())
+    );
+    assert_eq!(
+        github::parse_loopback_base_url("http://localhost:9000"),
+        Some("http://localhost:9000".to_string())
+    );
+    assert_eq!(
+        github::parse_loopback_base_url("http://[::1]:8080"),
+        Some("http://[::1]:8080".to_string())
+    );
+    // Reject non-loopback hosts, non-HTTP(S) schemes, and embedded credentials.
+    assert_eq!(
+        github::parse_loopback_base_url("https://evil.example"),
+        None
+    );
+    assert_eq!(
+        github::parse_loopback_base_url("http://192.168.1.10:8080"),
+        None
+    );
+    assert_eq!(
+        github::parse_loopback_base_url("http://user:pass@127.0.0.1:8080"),
+        None
+    );
+    assert_eq!(github::parse_loopback_base_url("file:///tmp/release"), None);
+    assert_eq!(github::parse_loopback_base_url(""), None);
+
+    let base = Some("http://127.0.0.1:18799");
+    assert!(github::is_allowed_download_url(
+        "http://127.0.0.1:18799/assets/mini-mcpd.tar.gz",
+        base
+    ));
+    // Must reject mismatched port or host even when loopback override is set.
+    assert!(!github::is_allowed_download_url(
+        "http://127.0.0.1:19999/assets/mini-mcpd.tar.gz",
+        base
+    ));
+    assert!(!github::is_allowed_download_url(
+        "https://evil.example/assets/mini-mcpd.tar.gz",
+        base
+    ));
+    assert!(!github::is_allowed_download_url(
+        "http://127.0.0.1:18799/assets/mini-mcpd.tar.gz",
+        None
+    ));
+    // Standard GitHub HTTPS URLs stay allowed.
+    assert!(github::is_allowed_download_url(
+        "https://github.com/joenayer/computer-use-mini/releases/download/v0.10.27/SHA256SUMS.txt",
+        None
+    ));
+}

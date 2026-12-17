@@ -346,14 +346,59 @@ pub fn parse_sha256sums(text: &str) -> HashMap<String, String> {
 }
 
 pub fn build_github_client() -> Result<reqwest::Client> {
+    let https_only = loopback_update_base_url().is_none();
     reqwest::Client::builder()
-        .https_only(true)
+        .https_only(https_only)
         .redirect(reqwest::redirect::Policy::limited(10))
         .user_agent(format!("mini-mcpd/{}", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
         .build()
         .context("failed to build GitHub HTTP client")
+}
+
+/// Optional loopback-only base URL override (`MINI_MCP_UPDATE_BASE_URL`) for local E2E testing.
+/// Fails closed (returns `None`) for any non-loopback host or URL containing credentials.
+pub fn loopback_update_base_url() -> Option<String> {
+    let raw = std::env::var("MINI_MCP_UPDATE_BASE_URL").ok()?;
+    parse_loopback_base_url(&raw)
+}
+
+pub(crate) fn parse_loopback_base_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_allowed_download_url(raw: &str, loopback_base: Option<&str>) -> bool {
+    if is_allowed_github_url(raw) {
+        return true;
+    }
+    let Some(base_str) = loopback_base.and_then(parse_loopback_base_url) else {
+        return false;
+    };
+    let (Ok(url), Ok(base)) = (reqwest::Url::parse(raw), reqwest::Url::parse(&base_str)) else {
+        return false;
+    };
+    url.username().is_empty()
+        && url.password().is_none()
+        && url.scheme() == base.scheme()
+        && url.host_str() == base.host_str()
+        && url.port_or_known_default() == base.port_or_known_default()
 }
 
 /// Resolve an optional GitHub token from env vars or `gh auth token` (3s timeout).
@@ -527,6 +572,8 @@ pub async fn fetch_latest_release(
     target_tag: Option<&str>,
 ) -> Result<ReleaseCheckResult> {
     let repo = github_repo();
+    let loopback_base = loopback_update_base_url();
+    let api_base = loopback_base.as_deref().unwrap_or("https://api.github.com");
     let is_list_endpoint = target_tag.is_none() && channel.eq_ignore_ascii_case("prerelease");
     let url = if let Some(raw_tag) = target_tag {
         let trimmed = raw_tag.trim();
@@ -534,11 +581,11 @@ pub async fn fetch_latest_release(
             return Err(anyhow!("invalid release version tag: '{trimmed}'"));
         }
         let norm_tag = format!("v{}", trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed));
-        format!("https://api.github.com/repos/{repo}/releases/tags/{norm_tag}")
+        format!("{api_base}/repos/{repo}/releases/tags/{norm_tag}")
     } else if is_list_endpoint {
-        format!("https://api.github.com/repos/{repo}/releases?per_page=10")
+        format!("{api_base}/repos/{repo}/releases?per_page=10")
     } else {
-        format!("https://api.github.com/repos/{repo}/releases/latest")
+        format!("{api_base}/repos/{repo}/releases/latest")
     };
 
     let mut used_token: Option<String> = None;
@@ -547,12 +594,14 @@ pub async fn fetch_latest_release(
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(ReleaseCheckResult::NotModified);
     }
-    if matches!(
-        status,
-        reqwest::StatusCode::NOT_FOUND
-            | reqwest::StatusCode::FORBIDDEN
-            | reqwest::StatusCode::TOO_MANY_REQUESTS
-    ) {
+    if loopback_base.is_none()
+        && matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::FORBIDDEN
+                | reqwest::StatusCode::TOO_MANY_REQUESTS
+        )
+    {
         if let Some(tok) = resolve_github_token().await {
             resp = send_release_request(client, &url, etag, Some(&tok)).await?;
             if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
@@ -616,12 +665,14 @@ pub async fn download_asset(
         ));
     }
 
-    let download_url = if token.is_some() {
+    let loopback_base = loopback_update_base_url();
+    let effective_token = if loopback_base.is_some() { None } else { token };
+    let download_url = if effective_token.is_some() {
         &asset.api_url
     } else {
         &asset.browser_download_url
     };
-    if !is_allowed_github_url(download_url) {
+    if !is_allowed_download_url(download_url, loopback_base.as_deref()) {
         return Err(anyhow!(
             "refusing to download release asset '{}' from disallowed URL '{}'",
             asset.name,
@@ -629,7 +680,7 @@ pub async fn download_asset(
         ));
     }
 
-    let mut req = if let Some(tok) = token {
+    let mut req = if let Some(tok) = effective_token {
         client
             .get(&asset.api_url)
             .header(AUTHORIZATION, format!("Bearer {tok}"))

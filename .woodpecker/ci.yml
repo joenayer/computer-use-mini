@@ -16,9 +16,9 @@ steps:
       - node tests/ext_unit_tests.mjs
       - python3 -m json.tool server.json > /dev/null
       - python3 -m json.tool extension/manifest.json > /dev/null
-      - bash -n scripts/*.sh
+      - bash -n scripts/*.sh packaging/aur/PKGBUILD
       - test -x scripts/install.sh
-      - python3 -m py_compile benchmarks/bench_transport.py benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py tests/portal_smoke.py
+      - python3 -m py_compile benchmarks/bench_transport.py benchmarks/fixture_server.py benchmarks/run_mcp_bench.py tests/e2e_suite.py tests/portal_smoke.py tests/e2e_self_update.py
       - python3 benchmarks/run_mcp_bench.py --help > /dev/null
       - python3 benchmarks/bench_transport.py --help > /dev/null
 

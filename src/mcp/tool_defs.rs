@@ -572,4 +572,58 @@ mod tests {
             assert!(modes.iter().any(|v| v == m), "missing inspect mode {m}");
         }
     }
+
+    #[test]
+    fn tool_definitions_match_policy_all_tools_with_valid_schemas_and_token_budget() {
+        use std::collections::BTreeSet;
+
+        let defs = tool_definitions();
+        let arr = defs.as_array().expect("tool definitions array");
+
+        let def_names: BTreeSet<&str> = arr
+            .iter()
+            .map(|t| t["name"].as_str().expect("tool name string"))
+            .collect();
+        let policy_names: BTreeSet<&str> = crate::policy::ALL_TOOLS.iter().copied().collect();
+        assert_eq!(
+            def_names, policy_names,
+            "tool_definitions() and policy::ALL_TOOLS must stay in exact 1:1 parity"
+        );
+
+        fn check_schema_properties(tool: &str, path: &str, schema: &Value) {
+            if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+                for (prop_name, prop_schema) in props {
+                    let has_type = prop_schema.get("type").is_some()
+                        || prop_schema.get("anyOf").is_some()
+                        || prop_schema.get("oneOf").is_some();
+                    assert!(
+                        has_type,
+                        "tool '{tool}' property '{path}.{prop_name}' must declare explicit 'type' or 'anyOf' (CONSTRAINTS.md #9)"
+                    );
+                    check_schema_properties(tool, &format!("{path}.{prop_name}"), prop_schema);
+                }
+            }
+            if let Some(items) = schema.get("items") {
+                check_schema_properties(tool, &format!("{path}[]"), items);
+            }
+        }
+
+        for t in arr {
+            let name = t["name"].as_str().expect("tool name");
+            let schema = &t["inputSchema"];
+            assert_eq!(
+                schema["type"].as_str(),
+                Some("object"),
+                "tool '{name}' inputSchema must be an object"
+            );
+            check_schema_properties(name, "inputSchema", schema);
+        }
+
+        let serialized = serde_json::to_string(&defs).expect("serialize tool definitions");
+        let est_tokens = serialized.len() / 4;
+        assert!(
+            est_tokens < 5000,
+            "MCP tool schema budget exceeded: {est_tokens} est. tokens (>= 5000)"
+        );
+    }
 }

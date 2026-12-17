@@ -1,0 +1,43 @@
+# Maintainer: Joel Nayer <joenayer@users.noreply.github.com>
+pkgname=computer-use-mini-bin
+pkgver=0.10.27
+pkgrel=1
+pkgdesc="Native Rust MCP server for local desktop and signed-in Chrome browser automation (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/joenayer/computer-use-mini"
+license=('MIT' 'Apache-2.0')
+provides=('computer-use-mini' 'mini-mcpd')
+conflicts=('computer-use-mini')
+depends=('glibc')
+optdepends=(
+  'chromium: signed-in Chrome/Chromium browser automation via MV3 extension'
+  'google-chrome: signed-in Chrome browser automation via MV3 extension'
+  'grim: Wayland screenshot capture'
+  'slurp: Wayland region selection'
+  'wl-clipboard: Wayland clipboard integration'
+  'ydotool: Wayland input synthesis'
+  'xdotool: X11 input synthesis'
+  'scrot: X11 screenshot capture'
+  'xclip: X11 clipboard integration'
+)
+source=(
+  "${pkgname}-${pkgver}.tar.gz::https://github.com/joenayer/computer-use-mini/releases/download/v${pkgver}/computer-use-mini-linux-x86_64.tar.gz"
+  "mini-mcpd-${pkgver}.service::https://raw.githubusercontent.com/joenayer/computer-use-mini/v${pkgver}/systemd/mini-mcpd.service"
+  "LICENSE-APACHE-${pkgver}::https://raw.githubusercontent.com/joenayer/computer-use-mini/v${pkgver}/LICENSE-APACHE"
+)
+sha256sums=(
+  '38dc2a8fbaedfb74683b22ac2cc3d331cf798b66ea5e5d528db9e6926490b25c'
+  'SKIP'
+  'SKIP'
+)
+
+package() {
+  install -Dm755 "${srcdir}/mini-mcpd" "${pkgdir}/usr/bin/mini-mcpd"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${srcdir}/LICENSE-APACHE-${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-APACHE"
+  install -Dm644 "${srcdir}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+
+  sed 's|ExecStart=%h/.local/bin/mini-mcpd|ExecStart=/usr/bin/mini-mcpd|' \
+    "${srcdir}/mini-mcpd-${pkgver}.service" > "${srcdir}/mini-mcpd.service"
+  install -Dm644 "${srcdir}/mini-mcpd.service" "${pkgdir}/usr/lib/systemd/user/mini-mcpd.service"
+}

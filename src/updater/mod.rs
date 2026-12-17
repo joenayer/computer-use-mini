@@ -137,7 +137,27 @@ async fn execute_update_pipeline(
             (false, None)
         };
 
-        if !no_restart {
+        if no_restart && ext_updated {
+            if let Some(bridge) = ext_bridge {
+                if bridge.is_connected() {
+                    match bridge.call("reload_extension", json!({}), 3000).await {
+                        Ok(_) => {
+                            let marker = apply::pending_ext_reload_marker_path(Some(policy_path));
+                            let _ = fs::remove_file(&marker);
+                            tracing::info!(
+                                "Triggered immediate Chrome extension reload after --no-restart update"
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "Immediate extension reload after --no-restart update failed; keeping pending marker"
+                            );
+                        }
+                    }
+                }
+            }
+        } else if !no_restart {
             if let Some(bridge) = ext_bridge {
                 if bridge.is_connected()
                     && bridge
@@ -503,16 +523,23 @@ impl UpdateManager {
                         .call("reload_extension", json!({}), 3000)
                         .await
                     {
-                        Ok(_) => tracing::info!("Triggered Chrome extension reload after update"),
-                        Err(e) => tracing::warn!(error = %e, "Pending extension reload RPC failed"),
+                        Ok(_) => {
+                            tracing::info!("Triggered Chrome extension reload after update");
+                            let _ = fs::remove_file(&marker);
+                            return;
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "Pending extension reload RPC failed; will retry"
+                            );
+                        }
                     }
-                    let _ = fs::remove_file(&marker);
-                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             tracing::warn!(
-                "Extension did not reconnect within 30s; clearing pending reload marker"
+                "Extension did not complete reload within 30s; clearing pending reload marker"
             );
             let _ = fs::remove_file(&marker);
         });

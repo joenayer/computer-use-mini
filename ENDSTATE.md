@@ -48,12 +48,12 @@
 - [x] **CLI `--doctor --json` & `--status --json`**: Returns structured pass/fail diagnostics on both Linux and Windows (verified live Dec 16, 2026: `ok: true` on both hosts).
 - [x] **Homebrew, Scoop & `cargo-binstall` Distribution**: `brew install joenayer/tap/computer-use-mini`, `scoop install computer-use-mini`, and `[package.metadata.binstall]` overrides in `Cargo.toml` (verified via PR #18 & tap/bucket repos).
 - [x] **Flagship Website (`gh-pages`), `README.md` & 10 Merged Awesome-List PRs**: Interactive demo, 27s narrated launch video, 5 live directories (`mcpservers.org`, `glama.ai`, `ai-powered.com`, `claudepluginhub.com`, `libhunt.com`), and 10 merged external PRs (verified Dec 16, 2026).
-- [ ] **End-to-End Self-Update & Auto-Reload Verification**: Verify `--update` + Control Center update flow + automatic Chrome extension reload on both Linux and Windows on the next public release.
+- [ ] **End-to-End Self-Update & Auto-Reload Verification**: Linux zero-mock live E2E verified (`tests/e2e_self_update.py` 5/5 PASS: `/api/admin/update/check` + ETag `304`, SHA-256 fail-closed, `--no-restart` immediate `reload_extension`, full watchdog binary swap + restart + post-restart `reload_extension`, and CLI `--update`); remaining: live Windows real-release self-update verification on the next public release.
 - [ ] **WinGet Package Approval (`microsoft/winget-pkgs#508635`)**: Complete owner CLA comment (`@microsoft-github-policy-service agree`) and Microsoft Defender false-positive submission (manual owner action).
 - [ ] **`crates.io` Publish (`mini-mcpd`)**: Run `cargo login` and publish `mini-mcpd` (manual owner action).
 - [ ] **AUR Package Push (`computer-use-mini-bin`)**: Push verified `PKGBUILD`/`.SRCINFO` using `~/.ssh/aur` (manual owner action).
 - [ ] **Chrome Web Store Submission (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Publish draft MV3 extension via Chrome Web Store Developer Dashboard (manual owner action).
-- [ ] **Community Issues (#5 Arch AUR PKGBUILD) & Launch Blasts**: Resolve Issue #5 (`#6 Wayland Guide` closed via `docs/guides/05-wayland-desktop-setup.md`) and execute Show HN, r/LocalLLaMA, r/ClaudeAI, r/rust, and Dev.to launch posts once 1-click registries are green.
+- [ ] **Launch Blasts (Show HN / Reddit / Dev.to)**: Issue #5 (`packaging/aur/PKGBUILD` + `.SRCINFO`, Guardrail #36) and Issue #6 (`docs/guides/05-wayland-desktop-setup.md`) resolved; execute Show HN, r/LocalLLaMA, r/ClaudeAI, r/rust, and Dev.to launch posts once 1-click registries are green.
 
 ## P4 — Footprint Budgets, Latency Ceilings & Secondary Polish
 - [x] **Daemon Memory Footprint (`< 20 MB` RSS/WS)**: `17.3 MB` RSS on Linux Mini and `13.56 MB` WS on Windows 11 Drive D (verified live Dec 16, 2026).

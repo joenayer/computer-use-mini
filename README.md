@@ -32,7 +32,7 @@ Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows · `~8 MB` idle RAM �
 
 ## Quick Start (3 Steps, ~2 Minutes)
 
-### Package Managers (Homebrew & Scoop)
+### Package Managers (Homebrew, Scoop & Arch AUR)
 
 ```bash
 # macOS / Linux (Homebrew)
@@ -43,6 +43,12 @@ brew install joenayer/tap/computer-use-mini
 # Windows (Scoop)
 scoop bucket add joenayer https://github.com/joenayer/scoop-bucket
 scoop install computer-use-mini
+```
+
+```bash
+# Arch Linux (AUR — PKGBUILD in packaging/aur/)
+yay -S computer-use-mini-bin
+# or: paru -S computer-use-mini-bin
 ```
 
 ### 1. Install
