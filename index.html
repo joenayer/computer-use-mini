@@ -998,6 +998,10 @@
             <code>scoop bucket add joenayer https://github.com/joenayer/scoop-bucket &amp;&amp; scoop install computer-use-mini</code>
             <button class="btn small copy-btn" type="button" data-copy="scoop bucket add joenayer https://github.com/joenayer/scoop-bucket && scoop install computer-use-mini">Copy</button>
           </div>
+          <div class="cmd-box">
+            <code>cargo binstall mini-mcpd  # or: cargo install mini-mcpd</code>
+            <button class="btn small copy-btn" type="button" data-copy="cargo binstall mini-mcpd">Copy</button>
+          </div>
         </div>
 
         <div id="os-panel-macos" hidden>
@@ -1009,12 +1013,24 @@
             <code>curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh</code>
             <button class="btn small copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh">Copy</button>
           </div>
+          <div class="cmd-box">
+            <code>cargo binstall mini-mcpd  # or: cargo install mini-mcpd</code>
+            <button class="btn small copy-btn" type="button" data-copy="cargo binstall mini-mcpd">Copy</button>
+          </div>
         </div>
 
         <div id="os-panel-linux">
           <div class="cmd-box">
             <code>curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh</code>
             <button class="btn small copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/joenayer/computer-use-mini/main/scripts/install.sh | sh">Copy</button>
+          </div>
+          <div class="cmd-box">
+            <code>cargo binstall mini-mcpd  # or: cargo install mini-mcpd</code>
+            <button class="btn small copy-btn" type="button" data-copy="cargo binstall mini-mcpd">Copy</button>
+          </div>
+          <div class="cmd-box">
+            <code>nix run github:joenayer/computer-use-mini  # Arch AUR: yay -S computer-use-mini-bin</code>
+            <button class="btn small copy-btn" type="button" data-copy="nix run github:joenayer/computer-use-mini">Copy</button>
           </div>
           <div class="cmd-box">
             <code>brew install joenayer/tap/computer-use-mini</code>
@@ -1092,6 +1108,11 @@
             <li>Let Cursor test your live web app in your real signed-in Chrome without breaking your flow.</li>
           </ol>
         </div>
+
+        <div class="cmd-box" style="margin-top: 16px;">
+          <code>mini-mcpd --mcp-config --client &lt;claude|gemini|cursor|codex|vscode|windsurf|opencode|zed|cline&gt; --write</code>
+          <button class="btn small copy-btn" type="button" data-copy="mini-mcpd --mcp-config --client claude --write">Copy</button>
+        </div>
       </div>
     </section>
   </main>
@@ -1102,6 +1123,8 @@
       <span>
         <a href="https://github.com/joenayer/computer-use-mini" target="_blank" rel="noopener">GitHub</a> ·
         <a href="https://github.com/joenayer/computer-use-mini/releases/tag/v0.10.27" target="_blank" rel="noopener">Releases (v0.10.27)</a> ·
+        <a href="https://crates.io/crates/mini-mcpd" target="_blank" rel="noopener">crates.io</a> ·
+        <a href="https://registry.modelcontextprotocol.io/v0/servers?search=computer-use-mini" target="_blank" rel="noopener">MCP Registry</a> ·
         <a href="./speed-race-10s.mp4" target="_blank" rel="noopener">10s Speed Race MP4</a>
       </span>
     </div>
@@ -1161,12 +1184,12 @@
         });
       });
 
-      // Live GitHub Stars (shown only when >= 1)
+      // Live GitHub Stars (shown only when >= 25)
       fetch('https://api.github.com/repos/joenayer/computer-use-mini')
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
           if (!d) return;
-          if (typeof d.stargazers_count === 'number' && d.stargazers_count >= 1) {
+          if (typeof d.stargazers_count === 'number' && d.stargazers_count >= 25) {
             const wrap = document.getElementById('stat-stars-wrap');
             const el = document.getElementById('stat-stars');
             if (el) el.textContent = d.stargazers_count.toLocaleString();
