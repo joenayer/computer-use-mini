@@ -1,12 +1,14 @@
 # Connecting Any AI Client in 1 Step
 
-`computer-use-mini` (`mini-mcpd`) speaks standard **Streamable HTTP MCP (`2025-06-18`)** over a **single constant-time high-entropy capability URL**. There is no OAuth callback wizard, no custom header configuration, and no local `stdio` bridge required.
+`computer-use-mini` (`mini-mcpd`) speaks standard **Streamable HTTP MCP (`2025-06-18`)** over a **single constant-time high-entropy capability URL** (registered in the Official MCP Registry as `io.github.joenayer/computer-use-mini`). There is no OAuth callback wizard, no custom header configuration, and no local `stdio` bridge required.
+
+For all 9 local CLI/IDE clients (`claude`, `cursor`, `vscode`, `gemini`, `codex`, `opencode`, `windsurf`, `zed`, `cline`), `mini-mcpd --mcp-config --client <name> --write` merges the exact native schema atomically into your client config (creating a `.bak` backup and preserving existing servers). Pass `--dry-run` to preview, `--output <path>` to target a custom path, or `--server-name <name>` to customize the server key.
 
 ---
 
 ## 1. Single-URL Cloud Agents (Gemini, ChatGPT, Claude.ai & Web/Mobile AI)
 
-Many cloud AI platforms **do not have built-in computer use** and **only accept a single HTTPS MCP server URL**. `mini-mcpd` is purpose-built for this workflow:
+Cloud AI platforms either lack computer use on Windows/Linux (for example, Gemini Computer Use is restricted to Apple Silicon Macs on macOS 15+ in US/IN/JP/KR personal accounts) or only accept a single HTTPS MCP URL. `mini-mcpd` is built for this workflow:
 
 1. Start `mini-mcpd` and open the localhost Control Center:
    ```bash
@@ -28,8 +30,8 @@ Many cloud AI platforms **do not have built-in computer use** and **only accept 
 Gemini CLI distinguishes between SSE (`url`) and Streamable HTTP (`httpUrl`). Always use `httpUrl` (or `--transport http`) so Gemini CLI connects via Streamable HTTP without showing `Disconnected`:
 
 ```bash
-# Auto-generate the exact Gemini CLI JSON block
-mini-mcpd --mcp-config --client gemini
+# Atomically write the exact Gemini CLI JSON block
+mini-mcpd --mcp-config --client gemini --write
 ```
 
 Or add it directly:
@@ -43,8 +45,8 @@ gemini mcp add --transport http -s user computer-use-mini "$(mini-mcpd --print-u
 ## 3. Claude Desktop & Claude Code
 
 ```bash
-# Print ready-to-paste config
-mini-mcpd --mcp-config --client claude
+# Atomically write config (or omit --write to print)
+mini-mcpd --mcp-config --client claude --write
 ```
 
 For **Claude Code**:
@@ -57,11 +59,12 @@ claude mcp add --transport http computer-use-mini "$(mini-mcpd --print-url)"
 
 ## 4. Cursor & Windsurf
 
-```bash
-mini-mcpd --mcp-config --client cursor
-```
+Cursor uses `"url"` (`~/.cursor/mcp.json`), whereas Windsurf requires `"serverUrl"` (`~/.codeium/windsurf/mcp_config.json`). Use the dedicated client flag for each:
 
-Paste the generated block into `~/.cursor/mcp.json` (Cursor) or `~/.codeium/windsurf/mcp_config.json` (Windsurf).
+```bash
+mini-mcpd --mcp-config --client cursor --write
+mini-mcpd --mcp-config --client windsurf --write
+```
 
 ---
 
@@ -70,40 +73,56 @@ Paste the generated block into `~/.cursor/mcp.json` (Cursor) or `~/.codeium/wind
 VS Code uses a top-level `"servers"` key instead of `"mcpServers"`. `--mcp-config --client vscode` handles this automatically:
 
 ```bash
-mini-mcpd --mcp-config --client vscode
+mini-mcpd --mcp-config --client vscode --write
 ```
 
-Paste into `.vscode/mcp.json` or your User Settings `mcp.json`.
+Pass `--output .vscode/mcp.json` to write a workspace-scoped config instead of User Settings.
 
 ---
 
 ## 6. OpenAI Codex CLI
 
+Codex CLI reads Streamable HTTP MCP servers from `~/.codex/mcp.json` (`"type": "http"`):
+
 ```bash
-mini-mcpd --mcp-config --client codex
+mini-mcpd --mcp-config --client codex --write
 ```
 
-Paste the generated TOML block into `~/.codex/config.toml` (the `codex-cli` alias is also supported).
+(The `codex-cli` alias is also supported.)
 
 ---
 
-## 7. Zed
+## 7. OpenCode
 
-Add your single-URL capability endpoint to Zed's `settings.json` under `context_servers`:
+OpenCode registers remote MCP servers under `"mcp"` with `"type": "remote"` in `~/.config/opencode/opencode.json`:
 
-```json
-{
-  "context_servers": {
-    "computer-use-mini": {
-      "url": "http://127.0.0.1:8790/mcp-YOUR-SECRET-PATH"
-    }
-  }
-}
+```bash
+mini-mcpd --mcp-config --client opencode --write
 ```
 
 ---
 
-## 8. Permanent Cloudflare Named Tunnel (Optional)
+## 8. Zed
+
+Zed registers HTTP MCP servers under `context_servers` with `"source": "custom"`:
+
+```bash
+mini-mcpd --mcp-config --client zed --write
+```
+
+---
+
+## 9. Cline
+
+Cline registers Streamable HTTP MCP servers under `mcpServers` with `"type": "streamableHttp"` in `cline_mcp_settings.json`:
+
+```bash
+mini-mcpd --mcp-config --client cline --write
+```
+
+---
+
+## 10. Permanent Cloudflare Named Tunnel (Optional)
 
 If you want a permanent HTTPS URL that never changes across restarts (recommended for Gemini Web, Claude.ai, ChatGPT, and mobile access):
 
@@ -115,7 +134,7 @@ If you want a permanent HTTPS URL that never changes across restarts (recommende
 
 ---
 
-## 9. Verifying the Connection
+## 11. Verifying the Connection
 
 From the Control Center (`/ui`), click **Test Link** on any agent to execute a real MCP `initialize` handshake and view live round-trip latency, or run:
 
