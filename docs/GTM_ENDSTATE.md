@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **13 merged external PRs** · **149+ total external PRs** · **67 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **13 merged external PRs** · **150+ total external PRs** · **67 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -40,7 +40,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
-- [ ] `github/awesome-copilot#7256` (42,195 stars) — open, added `skills/computer-use-mini/SKILL.md` + regenerated `docs/README.skills.md`; all CI checks green, addressed Copilot review (trust-boundary warning & MV3 extension load steps in `cdfdd81`) (Wave 44–45).
+- [ ] `github/awesome-copilot#7256` (42,195 stars) — open, added `skills/computer-use-mini/SKILL.md` + regenerated `docs/README.skills.md`; all CI checks green, Copilot re-review resolved both comments (0 open issues in `cdfdd81`), awaiting human maintainer approval (Wave 44–46).
+- [ ] `rust-boom/rust-boom#37` (1,745 stars) — open, added `resources/applications/remote/computer-use-mini.md` + regenerated catalog (`npm run catalog && npm run check && npm test` 35/35 PASS, 77.6% Rust verified) (Wave 46).
 - [ ] `rothgar/awesome-tuis#1105` (21,275 stars) — open, added alphabetically under `AI Agents` highlighting `mini-mcpd --tui` (Wave 44).
 - [ ] `serhii-londar/open-source-mac-os-apps#3058` (52,379 stars) — open, added alphabetically to `applications.json` (`development`, `utilities`) (Wave 43).
 - [ ] `davila7/claude-code-templates#2155` (35,071 stars) — open, added external plugin `cli-tool/components/plugins/productivity/computer-use-mini/source.json` pinned to `849b4af` (Wave 43).
