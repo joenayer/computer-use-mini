@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **129+ total external PRs** · **50 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **37/37 guardrails**.
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **131+ total external PRs** · **51 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **37/37 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -45,6 +45,9 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `toolleeo/awesome-cli-apps-in-a-csv#885` (2,705 stars) — open, added to `data/apps.csv` under `ai` (Wave 38).
 - [ ] `Jenqyang/Awesome-AI-Agents#1171` (1,289 stars) — open, added to `### Tools` leveraging live `crates.io` & Official MCP Registry (Wave 38).
 - [ ] `unpluggedcoder/awesome-rust-tools#100` (747 stars) — open, added alphabetically under `## Dev-Utilities` with `cargo install mini-mcpd` (Wave 38).
+- [ ] `mcpHQ/awesome-mcp-servers#1693` (138 stars) — open, validated `data/servers.json` + regenerated `README.md`/`llms.txt`/`llms-full.txt` (`npm run validate && generate && check-generated` PASS).
+- [ ] `AIAnytime/Awesome-MCP-Servers#1204` (99 stars) — open, added `servers/computer-use-mini.json` + regenerated `README.md` (`lint.py` PASS).
+- [ ] `slavakurilyak/awesome-ai-agents#1385` (3,103 stars) — project submission issue opened per `CONTRIBUTING.md`.
 - [ ] *(Scheduled unlock `2026-12-21`)* `hesreallyhim/awesome-claude-code` (60.1k+ stars) — eligible once repo reaches 14-day age gate.
 - [ ] `xyNNN/awesome-chrome#334` (133 stars) — open, added under `## Developer Tools` (Wave 37).
 - [ ] `collabnix/awesome-mcp-lists#687` (45 stars) — open, added under `### Web & Content` (Wave 37).
