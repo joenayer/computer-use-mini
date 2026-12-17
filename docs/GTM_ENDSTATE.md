@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **143+ total external PRs** · **59 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **38/38 guardrails**.
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **145+ total external PRs** · **61 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **38/38 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -48,6 +48,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `mcpHQ/awesome-mcp-servers#1693` (138 stars) — open, validated `data/servers.json` + regenerated `README.md`/`llms.txt`/`llms-full.txt` (`npm run validate && generate && check-generated` PASS).
 - [ ] `AIAnytime/Awesome-MCP-Servers#1204` (99 stars) — open, added `servers/computer-use-mini.json` + regenerated `README.md` (`lint.py` PASS).
 - [ ] `slavakurilyak/awesome-ai-agents#1385` (3,103 stars) — project submission issue opened per `CONTRIBUTING.md`.
+- [ ] `YSGStudyHards/Awesome-Tools#426` (1,234 stars) — open, added to `## 🤖AI实用效率工具` table (Wave 42).
+- [ ] `glincker/awesome-selfhosted-ai#70` (321 stars) — open, added alphabetically under `## MCP Servers and Gateways` (Wave 42).
 - [ ] `jaywcjlove/awesome-mac#6114` (121,123 stars) — open, added alphabetically under `## AI Tools` across all 5 localized READMEs (EN/ZH/JA/KO/PT) (Wave 41).
 - [ ] `hanishrao/collective-ai-tools#822` (266 stars) — open, added alphabetically under `## Developer Tools` with `#free` `#opensource` `#mcp` tags (Wave 41).
 - [ ] `Agenta-AI/awesome-ai-agent-platforms#85` (185 stars) — open, added alphabetically under `## Browser agents` next to Browser Use & Skyvern (Wave 41).
