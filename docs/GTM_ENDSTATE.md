@@ -2,14 +2,14 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **17 merged/live external entries** · **151+ total external PRs** · **70 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **18 merged/live external entries** · **151+ total external PRs** · **70 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
 - [x] **Scoop Bucket (`joenayer/scoop-bucket`)**: `scoop bucket add joenayer https://github.com/joenayer/scoop-bucket && scoop install computer-use-mini` (verified live on Windows).
 - [x] **`cargo-binstall` Metadata**: `[package.metadata.binstall]` Linux/Windows/macOS overrides in `Cargo.toml` (verified via PR #18).
 - [x] **WinGet CLA (`microsoft/winget-pkgs#508635`)**: Signed via `@microsoft-github-policy-service agree` (verified live Dec 16, 2026: `license/cla` check `SUCCESS`).
-- [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` (requires Microsoft account sign-in) to clear `validationDefender` (`08. Installation Validation`).
+- [ ] **WinGet Defender Clearance (`microsoft/winget-pkgs#508635`)**: `denelon` triggered `@wingetbot run` (Dec 17, 2026 `19:09:33Z`); `license/cla` & `07. Installers Scan` PASS, `08. Installation Validation` still failing. Submit `computer-use-mini-windows-x86_64.zip` false positive at `https://www.microsoft.com/en-us/wdsi/filesubmission` (requires Microsoft account sign-in).
 - [x] **`crates.io` Publish (`mini-mcpd`)**: Published `mini-mcpd v0.10.27` live at `https://crates.io/crates/mini-mcpd` (verified live Dec 16, 2026: `cargo publish --locked`, 543.0 KiB compressed; `cargo install mini-mcpd` + `cargo binstall mini-mcpd` live).
 - [ ] **AUR Publish (`computer-use-mini-bin`)**: `~/.ssh/aur` (ed25519) key and `~/.ssh/config` generated; add public key at `https://aur.archlinux.org/account/` and create AUR repo, then push `packaging/aur/`.
 - [ ] **Chrome Web Store Publish (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Submit draft MV3 extension for 1-click install (requires Google account password re-verification on Developer Console).
@@ -17,7 +17,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged / Incorporated Live (17 Confirmed)
+### Merged / Incorporated Live (18 Confirmed)
+- [x] `mcpHQ/awesome-mcp-servers#1693` (138 stars, verified merged Dec 17, 2026 `19:22:35Z`).
 - [x] `laolaoshiren/claude-code-skills-zh#87` (944 stars, incorporated on `main` at `09420e6` under `💻 开发效率` and live on `claude-skills.bt199.com/c/dev/` Dec 17, 2026).
 - [x] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars, merged & verified live on `main` at `skills/computer-use-mini/SKILL.md`, 6,154 bytes, Dec 17, 2026).
 - [x] `HA2345567/awesome-autonomus-ai-agents#97` (17 stars, verified merged Dec 17, 2026).
@@ -55,7 +56,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `toolleeo/awesome-cli-apps-in-a-csv#885` (2,705 stars) — open, added to `data/apps.csv` under `ai` (Wave 38).
 - [ ] `Jenqyang/Awesome-AI-Agents#1171` (1,289 stars) — open, added to `### Tools` leveraging live `crates.io` & Official MCP Registry (Wave 38).
 - [ ] `unpluggedcoder/awesome-rust-tools#100` (747 stars) — open, added alphabetically under `## Dev-Utilities` with `cargo install mini-mcpd` (Wave 38).
-- [ ] `mcpHQ/awesome-mcp-servers#1693` (138 stars) — open, validated `data/servers.json` + regenerated `README.md`/`llms.txt`/`llms-full.txt` (`npm run validate && generate && check-generated` PASS).
 - [ ] `AIAnytime/Awesome-MCP-Servers#1204` (99 stars) — open, added `servers/computer-use-mini.json` + regenerated `README.md` (`lint.py` PASS).
 - [ ] `slavakurilyak/awesome-ai-agents#1343` (3,103 stars) — open; updated PR disclosure per maintainer request (`Model: model not shown | Harness: Gemini App`; duplicate issue `#1385` closed) (Wave 49).
 - [ ] `YSGStudyHards/Awesome-Tools#426` (1,234 stars) — open, added to `## 🤖AI实用效率工具` table (Wave 42).
