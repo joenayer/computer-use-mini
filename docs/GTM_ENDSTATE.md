@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **13 merged external PRs** · **151+ total external PRs** · **68 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **14 merged/live external entries** · **151+ total external PRs** · **68 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged (13 Confirmed)
+### Merged / Incorporated Live (14 Confirmed)
+- [x] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars, incorporated on `main` at `9447b3b` across EN/ZH-CN/JA Dec 17, 2026).
 - [x] `NHTanvir/awesome-ai-dev-tools#12` (24 stars, verified merged Dec 17, 2026).
 - [x] `haoruilee/awesome-agent-native-services#476` (563 stars, verified merged Dec 16, 2026).
 - [x] `AlexMili/Awesome-MCP#511` (163 stars, verified merged Dec 17, 2026).
@@ -45,7 +46,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `rust-boom/rust-boom#37` (1,745 stars) — open, added `resources/applications/remote/computer-use-mini.md` + regenerated catalog (`npm run catalog && npm run check && npm test` 35/35 PASS, 77.6% Rust verified) (Wave 46).
 - [ ] `rothgar/awesome-tuis#1105` (21,275 stars) — open, added alphabetically under `AI Agents` highlighting `mini-mcpd --tui` (Wave 44).
 - [ ] `serhii-londar/open-source-mac-os-apps#3058` (52,379 stars) — open, added alphabetically to `applications.json` (`development`, `utilities`) (Wave 43).
-- [ ] `davila7/claude-code-templates#2155` (35,071 stars) — open, added external plugin `cli-tool/components/plugins/productivity/computer-use-mini/source.json` pinned to `849b4af` (Wave 43).
+- [ ] `davila7/claude-code-templates#2155` (35,071 stars) — open, Greptile 5/5 + CI green; maintainer queued for manual capability review (no changes needed) (Wave 43–49).
 - [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
 - [ ] `ikaijua/Awesome-AITools#2103` (6,445 stars) — open, added to `### Browser & Computer Automation` (EN + CN) leveraging live `crates.io` & Official MCP Registry (Wave 38).
 - [ ] `ai-boost/awesome-harness-engineering#741` (5,382 stars) — open, added to `### Skills & MCP` framed around harness engineering token budget & safety guardrails (Wave 38).
@@ -54,7 +55,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `unpluggedcoder/awesome-rust-tools#100` (747 stars) — open, added alphabetically under `## Dev-Utilities` with `cargo install mini-mcpd` (Wave 38).
 - [ ] `mcpHQ/awesome-mcp-servers#1693` (138 stars) — open, validated `data/servers.json` + regenerated `README.md`/`llms.txt`/`llms-full.txt` (`npm run validate && generate && check-generated` PASS).
 - [ ] `AIAnytime/Awesome-MCP-Servers#1204` (99 stars) — open, added `servers/computer-use-mini.json` + regenerated `README.md` (`lint.py` PASS).
-- [ ] `slavakurilyak/awesome-ai-agents#1385` (3,103 stars) — project submission issue opened per `CONTRIBUTING.md`.
+- [ ] `slavakurilyak/awesome-ai-agents#1343` (3,103 stars) — open; updated PR disclosure per maintainer request (`Model: model not shown | Harness: Gemini App`; duplicate issue `#1385` closed) (Wave 49).
 - [ ] `YSGStudyHards/Awesome-Tools#426` (1,234 stars) — open, added to `## 🤖AI实用效率工具` table (Wave 42).
 - [ ] `glincker/awesome-selfhosted-ai#70` (321 stars) — open, added alphabetically under `## MCP Servers and Gateways` (Wave 42).
 - [ ] `jaywcjlove/awesome-mac#6114` (121,123 stars) — open, added alphabetically under `## AI Tools` across all 5 localized READMEs (EN/ZH/JA/KO/PT) (Wave 41).
@@ -88,7 +89,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `bh-rat/awesome-mcp-enterprise#225` (122 stars) — open, added under `Security & Governance`.
 - [ ] `philfung/awesome-computer-use#32` (25 stars) — open, added under `Frameworks`.
 - [ ] `karanb192/awesome-claude-skills#1059` (631 stars) — open, added under `Skill Collections`.
-- [ ] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars) — open, added under `Computer Use & Desktop Agents`.
 - [ ] `awesome-opencode/awesome-opencode#1169` (1.1k+ stars) — open, added `data/projects/computer-use-mini.yaml`.
 - [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open; Greptile flagged 1,000-star minimum (`resources/style-guide.md` §1) — hold further pushes until 1,000★ milestone.
 - [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
