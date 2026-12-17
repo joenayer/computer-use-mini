@@ -12,6 +12,10 @@ New to MCP or AI computer use? Pick what you want to do below — each guide tak
    Read PDFs, Excel spreadsheets, or notes sitting on your home computer while you're away.
 4. **[Set Safe Limits for Your AI (Read-Only Mode, Folder Locks & Undo)](04-safe-limits-for-ai.md)**
    Keep full control: lock AI to specific folders, pause it anytime, and undo file edits with one click.
+5. **[Wayland Desktop Automation Setup (Sway, Hyprland, GNOME Wayland)](05-wayland-desktop-setup.md)**
+   Configure portals, AT-SPI2, `wl-clipboard`, and `systemd --user` environment variables for Wayland desktop control.
+6. **[Framework & NixOS Integration Guide (Codex CLI, OpenCode, LangGraph, PydanticAI, Nix)](06-framework-integrations.md)**
+   Connect CLI/Python agent frameworks via Streamable HTTP MCP or run `mini-mcpd` directly with `flake.nix`.
 
 ---
 

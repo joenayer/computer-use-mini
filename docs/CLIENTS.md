@@ -77,7 +77,17 @@ Paste into `.vscode/mcp.json` or your User Settings `mcp.json`.
 
 ---
 
-## 6. Zed
+## 6. OpenAI Codex CLI
+
+```bash
+mini-mcpd --mcp-config --client codex
+```
+
+Paste the generated TOML block into `~/.codex/config.toml` (the `codex-cli` alias is also supported).
+
+---
+
+## 7. Zed
 
 Add your single-URL capability endpoint to Zed's `settings.json` under `context_servers`:
 
@@ -93,7 +103,7 @@ Add your single-URL capability endpoint to Zed's `settings.json` under `context_
 
 ---
 
-## 7. Permanent Cloudflare Named Tunnel (Optional)
+## 8. Permanent Cloudflare Named Tunnel (Optional)
 
 If you want a permanent HTTPS URL that never changes across restarts (recommended for Gemini Web, Claude.ai, ChatGPT, and mobile access):
 
@@ -105,7 +115,7 @@ If you want a permanent HTTPS URL that never changes across restarts (recommende
 
 ---
 
-## 8. Verifying the Connection
+## 9. Verifying the Connection
 
 From the Control Center (`/ui`), click **Test Link** on any agent to execute a real MCP `initialize` handshake and view live round-trip latency, or run:
 
