@@ -6,7 +6,7 @@
 
 ## 1. Give Gemini, ChatGPT, or Claude.ai Full Computer Use via One Link
 
-**The problem:** Cloud AI assistants have zero native access to your local machine, terminal, files, or desktop apps. and their custom MCP connectors only accept a single HTTPS URL without multi-step OAuth or local `stdio` spawning.
+**The problem:** Cloud AI assistants have zero native access to your local machine, terminal, files, or desktop apps, and their custom MCP connectors only accept a single HTTPS URL without multi-step OAuth or local `stdio` spawning.
 
 **How `computer-use-mini` solves it:** Start `mini-mcpd --gui`, click **Start Quick Tunnel** (or attach your permanent Cloudflare Tunnel), copy one high-entropy capability URL, and paste it into Gemini, ChatGPT, or Claude.ai. Your cloud agent immediately has 21 full-stack tools on your Linux or Windows workstation.
 
@@ -18,7 +18,7 @@
 
 **The problem:** Playwright MCP and Chrome DevTools MCP launch fresh, logged-out headless browsers. The moment your agent tries to check Gmail, Jira, Stripe, AWS, GitHub, or an internal admin portal, it slams into a login + 2FA + CAPTCHA wall.
 
-**How `computer-use-mini` solves it:** Load the zero-dependency MV3 extension (`extension/`) into your daily Chrome. Your agent runs inside your **real signed-in browser** in an isolated, color-coded Tab Group (`Agent`) with an animated cursor. and you can still request a clean sandbox anytime via `profile="agent"`.
+**How `computer-use-mini` solves it:** Load the zero-dependency MV3 extension (`extension/`) into your daily Chrome. Your agent runs inside your **real signed-in browser** in an isolated, color-coded Tab Group (`Agent`) with an animated cursor, and you can still request a clean sandbox anytime via `profile="agent"`.
 
 > **Try this prompt:** *"Open my already-signed-in GitHub notifications and Jira sprint board in your tab group, cross-reference the 3 open bugs against my local repo with `fs_search`, and run the failing unit test in a persistent PTY."*
 
@@ -26,7 +26,7 @@
 
 ## 3. Run a Multi-Agent Fleet With Per-Agent Permissions & Zero Restarts
 
-**The problem:** Giving every AI client blanket root shell and browser access is reckless. yet running separate MCP servers per agent multiplies RAM and config sprawl.
+**The problem:** Giving every AI client blanket root shell and browser access is reckless, yet running separate MCP servers per agent multiplies RAM and config sprawl.
 
 **How `computer-use-mini` solves it:** In the localhost Control Center (`/ui`), mint separate single-link URLs with distinct colors and live `Off` / `RO` / `Scoped` / `Full` tool matrices:
 - **Gemini Research** (Blue) → `browser_*` Read-Only + `fs_read` Scoped, `shell_exec` Off.
