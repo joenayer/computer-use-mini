@@ -444,18 +444,13 @@ pub(super) fn handle_mcp_config(
             return AdminResponse::json_err(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "unknown client '{client_raw}'. Supported clients: claude, cursor, vscode, gemini, codex"
+                    "unknown client '{client_raw}'. Supported clients: {}",
+                    McpClient::SUPPORTED_LIST
                 ),
             );
         }
     };
-    let client_name = match mcp_client {
-        McpClient::Claude => "claude",
-        McpClient::Cursor => "cursor",
-        McpClient::Vscode => "vscode",
-        McpClient::Gemini => "gemini",
-        McpClient::Codex => "codex",
-    };
+    let client_name = mcp_client.as_str();
     let target_raw = params
         .get("target")
         .map(|s| s.trim())
