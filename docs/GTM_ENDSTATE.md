@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **114+ total external PRs** · **40 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #14 6/6 PASS** · **35/35 guardrails**.
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **116+ total external PRs** · **42 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **35/35 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -40,6 +40,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 
 ### High-Priority Open PRs Pending Merge
 - [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
+- [ ] `JayLZhou/Awesome-Agent-Skills#125` (161 stars) — open, added to Ecosystem Platforms and Resources (Wave 35).
+- [ ] `Albertchamberlain/Awesome-MCP#305` (30 stars) — open, validated `data/catalog.yaml` + `README.md` + `pytest` passing (Wave 35).
 - [ ] `thechampagne/awesome-windows#255` (318 stars) — open, added under `Developer Tools` (Wave 33).
 - [ ] `cuongtk8/awesome-linux-apps#146` (272 stars) — open, added under `Utilities` (Wave 33).
 - [ ] `jaywcjlove/awesome-rust-apps#61` (177 stars) — open, added under `AI & Machine Learning` (Wave 33).
@@ -55,7 +57,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
 - [ ] `0xNyk/awesome-hermes-agent#796` (6.1k+ stars) — open.
 - [ ] `libukai/awesome-agent-skills#351` (5.2k+ stars) — open, clean.
-- [ ] `kyrolabs/awesome-agents#1159` (3k+ stars) — open, clean.
 - [ ] `andyrewlee/awesome-agent-orchestrators#495` (2.6k+ stars) — open, clean.
 - [ ] `Picrew/awesome-agent-harness#190` (2k+ stars) — open, clean.
 - [ ] `composio-community/awesome-claude-plugins#1045` (2k+ stars) — open, clean.
@@ -76,11 +77,14 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `toolsdk-ai/toolsdk-mcp-registry#2129` — open, runtime enum noted.
 
 ### Age / Star-Gated Lists (Auto-Unlock Later)
+- [ ] `helloianneo/awesome-claude-code-skills` — unlocks at >10 stars.
 - [ ] `heilcheng/awesome-agent-skills` — unlocks at 20 stars + >14 days old.
 - [ ] `kaushikb11/awesome-llm-agents` — unlocks at 25 stars.
+- [ ] `ejboy/awesome-efficient-devtools` — unlocks at >=30 days old (Jan 2027) for AI-Assisted Development.
 - [ ] `rust-unofficial/awesome-rust` — unlocks at 50 stars.
 - [ ] `hesreallyhim/awesome-claude-code` — unlocks Dec 21 or 100 stars.
 - [ ] `ChromeDevTools/awesome-chrome-devtools` — unlocks Dec 21.
+- [ ] `kyrolabs/awesome-agents` — `#1159` closed Dec 17 for traction; retry after star milestone.
 - [ ] `JackyST0/awesome-agent-skills` — unlocks at 512 stars.
 
 ## P2 — High-Intent Conversion Assets & Competitive Positioning
@@ -98,7 +102,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **40 Live Technical Replies**: Across `claude-code` (`#114964`), `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`), `trycua/cua` (`#9664`, `#9666`, `#9669`, `#9670`), `vercel-labs/agent-desktop` (`#904`, `#951`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
+- [x] **42 Live Technical Replies**: Across `claude-code` (`#114964`), `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`), `trycua/cua` (`#9664`, `#9666`, `#9668`, `#9669`, `#9670`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
