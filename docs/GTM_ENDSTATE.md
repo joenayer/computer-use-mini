@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **74 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **75 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -49,6 +49,9 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `Rvelamen/Awesome-AI-Tools#272` (26 stars, `data.json` MCP 服务).
 - [x] Technical reply on `trycua/cua#6823` (comment `7822866950`, Windows UIA pattern-only background gating & explicit `background_unavailable`).
 - [x] Technical reply on `trycua/cua#9192` (comment `7822867281`, skipping macOS focus restoration on AX-only actions + listen-only `CGEventTap`).
+
+- [x] Technical reply on `openai/codex#48739` (comment `7822904411`, decoupling `AXUIElement` observation from persistent `ScreenCaptureKit` streams to avoid `WindowServer` `IOSurface` retention).
+- [x] Multi-channel launch kit added at [`docs/LAUNCH_KIT.md`](LAUNCH_KIT.md) (`Show HN`, Reddit `r/LocalLLaMA`/`r/ClaudeAI`/`r/mcp`, Dev.to deep-dive outline, X short-video copy).
 
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
