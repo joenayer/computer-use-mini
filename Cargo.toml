@@ -9,9 +9,23 @@ repository = "https://github.com/joenayer/computer-use-mini"
 homepage = "https://github.com/joenayer/computer-use-mini"
 documentation = "https://github.com/joenayer/computer-use-mini#readme"
 readme = "README.md"
-keywords = ["mcp", "model-context-protocol", "computer-use", "browser-automation", "cdp"]
+keywords = ["mcp", "ai-agents", "computer-use", "browser-automation", "cdp"]
 categories = ["command-line-utilities", "web-programming::http-server"]
-exclude = [".github/", ".woodpecker/", "benchmarks/", "dist/", "docs/", "extension/", "logs/", "scripts/", "systemd/", "tests/"]
+include = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "LICENSE",
+  "LICENSE-APACHE",
+  "README.md",
+  "server.json",
+  "src/**",
+  "docs/assets/icon.png",
+  "extension/manifest.json",
+  "extension/background.js",
+  "extension/popup.html",
+  "extension/popup.js",
+  "extension/lib/*.js",
+]
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/computer-use-mini-{ target }.{ archive-format }"
