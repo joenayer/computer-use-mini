@@ -799,14 +799,31 @@ mod tests {
                 .is_some_and(|v| v >= 0.0));
             assert!(hw.get("uptime_secs").and_then(|v| v.as_u64()).is_some());
             assert!(snap.get("disks").and_then(|v| v.as_array()).is_some());
-            assert!(snap
-                .get("listening_ports")
-                .and_then(|v| v.as_array())
-                .is_some());
-            assert!(snap
-                .get("running_user_services")
-                .and_then(|v| v.as_array())
-                .is_some());
+            assert!(
+                snap.get("listening_ports")
+                    .and_then(|v| v.as_array())
+                    .is_some()
+                    || snap
+                        .get("listening_ports_warning")
+                        .and_then(|v| v.as_str())
+                        .is_some(),
+                "expected listening_ports array or listening_ports_warning string in {snap}"
+            );
+            assert!(
+                snap.get("running_user_services")
+                    .and_then(|v| v.as_array())
+                    .is_some()
+                    || snap
+                        .get("running_user_services_warning")
+                        .and_then(|v| v.as_str())
+                        .is_some(),
+                "expected running_user_services array or running_user_services_warning string in {snap}"
+            );
+            assert_eq!(snap.get("listening_ports"), cold.get("listening_ports"));
+            assert_eq!(
+                snap.get("running_user_services"),
+                cold.get("running_user_services")
+            );
             assert_eq!(snap.get("docker_containers"), cold.get("docker_containers"));
             assert_eq!(snap.get("tailscale_ipv4"), cold.get("tailscale_ipv4"));
 
