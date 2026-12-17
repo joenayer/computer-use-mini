@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **120+ total external PRs** · **44 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **36/36 guardrails**.
+**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **124+ total external PRs** · **47 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **36/36 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -40,6 +40,10 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 
 ### High-Priority Open PRs Pending Merge
 - [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
+- [ ] `xyNNN/awesome-chrome#334` (133 stars) — open, added under `## Developer Tools` (Wave 37).
+- [ ] `collabnix/awesome-mcp-lists#687` (45 stars) — open, added under `### Web & Content` (Wave 37).
+- [ ] `cdxeve/awesome-computer-use-agents#26` (20 stars) — open, added under `### Desktop / OS Agents` (Wave 37).
+- [ ] `Epistates/awesome-mcp-devtools#42` (14 stars) — open, added under `### Development Tools` (Wave 37).
 - [ ] `laolaoshiren/claude-code-skills-zh#87` (944 stars) — open, added under `💻 开发效率` with full Chinese developer value & PR template (Wave 36).
 - [ ] `gendotnew/chrome-extensions#159` (483 stars) — open, added under `## Developer` (Wave 36).
 - [ ] `skyming/awesome-ai-agent#75` (343 stars) — open, added under `## 开源项目` (Wave 36).
@@ -106,7 +110,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **44 Live Technical Replies**: Across `claude-code` (`#114964`), `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1911`), `trycua/cua` (`#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
+- [x] **47 Live Technical Replies**: Across `claude-code` (`#114964`, `#117986`), `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`), `trycua/cua` (`#9638`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)

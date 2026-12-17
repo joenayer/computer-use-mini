@@ -1,11 +1,17 @@
 #[path = "cli_doctor.rs"]
 mod cli_doctor;
+#[path = "cli_mcp_write.rs"]
+mod cli_mcp_write;
 
 use crate::policy;
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) use cli_doctor::{detect_browser_binary, parse_doctor_args, run_doctor};
+pub(crate) use cli_mcp_write::{
+    apply_mcp_config_write, default_client_config_path, DEFAULT_MCP_SERVER_NAME,
+};
 
 #[cfg(test)]
 use cli_doctor::*;
@@ -66,6 +72,10 @@ pub(crate) struct McpConfigArgs {
     pub agent: Option<String>,
     pub local: bool,
     pub port: Option<u16>,
+    pub write: bool,
+    pub dry_run: bool,
+    pub output: Option<PathBuf>,
+    pub server_name: Option<String>,
     pub help: bool,
 }
 
@@ -136,6 +146,26 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
         } else if args[i] == "--local" {
             out.local = true;
             i += 1;
+        } else if matches!(args[i].as_str(), "--write" | "--apply") {
+            out.write = true;
+            i += 1;
+        } else if args[i] == "--dry-run" {
+            out.dry_run = true;
+            i += 1;
+        } else if let Some(v) = take_flag_value(args, &mut i, "--output", "<path>")? {
+            if out.output.is_some() {
+                anyhow::bail!("duplicate --output flag");
+            }
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("--output requires a non-empty file path");
+            }
+            out.output = Some(PathBuf::from(trimmed));
+        } else if let Some(v) = take_flag_value(args, &mut i, "--server-name", "<name>")? {
+            if out.server_name.is_some() {
+                anyhow::bail!("duplicate --server-name flag");
+            }
+            out.server_name = Some(cli_mcp_write::validate_server_name(v)?);
         } else if let Some(v) =
             take_flag_value(args, &mut i, "--client", McpClient::SUPPORTED_LIST)?
         {
@@ -155,11 +185,20 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
             out.port = Some(parse_port_value(v)?);
         } else {
             anyhow::bail!(
-                "unexpected argument '{}' for --mcp-config. Expected optional --client <{}>, --agent <id>, --local, and/or --port <port>",
+                "unexpected argument '{}' for --mcp-config. Expected optional --client <{}>, --agent <id>, --local, --port <port>, --write, --dry-run, --output <path>, and/or --server-name <name>",
                 args[i],
                 McpClient::SUPPORTED_LIST
             );
         }
+    }
+    if (out.write || out.dry_run) && out.client.is_none() {
+        anyhow::bail!(
+            "--write and --dry-run require --client <{}>",
+            McpClient::SUPPORTED_LIST
+        );
+    }
+    if out.output.is_some() && !out.write && !out.dry_run {
+        anyhow::bail!("--output requires --write or --dry-run");
     }
     Ok(out)
 }
@@ -413,29 +452,38 @@ pub(crate) async fn run_reload_extension(port_override: Option<u16>) -> i32 {
     }
 }
 
-pub(crate) fn build_mcp_config_json(url: &str, client: Option<McpClient>) -> Value {
+pub(crate) fn build_mcp_config_entry(
+    url: &str,
+    client: Option<McpClient>,
+) -> (&'static str, Value) {
     match client {
-        Some(McpClient::Vscode) => {
-            json!({"servers": {"computer-use-mini": {"type": "http", "url": url}}})
-        }
-        Some(McpClient::Cursor) => json!({"mcpServers": {"computer-use-mini": {"url": url}}}),
-        Some(McpClient::Gemini) => json!({"mcpServers": {"computer-use-mini": {"httpUrl": url}}}),
-        Some(McpClient::Opencode) => {
-            json!({"mcp": {"computer-use-mini": {"type": "remote", "url": url, "enabled": true}}})
-        }
-        Some(McpClient::Windsurf) => {
-            json!({"mcpServers": {"computer-use-mini": {"serverUrl": url}}})
-        }
-        Some(McpClient::Zed) => {
-            json!({"context_servers": {"computer-use-mini": {"source": "custom", "url": url}}})
-        }
-        Some(McpClient::Cline) => {
-            json!({"mcpServers": {"computer-use-mini": {"type": "streamableHttp", "url": url}}})
-        }
+        Some(McpClient::Vscode) => ("servers", json!({"type": "http", "url": url})),
+        Some(McpClient::Cursor) => ("mcpServers", json!({"url": url})),
+        Some(McpClient::Gemini) => ("mcpServers", json!({"httpUrl": url})),
+        Some(McpClient::Opencode) => (
+            "mcp",
+            json!({"type": "remote", "url": url, "enabled": true}),
+        ),
+        Some(McpClient::Windsurf) => ("mcpServers", json!({"serverUrl": url})),
+        Some(McpClient::Zed) => ("context_servers", json!({"source": "custom", "url": url})),
+        Some(McpClient::Cline) => ("mcpServers", json!({"type": "streamableHttp", "url": url})),
         Some(McpClient::Codex) | Some(McpClient::Claude) | None => {
-            json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
+            ("mcpServers", json!({"type": "http", "url": url}))
         }
     }
+}
+
+pub(crate) fn build_mcp_config_json(url: &str, client: Option<McpClient>) -> Value {
+    build_mcp_config_json_named(url, client, DEFAULT_MCP_SERVER_NAME)
+}
+
+pub(crate) fn build_mcp_config_json_named(
+    url: &str,
+    client: Option<McpClient>,
+    server_name: &str,
+) -> Value {
+    let (section, entry) = build_mcp_config_entry(url, client);
+    json!({ section: { server_name: entry } })
 }
 
 #[cfg(test)]
