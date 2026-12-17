@@ -22,7 +22,13 @@ mini-mcpd --mcp-config --client codex --local --agent workstation
 
 ## 2. OpenCode
 
-Add `computer-use-mini` as a remote Streamable HTTP MCP server in `opencode.json`:
+Generate the ready-to-paste `opencode.json` block directly from `mini-mcpd`:
+
+```bash
+mini-mcpd --mcp-config --client opencode
+```
+
+Or add `computer-use-mini` manually as a remote Streamable HTTP MCP server in `opencode.json`:
 
 ```json
 {

@@ -173,7 +173,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
         "--help" | "-h" => {
             cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&format!(
-                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini|codex>] [--agent <id>] [--local] [--port <port>]\n                           Print ready-to-paste JSON config for MCP clients (--local uses loopback URL)\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode|codex>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>]\n                           Print ready-to-paste JSON config for MCP clients (--local uses loopback URL)\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode|codex|opencode|windsurf|zed|cline>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                 env!("CARGO_PKG_VERSION")
             ))?;
             Ok(true)
@@ -240,7 +240,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             let opts = cli_init::parse_init_args(rest)?;
             if opts.help {
                 write_stdout_line(
-                    "USAGE:\n  mini-mcpd --init [--name <agent>] [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode|codex>] [--url <https://...>] [--non-interactive]\n\n30-second guided setup wizard.",
+                    "USAGE:\n  mini-mcpd --init [--name <agent>] [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode|codex|opencode|windsurf|zed|cline>] [--url <https://...>] [--non-interactive]\n\n30-second guided setup wizard.",
                 )?;
                 return Ok(true);
             }
@@ -273,7 +273,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             let opts = cli::parse_mcp_config_args(rest)?;
             if opts.help {
                 write_stdout_line(
-                    "USAGE:\n  mini-mcpd --mcp-config [--client <claude|cursor|vscode|gemini|codex>] [--agent <id>] [--local] [--port <port>]\n\nPrint ready-to-paste JSON config for MCP clients.\nUse --local to ignore public_base_url and always emit the loopback http://127.0.0.1:<port> URL.",
+                    "USAGE:\n  mini-mcpd --mcp-config [--client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>]\n\nPrint ready-to-paste JSON config for MCP clients.\nUse --local to ignore public_base_url and always emit the loopback http://127.0.0.1:<port> URL.",
                 )?;
                 return Ok(true);
             }

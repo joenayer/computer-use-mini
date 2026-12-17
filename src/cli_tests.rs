@@ -55,6 +55,39 @@ fn mcp_config_client_agent_parsing_and_formatting() {
     );
     assert_eq!(McpClient::parse("codex-cli").unwrap(), McpClient::Codex);
 
+    let opencode = parse_mcp_config_args(&["--client".into(), "opencode".into()]).unwrap();
+    assert_eq!(opencode.client, Some(McpClient::Opencode));
+    assert_eq!(opencode.client.unwrap().as_str(), "opencode");
+    assert_eq!(McpClient::parse("open-code").unwrap(), McpClient::Opencode);
+    assert_eq!(
+        build_mcp_config_json(url, opencode.client),
+        json!({"mcp": {"computer-use-mini": {"type": "remote", "url": url, "enabled": true}}})
+    );
+
+    let windsurf = parse_mcp_config_args(&["--client".into(), "windsurf".into()]).unwrap();
+    assert_eq!(windsurf.client, Some(McpClient::Windsurf));
+    assert_eq!(windsurf.client.unwrap().as_str(), "windsurf");
+    assert_eq!(
+        build_mcp_config_json(url, windsurf.client),
+        json!({"mcpServers": {"computer-use-mini": {"serverUrl": url}}})
+    );
+
+    let zed = parse_mcp_config_args(&["--client".into(), "zed".into()]).unwrap();
+    assert_eq!(zed.client, Some(McpClient::Zed));
+    assert_eq!(zed.client.unwrap().as_str(), "zed");
+    assert_eq!(
+        build_mcp_config_json(url, zed.client),
+        json!({"context_servers": {"computer-use-mini": {"source": "custom", "url": url}}})
+    );
+
+    let cline = parse_mcp_config_args(&["--client".into(), "cline".into()]).unwrap();
+    assert_eq!(cline.client, Some(McpClient::Cline));
+    assert_eq!(cline.client.unwrap().as_str(), "cline");
+    assert_eq!(
+        build_mcp_config_json(url, cline.client),
+        json!({"mcpServers": {"computer-use-mini": {"type": "streamableHttp", "url": url}}})
+    );
+
     let mut pol = policy::PolicyConfig::default();
     pol.agents.push(policy::AgentProfile::test_fixture(
         "agent-1",

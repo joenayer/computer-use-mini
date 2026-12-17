@@ -44,7 +44,7 @@
 
 > Granular trackable GTM & 10,000-star distribution checklist: [docs/GTM_ENDSTATE.md](docs/GTM_ENDSTATE.md).
 
-- [x] **Multi-Client `--mcp-config` CLI & Admin API**: Generates ready-to-paste configs for `claude`, `cursor`, `vscode`, `gemini`, and `codex` (`codex-cli` alias) with `--agent`, `--local`, and `--port` overrides (verified Dec 16, 2026: Rust unit tests + live `tests/e2e_suite.py` CLI check).
+- [x] **Multi-Client `--mcp-config` CLI & Admin API (9-Client Parity)**: Generates ready-to-paste native configs for `claude`, `cursor`, `vscode`, `gemini`, `codex` (`codex-cli`), `opencode` (`open-code`), `windsurf`, `zed`, and `cline` across `--mcp-config`, `--init`, and `GET /api/admin/mcp-config` with `--agent`, `--local`, and `--port` overrides (verified Dec 16, 2026: 332/332 Rust unit tests + live CLI output).
 - [x] **CLI `--doctor --json` & `--status --json`**: Returns structured pass/fail diagnostics on both Linux and Windows (verified live Dec 16, 2026: `ok: true` on both hosts).
 - [x] **Homebrew, Scoop & `cargo-binstall` Distribution**: `brew install joenayer/tap/computer-use-mini`, `scoop install computer-use-mini`, and `[package.metadata.binstall]` overrides in `Cargo.toml` (verified via PR #18 & tap/bucket repos).
 - [x] **Flagship Website (`gh-pages`), `README.md` & 10 Merged Awesome-List PRs**: Interactive demo, 27s narrated launch video, 5 live directories (`mcpservers.org`, `glama.ai`, `ai-powered.com`, `claudepluginhub.com`, `libhunt.com`), and 10 merged external PRs (verified Dec 16, 2026).

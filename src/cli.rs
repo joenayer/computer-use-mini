@@ -17,9 +17,16 @@ pub(crate) enum McpClient {
     Vscode,
     Gemini,
     Codex,
+    Opencode,
+    Windsurf,
+    Zed,
+    Cline,
 }
 
 impl McpClient {
+    pub(crate) const SUPPORTED_LIST: &'static str =
+        "claude, cursor, vscode, gemini, codex, opencode, windsurf, zed, cline";
+
     pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "claude" => Ok(Self::Claude),
@@ -27,8 +34,13 @@ impl McpClient {
             "vscode" | "vs-code" => Ok(Self::Vscode),
             "gemini" => Ok(Self::Gemini),
             "codex" | "codex-cli" => Ok(Self::Codex),
+            "opencode" | "open-code" => Ok(Self::Opencode),
+            "windsurf" => Ok(Self::Windsurf),
+            "zed" => Ok(Self::Zed),
+            "cline" => Ok(Self::Cline),
             other => anyhow::bail!(
-                "unknown --client '{other}'. Supported clients: claude, cursor, vscode, gemini, codex"
+                "unknown --client '{other}'. Supported clients: {}",
+                Self::SUPPORTED_LIST
             ),
         }
     }
@@ -40,6 +52,10 @@ impl McpClient {
             Self::Vscode => "vscode",
             Self::Gemini => "gemini",
             Self::Codex => "codex",
+            Self::Opencode => "opencode",
+            Self::Windsurf => "windsurf",
+            Self::Zed => "zed",
+            Self::Cline => "cline",
         }
     }
 }
@@ -120,12 +136,9 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
         } else if args[i] == "--local" {
             out.local = true;
             i += 1;
-        } else if let Some(v) = take_flag_value(
-            args,
-            &mut i,
-            "--client",
-            "claude, cursor, vscode, gemini, or codex",
-        )? {
+        } else if let Some(v) =
+            take_flag_value(args, &mut i, "--client", McpClient::SUPPORTED_LIST)?
+        {
             if out.client.is_some() {
                 anyhow::bail!("duplicate --client flag");
             }
@@ -142,8 +155,9 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
             out.port = Some(parse_port_value(v)?);
         } else {
             anyhow::bail!(
-                "unexpected argument '{}' for --mcp-config. Expected optional --client <claude|cursor|vscode|gemini|codex>, --agent <id>, --local, and/or --port <port>",
-                args[i]
+                "unexpected argument '{}' for --mcp-config. Expected optional --client <{}>, --agent <id>, --local, and/or --port <port>",
+                args[i],
+                McpClient::SUPPORTED_LIST
             );
         }
     }
@@ -406,6 +420,18 @@ pub(crate) fn build_mcp_config_json(url: &str, client: Option<McpClient>) -> Val
         }
         Some(McpClient::Cursor) => json!({"mcpServers": {"computer-use-mini": {"url": url}}}),
         Some(McpClient::Gemini) => json!({"mcpServers": {"computer-use-mini": {"httpUrl": url}}}),
+        Some(McpClient::Opencode) => {
+            json!({"mcp": {"computer-use-mini": {"type": "remote", "url": url, "enabled": true}}})
+        }
+        Some(McpClient::Windsurf) => {
+            json!({"mcpServers": {"computer-use-mini": {"serverUrl": url}}})
+        }
+        Some(McpClient::Zed) => {
+            json!({"context_servers": {"computer-use-mini": {"source": "custom", "url": url}}})
+        }
+        Some(McpClient::Cline) => {
+            json!({"mcpServers": {"computer-use-mini": {"type": "streamableHttp", "url": url}}})
+        }
         Some(McpClient::Codex) | Some(McpClient::Claude) | None => {
             json!({"mcpServers": {"computer-use-mini": {"type": "http", "url": url}}})
         }
