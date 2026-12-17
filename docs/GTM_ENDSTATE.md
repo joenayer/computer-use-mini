@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **145+ total external PRs** · **64 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **147+ total external PRs** · **64 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -39,6 +39,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `libhunt.com/r/computer-use-mini` (verified live).
 
 ### High-Priority Open PRs Pending Merge
+- [ ] `serhii-londar/open-source-mac-os-apps#3058` (52,379 stars) — open, added alphabetically to `applications.json` (`development`, `utilities`) (Wave 43).
+- [ ] `davila7/claude-code-templates#2155` (35,071 stars) — open, added external plugin `cli-tool/components/plugins/productivity/computer-use-mini/source.json` pinned to `849b4af` (Wave 43).
 - [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
 - [ ] `ikaijua/Awesome-AITools#2103` (6,445 stars) — open, added to `### Browser & Computer Automation` (EN + CN) leveraging live `crates.io` & Official MCP Registry (Wave 38).
 - [ ] `ai-boost/awesome-harness-engineering#741` (5,382 stars) — open, added to `### Skills & MCP` framed around harness engineering token budget & safety guardrails (Wave 38).
@@ -111,7 +113,9 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `helloianneo/awesome-claude-code-skills` — unlocks at >10 stars.
 - [ ] `heilcheng/awesome-agent-skills` — unlocks at 20 stars + >14 days old.
 - [ ] `kaushikb11/awesome-llm-agents` — unlocks at 25 stars.
+- [ ] `tonyzedginidze/awesome-opensource-ai` (5,120 stars) — unlocks at 25 stars + >=30 days old (Jan 2027).
 - [ ] `ejboy/awesome-efficient-devtools` — unlocks at >=30 days old (Jan 2027) for AI-Assisted Development.
+- [ ] `0PandaDEV/awesome-windows` (3,289 stars) — unlocks at 50 stars.
 - [ ] `rust-unofficial/awesome-rust` — unlocks at 50 stars.
 - [ ] `hesreallyhim/awesome-claude-code` — unlocks Dec 21 or 100 stars.
 - [ ] `ChromeDevTools/awesome-chrome-devtools` — unlocks Dec 21.
