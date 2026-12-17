@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **17 merged/live external entries** · **151+ total external PRs** · **69 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **17 merged/live external entries** · **151+ total external PRs** · **70 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -19,7 +19,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
 ### Merged / Incorporated Live (17 Confirmed)
 - [x] `laolaoshiren/claude-code-skills-zh#87` (944 stars, incorporated on `main` at `09420e6` under `💻 开发效率` and live on `claude-skills.bt199.com/c/dev/` Dec 17, 2026).
-- [x] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars, verified merged Dec 17, 2026 — `skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
+- [x] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars, merged & verified live on `main` at `skills/computer-use-mini/SKILL.md`, 6,154 bytes, Dec 17, 2026).
 - [x] `HA2345567/awesome-autonomus-ai-agents#97` (17 stars, verified merged Dec 17, 2026).
 - [x] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars, incorporated on `main` at `9447b3b` across EN/ZH-CN/JA Dec 17, 2026).
 - [x] `NHTanvir/awesome-ai-dev-tools#12` (24 stars, verified merged Dec 17, 2026).
@@ -142,7 +142,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **69 Live Technical Replies**: Across `claude-code` (`#114964`, `#117593`, `#117657`, `#117986`), `codex` (`#68733`), `gemini-cli` (`#30825`), `modelcontextprotocol/servers` (`#5971`), `browser-use` (`#6635`, `#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`, `#1912`), `trycua/cua` (`#9518`, `#9638`, `#9642`, `#9645`, `#9658`, `#9659`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`, `#9712`; maintainer opened `#9719` referencing our Wayland/niri notes), `Skyvern-AI/skyvern` (`#10052`, `#10117`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 17, 2026; Wave 51 added `browser-use/browser-use#6635`).
+- [x] **70 Live Technical Replies**: Across `claude-code` (`#114964`, `#117593`, `#117657`, `#117986`), `codex` (`#68733`), `gemini-cli` (`#30825`), `modelcontextprotocol/servers` (`#5971`), `browser-use` (`#6635`, `#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`, `#1912`), `trycua/cua` (`#9518`, `#9638`, `#9642`, `#9645`, `#9658`, `#9659`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`, `#9712`; maintainer opened `#9719` referencing our Wayland/niri notes), `Skyvern-AI/skyvern` (`#10052`, `#10117`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`, `#1000`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 17, 2026; Wave 54 added `vercel-labs/agent-desktop#1000`).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
