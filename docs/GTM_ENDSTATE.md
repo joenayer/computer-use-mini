@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **16 merged/live external entries** · **151+ total external PRs** · **69 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **17 merged/live external entries** · **151+ total external PRs** · **69 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged / Incorporated Live (16 Confirmed)
+### Merged / Incorporated Live (17 Confirmed)
+- [x] `laolaoshiren/claude-code-skills-zh#87` (944 stars, incorporated on `main` at `09420e6` under `💻 开发效率` and live on `claude-skills.bt199.com/c/dev/` Dec 17, 2026).
 - [x] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars, verified merged Dec 17, 2026 — `skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
 - [x] `HA2345567/awesome-autonomus-ai-agents#97` (17 stars, verified merged Dec 17, 2026).
 - [x] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars, incorporated on `main` at `9447b3b` across EN/ZH-CN/JA Dec 17, 2026).
@@ -74,7 +75,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `collabnix/awesome-mcp-lists#687` (45 stars) — open, added under `### Web & Content` (Wave 37).
 - [ ] `cdxeve/awesome-computer-use-agents#26` (20 stars) — open, added under `### Desktop / OS Agents` (Wave 37).
 - [ ] `Epistates/awesome-mcp-devtools#42` (14 stars) — open, added under `### Development Tools` (Wave 37).
-- [ ] `laolaoshiren/claude-code-skills-zh#87` (944 stars) — open, added under `💻 开发效率` with full Chinese developer value & PR template (Wave 36).
 - [ ] `gendotnew/chrome-extensions#159` (483 stars) — open, added under `## Developer` (Wave 36).
 - [ ] `skyming/awesome-ai-agent#75` (343 stars) — open, added under `## 开源项目` (Wave 36).
 - [ ] `frangelbarrera/awesome-ai-agents#146` (23 stars) — open, added under `## 6. PC Control and Desktop Automation` (Wave 36).
