@@ -37,7 +37,7 @@
 - [x] **Rust Memory/Panic/Suppressor Safety & Cross-Compile**: `unsafe_code = "forbid"`, zero prod unwrap/expect calls, zero prod panic/stub/dbg macros, zero prod `#[allow(...)]`, and `x86_64-pc-windows-gnu` clippy clean (verified Dec 16, 2026: Guardrails #2/#14/#15/#27/#29/#30, 332/332 Rust tests).
 - [x] **DOM/UI XSS & CSP Hygiene**: Zero raw `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`, zero `eval()`, zero inline `on*=` handlers, and zero external CDNs in `ui.html` (verified Dec 16, 2026: Guardrails #9/#17/#23/#28).
 - [x] **Repo Contract Parity (`AGENTS.md`, `CONSTRAINTS.md`, `ENDSTATE.md`)**: Linked as mandatory pre-work reads and enforced by Guardrail #34 (verified Dec 16, 2026: 34/34 guardrails).
-- [ ] **Woodpecker CI Active Pipeline Registration**: Register `joenayer/computer-use-mini` in the local Woodpecker CI server (`http://127.0.0.1:8000`) so every push and PR automatically runs `.woodpecker/ci.yml` (currently only 4 sibling repos are registered).
+- [x] **Woodpecker CI Active Pipeline Registration**: Registered `joenayer/computer-use-mini` as repo #5 in local Woodpecker CI (`https://ci.jmcbinc.com/repos/5`) so every push and PR automatically runs `.woodpecker/ci.yml` (verified live Dec 16, 2026: Woodpecker CI Pipeline #10 on `fcc6682` passed 6/6 steps: `clone`, `guardrails-and-extension`, `check-and-test`, `windows-clippy-check`, `security-audit`, `release-build`).
 - [x] **Automated Live `cargo audit` Gate Verification**: `cargo audit --file Cargo.lock --deny warnings` scanned 243 crate dependencies with 0 vulnerabilities and 0 warnings (verified live Dec 16, 2026; `.woodpecker/ci.yml` enforces `--deny warnings`).
 
 ## P3 — Full MCP/CLI Agent Parity & Package Distribution
@@ -53,11 +53,11 @@
 - [ ] **`crates.io` Publish (`mini-mcpd`)**: Run `cargo login` and publish `mini-mcpd` (manual owner action).
 - [ ] **AUR Package Push (`computer-use-mini-bin`)**: Push verified `PKGBUILD`/`.SRCINFO` using `~/.ssh/aur` (manual owner action).
 - [ ] **Chrome Web Store Submission (`hdbpjccfacpdlaamhipjfojhdbgajike`)**: Publish draft MV3 extension via Chrome Web Store Developer Dashboard (manual owner action).
-- [ ] **Community Issues (#5 Arch AUR PKGBUILD, #6 Wayland Guide) & Launch Blasts**: Resolve community PRs and execute Show HN, r/LocalLLaMA, r/ClaudeAI, r/rust, and Dev.to launch posts once 1-click registries are green.
+- [ ] **Community Issue (#5 Arch AUR PKGBUILD) & Launch Blasts**: Resolve Issue #5 (`computer-use-mini-bin` AUR PKGBUILD; Issue #6 Wayland guide closed via `470efd4`) and execute Show HN, r/LocalLLaMA, r/ClaudeAI, r/rust, and Dev.to launch posts once 1-click registries are green.
 
 ## P4 — Footprint Budgets, Latency Ceilings & Secondary Polish
 - [x] **Daemon Memory Footprint (`< 20 MB` RSS/WS)**: `17.3 MB` RSS on Linux Mini and `13.56 MB` WS on Windows 11 Drive D (verified live Dec 16, 2026).
 - [x] **Warm `system_info` Latency (`< 50 ms`) & 20-Burst Concurrency**: `0.82 ms` warm on Linux (`20-Burst p50=3.5 ms, max=8.4 ms`) and `2.70 ms` warm on Windows (`20-Burst p50=3.4 ms, 0% errors`) (verified live Dec 16, 2026).
 - [x] **MCP Schema Token Budget (`< 5,000` est. tokens)**: 21 tools within ceiling at `4,415 / 5,000` estimated tokens (verified Dec 16, 2026: Guardrail #26).
 - [x] **MCP Schema Token Headroom (`< 4,500 / 5,000`)**: Trimmed redundant schema prose by 327 tokens (`18,968` → `17,660` chars, `4,415 / 5,000` est. tokens) with zero tool/parameter/enum removals (verified Dec 16, 2026: Guardrail #26, 332/332 Rust tests).
-- [ ] **Nix/NixOS `flake.nix` & Additional Client Guides**: Add `flake.nix` and expanded framework guides in `docs/guides/`.
+- [x] **Nix/NixOS `flake.nix` & Additional Client Guides**: Added `flake.nix` (`packages.default`, `apps.default`, `devShells.default`, `nixosModules.default`), `docs/guides/05-wayland-desktop-setup.md` (closing Issue #6), `docs/guides/06-framework-integrations.md` (Codex CLI, OpenCode, PydanticAI, LangGraph, NixOS), and updated `docs/guides/README.md` + `docs/CLIENTS.md` (verified Dec 16, 2026: commit `470efd4`, 34/34 guardrails, Woodpecker CI Pipeline #10 PASS).
