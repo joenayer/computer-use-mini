@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **14 merged/live external entries** · **151+ total external PRs** · **68 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **15 merged/live external entries** · **151+ total external PRs** · **68 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged / Incorporated Live (14 Confirmed)
+### Merged / Incorporated Live (15 Confirmed)
+- [x] `HA2345567/awesome-autonomus-ai-agents#97` (17 stars, verified merged Dec 17, 2026).
 - [x] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars, incorporated on `main` at `9447b3b` across EN/ZH-CN/JA Dec 17, 2026).
 - [x] `NHTanvir/awesome-ai-dev-tools#12` (24 stars, verified merged Dec 17, 2026).
 - [x] `haoruilee/awesome-agent-native-services#476` (563 stars, verified merged Dec 16, 2026).
@@ -47,7 +48,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `rothgar/awesome-tuis#1105` (21,275 stars) — open, added alphabetically under `AI Agents` highlighting `mini-mcpd --tui` (Wave 44).
 - [ ] `serhii-londar/open-source-mac-os-apps#3058` (52,379 stars) — open, added alphabetically to `applications.json` (`development`, `utilities`) (Wave 43).
 - [ ] `davila7/claude-code-templates#2155` (35,071 stars) — open, Greptile 5/5 + CI green; maintainer queued for manual capability review (no changes needed) (Wave 43–49).
-- [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Socket Security & Snyk checks green (`skills/computer-use-mini/SKILL.md` + MIT `LICENSE`).
+- [ ] `sickn33/agentic-awesome-skills#3297` (51.6k+ stars) — open, Wave 50 review fixes pushed in `1e919adf` (`source_type: community`, pinned `c7673ba12a5f5db692b744a889d8ef167e654c6f`, capability URL privacy + destructive-action confirmation guidance, PR body evidence sections updated).
 - [ ] `ikaijua/Awesome-AITools#2103` (6,445 stars) — open, added to `### Browser & Computer Automation` (EN + CN) leveraging live `crates.io` & Official MCP Registry (Wave 38).
 - [ ] `ai-boost/awesome-harness-engineering#741` (5,382 stars) — open, added to `### Skills & MCP` framed around harness engineering token budget & safety guardrails (Wave 38).
 - [ ] `toolleeo/awesome-cli-apps-in-a-csv#885` (2,705 stars) — open, added to `data/apps.csv` under `ai` (Wave 38).
@@ -63,7 +64,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `Agenta-AI/awesome-ai-agent-platforms#85` (185 stars) — open, added alphabetically under `## Browser agents` next to Browser Use & Skyvern (Wave 41).
 - [ ] `0xWelt/awesome-agent-ecosystem#614` (128 stars) — open, added `contents/agent-services/infrastructure/computer-use-mini.md` (Wave 41).
 - [ ] `JustInCache/awesome-mcp-collection#149` (22 stars) — open, added to `### 🌐 Web & Search` table (Wave 40).
-- [ ] `HA2345567/awesome-autonomus-ai-agents#97` (17 stars) — open, added to `### 5.1. Vision & Control (Browser / Computer / GUI Use)` (Wave 40).
 - [ ] `launchapp-dev/awesome-ai-coding-tools#168` (13 stars) — open, added alphabetically under `## Model Context Protocol (MCP)` (Wave 40).
 - [ ] `jim-schwoebel/awesome_ai_agents#660` (2,036 stars) — open, added alphabetically under `## Building -> ### Tools` (Wave 39).
 - [ ] `rohitg00/awesome-devops-mcp-servers#535` (1,032 stars) — open, added under `### 📂 Browser Automation` with Rust/OS legend badges (Wave 39).
