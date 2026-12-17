@@ -44,6 +44,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `philfung/awesome-computer-use#32` (25 stars) — open, added under `Frameworks`.
 - [ ] `karanb192/awesome-claude-skills#1059` (631 stars) — open, added under `Skill Collections`.
 - [ ] `Zijian-Ni/awesome-ai-agents-2026#170` (260 stars) — open, added under `Computer Use & Desktop Agents`.
+- [ ] `awesome-opencode/awesome-opencode#1169` (1.1k+ stars) — open, added `data/projects/computer-use-mini.yaml`.
 - [ ] `WenyuChiou/awesome-agentic-ai-zh#466` (9.2k+ stars) — open.
 - [ ] `yzfly/Awesome-MCP-ZH#1601` (7.9k+ stars) — open.
 - [ ] `0xNyk/awesome-hermes-agent#796` (6.1k+ stars) — open.
@@ -63,7 +64,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `LangGPT/awesome-claude-code#237` (278+ stars) — open, clean.
 - [ ] `GetBindu/awesome-claude-code-and-skills#496` (226+ stars) — open, clean.
 - [ ] `bilalonur/awesome-llm-os#7` (171+ stars) — open, clean.
-- [ ] `AlexMili/Awesome-MCP#511` (163+ stars) — open, 2/2 CI green.
+- [x] `AlexMili/Awesome-MCP#511` (163+ stars) — **MERGED** Dec 17, 2026.
 - [ ] `ithiria894/awesome-claude-code-workflows#52` (140+ stars) — updated to multi-primitive workflow recipe per `CONTRIBUTING.md` (`1993cf9`).
 - [ ] `aliammari1/awesome-ai-tools#793` (124+ stars) — open, clean.
 - [ ] `Kilo-Org/kilo-marketplace#1147` — review recommended by bot, awaiting maintainer merge.
