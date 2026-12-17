@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **154+ total external PRs** · **72 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **74 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -44,6 +44,11 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `PierrunoYT/awesome-ai-dev-tools#206` (84 stars, Agent Extensions).
 - [x] Technical reply on `anthropics/claude-code#112149` (comment `7821683669`, MV3 content-script routing vs. `chrome.debugger` infobar shift).
 - [x] Technical reply on `openai/codex#67613` (comment `7821684006`, UIA `since='latest'` diffs + batching vs. per-step screenshots).
+
+- [ ] `vanna-ai/Awesome-Vibe-Coding-CLI#48` (53 stars, Other Tools).
+- [ ] `Rvelamen/Awesome-AI-Tools#272` (26 stars, `data.json` MCP 服务).
+- [x] Technical reply on `trycua/cua#6823` (comment `7822866950`, Windows UIA pattern-only background gating & explicit `background_unavailable`).
+- [x] Technical reply on `trycua/cua#9192` (comment `7822867281`, skipping macOS focus restoration on AX-only actions + listen-only `CGEventTap`).
 
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
