@@ -34,7 +34,7 @@ Single safe Rust binary (`8.6 MB` Linux / `8.1 MB` Windows · `~8 MB` idle RAM �
 
 ## Quick Start (3 Steps, ~2 Minutes)
 
-### Package Managers (crates.io, Homebrew, Scoop & Arch AUR)
+### Package Managers (crates.io, Homebrew, Scoop, Nix, Arch AUR & Official MCP Registry)
 
 ```bash
 # Any OS with Rust / Cargo (or prebuilt via cargo-binstall)
@@ -54,10 +54,17 @@ scoop install computer-use-mini
 ```
 
 ```bash
+# Nix / NixOS
+nix run github:joenayer/computer-use-mini
+```
+
+```bash
 # Arch Linux (AUR — PKGBUILD in packaging/aur/)
 yay -S computer-use-mini-bin
 # or: paru -S computer-use-mini-bin
 ```
+
+Also listed in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=computer-use-mini)** as `io.github.joenayer/computer-use-mini`.
 
 ### 1. Install
 Copy and paste one command for your computer:
@@ -90,11 +97,13 @@ Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.27` and 
 
 ```bash
 mini-mcpd --init --preset gemini-safe --client gemini
-mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini>
+mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> --write
 mini-mcpd --doctor
 ```
 
 </details>
+
+> If `computer-use-mini` saved you from Docker/Node bloat or login-wall retries, consider starring the repo on GitHub. It helps more developers find it and unlocks community awesome-lists (`25★` / `50★` gates).
 
 ## Why `computer-use-mini`
 
@@ -121,10 +130,12 @@ Cloud AI apps (Gemini, Claude.ai, ChatGPT) usually accept a single remote HTTPS 
 | :--- | :--- | :--- |
 | **Gemini (Web / Custom MCP)** | Single HTTPS URL (Streamable HTTP) | Open `/ui`, pick **Gemini**, choose access & tunnel, paste the private URL |
 | **Claude.ai / ChatGPT Connectors** | Single HTTPS URL (Streamable HTTP) | In Desk, choose **Link → Copy URL** and paste into Custom MCP / Connectors |
-| **Gemini CLI** | Streamable HTTP (`httpUrl`) | `mini-mcpd --mcp-config --client gemini` |
-| **Claude Desktop / Claude Code** | Streamable HTTP (`url`) | `mini-mcpd --mcp-config --client claude` |
-| **Cursor / Windsurf** | Streamable HTTP (`mcpServers`) | `mini-mcpd --mcp-config --client cursor` |
-| **VS Code (Copilot MCP)** | Streamable HTTP (`servers`) | `mini-mcpd --mcp-config --client vscode` |
+| **Gemini CLI** | Streamable HTTP (`httpUrl`) | `mini-mcpd --mcp-config --client gemini --write` |
+| **Claude Desktop / Claude Code** | Streamable HTTP (`url`) | `mini-mcpd --mcp-config --client claude --write` |
+| **OpenAI Codex** | Streamable HTTP (`~/.codex/mcp.json`) | `mini-mcpd --mcp-config --client codex --write` |
+| **Cursor** | Streamable HTTP (`mcpServers`) | `mini-mcpd --mcp-config --client cursor --write` |
+| **VS Code (Copilot MCP)** | Streamable HTTP (`servers`) | `mini-mcpd --mcp-config --client vscode --write` |
+| **Windsurf / OpenCode / Zed / Cline** | Streamable HTTP | `mini-mcpd --mcp-config --client <windsurf\|opencode\|zed\|cline> --write` |
 
 Full client setup guides and permanent Cloudflare Tunnel instructions: **[docs/CLIENTS.md](docs/CLIENTS.md)**. Copy-pasteable prompt recipes: **[docs/USE_CASES.md](docs/USE_CASES.md)**.
 
@@ -150,7 +161,7 @@ Measured on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_W
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms (**7.7x faster**) |
-| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 44+ ext unit · 325+ Rust tests · 32/32 guardrails · 0 CVEs** | — |
+| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 45/45 ext unit · 340+ Rust tests · 39/39 guardrails · 0 CVEs** | — |
 
 ### Same-Host Competing MCP Servers
 
@@ -230,7 +241,7 @@ Start-ScheduledTask -TaskName "ComputerUseMiniMcp"
 
 ```bash
 cargo build --release --locked
-bash scripts/check_guardrails.sh   # 37/37 codified guardrails
+bash scripts/check_guardrails.sh   # 39/39 codified guardrails
 make verify && make verify-win
 make test-ext                      # tests/ext_unit_tests.mjs (extension JS unit tests)
 make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome hostile-DOM E2E)
@@ -261,3 +272,5 @@ See **[SECURITY.md](SECURITY.md)**, **[ARCHITECTURE.md](ARCHITECTURE.md)**, **[d
 ## License
 
 Dual-licensed under **[MIT](LICENSE)** or **[Apache-2.0](LICENSE-APACHE)**. See [CITATION.cff](CITATION.cff) and [`llms.txt`](llms.txt).
+
+If you find this useful, please **star** [`joenayer/computer-use-mini`](https://github.com/joenayer/computer-use-mini) so other builders can discover it.

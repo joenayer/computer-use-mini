@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 16, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **145+ total external PRs** · **61 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI #16 6/6 PASS** · **38/38 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **4 stars** · **2 forks** · **203 clones (103 unique)** · **74 views (13 unique)** · **12 merged external PRs** · **145+ total external PRs** · **64 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -119,8 +119,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `JackyST0/awesome-agent-skills` — unlocks at 512 stars.
 
 ## P2 — High-Intent Conversion Assets & Competitive Positioning
-- [x] **Flagship Website (`gh-pages`)**: Interactive demo, 27s narrated launch video, `before-after-card.png` OG/Twitter card, and `#compare` table vs OpenAI Skydive, `browser-use`, and Playwriter (verified live at `cee5aa7`).
-- [x] **`README.md` Hero Bar, Install Commands & Competitor Table**: Homebrew/Scoop/`cargo-binstall`, `gpt-6.2-sol` benchmark, and OpenAI Skydive / `browser-use` / Playwriter comparison table (verified merged via PR #20).
+- [x] **Flagship Website (`gh-pages`)**: Interactive demo, 27s narrated launch video, `before-after-card.png` OG/Twitter card, `#compare` table vs OpenAI Skydive, Gemini Computer Use, `browser-use`, and Playwriter, plus `crates.io`/`cargo-binstall`, Nix/AUR, 9-client `--mcp-config --write`, Official MCP Registry footer link, and `>= 25` star display gate (verified live at `4fa2140`).
+- [x] **`README.md` Hero Bar, Install Commands, Star CTA & Guardrail #39**: Homebrew/Scoop/`cargo-binstall`/Nix/AUR/Official MCP Registry, 9-client `--mcp-config --write` matrix, star conversion callouts, and Guardrail #39 parity check (Wave 43, PR #41).
 - [x] **Codex Plugin Manifest Validation**: `.codex-plugin/plugin.json` with `interface.composerIcon` & `interface.logo` (verified merged via PR #19).
 - [x] **Discussion #2 Workflow Recipes**: Seeded with 2 copy-paste recipes (signed-in SaaS export & background PTY + live Chrome console check).
 - [x] **Gemini Computer Use (Mac-Only) Counter-Positioning**: Added Gemini Computer Use column to `README.md` + `gh-pages` `#compare` and staged `copy/gemini-computer-use-windows-angle.md` + `articles/04-gemini-computer-use-for-windows-and-linux.md` targeting Windows/Linux/non-US Gemini users.
@@ -133,7 +133,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Discord Communities**: MCP, Claude Code, Codex, and Rust developer servers.
 
 ## P4 — Organic GitHub Community Replies (Ongoing, Value-First)
-- [x] **47 Live Technical Replies**: Across `claude-code` (`#114964`, `#117986`), `codex`, `gemini-cli`, `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`), `trycua/cua` (`#9638`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 16, 2026).
+- [x] **64 Live Technical Replies**: Across `claude-code` (`#114964`, `#117986`), `codex` (`#68733`), `gemini-cli` (`#30825`), `modelcontextprotocol/servers` (`#5971`), `browser-use` (`#6701`), `playwriter` (`#140`, `#149`, `#151`, `#153`, `#156`, `#157`), `playwright-mcp` (`#1907`, `#1910`, `#1911`, `#1912`), `trycua/cua` (`#9518`, `#9638`, `#9642`, `#9645`, `#9658`, `#9659`, `#9664`, `#9666`, `#9668`, `#9669`, `#9670`, `#9701`), `Skyvern-AI/skyvern` (`#10052`), `vercel-labs/agent-desktop` (`#904`, `#951`, `#996`), `cline`, `openbot`, `deepseek-harness`, and `mistral-vibe` (verified Dec 17, 2026; Wave 43 added `#9645`, `#9659`, `#10052` and resolved Greptile trilingual/Taiwan wording feedback on `WenyuChiou/awesome-agentic-ai-zh#466` in `ab489cd`).
 - [ ] **Weekly Fresh-Issue Sweep**: Answer 3-5 newly opened browser-focus, session-auth, remote-relay, or token-bloat issues across competing repos each week.
 
 ## P5 — Newsletters (16 Sent — Paused Per User Rule, No Email Prompts)
