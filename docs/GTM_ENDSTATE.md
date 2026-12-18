@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **75 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **76 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -54,6 +54,9 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] Multi-channel launch kit added at [`docs/LAUNCH_KIT.md`](LAUNCH_KIT.md) (`Show HN`, Reddit `r/LocalLLaMA`/`r/ClaudeAI`/`r/mcp`, Dev.to deep-dive outline, X short-video copy).
 
 - [x] **Dev.to article published live (`dev.to/joenayer`)**: [Why we stopped attaching chrome.debugger on every turn](https://dev.to/joenayer/why-we-stopped-attaching-chromedebugger-on-every-turn-2j3e) (`#ai #opensource #mcp #rust`, authenticated via GitHub OAuth Dec 17, 2026).
+
+- [x] Technical reply on `openbot-hub/openbot#15485` (extension-first tab-group bridge + revocable human takeover for already-open Chrome).
+- [x] Closed/declined tracked: `github/awesome-copilot#7256` (`aaronpowell`, Dec 17 `23:53Z` — note for future skills: use `cargo install mini-mcpd` and port `8790`, not `computer-use-mini` / `8787`).
 
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
