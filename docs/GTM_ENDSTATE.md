@@ -53,6 +53,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] Technical reply on `openai/codex#48739` (comment `7822904411`, decoupling `AXUIElement` observation from persistent `ScreenCaptureKit` streams to avoid `WindowServer` `IOSurface` retention).
 - [x] Multi-channel launch kit added at [`docs/LAUNCH_KIT.md`](LAUNCH_KIT.md) (`Show HN`, Reddit `r/LocalLLaMA`/`r/ClaudeAI`/`r/mcp`, Dev.to deep-dive outline, X short-video copy).
 
+- [x] **Dev.to article published live (`dev.to/joenayer`)**: [Why we stopped attaching chrome.debugger on every turn](https://dev.to/joenayer/why-we-stopped-attaching-chromedebugger-on-every-turn-2j3e) (`#ai #opensource #mcp #rust`, authenticated via GitHub OAuth Dec 17, 2026).
+
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
 - [x] `glama.ai/mcp/servers/joenayer/computer-use-mini` (verified live).
