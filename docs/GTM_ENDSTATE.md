@@ -65,6 +65,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 
 - [x] **`Jenqyang/Awesome-AI-Agents#1137` merged** (`2026-12-18T05:08Z`, Applications > Tools).
 
+- [x] **`Epistates/awesome-mcp-devtools#42` merged** (`2026-12-18T05:27Z`).
+
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
 - [x] `glama.ai/mcp/servers/joenayer/computer-use-mini` (verified live).
