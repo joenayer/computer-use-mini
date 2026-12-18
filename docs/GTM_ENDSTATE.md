@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **76 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **77 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -66,6 +66,9 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] **`Jenqyang/Awesome-AI-Agents#1137` merged** (`2026-12-18T05:08Z`, Applications > Tools).
 
 - [x] **`Epistates/awesome-mcp-devtools#42` merged** (`2026-12-18T05:27Z`).
+
+- [x] **`unpluggedcoder/awesome-rust-tools#100` merged** (`2026-12-18T09:27Z`, Dev-Utilities).
+- [x] Maintainer reply on `alvinreal/awesome-openclaw#166` (`v0.10.27` `2026-12-14`, `ad5f99b` `2026-12-17`, port `8790` correction).
 
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
