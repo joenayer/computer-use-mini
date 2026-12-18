@@ -70,6 +70,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] **`unpluggedcoder/awesome-rust-tools#100` merged** (`2026-12-18T09:27Z`, Dev-Utilities).
 - [x] Maintainer reply on `alvinreal/awesome-openclaw#166` (`v0.10.27` `2026-12-14`, `ad5f99b` `2026-12-17`, port `8790` correction).
 
+- [x] **`MobinX/awesome-mcp-list` live** (`94aaae5`, `2026-12-18T14:04Z`, added to 🌐 Browser Control via `#2052`).
+
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
 - [x] `glama.ai/mcp/servers/joenayer/computer-use-mini` (verified live).
