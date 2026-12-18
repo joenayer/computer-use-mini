@@ -63,6 +63,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
   - `Rvelamen/Awesome-AI-Tools#272` (`02:53Z`)
   - `0xWelt/awesome-agent-ecosystem#614` (`02:34Z`)
 
+- [x] **`Jenqyang/Awesome-AI-Agents#1137` merged** (`2026-12-18T05:08Z`, Applications > Tools).
+
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
 - [x] `glama.ai/mcp/servers/joenayer/computer-use-mini` (verified live).
