@@ -58,6 +58,11 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] Technical reply on `openbot-hub/openbot#15485` (extension-first tab-group bridge + revocable human takeover for already-open Chrome).
 - [x] Closed/declined tracked: `github/awesome-copilot#7256` (`aaronpowell`, Dec 17 `23:53Z` — note for future skills: use `cargo install mini-mcpd` and port `8790`, not `computer-use-mini` / `8787`).
 
+- [x] **3 new external merges confirmed (Dec 18, 2026 UTC)**:
+  - `toolsdk-ai/toolsdk-mcp-registry#2129` (`03:11Z`)
+  - `Rvelamen/Awesome-AI-Tools#272` (`02:53Z`)
+  - `0xWelt/awesome-agent-ecosystem#614` (`02:34Z`)
+
 ### Confirmed Live Directories (5)
 - [x] `mcpservers.org/servers/joenayer/computer-use-mini` (verified live).
 - [x] `glama.ai/mcp/servers/joenayer/computer-use-mini` (verified live).
