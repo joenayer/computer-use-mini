@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 20, 2026 — Wave 78):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,629 clones (497 unique)** · **140 views (36 unique)** · **30 confirmed merged/live external entries** · **159+ total external PRs** · **79 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 85):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **31 confirmed merged/live external entries** · **160+ total external PRs** · **81 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged / Incorporated Live (30 Confirmed)
+### Merged / Incorporated Live (31 Confirmed)
+- [x] `philfung/awesome-computer-use` (live in README Frameworks table, verified Dec 20, 2026).
 - [x] `davila7/claude-code-templates#2155` (35,135 stars, 4,425 forks — `Add plugin: productivity/computer-use-mini (external)`, merged Dec 20, 2026 `04:41Z`).
 - [x] `thechampagne/awesome-windows#255` (Developer Tools, merged Dec 19, 2026 `18:55Z`).
 - [x] `mcpHQ/awesome-mcp-servers#1624` (merged Dec 19, 2026 `15:42Z`).
@@ -57,7 +58,14 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] Technical reply on `openai/codex#67613` (comment `7821684006`, UIA `since='latest'` diffs + batching vs. per-step screenshots).
 
 - [ ] `vanna-ai/Awesome-Vibe-Coding-CLI#48` (53 stars, Other Tools).
-- [ ] `Rvelamen/Awesome-AI-Tools#272` (26 stars, `data.json` MCP 服务).
+- [x] `Rvelamen/Awesome-AI-Tools#272` (26 stars, `data.json` MCP 服务, merged Dec 18, 2026).
+
+### Wave 84–85 High-Intent Traffic & Reviews (Dec 20, 2026)
+- [ ] `rust-lang/this-week-in-rust#9208` (*This Week in Rust 683*, 2026-12-23 draft — submits live Dev.to article *Why we stopped attaching chrome.debugger on every turn*; `Run Markdown Checks` & `Run zizmor` PASS).
+- [ ] `alvinreal/awesome-openclaw#166` (`verdict=approved` Dec 20, 2026 `08:15Z` after live `OpenClaw 2026.9.5` verification; awaiting maintainer merge).
+- [x] Technical reply on `anthropics/claude-code#118953` (comment `7885680723`, local Streamable HTTP fallback for cloud project threads missing Chrome tools).
+- [x] Technical reply on `trycua/cua#9765` (comment `7885686082`, decoupling keyboard dispatch from pointer-capture guards on Hyprland modal locks).
+- [ ] Zero-index directory submissions: `smithery.ai`, `pulsemcp.com`, and `mcp.so` (confirmed not yet indexed on Google as of Dec 20, 2026).
 - [x] Technical reply on `trycua/cua#6823` (comment `7822866950`, Windows UIA pattern-only background gating & explicit `background_unavailable`).
 - [x] Technical reply on `trycua/cua#9192` (comment `7822867281`, skipping macOS focus restoration on AX-only actions + listen-only `CGEventTap`).
 
