@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 20, 2026 — Wave 88):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **32 confirmed merged/live external entries** · **160+ total external PRs** · **84 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 89):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **33 confirmed merged/live external entries** · **160+ total external PRs** · **84 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -118,7 +118,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `YSGStudyHards/Awesome-Tools#426` (1,234 stars) — open, added to `## 🤖AI实用效率工具` table (Wave 42).
 - [ ] `glincker/awesome-selfhosted-ai#70` (321 stars) — open, added alphabetically under `## MCP Servers and Gateways` (Wave 42).
 - [ ] `jaywcjlove/awesome-mac#6114` (121,123 stars) — open, added alphabetically under `## AI Tools` across all 5 localized READMEs (EN/ZH/JA/KO/PT) (Wave 41).
-- [ ] `hanishrao/collective-ai-tools#822` (266 stars) — open, added alphabetically under `## Developer Tools` with `#free` `#opensource` `#mcp` tags (Wave 41).
+- [x] `hanishrao/collective-ai-tools#822` (266 stars) — **MERGED** Dec 20, 2026 `15:18Z` (`## Developer Tools`, `#free` `#opensource` `#mcp`, Wave 41).
 - [ ] `Agenta-AI/awesome-ai-agent-platforms#85` (185 stars) — open, added alphabetically under `## Browser agents` next to Browser Use & Skyvern (Wave 41).
 - [ ] `0xWelt/awesome-agent-ecosystem#614` (128 stars) — open, added `contents/agent-services/infrastructure/computer-use-mini.md` (Wave 41).
 - [ ] `JustInCache/awesome-mcp-collection#149` (22 stars) — open, added to `### 🌐 Web & Search` table (Wave 40).
