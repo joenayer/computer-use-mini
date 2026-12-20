@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 17, 2026):** `v0.10.27` · **5 stars** · **2 forks** · **451 clones (203 unique)** · **124 views (23 unique)** · **19 merged/live external entries** · **156+ total external PRs** · **77 organic GitHub comments** · **5 live directories** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 19, 2026 — Wave 77):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,629 clones (497 unique)** · **140 views (36 unique)** · **29 confirmed merged/live external entries** · **159+ total external PRs** · **79 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,17 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged / Incorporated Live (19 Confirmed)
+### Merged / Incorporated Live (29 Confirmed)
+- [x] `thechampagne/awesome-windows#255` (Developer Tools, merged Dec 19, 2026 `18:55Z`).
+- [x] `mcpHQ/awesome-mcp-servers#1624` (merged Dec 19, 2026 `15:42Z`).
+- [x] `Sami-Uysal/awesome-open-ai-developer-tools#153` (Agent Sandboxes & Browser Control, merged Dec 19, 2026 `12:53Z`).
+- [x] `MobinX/awesome-mcp-list#2052` (Browser Control, live at `94aaae5`, Dec 18, 2026 `14:04Z`).
+- [x] `unpluggedcoder/awesome-rust-tools#100` (merged Dec 18, 2026 `09:27Z`).
+- [x] `Epistates/awesome-mcp-devtools#42` (merged Dec 18, 2026 `05:27Z`).
+- [x] `Jenqyang/Awesome-AI-Agents#1137` (merged Dec 18, 2026 `05:08Z`).
+- [x] `toolsdk-ai/toolsdk-mcp-registry#2129` (merged Dec 18, 2026 `03:11Z`).
+- [x] `Rvelamen/Awesome-AI-Tools#272` (merged Dec 18, 2026 `02:53Z`).
+- [x] `0xWelt/awesome-agent-ecosystem#614` (merged Dec 18, 2026 `02:34Z`).
 - [x] `AIAnytime/Awesome-MCP-Servers#1204` (`#1168` also merged, 99 stars, verified merged Dec 17, 2026 `19:31:31Z`).
 - [x] `mcpHQ/awesome-mcp-servers#1693` (138 stars, verified merged Dec 17, 2026 `19:22:35Z`).
 - [x] `laolaoshiren/claude-code-skills-zh#87` (944 stars, incorporated on `main` at `09420e6` under `💻 开发效率` and live on `claude-skills.bt199.com/c/dev/` Dec 17, 2026).
@@ -187,3 +197,10 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] **`flake.nix` for Nix/NixOS**: `nix run github:joenayer/computer-use-mini` + `nixosModules.default` (verified Dec 16, 2026, enforced by Guardrail #35).
 - [x] **Expanded Client Guides**: Added `docs/guides/05-wayland-desktop-setup.md`, `docs/guides/06-framework-integrations.md`, and `docs/CLIENTS.md` (verified Dec 16, 2026, Issue #6 closed).
 - [x] **Good-First-Issue Triage**: Shipped `packaging/aur/PKGBUILD` + `.SRCINFO` closing `#5` (Arch AUR) and `docs/guides/05-wayland-desktop-setup.md` closing `#6` (Wayland guide) — 0 open issues remaining.
+
+### Wave 76–77 PRs, Verification & Technical Replies (Dec 19–20, 2026)
+- [ ] `HarnessMD/awesome-agent-capabilities#65` (1-line surgical addition to `data/wave3.json`, `node scripts/check.mjs` passed 7,108 items).
+- [ ] `jamesmurdza/awesome-ai-devtools#1802` (clean replacement for bot-closed `#1734`, rebased with template filled).
+- [x] OpenClaw live test verified and posted on `alvinreal/awesome-openclaw#166` (`issuecomment-7878000098`): `mini-mcpd 0.10.27` + `OpenClaw 2026.9.5` over `streamable-http`, `openclaw mcp probe` (`21 tools, prompts, Codex approval auto`), `openclaw mcp doctor` (`ok`).
+- [x] Technical reply on `browser-use/browser-use#6749` (`issuecomment-7877200862`, multi-agent personal Chrome attribution & tab-group isolation).
+- [x] Technical reply on `anthropics/claude-code#118566` (`issuecomment-7877200956`, local Windows Chrome bridge fallback).
