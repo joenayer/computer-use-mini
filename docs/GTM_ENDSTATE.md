@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 20, 2026 — Wave 93):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **34 confirmed merged/live external entries** · **160+ total external PRs** · **86 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 94):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **34 confirmed merged/live external entries** · **160+ total external PRs** · **88 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -222,3 +222,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] Technical reply on `trycua/cua#9820` (`issuecomment-7893841397`, Chromium click-to-type focus verification & atomic MV3 bridge fill).
 - [x] Technical reply on `trycua/cua#9832` (`issuecomment-7893841535`, Windows `PrintWindow` vs `WGC`/`DXGI` DPI content-scale normalization & explicit capture metadata).
 - [ ] `Dominic789654/awesome-deepseek-harness` (465 stars, daily merges, dedicated `docs/categories/mcp-servers.md`) — CI (`validate-pr.yml`) requires `dsh` in repo topics; repo is currently at 20/20 topics (awaiting owner OK to swap 1 topic such as `open-source` -> `dsh`).
+
+### Wave 94 Technical Replies & Triage (Dec 20, 2026)
+- [x] Technical reply on `anthropics/claude-code#119075` (`issuecomment-7894919994`, Windows `CREATE_NO_WINDOW` / `windowsHide: true` spawn centralization + guardrail pattern).
+- [x] Technical reply on `anthropics/claude-code#119063` (`issuecomment-7894920188`, Windows NTFS `EBUSY` worktree cwd lock by stdio MCP children + Streamable HTTP daemon workaround).
+- [x] Triaged `browser-use/browser-use#6749` notification (our earlier reply received `+1`; contributor `faizan-ali-dev` asked maintainer for assignment — no duplicate reply needed).
