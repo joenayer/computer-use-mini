@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 20, 2026 — Wave 91):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **34 confirmed merged/live external entries** · **160+ total external PRs** · **84 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 93):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **34 confirmed merged/live external entries** · **160+ total external PRs** · **86 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged / Incorporated Live (31 Confirmed)
+### Merged / Incorporated Live (34 Confirmed)
 - [x] `philfung/awesome-computer-use` (live in README Frameworks table, verified Dec 20, 2026).
 - [x] `davila7/claude-code-templates#2155` (35,135 stars, 4,425 forks — `Add plugin: productivity/computer-use-mini (external)`, merged Dec 20, 2026 `04:41Z`).
 - [x] `thechampagne/awesome-windows#255` (Developer Tools, merged Dec 19, 2026 `18:55Z`).
@@ -217,3 +217,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] OpenClaw live test verified and posted on `alvinreal/awesome-openclaw#166` (`issuecomment-7878000098`): `mini-mcpd 0.10.27` + `OpenClaw 2026.9.5` over `streamable-http`, `openclaw mcp probe` (`21 tools, prompts, Codex approval auto`), `openclaw mcp doctor` (`ok`).
 - [x] Technical reply on `browser-use/browser-use#6749` (`issuecomment-7877200862`, multi-agent personal Chrome attribution & tab-group isolation).
 - [x] Technical reply on `anthropics/claude-code#118566` (`issuecomment-7877200956`, local Windows Chrome bridge fallback).
+
+### Wave 93 Screening & Technical Replies (Dec 20, 2026)
+- [x] Technical reply on `trycua/cua#9820` (`issuecomment-7893841397`, Chromium click-to-type focus verification & atomic MV3 bridge fill).
+- [x] Technical reply on `trycua/cua#9832` (`issuecomment-7893841535`, Windows `PrintWindow` vs `WGC`/`DXGI` DPI content-scale normalization & explicit capture metadata).
+- [ ] `Dominic789654/awesome-deepseek-harness` (465 stars, daily merges, dedicated `docs/categories/mcp-servers.md`) — CI (`validate-pr.yml`) requires `dsh` in repo topics; repo is currently at 20/20 topics (awaiting owner OK to swap 1 topic such as `open-source` -> `dsh`).
