@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 20, 2026 — Wave 89):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **33 confirmed merged/live external entries** · **160+ total external PRs** · **84 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 91):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **34 confirmed merged/live external entries** · **160+ total external PRs** · **84 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -129,7 +129,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `alternbits/awesome-ai-agents#121` (158 stars) — open, added `data/computer-use-mini.yml` per `CONTRIBUTING.md` (Wave 39).
 - [ ] *(Scheduled unlock `2026-12-21`)* `hesreallyhim/awesome-claude-code` (60.1k+ stars) — eligible once repo reaches 14-day age gate.
 - [ ] `xyNNN/awesome-chrome#334` (133 stars) — open; owner requested live Chrome Web Store listing link before merging (Wave 45 acknowledged).
-- [ ] `collabnix/awesome-mcp-lists#687` (45 stars) — open, added under `### Web & Content` (Wave 37).
+- [x] `collabnix/awesome-mcp-lists` (45 stars) — **LIVE** in README `### Web & Content` row 66 (PR `#687` closed Dec 20, 2026 `17:34Z` after entry landed on `main`).
 - [ ] `cdxeve/awesome-computer-use-agents#26` (20 stars) — open, added under `### Desktop / OS Agents` (Wave 37).
 - [ ] `Epistates/awesome-mcp-devtools#42` (14 stars) — open, added under `### Development Tools` (Wave 37).
 - [ ] `gendotnew/chrome-extensions#159` (483 stars) — open, added under `## Developer` (Wave 36).
