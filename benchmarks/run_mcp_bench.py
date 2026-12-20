@@ -10,11 +10,13 @@ benchmarks/fixture_server.py.
 import argparse
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -130,31 +132,78 @@ def mcp_tools_to_openai(tools):
     ]
 
 
+def _stop_process(proc, timeout=5):
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=timeout)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=timeout)
+        except Exception:
+            pass
+
+
 class StdioMcpClient:
-    def __init__(self, cmd, name):
+    def __init__(self, cmd, name, rpc_timeout=45.0):
         self.name = name
+        self.rpc_timeout = rpc_timeout
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
         self._id = 0
-        self._init()
+        self._stdout_queue = queue.Queue()
+        self._reader_thread = threading.Thread(
+            target=self._read_stdout_loop,
+            name=f"mcp-stdout-{name}",
+            daemon=True,
+        )
+        try:
+            self._reader_thread.start()
+            self._init()
+        except BaseException:
+            self.close()
+            raise
 
-    def _rpc(self, method, params=None):
+    def _read_stdout_loop(self):
+        try:
+            stdout = self.proc.stdout
+            if stdout is None:
+                return
+            for line in stdout:
+                self._stdout_queue.put(line)
+        except Exception:
+            pass
+        finally:
+            self._stdout_queue.put(None)
+
+    def _rpc(self, method, params=None, timeout=None):
         self._id += 1
         req = {"jsonrpc": "2.0", "id": self._id, "method": method}
         if params is not None:
             req["params"] = params
         self.proc.stdin.write(json.dumps(req) + "\n")
         self.proc.stdin.flush()
-        deadline = time.time() + 45
-        while time.time() < deadline:
-            line = self.proc.stdout.readline()
-            if not line:
+        timeout_s = self.rpc_timeout if timeout is None else timeout
+        deadline = time.monotonic() + timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"{self.name}: timeout waiting for {method}")
+            try:
+                line = self._stdout_queue.get(timeout=remaining)
+            except queue.Empty:
+                raise TimeoutError(f"{self.name}: timeout waiting for {method}") from None
+            if line is None:
                 raise RuntimeError(f"{self.name}: EOF from stdio MCP")
             line = line.strip()
             if not line or not line.startswith("{"):
@@ -165,7 +214,6 @@ class StdioMcpClient:
                 continue
             if msg.get("id") == self._id:
                 return msg
-        raise TimeoutError(f"{self.name}: timeout waiting for {method}")
 
     def _init(self):
         self._rpc(
@@ -195,14 +243,18 @@ class StdioMcpClient:
         return get_rss_mb(self.proc.pid)
 
     def close(self):
-        try:
-            self.proc.terminate()
-            self.proc.wait(timeout=5)
-        except Exception:
-            try:
-                self.proc.kill()
-            except Exception:
-                pass
+        _stop_process(self.proc, timeout=5)
+        if (
+            self._reader_thread.is_alive()
+            and threading.current_thread() is not self._reader_thread
+        ):
+            self._reader_thread.join(timeout=1.0)
+        for stream in (self.proc.stdin, self.proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
 
 
 class HttpMcpClient:
@@ -211,14 +263,18 @@ class HttpMcpClient:
         self.proc = proc
         self.name = name
         self._id = 0
-        self._rpc(
-            "initialize",
-            {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "mcp-bench", "version": "1.0"},
-            },
-        )
+        try:
+            self._rpc(
+                "initialize",
+                {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "mcp-bench", "version": "1.0"},
+                },
+            )
+        except BaseException:
+            self.close()
+            raise
 
     def _rpc(self, method, params=None):
         self._id += 1
@@ -246,14 +302,7 @@ class HttpMcpClient:
         return get_rss_mb(self.proc.pid)
 
     def close(self):
-        try:
-            self.proc.terminate()
-            self.proc.wait(timeout=5)
-        except Exception:
-            try:
-                self.proc.kill()
-            except Exception:
-                pass
+        _stop_process(self.proc, timeout=5)
 
 
 def make_tasks(fixture_url: str, work_dir: Path, arm_name: str):
@@ -474,6 +523,10 @@ def start_mini_mcpd(binary: Path, work_dir: Path, port: int, cdp_port: int, poli
         except Exception:
             time.sleep(0.15)
     proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
     raise RuntimeError(f"mini-mcpd failed to start on :{port}")
 
 
