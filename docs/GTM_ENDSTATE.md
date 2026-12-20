@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 19, 2026 — Wave 77):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,629 clones (497 unique)** · **140 views (36 unique)** · **29 confirmed merged/live external entries** · **159+ total external PRs** · **79 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 78):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,629 clones (497 unique)** · **140 views (36 unique)** · **30 confirmed merged/live external entries** · **159+ total external PRs** · **79 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -17,7 +17,8 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] **Windows Code Signing (Optional Post-WinGet)**: Sign `mini-mcpd.exe` to permanently eliminate SmartScreen and Defender warnings on future releases.
 
 ## P1 — High-Star Awesome Lists, Plugin Marketplaces & Live Directories
-### Merged / Incorporated Live (29 Confirmed)
+### Merged / Incorporated Live (30 Confirmed)
+- [x] `davila7/claude-code-templates#2155` (35,135 stars, 4,425 forks — `Add plugin: productivity/computer-use-mini (external)`, merged Dec 20, 2026 `04:41Z`).
 - [x] `thechampagne/awesome-windows#255` (Developer Tools, merged Dec 19, 2026 `18:55Z`).
 - [x] `mcpHQ/awesome-mcp-servers#1624` (merged Dec 19, 2026 `15:42Z`).
 - [x] `Sami-Uysal/awesome-open-ai-developer-tools#153` (Agent Sandboxes & Browser Control, merged Dec 19, 2026 `12:53Z`).
