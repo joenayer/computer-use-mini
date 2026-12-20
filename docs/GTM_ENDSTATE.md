@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 20, 2026 — Wave 87):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **31 confirmed merged/live external entries** · **160+ total external PRs** · **84 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 88):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **32 confirmed merged/live external entries** · **160+ total external PRs** · **84 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -41,6 +41,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] `AlexMili/Awesome-MCP#511` (163 stars, verified merged Dec 17, 2026).
 - [x] `hashgraph-online/awesome-codex-plugins#971` (verified merged Dec 16, 2026).
 - [x] `hashgraph-online/awesome-ai-plugins#1906` (verified merged).
+- [x] `rohitg00/awesome-claude-code-toolkit#1094` (2,917 stars — merged Dec 20, 2026 `14:12Z`, live in README Ecosystem table).
 - [x] `Piebald-AI/awesome-gemini-cli#547` (verified merged).
 - [x] `Piebald-AI/awesome-gemini-cli-extensions#238` (verified merged).
 - [x] `TensorBlock/awesome-mcp-servers#9805` (verified merged).
