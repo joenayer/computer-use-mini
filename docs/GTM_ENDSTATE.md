@@ -2,7 +2,7 @@
 
 Ordered strictly by **highest ROI / download & star impact first**, minor polish last. Companion to [ENDSTATE.md](../ENDSTATE.md) (engineering & reliability roadmap).
 
-**Baseline (Dec 20, 2026 — Wave 85):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **31 confirmed merged/live external entries** · **160+ total external PRs** · **81 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
+**Baseline (Dec 20, 2026 — Wave 86):** `v0.10.27` (`v0.10.28` prepped on `main @ a368477`) · **5 stars** · **2 forks** · **1,709 clones (529 unique)** · **149 views (42 unique)** · **31 confirmed merged/live external entries** · **160+ total external PRs** · **82 organic GitHub comments** · **5 live directories** · **1 live Dev.to article** · **16 newsletters contacted** (paused — no email prompts) · **Woodpecker CI green** · **39/39 guardrails**.
 
 ## P0 — Zero-Friction Package Managers & Store Registries (Highest Conversion Multiplier)
 - [x] **Homebrew Tap (`joenayer/homebrew-tap`)**: `brew install joenayer/tap/computer-use-mini` (verified live on macOS + Linux).
@@ -65,6 +65,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `alvinreal/awesome-openclaw#166` (`verdict=approved` Dec 20, 2026 `08:15Z` after live `OpenClaw 2026.9.5` verification; awaiting maintainer merge).
 - [x] Technical reply on `anthropics/claude-code#118953` (comment `7885680723`, local Streamable HTTP fallback for cloud project threads missing Chrome tools).
 - [x] Technical reply on `trycua/cua#9765` (comment `7885686082`, decoupling keyboard dispatch from pointer-capture guards on Hyprland modal locks).
+- [x] Technical reply on `trycua/cua#9813` (comment `7887589665`, separate `subdomain_origins` grants, redirect/subframe re-attestation, and compile-time PSL with private-suffix blocking).
 - [ ] Zero-index directory submissions: `smithery.ai`, `pulsemcp.com`, and `mcp.so` (confirmed not yet indexed on Google as of Dec 20, 2026).
 - [x] Technical reply on `trycua/cua#6823` (comment `7822866950`, Windows UIA pattern-only background gating & explicit `background_unavailable`).
 - [x] Technical reply on `trycua/cua#9192` (comment `7822867281`, skipping macOS focus restoration on AX-only actions + listen-only `CGEventTap`).
@@ -158,7 +159,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `0voice/awesome-ai-tools#331` (460+ stars) — open, table row formatted.
 - [ ] `Agent-Tools/awesome-autonomous-web#59` (423+ stars) — open, clean.
 - [ ] `LangGPT/awesome-claude-code#237` (278+ stars) — open, clean.
-- [ ] `GetBindu/awesome-claude-code-and-skills#496` (226+ stars) — open, clean.
+- [ ] `GetBindu/awesome-claude-code-and-skills#496` (226+ stars) — auto-closed Dec 20, 2026 (`comment 7887218005`): star-gated (`>10 stars`, currently 5); reopen once `>10 stars`.
 - [ ] `bilalonur/awesome-llm-os#7` (171+ stars) — open, clean.
 - [ ] `ithiria894/awesome-claude-code-workflows#52` (140+ stars) — updated to multi-primitive workflow recipe per `CONTRIBUTING.md` (`1993cf9`).
 - [ ] `aliammari1/awesome-ai-tools#793` (124+ stars) — open, clean.
