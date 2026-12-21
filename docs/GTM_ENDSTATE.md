@@ -239,3 +239,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 
 ### Wave 102 Merge (Dec 21, 2026)
 - [x] **MERGED:** `skyming/awesome-ai-agent#75` (`Add computer-use-mini to 开源项目`, merged `2026-12-21T04:45:01Z`).
+
+### Wave 106 Merge (Dec 21, 2026)
+- [x] **MERGED:** `Gloriaameng/Awesome-Agent-Harness#78` (`Add computer-use-mini`, 470 stars, merged `2026-12-21T08:39:08Z`).
