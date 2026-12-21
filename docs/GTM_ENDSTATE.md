@@ -227,3 +227,12 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] Technical reply on `anthropics/claude-code#119075` (`issuecomment-7894919994`, Windows `CREATE_NO_WINDOW` / `windowsHide: true` spawn centralization + guardrail pattern).
 - [x] Technical reply on `anthropics/claude-code#119063` (`issuecomment-7894920188`, Windows NTFS `EBUSY` worktree cwd lock by stdio MCP children + Streamable HTTP daemon workaround).
 - [x] Triaged `browser-use/browser-use#6749` notification (our earlier reply received `+1`; contributor `faizan-ali-dev` asked maintainer for assignment — no duplicate reply needed).
+
+### Waves 95–101 PRs, Conflict Fixes & Moderation Pivot (Dec 20, 2026)
+- [x] Verified **merged/live** external entries: `NHTanvir/awesome-ai-dev-tools#12` (Dec 17) and `AIAnytime/Awesome-MCP-Servers#1168`/`#1204` (Dec 17).
+- [ ] Opened `shrink-glitch/Awesome-Rust-Apps-for-Windows#11` (`apps.json` only, 559 entries, `clean`).
+- [x] Rebased `QAInsights/awesome-ai-tools#863` onto `upstream/main` (`joenayer/awesome-ai-tools-2:add-computer-use-mini @ eb352a4`, `MERGEABLE`, CodeRabbit `SUCCESS`, replied at `issuecomment-7899439650`).
+- [x] Technical replies posted before moderation pivot: `Kilo-Org/kilocode#17363` (`issuecomment-7895833251`, Windows `-32000` / `windowsHide` / Streamable HTTP) and `openbot-hub/openbot#35318` (`issuecomment-7897590931`, macOS 14 Retina pixel click & mid-turn reconnect).
+- [x] **Moderation guardrail learned (Wave 98):** `microsoft/playwright-mcp#1911` (`issuecomment-7792548941`, Dec 17) was minimized with `minimizedReason: "spam"`. Pivoted outreach away from unsolicited self-linked comments in competing repos; prioritize curated awesome-list PRs, conflict/CI fixes, and technical articles.
+- [x] Verified `rust-lang/this-week-in-rust#9208` (`clean`, both checks passing), `HarnessMD#65`, `awesome-opencode#1169`, `0xNyk/awesome-hermes-agent#796` (all `MERGEABLE`, 0 failing checks), and `WenyuChiou/awesome-agentic-ai-zh#466` (`MERGEABLE`, `BEHIND`).
+- [x] Traction snapshot (Wave 101, `2026-12-20 23:10 EST`): 5 stars, 2 forks, 0 actual open issues, 149 views (42 unique), 1,709 clones (529 unique).
