@@ -236,3 +236,6 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [x] **Moderation guardrail learned (Wave 98):** `microsoft/playwright-mcp#1911` (`issuecomment-7792548941`, Dec 17) was minimized with `minimizedReason: "spam"`. Pivoted outreach away from unsolicited self-linked comments in competing repos; prioritize curated awesome-list PRs, conflict/CI fixes, and technical articles.
 - [x] Verified `rust-lang/this-week-in-rust#9208` (`clean`, both checks passing), `HarnessMD#65`, `awesome-opencode#1169`, `0xNyk/awesome-hermes-agent#796` (all `MERGEABLE`, 0 failing checks), and `WenyuChiou/awesome-agentic-ai-zh#466` (`MERGEABLE`, `BEHIND`).
 - [x] Traction snapshot (Wave 101, `2026-12-20 23:10 EST`): 5 stars, 2 forks, 0 actual open issues, 149 views (42 unique), 1,709 clones (529 unique).
+
+### Wave 102 Merge (Dec 21, 2026)
+- [x] **MERGED:** `skyming/awesome-ai-agent#75` (`Add computer-use-mini to 开源项目`, merged `2026-12-21T04:45:01Z`).
