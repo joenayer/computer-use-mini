@@ -70,7 +70,38 @@ function safeColor(value) {
   return /^#[0-9a-f]{6}$/i.test(value) ? value : '#e84a27';
 }
 function appFor(a) {
-  return APPS.find(app => a.app_id ? app.id === a.app_id : app.name.toLowerCase() === a.name.toLowerCase());
+  if (!a) return undefined;
+  if (a.app_id) {
+    const byId = APPS.find(app => app.id === a.app_id);
+    if (byId) return byId;
+  }
+  const raw = String(a.name || '').trim().toLowerCase();
+  if (!raw) return undefined;
+  const norm = raw.replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!norm) return undefined;
+  const exact = APPS.find(app =>
+    app.name.toLowerCase() === raw ||
+    app.id === raw ||
+    app.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === norm
+  );
+  if (exact) return exact;
+  const padded = ` ${norm} `;
+  let best = null;
+  let bestLen = 0;
+  for (const app of APPS) {
+    const phrase = app.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (phrase.length > bestLen && padded.includes(` ${phrase} `)) {
+      best = app;
+      bestLen = phrase.length;
+    }
+  }
+  if (best) return best;
+  const tokens = new Set(norm.split(' '));
+  return APPS.find(app => {
+    const first = app.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ')[0];
+    if (!first || first.length < 2) return false;
+    return norm === first || (first === 't3' && (tokens.has('t3') || tokens.has('t3code')));
+  });
 }
 function logo(app) {
   return `<span class="logo">${app?.logo ? `<img alt="" width="26" height="26" src="${app.logo}">` : icon('link')}</span>`;
