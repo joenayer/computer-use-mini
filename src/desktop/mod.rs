@@ -18,6 +18,7 @@ mod win_tab;
 mod window_select;
 
 pub(super) const TRANSIENT_RETRY_DELAYS_MS: &[u64] = &[150, 350];
+pub(crate) use steps::normalize_step;
 
 #[cfg(test)]
 use observe::{
@@ -27,8 +28,8 @@ use observe::{
 #[cfg(test)]
 use steps::{
     clamp_step_wait_ms, enrich_set_value_response, extract_observed_element_value,
-    is_unverified_set_value_response, normalize_and_validate_steps, normalize_step,
-    MAX_SINGLE_WAIT_MS, MAX_TOTAL_STEPS_WAIT_MS,
+    is_unverified_set_value_response, normalize_and_validate_steps, MAX_SINGLE_WAIT_MS,
+    MAX_TOTAL_STEPS_WAIT_MS,
 };
 #[cfg(test)]
 use win_dialog::{

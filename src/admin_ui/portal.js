@@ -9,6 +9,7 @@ let navKey = '', sysKey = '';
 let agentQuery = '', agentPage = 0;
 const AGENT_PAGE_SIZE = 50;
 let toastRemaining = 0, toastStarted = 0, toastHovering = false;
+let suppressNextExpiryToast = false;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -162,7 +163,10 @@ function closeDialog() {
 }
 for (const dialog of [modal,review]) {
   dialog.addEventListener('close', () => {
-    if (!dialog.open) dialog.replaceChildren();
+    if (!dialog.open) {
+      delete dialog.dataset.id;
+      dialog.replaceChildren();
+    }
   });
 }
 function confirmAction(title, message, label, extraHtml = '', onClose = null) {
@@ -312,7 +316,8 @@ function syncStatus(next) {
     renderRequests();
     if (review.open && !S.pending_handoffs.some(h=>h.id===review.dataset.id)) {
       review.close();
-      toast('This request expired or was answered elsewhere.');
+      if (suppressNextExpiryToast) suppressNextExpiryToast = false;
+      else toast('This request expired or was answered elsewhere.');
     }
   }
   if (S.auto_restart_enabled !== next.auto_restart_enabled) {
@@ -480,9 +485,9 @@ function deskView() {
   const showSearch = agents.length >= 6 || Boolean(agentQuery.trim());
   const requests = S.pending_handoffs.map((h,i) => `<section class="connection-summary waiting ${compact||i?'condensed':''}">
     <div class="connection-info">
-      <div><h2>${icon('ask')}${esc(agentById(h.agent_id)?.name || 'An agent')} needs your input</h2>
+      <div><h2>${icon('ask')}${h.confirm_gate ? 'Confirm destructive action' : `${esc(agentById(h.agent_id)?.name || 'An agent')} needs your input`}</h2>
       <p>${activityText(h.message)}</p></div>
-      ${btn('request','Review request '+icon('arrow'),'primary',`data-id="${esc(h.id)}"`)}
+      ${btn('request',(h.confirm_gate ? 'Review & confirm ' : 'Review request ')+icon('arrow'),'primary',`data-id="${esc(h.id)}"`)}
     </div>${compact||i?'':deskComputer}</section>`).join('');
   return `<div class="split desk-toolbar"><h1>Desk</h1><div class="row">
     ${agents.length ? btn('bulk',icon(active?'pause':'play')+(active?'Pause all':'Resume all'),'plain small') : ''}
@@ -529,7 +534,7 @@ function manageAgent(a) {
     ${linuxLines.length ? `<p>${linuxLines.join('<br>')}</p>` : ''}
     <div class="split ruled">${btn('rotate','Replace link','',attr)}${btn('remove','Remove agent','danger',attr)}</div></div>`);
 }
-async function deskAction(action,b) {
+async function deskAction(action,b,ev) {
   const id = b.dataset.id;
   const a = agentById(id);
   const path = '/agents/' + encodeURIComponent(id);
@@ -604,26 +609,53 @@ async function deskAction(action,b) {
       const item = S.pending_handoffs.find(h=>h.id === id);
       if (!item) { toast('This request expired or was answered elsewhere.'); break; }
       review.dataset.id = id;
-      setHtml(review, `<div class="dialog-head"><h2 id="review-title">Review request</h2>
+      const isGate = Boolean(item.confirm_gate);
+      const heading = isGate ? 'Confirm destructive action' : 'Review request';
+      const approveLabel = isGate ? 'Approve destructive action' : 'Approve';
+      const helperNote = isGate
+        ? 'Physical mouse, touch, or keyboard confirmation is required. Synthetic clicks and MCP clients cannot approve this prompt.'
+        : 'Keep passwords and sign-in codes out of your reply.';
+      setHtml(review, `<div class="dialog-head"><h2 id="review-title">${heading}</h2>
         ${btn('dismiss-request',icon('close'),'plain','aria-label="Close"')}</div>
         <div class="dialog-content stack"><strong>${esc(agentById(item.agent_id)?.name || 'An agent')}</strong>
-        <p>${esc(item.message)}</p><label>Reply (optional)<textarea id="reply" maxlength="1024" rows="3"></textarea></label>
-        <small>Keep passwords and sign-in codes out of your reply.</small>
-        <div class="row end">${btn('decline','Decline','',`data-id="${esc(id)}"`)}${btn('approve','Approve','primary',`data-id="${esc(id)}"`)}</div></div>`);
+        <p>${activityText(item.message)}</p><label>Reply (optional)<textarea id="reply" maxlength="1024" rows="3"></textarea></label>
+        <small id="review-note">${helperNote}</small>
+        <div class="row end">${btn('decline','Decline','',`data-id="${esc(id)}"`)}${btn('approve',approveLabel,isGate ? 'danger' : 'primary',`data-id="${esc(id)}"${isGate ? ' aria-describedby="review-note"' : ''}`)}</div></div>`);
       review.showModal();
       break;
     }
     case 'dismiss-request': review.close(); break;
-    case 'decline': case 'approve':
+    case 'decline': case 'approve': {
+      const item = S.pending_handoffs.find(h=>h.id === id);
+      const payload = {id, approved: action==='approve', reply: byId('reply')?.value || ''};
+      if (action === 'approve' && item?.confirm_gate) {
+        if (!ev?.isTrusted) {
+          toast('Synthetic click rejected — click physically with mouse, touch, or keyboard.', true);
+          break;
+        }
+        payload.confirm_nonce = item.confirm_nonce || '';
+        payload.trusted_event = true;
+        payload.input_origin = ev.detail === 0 ? 'keyboard'
+          : (ev.pointerType === 'touch' || ev.pointerType === 'pen' ? ev.pointerType : 'mouse');
+      }
       try {
-        await api('/handoff/resolve','POST',{id,approved:action==='approve',reply:byId('reply').value});
+        await api('/handoff/resolve','POST',payload);
       } catch (err) {
-        if (err.status !== 404) throw err;
-        toast('This request expired or was answered elsewhere.');
+        if (err.status === 404) {
+          toast('This request expired or was answered elsewhere.');
+        } else if (err.status === 403) {
+          toast(err.message || 'Physical confirmation could not be verified.', true);
+          suppressNextExpiryToast = true;
+          try { await refresh(true,true); } finally { suppressNextExpiryToast = false; }
+          break;
+        } else {
+          throw err;
+        }
       }
       review.close();
       await refresh(true,true);
       break;
+    }
     default: await guideAction(action,b);
   }
 }
@@ -684,7 +716,7 @@ async function copyWithInlineFeedback(text, button, toastMessage) {
   }
   return copied;
 }
-async function dispatch(action,b) {
+async function dispatch(action,b,ev) {
   if (action.startsWith('util-')) return utilitiesAction(action,b);
   if (action === 'close') return closeDialog();
   if (action === 'reload') return location.reload();
@@ -705,7 +737,7 @@ async function dispatch(action,b) {
     if (!offline) await refresh();
     return;
   }
-  return deskAction(action,b);
+  return deskAction(action,b,ev);
 }
 document.addEventListener('input', event => {
   if (event.target.id !== 'agent-search') return;
@@ -724,7 +756,7 @@ document.addEventListener('click',async event=>{
   if (!b || b.disabled || busy) return;
   busy = true;
   b.setAttribute('aria-busy','true');
-  try { await dispatch(b.dataset.action,b); }
+  try { await dispatch(b.dataset.action,b,event); }
   catch (err) { handleError(err); }
   finally { busy = false; b.removeAttribute('aria-busy'); }
 });

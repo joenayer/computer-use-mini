@@ -64,6 +64,8 @@ struct HandoffResolveReq {
     approved: bool,
     #[serde(default)]
     reply: Option<String>,
+    #[serde(flatten)]
+    attestation: crate::confirm_gate::ConfirmAttestation,
 }
 
 fn default_true() -> bool {
@@ -311,16 +313,39 @@ pub(super) async fn handle_handoff_resolve(
     if id.is_empty() {
         return AdminResponse::json_err(StatusCode::BAD_REQUEST, "missing 'id'");
     }
-    let resolved = state.handoffs.resolve(id, req.approved, req.reply);
-    if !resolved {
-        return AdminResponse::json_err(StatusCode::NOT_FOUND, "not found");
+    // Require browser-sent same-origin signal (Origin already validated by is_allowed_csrf,
+    // or Sec-Fetch-Site: same-origin) so headerless local scripts cannot self-approve.
+    let has_origin = headers.get("origin").is_some();
+    let is_same_origin_fetch = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("same-origin"));
+    if !has_origin && !is_same_origin_fetch {
+        return AdminResponse::json_err(
+            StatusCode::FORBIDDEN,
+            "handoff resolve requires same-origin browser headers (Origin or Sec-Fetch-Site: same-origin)",
+        );
     }
-    AdminResponse::json_ok(json!({
-        "ok": true,
-        "resolved": true,
-        "id": id,
-        "approved": req.approved
-    }))
+    match state.handoffs.resolve_with_attestation(
+        id,
+        req.approved,
+        req.reply,
+        &req.attestation,
+        &state.confirm_gate,
+    ) {
+        crate::handoff::ResolveResult::Resolved => AdminResponse::json_ok(json!({
+            "ok": true,
+            "resolved": true,
+            "id": id,
+            "approved": req.approved
+        })),
+        crate::handoff::ResolveResult::NotFound => {
+            AdminResponse::json_err(StatusCode::NOT_FOUND, "not found")
+        }
+        crate::handoff::ResolveResult::Rejected(reason) => {
+            AdminResponse::json_err(StatusCode::FORBIDDEN, reason)
+        }
+    }
 }
 
 pub(super) async fn handle_test_link(

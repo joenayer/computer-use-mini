@@ -98,7 +98,7 @@ const context = vm.createContext({
   document: harness.document, window: harness.window, location: harness.location,
   history: harness.history, localStorage: harness.localStorage,
   requestAnimationFrame: harness.requestAnimationFrame, console: harness.console,
-  setInterval: stub, AbortSignal, structuredClone, URL,
+  setInterval: stub, setTimeout: stub, clearTimeout: stub, AbortSignal, structuredClone, URL,
   async fetch(url) {
     assert.ok(['/api/admin/state','/api/admin/preset'].includes(url));
     return {ok:true,json:async()=>structuredClone(url.endsWith('/state')?state:screen)};
@@ -344,6 +344,56 @@ async function verify() {
   assert.doesNotMatch(run('connections(true)'),/data-action="start-tunnel"/);
   assert.equal(run("utilityUpdateBusy='apply';utilityUpdateLabel({last_error:'Failed'})"),'Failed');
   assert.equal(run("activityText('/mcp-'+'a'.repeat(48))"),'/••••••••');
+  // Local Confirm Gate UI rendering, XSS escaping, trusted-event payload & 403 handling
+  const gateNonce = 'a'.repeat(64);
+  run(`S.pending_handoffs = [{ id: 'cg-test1234', agent_id: 'one', message: '[destructive_shell] <script>alert(1)</script> rm -rf /tmp/demo', confirm_gate: true, confirm_nonce: '${gateNonce}', confirm_tool: 'shell_exec' }]`);
+  assert.match(run('deskView()'), /Confirm destructive action/);
+  assert.match(run('deskView()'), /Review &amp; confirm|Review & confirm/);
+  await run("deskAction('request', { dataset: { id: 'cg-test1234' } }, { isTrusted: true })");
+  assert.match(run("review.innerHTML"), /Approve destructive action/);
+  assert.match(run("review.innerHTML"), /aria-describedby="review-note"/);
+  assert.match(run("review.innerHTML"), /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(run("review.innerHTML"), /<script>/);
+  await run("deskAction('approve', { dataset: { id: 'cg-test1234' } }, { isTrusted: false, detail: 1 })");
+  assert.match(run("byId('toast').textContent"), /Synthetic click rejected/);
+
+  // Verify trusted mouse/keyboard/touch/pen events send confirm_nonce + trusted_event + input_origin
+  const origFetch = context.fetch;
+  const capturedPayloads = [];
+  let resolveStatus = 200;
+  context.fetch = async (url, opts = {}) => {
+    if (String(url).endsWith('/handoff/resolve')) {
+      capturedPayloads.push(JSON.parse(opts.body));
+      if (resolveStatus === 403) {
+        return { ok: false, status: 403, json: async () => ({ error: 'Synthetic input cooldown active' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, approved: true }) };
+    }
+    return { ok: true, status: 200, json: async () => run('S') };
+  };
+  for (const [evExpr, expectedOrigin] of [
+    ['{ isTrusted: true, detail: 1, pointerType: "mouse" }', 'mouse'],
+    ['{ isTrusted: true, detail: 0 }', 'keyboard'],
+    ['{ isTrusted: true, detail: 1, pointerType: "touch" }', 'touch'],
+    ['{ isTrusted: true, detail: 1, pointerType: "pen" }', 'pen'],
+  ]) {
+    run(`S.pending_handoffs = [{ id: 'cg-test1234', agent_id: 'one', message: '[destructive_shell] rm -rf /tmp/demo', confirm_gate: true, confirm_nonce: '${gateNonce}', confirm_tool: 'shell_exec' }]`);
+    await run("deskAction('request', { dataset: { id: 'cg-test1234' } }, { isTrusted: true })");
+    await run(`deskAction('approve', { dataset: { id: 'cg-test1234' } }, ${evExpr})`);
+    const last = capturedPayloads[capturedPayloads.length - 1];
+    assert.equal(last.confirm_nonce, gateNonce);
+    assert.equal(last.trusted_event, true);
+    assert.equal(last.input_origin, expectedOrigin);
+  }
+  // 403 keeps review open while prompt is still pending and surfaces error toast
+  resolveStatus = 403;
+  run(`S.pending_handoffs = [{ id: 'cg-test1234', agent_id: 'one', message: '[destructive_shell] rm -rf /tmp/demo', confirm_gate: true, confirm_nonce: '${gateNonce}', confirm_tool: 'shell_exec' }]`);
+  await run("deskAction('request', { dataset: { id: 'cg-test1234' } }, { isTrusted: true })");
+  await run("deskAction('approve', { dataset: { id: 'cg-test1234' } }, { isTrusted: true, detail: 1, pointerType: 'mouse' })");
+  assert.equal(run('review.open'), true);
+  assert.match(run("byId('toast').textContent"), /Synthetic input cooldown active/);
+  context.fetch = origFetch;
+  run('S.pending_handoffs = []; review.close();');
   assert.deepEqual(harness.consoleErrors, []);
   await checkDemo();
   console.log('Portal checks passed for 36 apps, setup, private links, 21 tool descriptions, hash routing, presets, primary controls, dark mode and all six Activity views.');

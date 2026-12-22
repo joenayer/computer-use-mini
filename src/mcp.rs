@@ -22,6 +22,7 @@ pub struct AppState {
     pub browser: BrowserEngine,
     pub ext_bridge: crate::ext_bridge::ExtensionBridge,
     pub handoffs: crate::handoff::HandoffHub,
+    pub confirm_gate: crate::confirm_gate::ConfirmGate,
     pub desktop: CuaClient,
     pub sysmon: SysMonitor,
     pub metrics: Metrics,
@@ -205,10 +206,33 @@ async fn dispatch_single(
             "reason": reason
         }));
     }
+    let tool_level = perms.level_for(name);
+    if let Some(blocked) = crate::confirm_gate::enforce_dispatch_gate(
+        state,
+        tool_level,
+        agent_id,
+        name,
+        args,
+        &effective_args,
+        t0,
+    )
+    .await
+    {
+        return Ok(blocked);
+    }
     if name.starts_with("browser_") {
         inject_browser_agent_identity(&state.policy, agent_id, &mut effective_args);
     }
     let args = &effective_args;
+    let is_synthetic_desktop_input = crate::confirm_gate::is_synthetic_desktop_input(name, args);
+    if is_synthetic_desktop_input {
+        state.confirm_gate.record_synthetic_input();
+        if state.handoffs.has_pending_confirm_gate() {
+            return Ok(crate::confirm_gate::record_gate_locked(
+                state, agent_id, name, args, t0,
+            ));
+        }
+    }
     let is_handoff =
         name == "browser_act" && args.get("action").and_then(Value::as_str) == Some("ask_user");
     let audit_agent = agent_id.unwrap_or("primary").to_string();
@@ -268,6 +292,9 @@ async fn dispatch_single(
         }
     })
     .await;
+    if is_synthetic_desktop_input {
+        state.confirm_gate.record_synthetic_input();
+    }
     let elapsed_us = t0.elapsed().as_micros() as u64;
     let blocked = res.as_ref().ok().is_some_and(result_is_blocked);
     let ok = res.as_ref().ok().is_some_and(|v| !result_is_error(v));

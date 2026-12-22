@@ -240,7 +240,7 @@ pub(super) fn normalize_common_fields(out: &mut serde_json::Map<String, Value>) 
 /// - flattens nested `args` or `params` object fields into the step (without overwriting explicit keys)
 /// - canonicalizes common action aliases (`type` -> `type_text`, `launch` -> `launch_app`, `wait` -> `wait_ms`, `press` -> `press_key`)
 /// - normalizes `element`/`element_id`/`ref`/`target` -> `element_token`, `hwnd`/`window` -> `window_id`/`window_title`, `text`/`value`, and `key`/`keys`
-pub(super) fn normalize_step(step: &Value) -> Value {
+pub(crate) fn normalize_step(step: &Value) -> Value {
     let Some(orig) = step.as_object() else {
         return step.clone();
     };
