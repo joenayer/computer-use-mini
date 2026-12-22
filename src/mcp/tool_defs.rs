@@ -415,16 +415,17 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_act",
-            "description": "Background desktop actions (single or steps[]+observe; never steals focus). Use select_tab for WinForms/WPF.",
+            "description": "Background desktop actions (single or steps[]+observe; never steals focus). Supports expected_frame_id, resume, and select_tab.",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "parallel_drag", "mouse_down", "mouse_drag", "mouse_up", "move_cursor", "set_value", "select_tab", "invoke_menu", "launch_app", "kill_app", "set_window_frame", "bring_to_front", "verify_state", "wait_ms"]},
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "parallel_drag", "mouse_down", "mouse_drag", "mouse_up", "move_cursor", "set_value", "select_tab", "invoke_menu", "launch_app", "kill_app", "set_window_frame", "bring_to_front", "verify_state", "wait_ms", "resume"]},
                     "pid": {"type": "integer"},
                     "window_id": {"type": "integer"},
                     "window_title": {"type": "string"},
                     "expected_title": {"type": "string"},
+                    "expected_frame_id": {"type": "string", "description": "frame_id from desktop_observe"},
                     "tab": {"type": "string"},
                     "index": {"type": "integer"},
                     "ms": {"type": "integer"},
@@ -469,7 +470,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_advanced",
-            "description": "Driver ops: run_script, parse_visual_regions, recording, config, permissions, browser_prepare.",
+            "description": "Driver ops: run_script, parse_visual_regions, recording, config, permissions, browser_prepare, takeover_status, resume_takeover, trigger_takeover_stop.",
             "annotations": ann(false, true, false, true),
             "inputSchema": {
                 "type": "object",

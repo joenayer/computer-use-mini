@@ -7,8 +7,10 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 mod actions;
+mod frame_fence;
 mod observe;
 mod steps;
+mod takeover;
 #[cfg(any(windows, test))]
 mod win_dialog;
 mod win_ps;
@@ -127,6 +129,8 @@ pub struct CuaClient {
     session_id: Arc<Mutex<Option<String>>>,
     next_id: Arc<AtomicU64>,
     retry_delays_ms: Vec<u64>,
+    frame_fence: frame_fence::FrameFenceStore,
+    takeover: takeover::TakeoverMonitor,
 }
 
 impl CuaClient {
@@ -171,6 +175,8 @@ impl CuaClient {
             session_id: Arc::new(Mutex::new(None)),
             next_id: Arc::new(AtomicU64::new(1)),
             retry_delays_ms: TRANSIENT_RETRY_DELAYS_MS.to_vec(),
+            frame_fence: frame_fence::FrameFenceStore::new(),
+            takeover: takeover::TakeoverMonitor::new(),
         }
     }
 
@@ -189,6 +195,8 @@ impl CuaClient {
             session_id: Arc::new(Mutex::new(None)),
             next_id: Arc::new(AtomicU64::new(1)),
             retry_delays_ms: vec![15, 30],
+            frame_fence: frame_fence::FrameFenceStore::new(),
+            takeover: takeover::TakeoverMonitor::new(),
         }
     }
 
@@ -404,6 +412,8 @@ impl CuaClient {
     }
 }
 
+#[cfg(test)]
+mod safety_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
