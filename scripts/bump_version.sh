@@ -326,8 +326,7 @@ def check_and_prepare(target_ver: str | None):
     apply_regex(
         "skills/computer-use-mini/SKILL.md",
         "skills/computer-use-mini/SKILL.md",
-        r'(^\s+version:\s*")(\d+\.\d+\.\d+)(")',
-        flags=re.MULTILINE,
+        r'(\A---\n(?:.*\n)*?metadata:\n(?:[ \t]+[^\n]+\n)*?[ \t]+version:[ \t]*")(\d+\.\d+\.\d+)(")',
         expected_count=1,
     )
 

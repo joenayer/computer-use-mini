@@ -76,7 +76,7 @@ npx skills add joenayer/computer-use-mini
 Or copy-paste this prompt into any coding agent to install, connect, and verify `mini-mcpd` automatically:
 
 ```text
-Follow https://raw.githubusercontent.com/joenayer/computer-use-mini/main/llms-install.md to install `mini-mcpd`, run `mini-mcpd --init --preset gemini-safe`, connect it to my current MCP client with `mini-mcpd connect <client> --dry-run` followed by `mini-mcpd connect <client>`, and verify with `mini-mcpd --doctor --json`.
+Follow https://raw.githubusercontent.com/joenayer/computer-use-mini/main/llms-install.md to install `mini-mcpd`, run `mini-mcpd --init --preset gemini-safe` (least-privilege baseline for any client), preview my client config with `mini-mcpd connect <client> --dry-run` for my approval before running `mini-mcpd connect <client>`, and verify with `mini-mcpd --doctor --json`.
 ```
 
 ### 1. Install

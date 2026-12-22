@@ -2003,6 +2003,8 @@ import json, pathlib, re, sys, tomllib
 errors = []
 cargo = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
 ver = cargo.get("package", {}).get("version", "")
+if not ver:
+    errors.append("Cargo.toml missing [package].version")
 
 skill_path = pathlib.Path("skills/computer-use-mini/SKILL.md")
 if not skill_path.is_file():
@@ -2010,14 +2012,14 @@ if not skill_path.is_file():
 else:
     raw = skill_path.read_text(encoding="utf-8")
     lines = raw.splitlines()
-    if len(lines) >= 500:
+    if len(lines) > 500:
         errors.append(f"skills/computer-use-mini/SKILL.md exceeds 500-line progressive-disclosure budget ({len(lines)} lines)")
     fm_match = re.match(r"\A---\n(.*?)\n---\n(.*)\Z", raw, re.DOTALL)
     if not fm_match:
         errors.append("skills/computer-use-mini/SKILL.md missing valid YAML frontmatter delimited by ---")
     else:
         fm_text, body = fm_match.group(1), fm_match.group(2)
-        name_m = re.search(r"(?m)^name:\s*([a-z0-9-]+)\s*$", fm_text)
+        name_m = re.search(r'(?m)^name:[ \t]*"?([a-z0-9-]+)"?[ \t]*$', fm_text)
         if not name_m:
             errors.append("skills/computer-use-mini/SKILL.md frontmatter missing valid lowercase hyphenated 'name'")
         else:
@@ -2026,24 +2028,28 @@ else:
                 errors.append(f"SKILL.md name '{skill_name}' must match parent directory '{skill_path.parent.name}'")
             if len(skill_name) > 64 or skill_name.startswith("-") or skill_name.endswith("-") or "--" in skill_name:
                 errors.append(f"SKILL.md name '{skill_name}' violates Agent Skills naming spec")
-        desc_m = re.search(r"(?m)^description:\s*(.+)$", fm_text)
+        desc_m = re.search(r"(?m)^description:[ \t]*(.+)$", fm_text)
         if not desc_m:
             errors.append("skills/computer-use-mini/SKILL.md frontmatter missing 'description'")
         else:
-            desc_val = desc_m.group(1).strip().strip('"').strip("'")
+            desc_val = desc_m.group(1).strip()
+            if len(desc_val) >= 2 and desc_val[0] == desc_val[-1] and desc_val[0] in ('"', "'"):
+                desc_val = desc_val[1:-1]
             if len(desc_val) < 40 or len(desc_val) > 1024:
                 errors.append(f"SKILL.md description length {len(desc_val)} outside [40, 1024]")
-        if not re.search(r'(?m)^license:\s*MIT OR Apache-2\.0\s*$', fm_text):
+        if not re.search(r'(?m)^license:[ \t]*MIT OR Apache-2\.0[ \t]*$', fm_text):
             errors.append("SKILL.md frontmatter missing 'license: MIT OR Apache-2.0'")
-        if not re.search(rf'(?m)^\s+version:\s*"{re.escape(ver)}"\s*$', fm_text):
+        if ver and not re.search(rf'(?m)^metadata:\n(?:[ \t]+[^\n]+\n)*?[ \t]+version:[ \t]*"{re.escape(ver)}"[ \t]*$', fm_text):
             errors.append(f'SKILL.md frontmatter metadata.version missing or not "{ver}"')
         for needle in (
             "mini-mcpd connect",
             "--doctor --json",
-            'since="latest"',
-            'ask_user',
+            "since=",
+            "ask_user",
             "expected_frame_id",
             "paused_by_user",
+            "shell_exec",
+            "browser_eval",
         ):
             if needle not in body:
                 errors.append(f"skills/computer-use-mini/SKILL.md body missing required workflow guidance: {needle}")
@@ -2060,21 +2066,34 @@ else:
         if glama.get("$schema") != "https://glama.ai/mcp/schemas/server.json":
             errors.append(f"glama.json $schema mismatch: {glama.get('$schema')!r}")
         maintainers = glama.get("maintainers")
-        if not isinstance(maintainers, list) or "joenayer" not in maintainers:
-            errors.append("glama.json maintainers must be a list containing 'joenayer'")
+        if (
+            not isinstance(maintainers, list)
+            or not maintainers
+            or not all(isinstance(m, str) and m.strip() for m in maintainers)
+            or "joenayer" not in maintainers
+        ):
+            errors.append("glama.json maintainers must be a non-empty list of strings containing 'joenayer'")
 
-readme = pathlib.Path("README.md").read_text(encoding="utf-8")
-for needle in (
-    "npx skills add joenayer/computer-use-mini",
-    "docs/assets/demo.gif",
-    "launch-video-16x9-narrated.mp4",
-    "llms-install.md",
-):
-    if needle not in readme:
-        errors.append(f"README.md missing required skill/agent-install/demo reference: {needle}")
+readme_path = pathlib.Path("README.md")
+if not readme_path.is_file():
+    errors.append("missing README.md")
+else:
+    readme = readme_path.read_text(encoding="utf-8")
+    for needle in (
+        "npx skills add joenayer/computer-use-mini",
+        "docs/assets/demo.gif",
+        "launch-video-16x9-narrated.mp4",
+        "llms-install.md",
+    ):
+        if needle not in readme:
+            errors.append(f"README.md missing required skill/agent-install/demo reference: {needle}")
 
 for doc_name in ("llms.txt", "llms-install.md"):
-    txt = pathlib.Path(doc_name).read_text(encoding="utf-8")
+    doc_path = pathlib.Path(doc_name)
+    if not doc_path.is_file():
+        errors.append(f"missing {doc_name}")
+        continue
+    txt = doc_path.read_text(encoding="utf-8")
     for needle in ("npx skills add joenayer/computer-use-mini", "glama.json"):
         if needle not in txt:
             errors.append(f"{doc_name} missing required reference: {needle}")
