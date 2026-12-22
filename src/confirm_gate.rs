@@ -140,6 +140,26 @@ pub fn verify_approval_attestation(
     Ok(())
 }
 
+fn is_read_only_desktop_advanced_op(op: &str) -> bool {
+    matches!(
+        op,
+        "parse_visual_regions"
+            | "get_recording_state"
+            | "get_session"
+            | "list_sessions"
+            | "get_config"
+            | "get_guide"
+            | "check_permissions"
+            | "check_for_update"
+            | "get_agent_cursor_state"
+            | "get_screen_size"
+            | "get_cursor_position"
+            | "health_report"
+            | "get_browser_state"
+            | "takeover_status"
+    )
+}
+
 /// Returns `true` if `tool` + `args` injects synthetic desktop input and must
 /// arm the `SYNTHETIC_INPUT_COOLDOWN_MS` cooldown window.
 pub fn is_synthetic_desktop_input(tool: &str, args: &Value) -> bool {
@@ -153,8 +173,20 @@ pub fn is_synthetic_desktop_input(tool: &str, args: &Value) -> bool {
         "desktop_advanced" => args
             .get("op")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .is_some_and(|op| op.eq_ignore_ascii_case("run_script")),
+            .map(|s| s.trim().to_ascii_lowercase())
+            .is_some_and(|op| {
+                matches!(
+                    op.as_str(),
+                    "run_script"
+                        | "browser_click"
+                        | "browser_type"
+                        | "browser_pointer"
+                        | "browser_select"
+                        | "browser_navigate"
+                        | "browser_dialog"
+                        | "page"
+                )
+            }),
         _ => false,
     }
 }
@@ -167,6 +199,11 @@ pub fn is_locked_during_confirm_gate(tool: &str, args: &Value, _level: ToolLevel
         return true;
     }
     match tool {
+        "desktop_advanced" => !args
+            .get("op")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .is_some_and(|op| is_read_only_desktop_advanced_op(&op)),
         "browser_act" | "browser_eval" | "shell_exec" | "pty_start" | "pty_io" | "fs_write"
         | "fs_edit" => true,
         "pty_manage" => !args
@@ -337,32 +374,101 @@ fn preview_text(s: &str) -> String {
 }
 
 /// Split a shell command into quote-aware segments delimited by `;`, `&&`, `||`,
-/// `|`, `&`, `\n`, `(`, `)`, preserving quoted strings inside each segment.
+/// `|`, `&`, `\n`, `(`, `)`, preserving inert quoted strings while also
+/// extracting and recursively splitting unescaped `$(...)` and `` `...` ``
+/// command substitutions inside double quotes or unquoted text.
 fn split_shell_segments(cmd: &str) -> Vec<Vec<String>> {
+    split_shell_segments_depth(cmd, 0)
+}
+
+fn split_shell_segments_depth(cmd: &str, depth: usize) -> Vec<Vec<String>> {
+    if depth > 4 {
+        return Vec::new();
+    }
     let normalized = cmd.replace("\\\r\n", "").replace("\\\n", "");
+    let chars: Vec<char> = normalized.chars().collect();
     let mut segments: Vec<Vec<String>> = Vec::new();
     let mut current_seg: Vec<String> = Vec::new();
     let mut current_tok = String::new();
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
+    let mut i = 0usize;
 
-    for ch in normalized.chars() {
+    while i < chars.len() {
+        let ch = chars[i];
         if escaped {
             current_tok.push(ch);
             escaped = false;
+            i += 1;
             continue;
         }
         if ch == '\\' && !in_single {
             escaped = true;
+            i += 1;
             continue;
         }
         if ch == '\'' && !in_double {
             in_single = !in_single;
+            i += 1;
             continue;
         }
         if ch == '"' && !in_single {
             in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        // Extract unescaped command substitutions $(...) and `...` even inside double quotes
+        if !in_single && ch == '$' && chars.get(i + 1) == Some(&'(') {
+            let start = i + 2;
+            let mut paren_depth = 1usize;
+            let mut j = start;
+            let mut sub_esc = false;
+            let mut sub_sq = false;
+            let mut sub_dq = false;
+            while j < chars.len() && paren_depth > 0 {
+                let c = chars[j];
+                if sub_esc {
+                    sub_esc = false;
+                } else if c == '\\' && !sub_sq {
+                    sub_esc = true;
+                } else if c == '\'' && !sub_dq {
+                    sub_sq = !sub_sq;
+                } else if c == '"' && !sub_sq {
+                    sub_dq = !sub_dq;
+                } else if !sub_sq && !sub_dq {
+                    if c == '(' {
+                        paren_depth += 1;
+                    } else if c == ')' {
+                        paren_depth -= 1;
+                    }
+                }
+                j += 1;
+            }
+            let end = if paren_depth == 0 { j - 1 } else { j };
+            let inner: String = chars[start..end].iter().collect();
+            segments.extend(split_shell_segments_depth(&inner, depth + 1));
+            i = j;
+            continue;
+        }
+        if !in_single && ch == '`' {
+            let start = i + 1;
+            let mut j = start;
+            let mut sub_esc = false;
+            while j < chars.len() {
+                let c = chars[j];
+                if sub_esc {
+                    sub_esc = false;
+                } else if c == '\\' {
+                    sub_esc = true;
+                } else if c == '`' {
+                    break;
+                }
+                j += 1;
+            }
+            let inner: String = chars[start..j].iter().collect();
+            segments.extend(split_shell_segments_depth(&inner, depth + 1));
+            i = (j + 1).min(chars.len());
             continue;
         }
         if !in_single && !in_double {
@@ -373,16 +479,19 @@ fn split_shell_segments(cmd: &str) -> Vec<Vec<String>> {
                 if !current_seg.is_empty() {
                     segments.push(std::mem::take(&mut current_seg));
                 }
+                i += 1;
                 continue;
             }
             if ch.is_whitespace() {
                 if !current_tok.is_empty() {
                     current_seg.push(std::mem::take(&mut current_tok));
                 }
+                i += 1;
                 continue;
             }
         }
         current_tok.push(ch);
+        i += 1;
     }
     if !current_tok.is_empty() {
         current_seg.push(current_tok);
@@ -410,6 +519,23 @@ fn is_env_assignment(tok: &str) -> bool {
     !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+fn wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
+    match wrapper {
+        "sudo" | "doas" => matches!(
+            flag,
+            "-u" | "-g" | "-C" | "-D" | "-p" | "-h" | "-r" | "-t" | "-T" | "-U"
+        ),
+        "nice" => matches!(flag, "-n" | "--adjustment"),
+        "env" => matches!(
+            flag,
+            "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
+        ),
+        "exec" => flag == "-a",
+        "timeout" => matches!(flag, "-k" | "--kill-after" | "-s" | "--signal"),
+        _ => false,
+    }
+}
+
 fn unwrap_command_segment(seg: &[String]) -> Option<(String, &[String])> {
     let mut idx = 0usize;
     while idx < seg.len() {
@@ -423,13 +549,27 @@ fn unwrap_command_segment(seg: &[String]) -> Option<(String, &[String])> {
             "env" | "command" | "nohup" | "exec" | "sudo" | "doas" | "nice" | "time" => {
                 idx += 1;
                 while idx < seg.len() && seg[idx].starts_with('-') {
+                    let flag = seg[idx].as_str();
                     idx += 1;
+                    if flag == "--" {
+                        break;
+                    }
+                    if wrapper_flag_takes_value(&base, flag) && idx < seg.len() {
+                        idx += 1;
+                    }
                 }
             }
             "timeout" => {
                 idx += 1;
                 while idx < seg.len() && seg[idx].starts_with('-') {
+                    let flag = seg[idx].as_str();
                     idx += 1;
+                    if flag == "--" {
+                        break;
+                    }
+                    if wrapper_flag_takes_value("timeout", flag) && idx < seg.len() {
+                        idx += 1;
+                    }
                 }
                 if idx < seg.len() {
                     idx += 1; // skip duration arg
@@ -491,7 +631,12 @@ fn is_high_risk_shell_segment(cmd: &str, args: &[String]) -> Option<&'static str
     }
     if matches!(cmd, "remove-item" | "ri" | "del" | "rmdir" | "rd")
         && lc_args.iter().any(|a| {
-            a == "-recurse" || a == "-rec" || a == "-force" || a == "-fo" || a == "/s" || a == "/q"
+            a == "-recurse"
+                || a == "-rec"
+                || a == "-force"
+                || a == "-fo"
+                || (a.starts_with('/')
+                    && a.split('/').skip(1).any(|sw| matches!(sw, "s" | "q" | "f")))
         })
     {
         return Some("recursive_delete");
@@ -576,6 +721,15 @@ fn is_high_risk_shell_segment(cmd: &str, args: &[String]) -> Option<&'static str
             if a == "-9" || a == "-kill" || a == "-sigkill" {
                 return Some("force_kill");
             }
+            if let Some(sig) = a
+                .strip_prefix("--signal=")
+                .or_else(|| a.strip_prefix("-signal="))
+                .or_else(|| a.strip_prefix("-s").filter(|s| !s.is_empty()))
+            {
+                if matches!(sig, "9" | "kill" | "sigkill") {
+                    return Some("force_kill");
+                }
+            }
             if matches!(a, "-s" | "-signal" | "--signal") {
                 if let Some(sig) = lc_args.get(ki + 1).map(String::as_str) {
                     if matches!(sig, "9" | "kill" | "sigkill") {
@@ -613,6 +767,7 @@ fn is_modifier_key(k: &str) -> bool {
     matches!(
         k,
         "alt"
+            | "opt"
             | "option"
             | "ctrl"
             | "control"
@@ -622,10 +777,13 @@ fn is_modifier_key(k: &str) -> bool {
             | "meta"
             | "super"
             | "win"
+            | "windows"
     )
 }
 
-fn is_destructive_desktop_action(step: &Value) -> Option<String> {
+fn is_destructive_desktop_action(raw_step: &Value) -> Option<String> {
+    let normalized = crate::desktop::normalize_step(raw_step);
+    let step = &normalized;
     let action = step
         .get("action")
         .and_then(Value::as_str)
@@ -702,14 +860,19 @@ fn is_destructive_desktop_action(step: &Value) -> Option<String> {
         }
     }
 
-    let has_alt = mods.iter().any(|m| matches!(m.as_str(), "alt" | "option"));
+    let has_alt = mods
+        .iter()
+        .any(|m| matches!(m.as_str(), "alt" | "opt" | "option"));
     let has_ctrl = mods
         .iter()
         .any(|m| matches!(m.as_str(), "ctrl" | "control"));
     let has_shift = mods.iter().any(|m| m == "shift");
-    let has_meta = mods
-        .iter()
-        .any(|m| matches!(m.as_str(), "cmd" | "command" | "meta" | "super" | "win"));
+    let has_meta = mods.iter().any(|m| {
+        matches!(
+            m.as_str(),
+            "cmd" | "command" | "meta" | "super" | "win" | "windows"
+        )
+    });
 
     for base_key in &base_keys {
         if has_alt && base_key == "f4" {
@@ -783,8 +946,16 @@ pub fn classify_scoped_high_risk(tool: &str, args: &Value) -> Option<HighRiskAct
             if op == "run_script" {
                 let script = args
                     .get("params")
-                    .and_then(|p| p.get("script"))
-                    .or_else(|| args.get("script"))
+                    .and_then(|p| {
+                        p.get("script")
+                            .or_else(|| p.get("code"))
+                            .or_else(|| p.get("command"))
+                    })
+                    .or_else(|| {
+                        args.get("script")
+                            .or_else(|| args.get("code"))
+                            .or_else(|| args.get("command"))
+                    })
                     .and_then(Value::as_str)
                     .unwrap_or("<script>");
                 return Some(HighRiskAction {

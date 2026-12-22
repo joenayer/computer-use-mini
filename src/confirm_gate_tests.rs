@@ -7,16 +7,27 @@ fn classifies_high_risk_scoped_shell_and_desktop_actions() {
         "rm -rf /tmp/demo",
         "/bin/rm -rf /tmp/demo",
         "sudo rm -r -f /tmp/demo",
+        "sudo -u root rm -rf /tmp/demo",
+        "doas -u root rm -rf /tmp/demo",
+        "nice -n 10 rm -rf /tmp/demo",
+        "env -u FOO rm -rf /tmp/demo",
+        "exec -a foo rm -rf /tmp/demo",
         "env FOO=1 command rm -rf /tmp/demo",
         "echo ok && rm -rf /tmp/demo",
+        "echo \"$(rm -rf /tmp/demo)\"",
+        "echo \"`rm -rf /tmp/demo`\"",
         "git push --force origin main",
         "git -C /repo push --force origin main",
         "git push origin +main",
         "git reset --hard HEAD~1",
         "chmod -cR 777 /tmp/demo",
         "kill -s KILL 1234",
+        "kill --signal=KILL 1234",
+        "kill -sKILL 1234",
         "find /tmp/demo -delete",
         "rmdir /s /q C:\\temp\\demo",
+        "rmdir /s/q C:\\temp\\demo",
+        "del /f C:\\temp\\demo.txt",
         "curl -s http://127.0.0.1:8790/api/admin/state",
     ] {
         assert!(
@@ -48,6 +59,22 @@ fn classifies_high_risk_scoped_shell_and_desktop_actions() {
         &json!({"action": "kill_app", "app": "firefox"})
     )
     .is_some());
+    // Aliases, op/type/cmd, nested args/params, and opt/windows modifiers
+    for alias_payload in [
+        json!({"action": "kill", "app": "firefox"}),
+        json!({"op": "kill_app", "app": "firefox"}),
+        json!({"cmd": "kill_app", "params": {"app": "firefox"}}),
+        json!({"action": "shortcut", "keys": ["alt", "F4"]}),
+        json!({"type": "hotkey", "keys": ["opt", "F4"]}),
+        json!({"action": "press", "key": "F4", "modifiers": ["opt"]}),
+        json!({"action": "press_key", "combo": "windows+Q"}),
+        json!({"steps": [{"args": {"action": "hotkey", "keys": ["alt", "F4"]}}]}),
+    ] {
+        assert!(
+            classify_scoped_high_risk("desktop_act", &alias_payload).is_some(),
+            "Expected destructive desktop_act classification for alias payload: {alias_payload}"
+        );
+    }
     assert!(classify_scoped_high_risk(
         "desktop_act",
         &json!({"steps": [{"action": "wait_ms", "ms": 50}, {"action": "key_combo", "combo": "Shift+Delete"}]})
@@ -93,6 +120,20 @@ fn detects_synthetic_desktop_input_across_all_schemas() {
         "desktop_advanced",
         &json!({"op": "RUN_SCRIPT"})
     ));
+    for browser_op in [
+        "browser_click",
+        "browser_type",
+        "browser_pointer",
+        "browser_select",
+        "browser_navigate",
+        "browser_dialog",
+        "page",
+    ] {
+        assert!(
+            is_synthetic_desktop_input("desktop_advanced", &json!({"op": browser_op})),
+            "Expected {browser_op} to arm synthetic input cooldown"
+        );
+    }
     assert!(!is_synthetic_desktop_input(
         "desktop_advanced",
         &json!({"op": "takeover_status"})
@@ -186,6 +227,21 @@ fn confirm_gate_tracks_synthetic_input_cooldown_and_locks_concurrent_tools() {
             json!({"op": "run_script"}),
             ToolLevel::Full,
         ),
+        (
+            "desktop_advanced",
+            json!({"op": "browser_click"}),
+            ToolLevel::Full,
+        ),
+        (
+            "desktop_advanced",
+            json!({"op": "set_config"}),
+            ToolLevel::Full,
+        ),
+        (
+            "desktop_advanced",
+            json!({"op": "unknown_op"}),
+            ToolLevel::Full,
+        ),
         ("browser_act", json!({"action": "click"}), ToolLevel::Full),
         ("browser_eval", json!({"script": "1"}), ToolLevel::Full),
         (
@@ -227,6 +283,16 @@ fn confirm_gate_tracks_synthetic_input_cooldown_and_locks_concurrent_tools() {
             ToolLevel::Scoped,
         ),
         ("pty_manage", json!({"action": "list"}), ToolLevel::Full),
+        (
+            "desktop_advanced",
+            json!({"op": "get_config"}),
+            ToolLevel::Full,
+        ),
+        (
+            "desktop_advanced",
+            json!({"op": "takeover_status"}),
+            ToolLevel::Full,
+        ),
         ("fs_read", json!({"path": "/tmp/a"}), ToolLevel::Full),
         ("browser_snapshot", json!({}), ToolLevel::Full),
     ] {

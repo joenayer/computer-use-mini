@@ -656,6 +656,34 @@ async fn scoped_agent_destructive_action_requires_hardware_verified_confirm_gate
     .await;
     assert_eq!(st_untrusted, StatusCode::FORBIDDEN);
 
+    // 3b. Headerless local POST (no Origin and no Sec-Fetch-Site) MUST fail closed with 403 Forbidden
+    let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+    let headerless_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/handoff/resolve")
+        .header("host", "127.0.0.1:8790")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "id": gate_id,
+                "approved": true,
+                "confirm_nonce": gate_nonce,
+                "trusted_event": true,
+                "input_origin": "mouse"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let headerless_resp = handle_admin_request(
+        state.clone(),
+        peer,
+        headerless_req,
+        "https://mini.example.com".to_string(),
+        "https://mini.example.com/mcp-primary-test".to_string(),
+    )
+    .await;
+    assert_eq!(headerless_resp.status(), StatusCode::FORBIDDEN);
+
     // 4. Recent synthetic desktop input MUST also reject approval with 403 Forbidden
     state.confirm_gate.record_synthetic_input();
     let (st_synth, _) = call_admin(
