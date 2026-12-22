@@ -473,6 +473,44 @@ fn connect_cli_arg_parsing_covers_all_clients_actions_and_conflicts() {
     assert_eq!(disc.client, Some(McpClient::Codex));
     assert_eq!(disc.action, ConnectAction::Disconnect);
 
+    // Trailing --output (must not panic on eager evaluation) and duplicate --output/--config-path
+    let trailing = parse_connect_args(
+        &[
+            "cursor".into(),
+            "--output".into(),
+            "/tmp/trailing.json".into(),
+        ],
+        ConnectAction::Connect,
+    )
+    .unwrap();
+    assert_eq!(
+        trailing.output.as_deref(),
+        Some(std::path::Path::new("/tmp/trailing.json"))
+    );
+    assert!(parse_connect_args(
+        &[
+            "cursor".into(),
+            "--output".into(),
+            "/tmp/a.json".into(),
+            "--config-path".into(),
+            "/tmp/b.json".into(),
+        ],
+        ConnectAction::Connect
+    )
+    .is_err());
+
+    // disconnect subcommand rejects contradictory --rollback / --undo
+    assert!(parse_connect_args(
+        &["cursor".into(), "--rollback".into()],
+        ConnectAction::Disconnect
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["cursor".into(), "--undo".into()],
+        ConnectAction::Disconnect
+    )
+    .is_err());
+
     // Missing client, duplicate client, and conflicting actions fail closed
     assert!(parse_connect_args(&[], ConnectAction::Connect).is_err());
     assert!(parse_connect_args(&["cursor".into(), "zed".into()], ConnectAction::Connect).is_err());
@@ -491,4 +529,96 @@ fn connect_cli_arg_parsing_covers_all_clients_actions_and_conflicts() {
         ConnectAction::Connect
     )
     .is_err());
+}
+
+#[test]
+fn connect_hardening_preserves_original_bak_snapshots_rollback_and_blocks_symlinks() {
+    assert!(cli_mcp_write::validate_server_name(".").is_err());
+    assert!(cli_mcp_write::validate_server_name("..").is_err());
+    assert!(cli_mcp_write::validate_server_name("-leading").is_err());
+
+    let tmp = std::env::temp_dir().join(format!(
+        "mini-mcpd-hardening-test-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Missing file disconnect returns empty rendered string
+    let missing = tmp.join("does-not-exist.json");
+    let miss_rep =
+        remove_mcp_config_entry(&missing, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME, true)
+            .unwrap();
+    assert!(!miss_rep.changed);
+    assert!(miss_rep.rendered.is_empty());
+
+    // Consecutive writes preserve original pre-automation .bak; rollback snapshots manual edits
+    let target = tmp.join("cursor.json");
+    let original = "{\n  \"theme\": \"light\"\n}\n";
+    std::fs::write(&target, original).unwrap();
+
+    let w1 = apply_mcp_config_write(
+        &target,
+        McpClient::Cursor,
+        DEFAULT_MCP_SERVER_NAME,
+        "http://127.0.0.1:8787/mcp-1",
+        false,
+    )
+    .unwrap();
+    let bak = w1.backup_path.unwrap();
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+
+    let _w2 = apply_mcp_config_write(
+        &target,
+        McpClient::Cursor,
+        DEFAULT_MCP_SERVER_NAME,
+        "http://127.0.0.1:8787/mcp-2",
+        false,
+    )
+    .unwrap();
+    // Original .bak must not be clobbered by second write
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+
+    let rb = rollback_mcp_config_write(&target, false).unwrap();
+    assert!(rb.restored);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+    let pre_rb = tmp.join("cursor.json.pre-rollback.bak");
+    assert!(pre_rb.exists());
+    assert!(std::fs::read_to_string(&pre_rb).unwrap().contains("mcp-2"));
+
+    #[cfg(unix)]
+    {
+        // Dry-run must catch a symlinked .bak before real execution
+        let real_file = tmp.join("real.json");
+        std::fs::write(&real_file, "{}\n").unwrap();
+        let sym_bak_target = tmp.join("dry-bak.json");
+        std::fs::write(&sym_bak_target, "{}\n").unwrap();
+        let sym_bak = tmp.join("dry-bak.json.bak");
+        std::os::unix::fs::symlink(&real_file, &sym_bak).unwrap();
+        let dry_err = apply_mcp_config_write(
+            &sym_bak_target,
+            McpClient::Cursor,
+            DEFAULT_MCP_SERVER_NAME,
+            "http://127.0.0.1:8787/mcp-3",
+            true,
+        )
+        .unwrap_err();
+        assert!(dry_err.to_string().contains("symlink"));
+
+        // Symlinked parent directory is rejected
+        let real_dir = tmp.join("real-dir");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let sym_dir = tmp.join("sym-dir");
+        std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+        let sym_parent_err = apply_mcp_config_write(
+            &sym_dir.join("mcp.json"),
+            McpClient::Cursor,
+            DEFAULT_MCP_SERVER_NAME,
+            "http://127.0.0.1:8787/mcp-4",
+            false,
+        )
+        .unwrap_err();
+        assert!(sym_parent_err.to_string().contains("symlink"));
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

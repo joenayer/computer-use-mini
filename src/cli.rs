@@ -237,7 +237,10 @@ pub(crate) fn parse_connect_args(
         action: default_action,
         ..ConnectArgs::default()
     };
-    let mut explicit_action: Option<ConnectAction> = None;
+    let mut explicit_action: Option<ConnectAction> = match default_action {
+        ConnectAction::Connect => None,
+        other => Some(other),
+    };
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -267,9 +270,10 @@ pub(crate) fn parse_connect_args(
             explicit_action = Some(ConnectAction::Disconnect);
             out.action = ConnectAction::Disconnect;
             i += 1;
-        } else if let Some(v) = take_flag_value(args, &mut i, "--output", "<path>")?
-            .or(take_flag_value(args, &mut i, "--config-path", "<path>")?)
-        {
+        } else if let Some(v) = match take_flag_value(args, &mut i, "--output", "<path>")? {
+            Some(v) => Some(v),
+            None => take_flag_value(args, &mut i, "--config-path", "<path>")?,
+        } {
             if out.output.is_some() {
                 anyhow::bail!("duplicate --output/--config-path flag");
             }

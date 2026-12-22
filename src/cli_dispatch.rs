@@ -344,11 +344,18 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
                         } else {
                             "not present"
                         };
-                        write_stdout_line(&format!(
-                            "[dry-run] {} ({status} '{server_name}'):\n{}",
-                            report.path.display(),
-                            report.rendered.trim_end()
-                        ))?;
+                        let preview = report.rendered.trim_end();
+                        if preview.is_empty() {
+                            write_stdout_line(&format!(
+                                "[dry-run] {} ({status} '{server_name}')",
+                                report.path.display(),
+                            ))?;
+                        } else {
+                            write_stdout_line(&format!(
+                                "[dry-run] {} ({status} '{server_name}'):\n{preview}",
+                                report.path.display(),
+                            ))?;
+                        }
                     } else if !report.changed {
                         write_stdout_line(&format!(
                             "No changes needed: '{server_name}' is not configured in {}",
@@ -440,7 +447,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             let opts = cli::parse_mcp_config_args(rest)?;
             if opts.help {
                 write_stdout_line(
-                    "USAGE:\n  mini-mcpd --mcp-config [--client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n\nPrint ready-to-paste JSON config for MCP clients, or safely merge it into the client's config file with --write (atomic write + .bak backup, never clobbers sibling servers).\nUse --dry-run to preview the merged file without writing, --output <path> to target a custom file, --server-name <name> for multi-host setups, and --local to always emit http://127.0.0.1:<port>.",
+                    "USAGE:\n  mini-mcpd --mcp-config [--client <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n\nPrint ready-to-paste JSON config for MCP clients, or safely merge it into the client's config file with --write (atomic write + .bak backup, never clobbers sibling servers).\nUse --dry-run to preview the merged file without writing, --output <path> to target a custom file, --server-name <name> for multi-host setups, and --local to always emit http://127.0.0.1:<port>.",
                 )?;
                 return Ok(true);
             }
