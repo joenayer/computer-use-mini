@@ -236,6 +236,8 @@ impl CuaClient {
                 let mut click_args = args.as_object().cloned().unwrap_or_default();
                 click_args.remove("action");
                 click_args.remove("confirm_destructive");
+                click_args.remove("expected_frame_id");
+                click_args.remove("expected_title");
                 return self.call_tool("click", Value::Object(click_args)).await;
             }
         }

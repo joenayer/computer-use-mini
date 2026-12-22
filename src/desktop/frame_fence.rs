@@ -461,7 +461,8 @@ pub(crate) fn extract_frame_signature(
             pid: pick_u64_field(target_obj, &["pid", "process_id", "processId"]).or(arg_pid),
             window_id: pick_u64_field(target_obj, &["window_id", "windowId", "id", "hwnd"])
                 .or(arg_wid),
-            title: pick_str_field(target_obj, &["title", "window_title", "name"]),
+            title: pick_str_field(target_obj, &["title", "window_title", "name"])
+                .map(|t| truncate_chars(&t, MAX_TITLE_CHARS)),
             geometry: extract_geometry_from_json(target_obj)
                 .or_else(|| extract_geometry_from_json(obj)),
             mode: mode.to_string(),
