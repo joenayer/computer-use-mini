@@ -324,6 +324,15 @@ async function verify() {
     assert.equal(link.includes('See an example setup form'), app.setup_mode === 'url');
     assert.equal(link.includes('Copy configuration'), app.setup_mode === 'json');
   }
+  assert.equal(run("appFor({name:'Windows Gemini'})?.id"), 'gemini');
+  assert.equal(run("appFor({name:'T3'})?.id"), 't3-code');
+  assert.equal(run("appFor({name:'Windows T3'})?.id"), 't3-code');
+  assert.equal(run("appFor({name:'Windows Grok Bot'})?.id"), 'grok-bot');
+  assert.equal(run("appFor({name:'Muse'})?.id"), 'muse');
+  assert.equal(run("appFor({name:'Agent 1'})"), undefined);
+  assert.equal(run("appFor({name:'My Bot'})"), undefined);
+  assert.ok(run("agentRow({id:'g1',name:'Windows Gemini',permissions:{tools:{}},enabled:true,color:'#00aa00',use_remote:true})").includes('<img'));
+  assert.ok(run("agentRow({id:'t1',name:'T3',permissions:{tools:{}},enabled:true,color:'#00aa00',use_remote:true})").includes('<img'));
   run('S.is_public_https=false');
   assert.match(run('connections(true)'),/data-action="install"/);
   assert.match(run('connections(true)'),/data-address/);
