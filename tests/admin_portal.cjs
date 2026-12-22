@@ -98,7 +98,7 @@ const context = vm.createContext({
   document: harness.document, window: harness.window, location: harness.location,
   history: harness.history, localStorage: harness.localStorage,
   requestAnimationFrame: harness.requestAnimationFrame, console: harness.console,
-  setInterval: stub, AbortSignal, structuredClone, URL,
+  setInterval: stub, setTimeout: stub, clearTimeout: stub, AbortSignal, structuredClone, URL,
   async fetch(url) {
     assert.ok(['/api/admin/state','/api/admin/preset'].includes(url));
     return {ok:true,json:async()=>structuredClone(url.endsWith('/state')?state:screen)};
@@ -344,6 +344,15 @@ async function verify() {
   assert.doesNotMatch(run('connections(true)'),/data-action="start-tunnel"/);
   assert.equal(run("utilityUpdateBusy='apply';utilityUpdateLabel({last_error:'Failed'})"),'Failed');
   assert.equal(run("activityText('/mcp-'+'a'.repeat(48))"),'/••••••••');
+  // Local Confirm Gate UI rendering + fail-closed synthetic click rejection
+  run(`S.pending_handoffs = [{ id: 'cg-test1234', agent_id: 'one', message: '[destructive_shell] rm -rf /tmp/demo', confirm_gate: true, confirm_nonce: '${'a'.repeat(64)}', confirm_tool: 'shell_exec' }]`);
+  assert.match(run('deskView()'), /Confirm destructive action/);
+  assert.match(run('deskView()'), /Review &amp; confirm|Review & confirm/);
+  await run("deskAction('request', { dataset: { id: 'cg-test1234' } }, { isTrusted: true })");
+  assert.match(run("review.innerHTML"), /Approve destructive action/);
+  await run("deskAction('approve', { dataset: { id: 'cg-test1234' } }, { isTrusted: false, detail: 1 })");
+  assert.match(run("byId('toast').textContent"), /Synthetic click rejected/);
+  run('S.pending_handoffs = []; review.close();');
   assert.deepEqual(harness.consoleErrors, []);
   await checkDemo();
   console.log('Portal checks passed for 36 apps, setup, private links, 21 tool descriptions, hash routing, presets, primary controls, dark mode and all six Activity views.');

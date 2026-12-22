@@ -523,3 +523,207 @@ fn admin_audit_server_side_filters_apply_before_limit() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn scoped_agent_destructive_action_requires_hardware_verified_confirm_gate_e2e() {
+    use crate::policy::{PermissionSet, ToolLevel};
+
+    let (state, dir) = make_test_state();
+    let mut perms = PermissionSet::default();
+    perms
+        .tools
+        .insert("shell_exec".to_string(), ToolLevel::Scoped);
+    perms
+        .tools
+        .insert("desktop_act".to_string(), ToolLevel::Scoped);
+    perms
+        .tools
+        .insert("browser_act".to_string(), ToolLevel::Scoped);
+    perms.allowed_paths = vec![dir.to_string_lossy().to_string()];
+
+    // 1. Live Scoped agent triggers a destructive shell command -> blocks on local Confirm Gate
+    let state_bg = state.clone();
+    let perms_bg = perms.clone();
+    let rpc_call = tokio::spawn(async move {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "shell_exec",
+                "arguments": {
+                    "command": "rm -rf /tmp/mini_mcp_confirm_gate_nonexistent_e2e_target"
+                }
+            }
+        });
+        crate::mcp::handle_rpc_for_agent(&state_bg, &perms_bg, Some("scoped-e2e"), req).await
+    });
+
+    // Wait for the Confirm Gate prompt to appear in /api/admin/state
+    let mut gate_id = String::new();
+    let mut gate_nonce = String::new();
+    for _ in 0..50 {
+        let (st, val) = call_admin(state.clone(), Method::GET, "/api/admin/state", None).await;
+        assert_eq!(st, StatusCode::OK);
+        if let Some(arr) = val["pending_handoffs"].as_array() {
+            if let Some(first) = arr.first() {
+                if first["confirm_gate"].as_bool() == Some(true) {
+                    gate_id = first["id"].as_str().unwrap_or("").to_string();
+                    gate_nonce = first["confirm_nonce"].as_str().unwrap_or("").to_string();
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert!(
+        !gate_id.is_empty(),
+        "Confirm Gate prompt must appear in /api/admin/state"
+    );
+    assert_eq!(
+        gate_nonce.len(),
+        64,
+        "Confirm Gate nonce must be 64 hex chars"
+    );
+
+    // 2. Concurrent input/browser tool call from any agent MUST be locked while Confirm Gate is active
+    let locked_resp = crate::mcp::handle_rpc_for_agent(
+        &state,
+        &perms,
+        Some("scoped-e2e"),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "desktop_act",
+                "arguments": { "action": "click", "x": 10, "y": 10 }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let locked_text = locked_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        locked_text.contains("\"confirm_gate_locked\": true")
+            || locked_text.contains("\"confirm_gate_locked\":true"),
+        "Concurrent desktop_act must fail closed while Confirm Gate is pending: {locked_text}"
+    );
+
+    // 3. Unattested / synthetic resolve MUST fail closed with 403 Forbidden
+    let (st_untrusted, _) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/handoff/resolve",
+        Some(json!({
+            "id": gate_id,
+            "approved": true,
+            "confirm_nonce": gate_nonce,
+            "trusted_event": false,
+            "input_origin": "mouse"
+        })),
+    )
+    .await;
+    assert_eq!(st_untrusted, StatusCode::FORBIDDEN);
+
+    // 4. Recent synthetic desktop input MUST also reject approval with 403 Forbidden
+    state.confirm_gate.record_synthetic_input();
+    let (st_synth, _) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/handoff/resolve",
+        Some(json!({
+            "id": gate_id,
+            "approved": true,
+            "confirm_nonce": gate_nonce,
+            "trusted_event": true,
+            "input_origin": "mouse"
+        })),
+    )
+    .await;
+    assert_eq!(st_synth, StatusCode::FORBIDDEN);
+
+    // 5. Once synthetic cooldown is clear, valid physical attestation approves & unblocks the call
+    state.confirm_gate.clear_synthetic_input_for_test();
+    let (st_ok, ok_val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/handoff/resolve",
+        Some(json!({
+            "id": gate_id,
+            "approved": true,
+            "confirm_nonce": gate_nonce,
+            "trusted_event": true,
+            "input_origin": "mouse"
+        })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(ok_val["approved"], json!(true));
+
+    let rpc_res = rpc_call.await.unwrap().unwrap();
+    let rpc_text = rpc_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        !rpc_text.contains("confirm_gate_denied"),
+        "Approved Confirm Gate action must proceed past the gate: {rpc_text}"
+    );
+
+    // 6. Declining a destructive Scoped action fails closed with confirm_gate_denied: true
+    let state_bg2 = state.clone();
+    let perms_bg2 = perms.clone();
+    let rpc_deny = tokio::spawn(async move {
+        crate::mcp::handle_rpc_for_agent(
+            &state_bg2,
+            &perms_bg2,
+            Some("scoped-e2e"),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 103,
+                "method": "tools/call",
+                "params": {
+                    "name": "shell_exec",
+                    "arguments": {
+                        "command": "rm -rf /tmp/mini_mcp_confirm_gate_denied_e2e_target"
+                    }
+                }
+            }),
+        )
+        .await
+    });
+    let mut deny_id = String::new();
+    for _ in 0..50 {
+        let (_, val) = call_admin(state.clone(), Method::GET, "/api/admin/state", None).await;
+        if let Some(first) = val["pending_handoffs"].as_array().and_then(|a| a.first()) {
+            if first["confirm_gate"].as_bool() == Some(true) {
+                deny_id = first["id"].as_str().unwrap_or("").to_string();
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert!(!deny_id.is_empty());
+    let (st_deny, _) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/handoff/resolve",
+        Some(json!({ "id": deny_id, "approved": false })),
+    )
+    .await;
+    assert_eq!(st_deny, StatusCode::OK);
+
+    let denied_res = rpc_deny.await.unwrap().unwrap();
+    let denied_text = denied_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        denied_text.contains("\"confirm_gate_denied\": true")
+            || denied_text.contains("\"confirm_gate_denied\":true"),
+        "Declined Confirm Gate action must return confirm_gate_denied: {denied_text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -251,6 +251,7 @@ fn make_oauth_test_state(upstream: Option<String>) -> (mcp::AppState, std::path:
         browser: browser::BrowserEngine::with_extension(ext_bridge.clone()),
         ext_bridge,
         handoffs: handoff::HandoffHub::new(),
+        confirm_gate: confirm_gate::ConfirmGate::new(),
         desktop: desktop::CuaClient::new(),
         sysmon: sysinfo_mod::SysMonitor::new(),
         metrics: metrics::Metrics::new(),

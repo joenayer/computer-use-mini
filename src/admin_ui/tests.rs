@@ -403,6 +403,7 @@ pub(super) fn make_test_state() -> (Arc<AppState>, std::path::PathBuf) {
         browser: crate::browser::BrowserEngine::with_extension(ext_bridge.clone()),
         ext_bridge,
         handoffs: crate::handoff::HandoffHub::new(),
+        confirm_gate: crate::confirm_gate::ConfirmGate::new(),
         desktop: crate::desktop::CuaClient::new(),
         sysmon: crate::sysinfo_mod::SysMonitor::new(),
         metrics: crate::metrics::Metrics::new(),

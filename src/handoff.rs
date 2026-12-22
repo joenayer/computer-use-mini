@@ -30,6 +30,19 @@ pub struct PendingHandoffView {
     pub created_at: String,
     pub age_ms: u64,
     pub timeout_ms: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_gate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_tool: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveResult {
+    Resolved,
+    NotFound,
+    Rejected(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +60,10 @@ struct PendingEntry {
     created_at: String,
     started: Instant,
     timeout_ms: u64,
+    confirm_gate: bool,
+    confirm_nonce: Option<String>,
+    confirm_tool: Option<String>,
+    failed_attempts: u8,
     tx: oneshot::Sender<HandoffResolution>,
 }
 
@@ -143,6 +160,9 @@ impl HandoffHub {
                         created_at: e.created_at.clone(),
                         age_ms: e.started.elapsed().as_millis() as u64,
                         timeout_ms: e.timeout_ms,
+                        confirm_gate: e.confirm_gate,
+                        confirm_nonce: e.confirm_nonce.clone(),
+                        confirm_tool: e.confirm_tool.clone(),
                     },
                 )
             })
@@ -151,14 +171,26 @@ impl HandoffHub {
         items.into_iter().map(|(_, v)| v).collect()
     }
 
-    /// Resolve a pending handoff request from the localhost Control Center (`/ui`).
-    /// Returns `Ok(true)` if the request was found and woken, `Ok(false)` if it
-    /// already timed out or does not exist.
+    /// Returns `true` when at least one local Confirm Gate prompt is awaiting
+    /// physical approval in `/ui`.
+    pub fn has_pending_confirm_gate(&self) -> bool {
+        let Ok(guard) = self.inner.lock() else {
+            return true;
+        };
+        guard.values().any(|e| e.confirm_gate)
+    }
+
+    /// Resolve a pending non-confirm-gate handoff request.
+    /// Always fails closed (`false`) for `confirm_gate == true` entries so legacy
+    /// or extension-bridge callers cannot bypass physical attestation.
     pub fn resolve(&self, id: &str, approved: bool, reply: Option<String>) -> bool {
         let entry = {
             let Ok(mut guard) = self.inner.lock() else {
                 return false;
             };
+            if guard.get(id).is_some_and(|e| e.confirm_gate) {
+                return false;
+            }
             guard.remove(id)
         };
         let Some(entry) = entry else {
@@ -172,6 +204,178 @@ impl HandoffHub {
             reply: clean_reply,
         });
         true
+    }
+
+    /// Resolve a pending handoff or local Confirm Gate request from `/ui`.
+    /// For `confirm_gate == true` entries with `approved == true`, requires a valid
+    /// physical-origin attestation and enforces fail-closed lockout after
+    /// `MAX_CONFIRM_ATTEMPTS` failed attempts.
+    pub fn resolve_with_attestation(
+        &self,
+        id: &str,
+        approved: bool,
+        reply: Option<String>,
+        attestation: &crate::confirm_gate::ConfirmAttestation,
+        synthetic_input_active: bool,
+    ) -> ResolveResult {
+        let entry = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return ResolveResult::Rejected("handoff queue lock poisoned");
+            };
+            let Some(existing) = guard.get_mut(id) else {
+                return ResolveResult::NotFound;
+            };
+            if existing.confirm_gate && approved {
+                let expected_nonce = existing.confirm_nonce.as_deref().unwrap_or("");
+                if let Err(reason) = crate::confirm_gate::verify_approval_attestation(
+                    expected_nonce,
+                    attestation,
+                    synthetic_input_active,
+                ) {
+                    existing.failed_attempts = existing.failed_attempts.saturating_add(1);
+                    let attempts = existing.failed_attempts;
+                    let agent_id = existing.agent_id.clone();
+                    let tool = existing.confirm_tool.clone().unwrap_or_default();
+                    let auto_deny = attempts >= crate::confirm_gate::MAX_CONFIRM_ATTEMPTS;
+                    let removed = if auto_deny { guard.remove(id) } else { None };
+                    drop(guard);
+                    crate::guard::log_audit(
+                        "confirm_gate_attestation_rejected",
+                        serde_json::json!({
+                            "id": id,
+                            "agent_id": agent_id,
+                            "tool": tool,
+                            "reason": reason,
+                            "failed_attempts": attempts,
+                            "auto_denied": auto_deny,
+                        }),
+                    );
+                    if let Some(denied_entry) = removed {
+                        let _ = denied_entry.tx.send(HandoffResolution {
+                            approved: false,
+                            reply: Some(
+                                "confirm_gate_auto_denied_after_failed_attestations".into(),
+                            ),
+                        });
+                    }
+                    return ResolveResult::Rejected(reason);
+                }
+            }
+            guard.remove(id)
+        };
+        let Some(entry) = entry else {
+            return ResolveResult::NotFound;
+        };
+        let clean_reply = reply
+            .map(|r| truncate_chars(&r, MAX_REPLY_CHARS))
+            .filter(|r| !r.is_empty());
+        let _ = entry.tx.send(HandoffResolution {
+            approved,
+            reply: clean_reply,
+        });
+        ResolveResult::Resolved
+    }
+
+    /// Enqueue a local unbypassable Confirm Gate prompt for a destructive `Scoped`
+    /// action. Never broadcasts to the Chrome extension bridge and always fails
+    /// closed (`approved = false`) on timeout, drop, or failed attestation.
+    pub async fn request_confirm_gate(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        message: &str,
+        timeout_ms: Option<u64>,
+        notify_os: bool,
+    ) -> anyhow::Result<HandoffOutcome> {
+        let clean_msg = truncate_chars(message, MAX_MESSAGE_CHARS);
+        if clean_msg.is_empty() {
+            anyhow::bail!("confirm gate requires a non-empty summary message");
+        }
+        let clamped_timeout = clamp_timeout_ms(timeout_ms);
+        let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let id = format!("cg-{short}");
+        let confirm_nonce = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let started = Instant::now();
+        let (tx, rx) = oneshot::channel();
+
+        {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| anyhow::anyhow!("handoff queue lock poisoned"))?;
+            if guard.len() >= MAX_PENDING_HANDOFFS {
+                anyhow::bail!(
+                    "too many concurrent prompts ({MAX_PENDING_HANDOFFS}); resolve pending prompts in /ui first"
+                );
+            }
+            guard.insert(
+                id.clone(),
+                PendingEntry {
+                    id: id.clone(),
+                    agent_id: agent_id.to_string(),
+                    tab_id: None,
+                    url: None,
+                    message: clean_msg.clone(),
+                    created_at: crate::time_util::now_rfc3339(),
+                    started,
+                    timeout_ms: clamped_timeout,
+                    confirm_gate: true,
+                    confirm_nonce: Some(confirm_nonce),
+                    confirm_tool: Some(tool.to_string()),
+                    failed_attempts: 0,
+                    tx,
+                },
+            );
+        }
+
+        if notify_os {
+            send_desktop_notification(agent_id, &clean_msg);
+        }
+
+        struct CleanupGuard {
+            hub: HandoffHub,
+            id: String,
+        }
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                if let Ok(mut guard) = self.hub.inner.lock() {
+                    guard.remove(&self.id);
+                }
+            }
+        }
+        let _cleanup = CleanupGuard {
+            hub: self.clone(),
+            id: id.clone(),
+        };
+
+        let outcome = match tokio::time::timeout(Duration::from_millis(clamped_timeout), rx).await {
+            Ok(Ok(res)) => HandoffOutcome {
+                id: id.clone(),
+                status: if res.approved { "approved" } else { "denied" },
+                approved: res.approved,
+                user_reply: res.reply,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            },
+            Ok(Err(_)) => HandoffOutcome {
+                id: id.clone(),
+                status: "denied",
+                approved: false,
+                user_reply: None,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            },
+            Err(_) => HandoffOutcome {
+                id: id.clone(),
+                status: "timeout",
+                approved: false,
+                user_reply: None,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            },
+        };
+        Ok(outcome)
     }
 
     /// Enqueue a human-handoff request and wait until resolved or `timeout_ms` elapses.
@@ -247,6 +451,10 @@ impl HandoffHub {
                     created_at: crate::time_util::now_rfc3339(),
                     started,
                     timeout_ms: clamped_timeout,
+                    confirm_gate: false,
+                    confirm_nonce: None,
+                    confirm_tool: None,
+                    failed_attempts: 0,
                     tx,
                 },
             );
@@ -445,5 +653,130 @@ mod tests {
         assert_eq!(out.status, "timeout");
         assert!(!out.approved);
         assert!(hub.list_pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirm_gate_fails_closed_on_legacy_or_untrusted_and_auto_denies_after_3_failures() {
+        let hub = HandoffHub::new();
+        let hub_bg = hub.clone();
+
+        let waiter = tokio::spawn(async move {
+            hub_bg
+                .request_confirm_gate(
+                    "scoped-bot",
+                    "shell_exec",
+                    "[destructive_shell] rm -rf /tmp/demo",
+                    Some(5_000),
+                    false,
+                )
+                .await
+                .unwrap()
+        });
+
+        let mut pending = Vec::new();
+        for _ in 0..40 {
+            pending = hub.list_pending();
+            if !pending.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].confirm_gate);
+        assert!(hub.has_pending_confirm_gate());
+        let id = pending[0].id.clone();
+        let nonce = pending[0].confirm_nonce.clone().unwrap();
+        assert_eq!(nonce.len(), 64);
+
+        // Legacy/extension resolve() MUST fail closed on confirm_gate entries
+        assert!(!hub.resolve(&id, true, None));
+        assert!(hub.has_pending_confirm_gate());
+
+        // Attempt 1: untrusted event -> Rejected
+        let r1 = hub.resolve_with_attestation(
+            &id,
+            true,
+            None,
+            &crate::confirm_gate::ConfirmAttestation {
+                confirm_nonce: Some(nonce.clone()),
+                trusted_event: Some(false),
+                input_origin: Some("mouse".into()),
+            },
+            false,
+        );
+        assert!(matches!(r1, ResolveResult::Rejected(_)));
+
+        // Attempt 2: recent synthetic input -> Rejected
+        let r2 = hub.resolve_with_attestation(
+            &id,
+            true,
+            None,
+            &crate::confirm_gate::ConfirmAttestation {
+                confirm_nonce: Some(nonce.clone()),
+                trusted_event: Some(true),
+                input_origin: Some("mouse".into()),
+            },
+            true,
+        );
+        assert!(matches!(r2, ResolveResult::Rejected(_)));
+
+        // Attempt 3: wrong nonce -> Rejected AND auto-denies the waiting call
+        let r3 = hub.resolve_with_attestation(
+            &id,
+            true,
+            None,
+            &crate::confirm_gate::ConfirmAttestation {
+                confirm_nonce: Some("wrong-nonce".into()),
+                trusted_event: Some(true),
+                input_origin: Some("mouse".into()),
+            },
+            false,
+        );
+        assert!(matches!(r3, ResolveResult::Rejected(_)));
+
+        let outcome = waiter.await.unwrap();
+        assert!(!outcome.approved);
+        assert_eq!(outcome.status, "denied");
+        assert!(!hub.has_pending_confirm_gate());
+
+        // Second prompt: valid physical attestation approves cleanly
+        let hub_bg2 = hub.clone();
+        let waiter2 = tokio::spawn(async move {
+            hub_bg2
+                .request_confirm_gate(
+                    "scoped-bot",
+                    "desktop_act",
+                    "[destructive_desktop_key] ctrl+shift+delete",
+                    Some(5_000),
+                    false,
+                )
+                .await
+                .unwrap()
+        });
+        let mut pending2 = Vec::new();
+        for _ in 0..40 {
+            pending2 = hub.list_pending();
+            if !pending2.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let id2 = pending2[0].id.clone();
+        let nonce2 = pending2[0].confirm_nonce.clone().unwrap();
+        let ok = hub.resolve_with_attestation(
+            &id2,
+            true,
+            None,
+            &crate::confirm_gate::ConfirmAttestation {
+                confirm_nonce: Some(nonce2),
+                trusted_event: Some(true),
+                input_origin: Some("keyboard".into()),
+            },
+            false,
+        );
+        assert_eq!(ok, ResolveResult::Resolved);
+        let outcome2 = waiter2.await.unwrap();
+        assert!(outcome2.approved);
+        assert_eq!(outcome2.status, "approved");
     }
 }

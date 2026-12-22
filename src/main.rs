@@ -5,6 +5,7 @@ mod browser;
 mod cli;
 mod cli_dispatch;
 mod cli_init;
+mod confirm_gate;
 mod desktop;
 mod ext_bridge;
 mod fs_ops;
@@ -747,6 +748,7 @@ async fn async_main() -> anyhow::Result<()> {
         browser: browser::BrowserEngine::with_extension(ext_bridge.clone()),
         ext_bridge,
         handoffs,
+        confirm_gate: confirm_gate::ConfirmGate::new(),
         desktop: desktop::CuaClient::new(),
         sysmon: sysinfo_mod::SysMonitor::new(),
         metrics: metrics::Metrics::new(),

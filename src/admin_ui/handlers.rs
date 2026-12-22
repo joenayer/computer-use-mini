@@ -64,6 +64,8 @@ struct HandoffResolveReq {
     approved: bool,
     #[serde(default)]
     reply: Option<String>,
+    #[serde(flatten)]
+    attestation: crate::confirm_gate::ConfirmAttestation,
 }
 
 fn default_true() -> bool {
@@ -311,16 +313,26 @@ pub(super) async fn handle_handoff_resolve(
     if id.is_empty() {
         return AdminResponse::json_err(StatusCode::BAD_REQUEST, "missing 'id'");
     }
-    let resolved = state.handoffs.resolve(id, req.approved, req.reply);
-    if !resolved {
-        return AdminResponse::json_err(StatusCode::NOT_FOUND, "not found");
+    match state.handoffs.resolve_with_attestation(
+        id,
+        req.approved,
+        req.reply,
+        &req.attestation,
+        state.confirm_gate.synthetic_input_recently_active(),
+    ) {
+        crate::handoff::ResolveResult::Resolved => AdminResponse::json_ok(json!({
+            "ok": true,
+            "resolved": true,
+            "id": id,
+            "approved": req.approved
+        })),
+        crate::handoff::ResolveResult::NotFound => {
+            AdminResponse::json_err(StatusCode::NOT_FOUND, "not found")
+        }
+        crate::handoff::ResolveResult::Rejected(reason) => {
+            AdminResponse::json_err(StatusCode::FORBIDDEN, reason)
+        }
     }
-    AdminResponse::json_ok(json!({
-        "ok": true,
-        "resolved": true,
-        "id": id,
-        "approved": req.approved
-    }))
 }
 
 pub(super) async fn handle_test_link(
