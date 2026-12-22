@@ -322,6 +322,15 @@ def check_and_prepare(target_ver: str | None):
         expected_count=6,
     )
 
+    # 22. skills/computer-use-mini/SKILL.md (frontmatter metadata.version)
+    apply_regex(
+        "skills/computer-use-mini/SKILL.md",
+        "skills/computer-use-mini/SKILL.md",
+        r'(^\s+version:\s*")(\d+\.\d+\.\d+)(")',
+        flags=re.MULTILINE,
+        expected_count=1,
+    )
+
     return expected, rows, planned
 
 
