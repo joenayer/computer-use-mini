@@ -1917,7 +1917,7 @@ else
 fi
 
 
-# 40. Desktop safety invariants: stale-frame fencing + physical takeover & double-Esc kill switch
+# 40. Desktop safety & Local Unbypassable Confirm Gate invariants
 if DESKTOP_SAFETY_OUT="$(python3 - << 'PY'
 import pathlib, sys
 
@@ -1926,10 +1926,13 @@ required_files = [
     "src/desktop/frame_fence.rs",
     "src/desktop/takeover.rs",
     "src/desktop/safety_tests.rs",
+    "src/confirm_gate.rs",
+    "src/confirm_gate_classifier.rs",
+    "src/confirm_gate_tests.rs",
 ]
 for rel in required_files:
     if not pathlib.Path(rel).is_file():
-        errors.append(f"missing required desktop safety module: {rel}")
+        errors.append(f"missing required safety module: {rel}")
 
 if not errors:
     ff = pathlib.Path("src/desktop/frame_fence.rs").read_text(encoding="utf-8")
@@ -1937,6 +1940,8 @@ if not errors:
     obs = pathlib.Path("src/desktop/observe.rs").read_text(encoding="utf-8")
     act = pathlib.Path("src/desktop/actions.rs").read_text(encoding="utf-8")
     defs = pathlib.Path("src/mcp/tool_defs.rs").read_text(encoding="utf-8")
+    cg = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+    cgc = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
 
     for needle in ('"stale_frame"', "expected_frame_id", "record_and_tag_frame", "check_expected_frame", "is_valid_frame_id", "tokio::time::timeout"):
         if needle not in ff:
@@ -1952,17 +1957,37 @@ if not errors:
     for needle in ('"expected_frame_id"', '"resume"'):
         if needle not in defs:
             errors.append(f"src/mcp/tool_defs.rs missing desktop_act safety schema token: {needle}")
+    for needle in (
+        "SYNTHETIC_INPUT_COOLDOWN_MS",
+        "MAX_CONFIRM_ATTEMPTS",
+        "ConstantTimeEq",
+        "verify_approval_attestation",
+        "is_locked_during_confirm_gate",
+        "enforce_dispatch_gate",
+        "classify_scoped_high_risk",
+    ):
+        if needle not in cg:
+            errors.append(f"src/confirm_gate.rs missing required Confirm Gate invariant: {needle}")
+    for needle in (
+        "MAX_SHELL_SUBSTITUTION_DEPTH",
+        '"excessive_shell_nesting"',
+        '"git_destructive_ref"',
+        '"admin_api_access"',
+        "classify_scoped_high_risk",
+    ):
+        if needle not in cgc:
+            errors.append(f"src/confirm_gate_classifier.rs missing required classifier invariant: {needle}")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
 
-print("frame_fence.rs, takeover.rs, safety_tests.rs, schema & actions wiring verified")
+print("frame_fence, takeover, confirm_gate, confirm_gate_classifier, tests & wiring verified")
 PY
 )"; then
-  pass "40/42: Desktop stale-frame fencing & physical takeover invariants ($DESKTOP_SAFETY_OUT)"
+  pass "40/42: Desktop safety & Local Unbypassable Confirm Gate invariants ($DESKTOP_SAFETY_OUT)"
 else
-  fail "40/42: Desktop stale-frame fencing & physical takeover invariants check failed"
+  fail "40/42: Desktop safety & Local Unbypassable Confirm Gate invariants check failed"
 fi
 
 # 41. One-command `mini-mcpd connect <client>` auto-registration, rollback & disconnect invariants
