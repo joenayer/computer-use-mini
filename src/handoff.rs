@@ -216,7 +216,7 @@ impl HandoffHub {
         approved: bool,
         reply: Option<String>,
         attestation: &crate::confirm_gate::ConfirmAttestation,
-        synthetic_input_active: bool,
+        confirm_gate: &crate::confirm_gate::ConfirmGate,
     ) -> ResolveResult {
         let entry = {
             let Ok(mut guard) = self.inner.lock() else {
@@ -227,6 +227,7 @@ impl HandoffHub {
             };
             if existing.confirm_gate && approved {
                 let expected_nonce = existing.confirm_nonce.as_deref().unwrap_or("");
+                let synthetic_input_active = confirm_gate.synthetic_input_recently_active();
                 if let Err(reason) = crate::confirm_gate::verify_approval_attestation(
                     expected_nonce,
                     attestation,
@@ -332,10 +333,6 @@ impl HandoffHub {
             );
         }
 
-        if notify_os {
-            send_desktop_notification(agent_id, &clean_msg);
-        }
-
         struct CleanupGuard {
             hub: HandoffHub,
             id: String,
@@ -351,6 +348,10 @@ impl HandoffHub {
             hub: self.clone(),
             id: id.clone(),
         };
+
+        if notify_os {
+            send_desktop_notification(agent_id, &clean_msg);
+        }
 
         let outcome = match tokio::time::timeout(Duration::from_millis(clamped_timeout), rx).await {
             Ok(Ok(res)) => HandoffOutcome {
@@ -692,6 +693,8 @@ mod tests {
         assert!(!hub.resolve(&id, true, None));
         assert!(hub.has_pending_confirm_gate());
 
+        let gate = crate::confirm_gate::ConfirmGate::new();
+
         // Attempt 1: untrusted event -> Rejected
         let r1 = hub.resolve_with_attestation(
             &id,
@@ -702,11 +705,12 @@ mod tests {
                 trusted_event: Some(false),
                 input_origin: Some("mouse".into()),
             },
-            false,
+            &gate,
         );
         assert!(matches!(r1, ResolveResult::Rejected(_)));
 
         // Attempt 2: recent synthetic input -> Rejected
+        gate.record_synthetic_input();
         let r2 = hub.resolve_with_attestation(
             &id,
             true,
@@ -716,11 +720,12 @@ mod tests {
                 trusted_event: Some(true),
                 input_origin: Some("mouse".into()),
             },
-            true,
+            &gate,
         );
         assert!(matches!(r2, ResolveResult::Rejected(_)));
 
         // Attempt 3: wrong nonce -> Rejected AND auto-denies the waiting call
+        gate.clear_synthetic_input_for_test();
         let r3 = hub.resolve_with_attestation(
             &id,
             true,
@@ -730,7 +735,7 @@ mod tests {
                 trusted_event: Some(true),
                 input_origin: Some("mouse".into()),
             },
-            false,
+            &gate,
         );
         assert!(matches!(r3, ResolveResult::Rejected(_)));
 
@@ -772,7 +777,7 @@ mod tests {
                 trusted_event: Some(true),
                 input_origin: Some("keyboard".into()),
             },
-            false,
+            &gate,
         );
         assert_eq!(ok, ResolveResult::Resolved);
         let outcome2 = waiter2.await.unwrap();

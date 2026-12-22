@@ -586,31 +586,59 @@ async fn scoped_agent_destructive_action_requires_hardware_verified_confirm_gate
         "Confirm Gate nonce must be 64 hex chars"
     );
 
-    // 2. Concurrent input/browser tool call from any agent MUST be locked while Confirm Gate is active
-    let locked_resp = crate::mcp::handle_rpc_for_agent(
-        &state,
-        &perms,
-        Some("scoped-e2e"),
-        json!({
-            "jsonrpc": "2.0",
-            "id": 102,
-            "method": "tools/call",
-            "params": {
-                "name": "desktop_act",
-                "arguments": { "action": "click", "x": 10, "y": 10 }
-            }
-        }),
-    )
-    .await
-    .unwrap();
-    let locked_text = locked_resp["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("");
-    assert!(
-        locked_text.contains("\"confirm_gate_locked\": true")
-            || locked_text.contains("\"confirm_gate_locked\":true"),
-        "Concurrent desktop_act must fail closed while Confirm Gate is pending: {locked_text}"
-    );
+    // 2. Concurrent input, browser, and Full-level shell tool calls from any agent MUST be locked while Confirm Gate is active
+    let mut full_perms = PermissionSet::default();
+    full_perms
+        .tools
+        .insert("browser_act".to_string(), ToolLevel::Full);
+    full_perms
+        .tools
+        .insert("shell_exec".to_string(), ToolLevel::Full);
+    for (req_id, tool_name, tool_args, use_perms) in [
+        (
+            102,
+            "desktop_act",
+            json!({ "action": "click", "x": 10, "y": 10 }),
+            &perms,
+        ),
+        (
+            104,
+            "browser_act",
+            json!({ "action": "click", "ref": "1" }),
+            &full_perms,
+        ),
+        (
+            105,
+            "shell_exec",
+            json!({ "command": "echo hi" }),
+            &full_perms,
+        ),
+    ] {
+        let locked_resp = crate::mcp::handle_rpc_for_agent(
+            &state,
+            use_perms,
+            Some("scoped-e2e"),
+            json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {
+                    "name": tool_name,
+                    "arguments": tool_args
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let locked_text = locked_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            locked_text.contains("\"confirm_gate_locked\": true")
+                || locked_text.contains("\"confirm_gate_locked\":true"),
+            "Concurrent {tool_name} must fail closed while Confirm Gate is pending: {locked_text}"
+        );
+    }
 
     // 3. Unattested / synthetic resolve MUST fail closed with 403 Forbidden
     let (st_untrusted, _) = call_admin(
@@ -724,6 +752,83 @@ async fn scoped_agent_destructive_action_requires_hardware_verified_confirm_gate
             || denied_text.contains("\"confirm_gate_denied\":true"),
         "Declined Confirm Gate action must return confirm_gate_denied: {denied_text}"
     );
+
+    // 7. Scoped desktop_act (hotkey keys:["alt","F4"] and kill_app) trigger Confirm Gate,
+    //    and 3 invalid attestation strikes auto-deny the prompt (403 x3 -> 404).
+    for (req_id, desktop_args) in [
+        (106, json!({ "action": "hotkey", "keys": ["alt", "F4"] })),
+        (107, json!({ "action": "kill_app", "app": "firefox" })),
+    ] {
+        let state_bg3 = state.clone();
+        let perms_bg3 = perms.clone();
+        let rpc_desk = tokio::spawn(async move {
+            crate::mcp::handle_rpc_for_agent(
+                &state_bg3,
+                &perms_bg3,
+                Some("scoped-e2e"),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "desktop_act",
+                        "arguments": desktop_args
+                    }
+                }),
+            )
+            .await
+        });
+        let mut desk_id = String::new();
+        for _ in 0..50 {
+            let (_, val) = call_admin(state.clone(), Method::GET, "/api/admin/state", None).await;
+            if let Some(first) = val["pending_handoffs"].as_array().and_then(|a| a.first()) {
+                if first["confirm_gate"].as_bool() == Some(true) {
+                    desk_id = first["id"].as_str().unwrap_or("").to_string();
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert!(
+            !desk_id.is_empty(),
+            "Scoped destructive desktop_act (req {req_id}) must trigger Confirm Gate"
+        );
+        for _ in 0..3 {
+            let (st_strike, _) = call_admin(
+                state.clone(),
+                Method::POST,
+                "/api/admin/handoff/resolve",
+                Some(json!({
+                    "id": desk_id,
+                    "approved": true,
+                    "confirm_nonce": "0000000000000000000000000000000000000000000000000000000000000000",
+                    "trusted_event": true,
+                    "input_origin": "mouse"
+                })),
+            )
+            .await;
+            assert_eq!(st_strike, StatusCode::FORBIDDEN);
+        }
+        // After 3 strikes, prompt is auto-denied and removed (subsequent resolve returns 404)
+        let (st_after, _) = call_admin(
+            state.clone(),
+            Method::POST,
+            "/api/admin/handoff/resolve",
+            Some(json!({ "id": desk_id, "approved": false })),
+        )
+        .await;
+        assert_eq!(st_after, StatusCode::NOT_FOUND);
+
+        let desk_res = rpc_desk.await.unwrap().unwrap();
+        let desk_text = desk_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            desk_text.contains("\"confirm_gate_denied\": true")
+                || desk_text.contains("\"confirm_gate_denied\":true"),
+            "3-strike auto-denied Confirm Gate must return confirm_gate_denied: {desk_text}"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

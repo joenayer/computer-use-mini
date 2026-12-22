@@ -318,7 +318,7 @@ pub(super) async fn handle_handoff_resolve(
         req.approved,
         req.reply,
         &req.attestation,
-        state.confirm_gate.synthetic_input_recently_active(),
+        &state.confirm_gate,
     ) {
         crate::handoff::ResolveResult::Resolved => AdminResponse::json_ok(json!({
             "ok": true,

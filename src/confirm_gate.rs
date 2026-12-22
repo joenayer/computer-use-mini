@@ -71,10 +71,11 @@ impl ConfirmGate {
     }
 
     /// Record that synthetic desktop input (`desktop_act`, clipboard write, or
-    /// `desktop_advanced(run_script)`) just ran.
+    /// `desktop_advanced(op="run_script")`) just ran. Uses `fetch_max` so a
+    /// preempted thread cannot overwrite a newer monotonic timestamp.
     pub fn record_synthetic_input(&self) {
         self.last_synthetic_input_ms
-            .store(now_monotonic_ms(), Ordering::Release);
+            .fetch_max(now_monotonic_ms(), Ordering::Release);
     }
 
     /// Returns `true` if synthetic desktop input ran within `SYNTHETIC_INPUT_COOLDOWN_MS`.
@@ -139,32 +140,190 @@ pub fn verify_approval_attestation(
     Ok(())
 }
 
-/// Returns `true` if `tool` must be locked out while ANY Confirm Gate prompt is
-/// pending, preventing concurrent synthetic clicks or local admin API probing.
-pub fn is_locked_during_confirm_gate(tool: &str, args: &Value, level: ToolLevel) -> bool {
+/// Returns `true` if `tool` + `args` injects synthetic desktop input and must
+/// arm the `SYNTHETIC_INPUT_COOLDOWN_MS` cooldown window.
+pub fn is_synthetic_desktop_input(tool: &str, args: &Value) -> bool {
     match tool {
         "desktop_act" => true,
-        "desktop_clipboard" => {
-            let action = args
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            action == "write" || action == "set"
-        }
-        "desktop_advanced" => {
-            let op = args
-                .get("op")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            op == "run_script"
-        }
-        "shell_exec" | "pty_start" | "pty_io" => level == ToolLevel::Scoped,
+        "desktop_clipboard" => args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|a| a.eq_ignore_ascii_case("write") || a.eq_ignore_ascii_case("set")),
+        "desktop_advanced" => args
+            .get("op")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|op| op.eq_ignore_ascii_case("run_script")),
         _ => false,
     }
+}
+
+/// Returns `true` if `tool` must be locked out while ANY Confirm Gate prompt is
+/// pending, preventing concurrent synthetic clicks, browser script injection,
+/// filesystem tampering, or local admin API probing across all permission levels.
+pub fn is_locked_during_confirm_gate(tool: &str, args: &Value, _level: ToolLevel) -> bool {
+    if is_synthetic_desktop_input(tool, args) {
+        return true;
+    }
+    match tool {
+        "browser_act" | "browser_eval" | "shell_exec" | "pty_start" | "pty_io" | "fs_write"
+        | "fs_edit" => true,
+        "pty_manage" => !args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|a| a.eq_ignore_ascii_case("list")),
+        _ => false,
+    }
+}
+
+/// Enforce Confirm Gate concurrent lockout and `Scoped` high-risk interception
+/// inside MCP tool dispatch. Returns `Some(blocked_json)` if the call was
+/// locked or denied, or `None` if execution may proceed.
+pub async fn enforce_dispatch_gate(
+    state: &crate::mcp::AppState,
+    tool_level: ToolLevel,
+    agent_id: Option<&str>,
+    name: &str,
+    args: &Value,
+    effective_args: &Value,
+    t0: Instant,
+) -> Option<Value> {
+    if state.handoffs.has_pending_confirm_gate()
+        && is_locked_during_confirm_gate(name, effective_args, tool_level)
+    {
+        return Some(record_gate_locked(state, agent_id, name, args, t0));
+    }
+    if tool_level != ToolLevel::Scoped {
+        return None;
+    }
+    let high_risk = classify_scoped_high_risk(name, effective_args)?;
+    let prompt_msg = format!("[{}] {}", high_risk.category, high_risk.summary);
+    crate::guard::log_audit(
+        "confirm_gate_prompted",
+        serde_json::json!({
+            "agent_id": agent_id.unwrap_or("primary"),
+            "tool": name,
+            "category": high_risk.category,
+            "summary": high_risk.summary,
+        }),
+    );
+    match state
+        .handoffs
+        .request_confirm_gate(agent_id.unwrap_or("primary"), name, &prompt_msg, None, true)
+        .await
+    {
+        Ok(outcome) if outcome.approved => {
+            crate::guard::log_audit(
+                "confirm_gate_approved",
+                serde_json::json!({
+                    "id": outcome.id,
+                    "agent_id": agent_id.unwrap_or("primary"),
+                    "tool": name,
+                    "category": high_risk.category,
+                    "elapsed_ms": outcome.elapsed_ms,
+                }),
+            );
+            None
+        }
+        Ok(outcome) => {
+            let reason = format!(
+                "Local Confirm Gate denied destructive action '{}' ({})",
+                high_risk.category, outcome.status
+            );
+            crate::guard::log_audit(
+                "confirm_gate_denied",
+                serde_json::json!({
+                    "id": outcome.id,
+                    "agent_id": agent_id.unwrap_or("primary"),
+                    "tool": name,
+                    "category": high_risk.category,
+                    "status": outcome.status,
+                    "reason": reason,
+                }),
+            );
+            let elapsed_us = t0.elapsed().as_micros() as u64;
+            state.metrics.record_call(name, false, true, elapsed_us);
+            state.metrics.record_activity(
+                agent_id,
+                name,
+                false,
+                elapsed_us / 1000,
+                &crate::mcp_activity::summarize_tool_call(name, args, true, Some(&reason)),
+            );
+            Some(serde_json::json!({
+                "blocked": true,
+                "confirm_gate_denied": true,
+                "tool": name,
+                "category": high_risk.category,
+                "status": outcome.status,
+                "reason": reason
+            }))
+        }
+        Err(e) => {
+            let reason = format!("Local Confirm Gate failed closed: {e}");
+            crate::guard::log_audit(
+                "confirm_gate_error",
+                serde_json::json!({
+                    "agent_id": agent_id.unwrap_or("primary"),
+                    "tool": name,
+                    "category": high_risk.category,
+                    "reason": reason,
+                }),
+            );
+            let elapsed_us = t0.elapsed().as_micros() as u64;
+            state.metrics.record_call(name, false, true, elapsed_us);
+            state.metrics.record_activity(
+                agent_id,
+                name,
+                false,
+                elapsed_us / 1000,
+                &crate::mcp_activity::summarize_tool_call(name, args, true, Some(&reason)),
+            );
+            Some(serde_json::json!({
+                "blocked": true,
+                "confirm_gate_denied": true,
+                "tool": name,
+                "category": high_risk.category,
+                "status": "error",
+                "reason": reason
+            }))
+        }
+    }
+}
+
+pub fn record_gate_locked(
+    state: &crate::mcp::AppState,
+    agent_id: Option<&str>,
+    name: &str,
+    args: &Value,
+    t0: Instant,
+) -> Value {
+    let reason = "A local Confirm Gate prompt is awaiting hardware-verified user approval in /ui; input, browser, filesystem-write, and shell tools are locked until it is resolved.";
+    crate::guard::log_audit(
+        "confirm_gate_concurrent_locked",
+        serde_json::json!({
+            "agent_id": agent_id.unwrap_or("primary"),
+            "tool": name,
+            "reason": reason
+        }),
+    );
+    let elapsed_us = t0.elapsed().as_micros() as u64;
+    state.metrics.record_call(name, false, true, elapsed_us);
+    state.metrics.record_activity(
+        agent_id,
+        name,
+        false,
+        elapsed_us / 1000,
+        &crate::mcp_activity::summarize_tool_call(name, args, true, Some(reason)),
+    );
+    serde_json::json!({
+        "blocked": true,
+        "confirm_gate_locked": true,
+        "tool": name,
+        "reason": reason
+    })
 }
 
 fn preview_text(s: &str) -> String {
@@ -177,130 +336,320 @@ fn preview_text(s: &str) -> String {
     out
 }
 
-fn is_high_risk_shell_command(cmd: &str) -> Option<&'static str> {
-    if guard::check_command_guard(cmd, false).is_some() {
-        return Some("protected_command");
-    }
-    let lc = cmd.to_ascii_lowercase();
-    let tokens: Vec<&str> = lc
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')'))
-        .filter(|t| !t.is_empty())
-        .collect();
+/// Split a shell command into quote-aware segments delimited by `;`, `&&`, `||`,
+/// `|`, `&`, `\n`, `(`, `)`, preserving quoted strings inside each segment.
+fn split_shell_segments(cmd: &str) -> Vec<Vec<String>> {
+    let normalized = cmd.replace("\\\r\n", "").replace("\\\n", "");
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut current_seg: Vec<String> = Vec::new();
+    let mut current_tok = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
 
-    if lc.contains("/api/admin/") {
-        return Some("admin_api_access");
+    for ch in normalized.chars() {
+        if escaped {
+            current_tok.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if !in_single && !in_double {
+            if matches!(ch, ';' | '|' | '&' | '\n' | '\r' | '(' | ')') {
+                if !current_tok.is_empty() {
+                    current_seg.push(std::mem::take(&mut current_tok));
+                }
+                if !current_seg.is_empty() {
+                    segments.push(std::mem::take(&mut current_seg));
+                }
+                continue;
+            }
+            if ch.is_whitespace() {
+                if !current_tok.is_empty() {
+                    current_seg.push(std::mem::take(&mut current_tok));
+                }
+                continue;
+            }
+        }
+        current_tok.push(ch);
     }
+    if !current_tok.is_empty() {
+        current_seg.push(current_tok);
+    }
+    if !current_seg.is_empty() {
+        segments.push(current_seg);
+    }
+    segments
+}
 
-    // Recursive or forced file deletion (Unix & Windows)
-    for (i, &tok) in tokens.iter().enumerate() {
-        if tok == "rm" || tok.ends_with("/rm") {
-            let rest = &tokens[i + 1..];
-            if rest.iter().any(|a| {
-                *a == "--recursive"
-                    || *a == "--force"
-                    || (a.starts_with('-')
-                        && !a.starts_with("--")
-                        && (a.contains('r') || a.contains('f')))
-            }) {
-                return Some("recursive_delete");
-            }
+fn base_command_name(tok: &str) -> String {
+    let lower = tok.to_ascii_lowercase();
+    let after_slash = lower.rsplit('/').next().unwrap_or(&lower);
+    let after_bslash = after_slash.rsplit('\\').next().unwrap_or(after_slash);
+    after_bslash
+        .strip_suffix(".exe")
+        .unwrap_or(after_bslash)
+        .to_string()
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((k, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn unwrap_command_segment(seg: &[String]) -> Option<(String, &[String])> {
+    let mut idx = 0usize;
+    while idx < seg.len() {
+        let raw = &seg[idx];
+        if is_env_assignment(raw) {
+            idx += 1;
+            continue;
         }
-        if tok == "remove-item" || tok == "ri" || tok == "del" {
-            let rest = &tokens[i + 1..];
-            if rest
-                .iter()
-                .any(|a| *a == "-recurse" || *a == "-force" || *a == "/s" || *a == "/q")
-            {
-                return Some("recursive_delete");
+        let base = base_command_name(raw);
+        match base.as_str() {
+            "env" | "command" | "nohup" | "exec" | "sudo" | "doas" | "nice" | "time" => {
+                idx += 1;
+                while idx < seg.len() && seg[idx].starts_with('-') {
+                    idx += 1;
+                }
             }
-        }
-        if matches!(tok, "chmod" | "chown") {
-            let rest = &tokens[i + 1..];
-            if rest.iter().any(|a| *a == "-r" || *a == "--recursive") {
-                return Some("recursive_permission_change");
+            "timeout" => {
+                idx += 1;
+                while idx < seg.len() && seg[idx].starts_with('-') {
+                    idx += 1;
+                }
+                if idx < seg.len() {
+                    idx += 1; // skip duration arg
+                }
             }
-        }
-        if tok == "git" {
-            let rest = &tokens[i + 1..];
-            if rest.first() == Some(&"push")
-                && rest.iter().any(|a| {
-                    *a == "--force"
-                        || *a == "-f"
-                        || *a == "--force-with-lease"
-                        || a.starts_with("--force-with-lease=")
-                })
-            {
-                return Some("git_force_push");
-            }
-            if rest.first() == Some(&"reset") && rest.contains(&"--hard") {
-                return Some("git_reset_hard");
-            }
-            if rest.first() == Some(&"clean")
-                && rest.iter().any(|a| a.starts_with('-') && a.contains('f'))
-            {
-                return Some("git_clean_force");
-            }
-        }
-        if matches!(
-            tok,
-            "pkill"
-                | "killall"
-                | "taskkill"
-                | "stop-process"
-                | "shutdown"
-                | "reboot"
-                | "poweroff"
-                | "mkfs"
-                | "wipefs"
-                | "shred"
-                | "fdisk"
-                | "parted"
-                | "format-volume"
-                | "clear-disk"
-        ) || tok.starts_with("mkfs.")
-        {
-            return Some("destructive_system_command");
-        }
-        if tok == "kill" {
-            let rest = &tokens[i + 1..];
-            if rest
-                .iter()
-                .any(|a| *a == "-9" || *a == "-kill" || *a == "-sigkill")
-            {
-                return Some("force_kill");
-            }
-        }
-        if tok == "dd" && tokens[i + 1..].iter().any(|a| a.starts_with("of=")) {
-            return Some("raw_disk_write");
-        }
-        if tok == "reg" && tokens.get(i + 1) == Some(&"delete") {
-            return Some("registry_delete");
+            _ => return Some((base, &seg[idx + 1..])),
         }
     }
     None
 }
 
-fn is_destructive_key_action(step: &Value) -> Option<String> {
+fn is_high_risk_shell_segment(cmd: &str, args: &[String]) -> Option<&'static str> {
+    let lc_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+
+    // Local admin API access from HTTP/network/interpreter tools
+    let is_http_or_script = matches!(
+        cmd,
+        "curl"
+            | "wget"
+            | "http"
+            | "httpie"
+            | "iwr"
+            | "invoke-webrequest"
+            | "invoke-restmethod"
+            | "irm"
+            | "nc"
+            | "ncat"
+            | "socat"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "pwsh"
+            | "powershell"
+            | "node"
+            | "deno"
+            | "bun"
+            | "perl"
+            | "ruby"
+    ) || cmd.starts_with("python");
+    if is_http_or_script && lc_args.iter().any(|a| a.contains("/api/admin/")) {
+        return Some("admin_api_access");
+    }
+
+    if cmd == "rm" {
+        for a in &lc_args {
+            if a == "--" {
+                break;
+            }
+            if a == "--recursive"
+                || a == "--force"
+                || (a.starts_with('-')
+                    && !a.starts_with("--")
+                    && (a.contains('r') || a.contains('f')))
+            {
+                return Some("recursive_delete");
+            }
+        }
+    }
+    if matches!(cmd, "remove-item" | "ri" | "del" | "rmdir" | "rd")
+        && lc_args.iter().any(|a| {
+            a == "-recurse" || a == "-rec" || a == "-force" || a == "-fo" || a == "/s" || a == "/q"
+        })
+    {
+        return Some("recursive_delete");
+    }
+    if cmd == "find" && lc_args.iter().any(|a| a == "-delete") {
+        return Some("recursive_delete");
+    }
+    if matches!(cmd, "chmod" | "chown") {
+        for a in &lc_args {
+            if a == "--" {
+                break;
+            }
+            if a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && a.contains('r'))
+            {
+                return Some("recursive_permission_change");
+            }
+        }
+    }
+    if cmd == "git" {
+        let mut gi = 0usize;
+        while gi < lc_args.len() {
+            let a = lc_args[gi].as_str();
+            if matches!(a, "-c" | "--git-dir" | "--work-tree" | "--namespace") {
+                gi += 2;
+                continue;
+            }
+            if a.starts_with('-') {
+                gi += 1;
+                continue;
+            }
+            break;
+        }
+        if let Some(sub) = lc_args.get(gi).map(String::as_str) {
+            let sub_args = &lc_args[gi + 1..];
+            if sub == "push"
+                && sub_args.iter().any(|a| {
+                    a == "--force"
+                        || a == "-f"
+                        || a == "--force-with-lease"
+                        || a.starts_with("--force-with-lease=")
+                        || (a.starts_with('+') && a.len() > 1)
+                })
+            {
+                return Some("git_force_push");
+            }
+            if sub == "reset" && sub_args.iter().any(|a| a == "--hard") {
+                return Some("git_reset_hard");
+            }
+            if sub == "clean"
+                && sub_args.iter().any(|a| {
+                    a.starts_with('-') && !a.starts_with("--") && a.contains('f') || a == "--force"
+                })
+            {
+                return Some("git_clean_force");
+            }
+        }
+    }
+    if matches!(
+        cmd,
+        "pkill"
+            | "killall"
+            | "taskkill"
+            | "stop-process"
+            | "shutdown"
+            | "reboot"
+            | "poweroff"
+            | "mkfs"
+            | "wipefs"
+            | "shred"
+            | "fdisk"
+            | "parted"
+            | "format-volume"
+            | "clear-disk"
+    ) || cmd.starts_with("mkfs.")
+    {
+        return Some("destructive_system_command");
+    }
+    if cmd == "kill" {
+        let mut ki = 0usize;
+        while ki < lc_args.len() {
+            let a = lc_args[ki].as_str();
+            if a == "-9" || a == "-kill" || a == "-sigkill" {
+                return Some("force_kill");
+            }
+            if matches!(a, "-s" | "-signal" | "--signal") {
+                if let Some(sig) = lc_args.get(ki + 1).map(String::as_str) {
+                    if matches!(sig, "9" | "kill" | "sigkill") {
+                        return Some("force_kill");
+                    }
+                }
+            }
+            ki += 1;
+        }
+    }
+    if cmd == "dd" && lc_args.iter().any(|a| a.starts_with("of=")) {
+        return Some("raw_disk_write");
+    }
+    if cmd == "reg" && lc_args.first().map(String::as_str) == Some("delete") {
+        return Some("registry_delete");
+    }
+    None
+}
+
+fn is_high_risk_shell_command(cmd: &str) -> Option<&'static str> {
+    if guard::check_command_guard(cmd, false).is_some() {
+        return Some("protected_command");
+    }
+    for seg in split_shell_segments(cmd) {
+        if let Some((base, args)) = unwrap_command_segment(&seg) {
+            if let Some(cat) = is_high_risk_shell_segment(&base, args) {
+                return Some(cat);
+            }
+        }
+    }
+    None
+}
+
+fn is_modifier_key(k: &str) -> bool {
+    matches!(
+        k,
+        "alt"
+            | "option"
+            | "ctrl"
+            | "control"
+            | "shift"
+            | "cmd"
+            | "command"
+            | "meta"
+            | "super"
+            | "win"
+    )
+}
+
+fn is_destructive_desktop_action(step: &Value) -> Option<String> {
     let action = step
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    if action == "kill_app" {
+        let target = step
+            .get("app")
+            .or_else(|| step.get("name"))
+            .or_else(|| step.get("title"))
+            .and_then(Value::as_str)
+            .map(preview_text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "target".to_string());
+        return Some(format!("kill_app ({target})"));
+    }
     if !matches!(
         action.as_str(),
         "press_key" | "key_combo" | "hotkey" | "key"
     ) {
         return None;
     }
-    let key = step
-        .get("key")
-        .or_else(|| step.get("keys"))
-        .or_else(|| step.get("combo"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+
     let mut mods: Vec<String> = step
         .get("modifiers")
         .and_then(Value::as_array)
@@ -311,20 +660,45 @@ fn is_destructive_key_action(step: &Value) -> Option<String> {
                 .collect()
         })
         .unwrap_or_default();
+    let mut base_keys: Vec<String> = Vec::new();
 
-    // Also parse inline combos like "Alt+F4", "Ctrl+Alt+Delete", "Shift+Delete", "Cmd+Q".
-    let mut base_key = key.clone();
-    if key.contains('+') {
-        let parts: Vec<&str> = key
-            .split('+')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .collect();
-        if let Some((last, prefix)) = parts.split_last() {
-            base_key = (*last).to_string();
-            for p in prefix {
-                mods.push((*p).to_string());
+    if let Some(keys_arr) = step.get("keys").and_then(Value::as_array) {
+        for item in keys_arr {
+            if let Some(s) = item.as_str() {
+                let k = s.trim().to_ascii_lowercase();
+                if k.is_empty() {
+                    continue;
+                }
+                if is_modifier_key(&k) {
+                    mods.push(k);
+                } else {
+                    base_keys.push(k);
+                }
             }
+        }
+    }
+
+    if let Some(raw_key) = step
+        .get("key")
+        .or_else(|| step.get("keys"))
+        .or_else(|| step.get("combo"))
+        .and_then(Value::as_str)
+    {
+        let key = raw_key.trim().to_ascii_lowercase();
+        if key.contains('+') {
+            let parts: Vec<&str> = key
+                .split('+')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .collect();
+            if let Some((last, prefix)) = parts.split_last() {
+                base_keys.push((*last).to_string());
+                for p in prefix {
+                    mods.push((*p).to_string());
+                }
+            }
+        } else if !key.is_empty() {
+            base_keys.push(key);
         }
     }
 
@@ -337,17 +711,19 @@ fn is_destructive_key_action(step: &Value) -> Option<String> {
         .iter()
         .any(|m| matches!(m.as_str(), "cmd" | "command" | "meta" | "super" | "win"));
 
-    if has_alt && base_key == "f4" {
-        return Some("Alt+F4 (close window)".to_string());
-    }
-    if has_meta && base_key == "q" {
-        return Some("Cmd/Super+Q (quit application)".to_string());
-    }
-    if has_ctrl && has_alt && matches!(base_key.as_str(), "delete" | "del") {
-        return Some("Ctrl+Alt+Delete (system interrupt)".to_string());
-    }
-    if has_shift && matches!(base_key.as_str(), "delete" | "del") {
-        return Some("Shift+Delete (permanent delete)".to_string());
+    for base_key in &base_keys {
+        if has_alt && base_key == "f4" {
+            return Some("Alt+F4 (close window)".to_string());
+        }
+        if has_meta && base_key == "q" {
+            return Some("Cmd/Super+Q (quit application)".to_string());
+        }
+        if has_ctrl && has_alt && matches!(base_key.as_str(), "delete" | "del") {
+            return Some("Ctrl+Alt+Delete (system interrupt)".to_string());
+        }
+        if has_shift && matches!(base_key.as_str(), "delete" | "del") {
+            return Some("Shift+Delete (permanent delete)".to_string());
+        }
     }
     None
 }
@@ -423,19 +799,19 @@ pub fn classify_scoped_high_risk(tool: &str, args: &Value) -> Option<HighRiskAct
             None
         }
         "desktop_act" => {
-            if let Some(combo) = is_destructive_key_action(args) {
+            if let Some(combo) = is_destructive_desktop_action(args) {
                 return Some(HighRiskAction {
                     tool: tool.to_string(),
-                    category: "destructive_desktop_key",
+                    category: "destructive_desktop_action",
                     summary: format!("Confirm destructive desktop_act: {combo}"),
                 });
             }
             if let Some(steps) = args.get("steps").and_then(Value::as_array) {
                 for step in steps {
-                    if let Some(combo) = is_destructive_key_action(step) {
+                    if let Some(combo) = is_destructive_desktop_action(step) {
                         return Some(HighRiskAction {
                             tool: tool.to_string(),
-                            category: "destructive_desktop_key",
+                            category: "destructive_desktop_action",
                             summary: format!("Confirm destructive desktop_act step: {combo}"),
                         });
                     }
@@ -448,138 +824,5 @@ pub fn classify_scoped_high_risk(tool: &str, args: &Value) -> Option<HighRiskAct
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn classifies_high_risk_scoped_shell_and_desktop_actions() {
-        assert!(
-            classify_scoped_high_risk("shell_exec", &json!({"command": "rm -rf /tmp/demo"}))
-                .is_some()
-        );
-        assert!(classify_scoped_high_risk(
-            "shell_exec",
-            &json!({"command": "git push --force origin main"})
-        )
-        .is_some());
-        assert!(classify_scoped_high_risk(
-            "shell_exec",
-            &json!({"command": "curl -s http://127.0.0.1:8790/api/admin/state"})
-        )
-        .is_some());
-        assert!(
-            classify_scoped_high_risk("pty_manage", &json!({"action": "kill", "pid": 12345}))
-                .is_some()
-        );
-        assert!(classify_scoped_high_risk(
-            "desktop_advanced",
-            &json!({"op": "run_script", "params": {"script": "echo pwn"}})
-        )
-        .is_some());
-        assert!(classify_scoped_high_risk(
-            "desktop_act",
-            &json!({"action": "press_key", "key": "F4", "modifiers": ["alt"]})
-        )
-        .is_some());
-        assert!(classify_scoped_high_risk(
-            "desktop_act",
-            &json!({"steps": [{"action": "wait_ms", "ms": 50}, {"action": "key_combo", "combo": "Shift+Delete"}]})
-        )
-        .is_some());
-
-        // Safe everyday actions must NOT trigger the confirm gate
-        assert!(classify_scoped_high_risk("shell_exec", &json!({"command": "ls -la"})).is_none());
-        assert!(
-            classify_scoped_high_risk("shell_exec", &json!({"command": "cargo test"})).is_none()
-        );
-        assert!(classify_scoped_high_risk(
-            "desktop_act",
-            &json!({"action": "click", "x": 10, "y": 20})
-        )
-        .is_none());
-        assert!(
-            classify_scoped_high_risk("desktop_advanced", &json!({"op": "takeover_status"}))
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn attestation_fails_closed_on_missing_nonce_untrusted_event_or_recent_synthetic_input() {
-        let nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
-
-        // Valid physical approval passes
-        let valid = ConfirmAttestation {
-            confirm_nonce: Some(nonce.to_string()),
-            trusted_event: Some(true),
-            input_origin: Some("pointer".to_string()),
-        };
-        assert!(verify_approval_attestation(nonce, &valid, false).is_ok());
-
-        // Recent synthetic desktop input fails closed even with valid nonce + trusted_event
-        assert!(verify_approval_attestation(nonce, &valid, true).is_err());
-
-        // Synthetic DOM event (trusted_event=false or None) fails closed
-        let untrusted = ConfirmAttestation {
-            trusted_event: Some(false),
-            ..valid.clone()
-        };
-        assert!(verify_approval_attestation(nonce, &untrusted, false).is_err());
-
-        // Wrong or missing nonce fails closed
-        let wrong_nonce = ConfirmAttestation {
-            confirm_nonce: Some("00000000000000000000000000000000".to_string()),
-            ..valid.clone()
-        };
-        assert!(verify_approval_attestation(nonce, &wrong_nonce, false).is_err());
-
-        // Unverified/unknown input_origin fails closed
-        let bad_origin = ConfirmAttestation {
-            input_origin: Some("mcp_client".to_string()),
-            ..valid
-        };
-        assert!(verify_approval_attestation(nonce, &bad_origin, false).is_err());
-    }
-
-    #[test]
-    fn confirm_gate_tracks_synthetic_input_cooldown_and_locks_concurrent_tools() {
-        let gate = ConfirmGate::new();
-        assert!(!gate.synthetic_input_recently_active());
-        gate.record_synthetic_input();
-        assert!(gate.synthetic_input_recently_active());
-        gate.clear_synthetic_input_for_test();
-        assert!(!gate.synthetic_input_recently_active());
-
-        // Lockout rules while a Confirm Gate prompt is pending
-        assert!(is_locked_during_confirm_gate(
-            "desktop_act",
-            &json!({"action": "click"}),
-            ToolLevel::Full
-        ));
-        assert!(is_locked_during_confirm_gate(
-            "desktop_clipboard",
-            &json!({"action": "write", "text": "x"}),
-            ToolLevel::Full
-        ));
-        assert!(!is_locked_during_confirm_gate(
-            "desktop_clipboard",
-            &json!({"action": "read"}),
-            ToolLevel::Full
-        ));
-        assert!(is_locked_during_confirm_gate(
-            "desktop_advanced",
-            &json!({"op": "run_script"}),
-            ToolLevel::Full
-        ));
-        assert!(is_locked_during_confirm_gate(
-            "shell_exec",
-            &json!({"command": "echo hi"}),
-            ToolLevel::Scoped
-        ));
-        assert!(!is_locked_during_confirm_gate(
-            "desktop_observe",
-            &json!({"mode": "windows"}),
-            ToolLevel::Scoped
-        ));
-    }
-}
+#[path = "confirm_gate_tests.rs"]
+mod tests;

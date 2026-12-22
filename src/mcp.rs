@@ -207,142 +207,31 @@ async fn dispatch_single(
         }));
     }
     let tool_level = perms.level_for(name);
-    if state.handoffs.has_pending_confirm_gate()
-        && crate::confirm_gate::is_locked_during_confirm_gate(name, &effective_args, tool_level)
+    if let Some(blocked) = crate::confirm_gate::enforce_dispatch_gate(
+        state,
+        tool_level,
+        agent_id,
+        name,
+        args,
+        &effective_args,
+        t0,
+    )
+    .await
     {
-        let reason = "A local Confirm Gate prompt is awaiting hardware-verified user approval in /ui; input, browser, and shell tools are locked until it is resolved.";
-        crate::guard::log_audit(
-            "confirm_gate_concurrent_locked",
-            json!({
-                "agent_id": agent_id.unwrap_or("primary"),
-                "tool": name,
-                "reason": reason
-            }),
-        );
-        let elapsed_us = t0.elapsed().as_micros() as u64;
-        state.metrics.record_call(name, false, true, elapsed_us);
-        state.metrics.record_activity(
-            agent_id,
-            name,
-            false,
-            elapsed_us / 1000,
-            &summarize_tool_call(name, args, true, Some(reason)),
-        );
-        return Ok(json!({
-            "blocked": true,
-            "confirm_gate_locked": true,
-            "tool": name,
-            "reason": reason
-        }));
-    }
-    if tool_level == policy::ToolLevel::Scoped {
-        if let Some(high_risk) =
-            crate::confirm_gate::classify_scoped_high_risk(name, &effective_args)
-        {
-            let prompt_msg = format!("[{}] {}", high_risk.category, high_risk.summary);
-            crate::guard::log_audit(
-                "confirm_gate_prompted",
-                json!({
-                    "agent_id": agent_id.unwrap_or("primary"),
-                    "tool": name,
-                    "category": high_risk.category,
-                    "summary": high_risk.summary,
-                }),
-            );
-            let gate_res = state
-                .handoffs
-                .request_confirm_gate(agent_id.unwrap_or("primary"), name, &prompt_msg, None, true)
-                .await;
-            match gate_res {
-                Ok(outcome) if outcome.approved => {
-                    crate::guard::log_audit(
-                        "confirm_gate_approved",
-                        json!({
-                            "id": outcome.id,
-                            "agent_id": agent_id.unwrap_or("primary"),
-                            "tool": name,
-                            "category": high_risk.category,
-                            "elapsed_ms": outcome.elapsed_ms,
-                        }),
-                    );
-                }
-                Ok(outcome) => {
-                    let reason = format!(
-                        "Local Confirm Gate denied destructive action '{}' ({})",
-                        high_risk.category, outcome.status
-                    );
-                    crate::guard::log_audit(
-                        "confirm_gate_denied",
-                        json!({
-                            "id": outcome.id,
-                            "agent_id": agent_id.unwrap_or("primary"),
-                            "tool": name,
-                            "category": high_risk.category,
-                            "status": outcome.status,
-                            "reason": reason,
-                        }),
-                    );
-                    let elapsed_us = t0.elapsed().as_micros() as u64;
-                    state.metrics.record_call(name, false, true, elapsed_us);
-                    state.metrics.record_activity(
-                        agent_id,
-                        name,
-                        false,
-                        elapsed_us / 1000,
-                        &summarize_tool_call(name, args, true, Some(&reason)),
-                    );
-                    return Ok(json!({
-                        "blocked": true,
-                        "confirm_gate_denied": true,
-                        "tool": name,
-                        "category": high_risk.category,
-                        "status": outcome.status,
-                        "reason": reason
-                    }));
-                }
-                Err(e) => {
-                    let reason = format!("Local Confirm Gate failed closed: {e}");
-                    crate::guard::log_audit(
-                        "confirm_gate_error",
-                        json!({
-                            "agent_id": agent_id.unwrap_or("primary"),
-                            "tool": name,
-                            "category": high_risk.category,
-                            "reason": reason,
-                        }),
-                    );
-                    let elapsed_us = t0.elapsed().as_micros() as u64;
-                    state.metrics.record_call(name, false, true, elapsed_us);
-                    state.metrics.record_activity(
-                        agent_id,
-                        name,
-                        false,
-                        elapsed_us / 1000,
-                        &summarize_tool_call(name, args, true, Some(&reason)),
-                    );
-                    return Ok(json!({
-                        "blocked": true,
-                        "confirm_gate_denied": true,
-                        "tool": name,
-                        "category": high_risk.category,
-                        "status": "error",
-                        "reason": reason
-                    }));
-                }
-            }
-        }
+        return Ok(blocked);
     }
     if name.starts_with("browser_") {
         inject_browser_agent_identity(&state.policy, agent_id, &mut effective_args);
     }
     let args = &effective_args;
-    let is_synthetic_desktop_input = matches!(name, "desktop_act")
-        || (name == "desktop_clipboard"
-            && args.get("action").and_then(Value::as_str) == Some("write"))
-        || (name == "desktop_advanced"
-            && args.get("action").and_then(Value::as_str) == Some("run_script"));
+    let is_synthetic_desktop_input = crate::confirm_gate::is_synthetic_desktop_input(name, args);
     if is_synthetic_desktop_input {
         state.confirm_gate.record_synthetic_input();
+        if state.handoffs.has_pending_confirm_gate() {
+            return Ok(crate::confirm_gate::record_gate_locked(
+                state, agent_id, name, args, t0,
+            ));
+        }
     }
     let is_handoff =
         name == "browser_act" && args.get("action").and_then(Value::as_str) == Some("ask_user");
