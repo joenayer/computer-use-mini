@@ -479,3 +479,40 @@ async fn paused_by_user_blocks_clipboard_write_and_mutating_advanced_ops_until_r
         .expect("clipboard write unblocked");
     assert!(clip_after.get("paused_by_user").is_none());
 }
+
+#[test]
+fn plain_text_windows_fallback_matches_wid_plus_pid_and_prefers_active_for_pid() {
+    let payload = json!({
+        "content": [{
+            "type": "text",
+            "text": "Found 3 windows:\nwindow_id=101 pid=4242 title=\"Background\" (0, 0, 800, 600)\nwindow_id=102 pid=4242 title=\"Focused Editor\" [active] (10, 20, 900, 700)\nwindow_id=101 pid=9999 title=\"Other Proc\" (0, 0, 500, 500)"
+        }]
+    });
+
+    // Both window_id + pid given: must match BOTH (rejects wid=101 with wrong pid=7777).
+    let mismatch = super::frame_fence::extract_frame_signature(
+        "windows",
+        &json!({"window_id": 101, "pid": 7777}),
+        &payload,
+    );
+    assert!(
+        mismatch.is_none(),
+        "expected None when wid matches but pid does not"
+    );
+
+    let exact = super::frame_fence::extract_frame_signature(
+        "windows",
+        &json!({"window_id": 101, "pid": 9999}),
+        &payload,
+    )
+    .expect("exact wid+pid match");
+    assert_eq!(exact.window_id, Some(101));
+    assert_eq!(exact.pid, Some(9999));
+
+    // pid-only lookup: prefers the active/frontmost/focused line for that pid.
+    let pid_only =
+        super::frame_fence::extract_frame_signature("windows", &json!({"pid": 4242}), &payload)
+            .expect("pid-only match");
+    assert_eq!(pid_only.window_id, Some(102));
+    assert_eq!(pid_only.pid, Some(4242));
+}

@@ -405,20 +405,30 @@ fn select_target_window_signature(
     if lines.is_empty() {
         return None;
     }
+    let is_active_line = |l: &&&str| {
+        let lc = l.to_ascii_lowercase();
+        lc.contains("frontmost") || lc.contains("active") || lc.contains("focused")
+    };
     if let Some(wid) = target_window_id {
         lines.retain(|l| {
             parse_numeric_after_prefix(l, "window_id=") == Some(wid)
                 || parse_numeric_after_prefix(l, "window_id: ") == Some(wid)
         });
+        if let Some(pid) = target_pid {
+            lines.retain(|l| {
+                parse_numeric_after_prefix(l, "pid=") == Some(pid)
+                    || parse_numeric_after_prefix(l, "(pid ") == Some(pid)
+            });
+        }
     } else if let Some(pid) = target_pid {
         lines.retain(|l| {
             parse_numeric_after_prefix(l, "pid=") == Some(pid)
                 || parse_numeric_after_prefix(l, "(pid ") == Some(pid)
         });
-    } else if let Some(active) = lines.iter().find(|l| {
-        let lc = l.to_ascii_lowercase();
-        lc.contains("frontmost") || lc.contains("active") || lc.contains("focused")
-    }) {
+        if let Some(active) = lines.iter().find(is_active_line) {
+            return Some(signature_from_text_line(active, mode));
+        }
+    } else if let Some(active) = lines.iter().find(is_active_line) {
         return Some(signature_from_text_line(active, mode));
     }
     lines.first().map(|l| signature_from_text_line(l, mode))
