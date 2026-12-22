@@ -173,7 +173,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
         "--help" | "-h" => {
             cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&format!(
-                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n                           Print or safely merge JSON config into an MCP client's config file (atomic write + .bak backup)\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode|codex|opencode|windsurf|zed|cline>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n                           Print or safely merge JSON config into an MCP client's config file (atomic write + .bak backup)\n  connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--server-name <name>] [--json]\n                           One-command atomic registration into an AI client's native MCP config (.bak backup & rollback)\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|claude-code|cursor|vscode|codex|opencode|windsurf|zed|cline>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                 env!("CARGO_PKG_VERSION")
             ))?;
             Ok(true)
@@ -269,11 +269,185 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             write_stdout_line(&crate::resolve_capability_url())?;
             Ok(true)
         }
+        "connect" | "--connect" | "disconnect" | "--disconnect" => {
+            let default_action = if matches!(flag, "disconnect" | "--disconnect") {
+                cli::ConnectAction::Disconnect
+            } else {
+                cli::ConnectAction::Connect
+            };
+            let opts = cli::parse_connect_args(rest, default_action)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--server-name <name>] [--json]\n\nAtomically register computer-use-mini into an AI client's native MCP config without clobbering sibling servers or env vars.\nCreates a .bak backup before modifying an existing file; use --dry-run to preview, --rollback to restore .bak, or --disconnect to remove only this server entry.",
+                )?;
+                return Ok(true);
+            }
+            let client = opts.client.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "connect requires a client target: {}",
+                    cli::McpClient::SUPPORTED_LIST
+                )
+            })?;
+            let target = match opts.output {
+                Some(p) => p,
+                None => cli::default_client_config_path(client)?,
+            };
+            let server_name = opts
+                .server_name
+                .as_deref()
+                .unwrap_or(cli::DEFAULT_MCP_SERVER_NAME);
+            match opts.action {
+                cli::ConnectAction::Rollback => {
+                    let report = cli::rollback_mcp_config_write(&target, opts.dry_run)?;
+                    if opts.json {
+                        write_stdout_line(&serde_json::to_string(&json!({
+                            "ok": true,
+                            "action": "rollback",
+                            "client": client.as_str(),
+                            "path": report.path.display().to_string(),
+                            "backup_path": report.backup_path.display().to_string(),
+                            "restored": report.restored,
+                            "dry_run": opts.dry_run,
+                        }))?)?;
+                    } else if opts.dry_run {
+                        write_stdout_line(&format!(
+                            "[dry-run] would restore {} from {}:\n{}",
+                            report.path.display(),
+                            report.backup_path.display(),
+                            report.rendered.trim_end()
+                        ))?;
+                    } else {
+                        write_stdout_line(&format!(
+                            "Restored {} from backup {}",
+                            report.path.display(),
+                            report.backup_path.display()
+                        ))?;
+                    }
+                }
+                cli::ConnectAction::Disconnect => {
+                    let report =
+                        cli::remove_mcp_config_entry(&target, client, server_name, opts.dry_run)?;
+                    if opts.json {
+                        write_stdout_line(&serde_json::to_string(&json!({
+                            "ok": true,
+                            "action": "disconnect",
+                            "client": client.as_str(),
+                            "server_name": server_name,
+                            "path": report.path.display().to_string(),
+                            "backup_path": report.backup_path.as_ref().map(|p| p.display().to_string()),
+                            "changed": report.changed,
+                            "dry_run": opts.dry_run,
+                        }))?)?;
+                    } else if opts.dry_run {
+                        let status = if report.changed {
+                            "would remove"
+                        } else {
+                            "not present"
+                        };
+                        let preview = report.rendered.trim_end();
+                        if preview.is_empty() {
+                            write_stdout_line(&format!(
+                                "[dry-run] {} ({status} '{server_name}')",
+                                report.path.display(),
+                            ))?;
+                        } else {
+                            write_stdout_line(&format!(
+                                "[dry-run] {} ({status} '{server_name}'):\n{preview}",
+                                report.path.display(),
+                            ))?;
+                        }
+                    } else if !report.changed {
+                        write_stdout_line(&format!(
+                            "No changes needed: '{server_name}' is not configured in {}",
+                            report.path.display()
+                        ))?;
+                    } else if let Some(bak) = report.backup_path {
+                        write_stdout_line(&format!(
+                            "Removed '{server_name}' from {} (backup saved to {})",
+                            report.path.display(),
+                            bak.display()
+                        ))?;
+                    } else {
+                        write_stdout_line(&format!(
+                            "Removed '{server_name}' from {}",
+                            report.path.display()
+                        ))?;
+                    }
+                }
+                cli::ConnectAction::Connect => {
+                    let cfg_policy = policy::PolicyStore::load_default().snapshot();
+                    let base_url = if opts.local || opts.port.is_some() {
+                        cli::local_bind_url_for_port(opts.port).0
+                    } else {
+                        crate::resolve_base_url()
+                    };
+                    let url = cli::resolve_mcp_config_url(
+                        &base_url,
+                        &crate::read_secret_path(),
+                        &cfg_policy,
+                        opts.agent.as_deref(),
+                        opts.local,
+                    )?;
+                    let report = cli::apply_mcp_config_write(
+                        &target,
+                        client,
+                        server_name,
+                        &url,
+                        opts.dry_run,
+                    )?;
+                    if opts.json {
+                        write_stdout_line(&serde_json::to_string(&json!({
+                            "ok": true,
+                            "action": "connect",
+                            "client": client.as_str(),
+                            "server_name": server_name,
+                            "path": report.path.display().to_string(),
+                            "backup_path": report.backup_path.as_ref().map(|p| p.display().to_string()),
+                            "changed": report.changed,
+                            "created": report.created,
+                            "dry_run": opts.dry_run,
+                        }))?)?;
+                    } else if opts.dry_run {
+                        let action = if report.created {
+                            "would create"
+                        } else if report.changed {
+                            "would update"
+                        } else {
+                            "already up to date"
+                        };
+                        write_stdout_line(&format!(
+                            "[dry-run] {} ({action}):\n{}",
+                            report.path.display(),
+                            report.rendered.trim_end()
+                        ))?;
+                    } else if !report.changed {
+                        write_stdout_line(&format!(
+                            "Already connected: '{server_name}' is up to date in {}",
+                            report.path.display()
+                        ))?;
+                    } else if let Some(bak) = report.backup_path {
+                        write_stdout_line(&format!(
+                            "Connected {} in {} (server '{server_name}', backup saved to {})",
+                            client.as_str(),
+                            report.path.display(),
+                            bak.display()
+                        ))?;
+                    } else {
+                        write_stdout_line(&format!(
+                            "Connected {} in {} (server '{server_name}')",
+                            client.as_str(),
+                            report.path.display()
+                        ))?;
+                    }
+                }
+            }
+            Ok(true)
+        }
         "--mcp-config" => {
             let opts = cli::parse_mcp_config_args(rest)?;
             if opts.help {
                 write_stdout_line(
-                    "USAGE:\n  mini-mcpd --mcp-config [--client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n\nPrint ready-to-paste JSON config for MCP clients, or safely merge it into the client's config file with --write (atomic write + .bak backup, never clobbers sibling servers).\nUse --dry-run to preview the merged file without writing, --output <path> to target a custom file, --server-name <name> for multi-host setups, and --local to always emit http://127.0.0.1:<port>.",
+                    "USAGE:\n  mini-mcpd --mcp-config [--client <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n\nPrint ready-to-paste JSON config for MCP clients, or safely merge it into the client's config file with --write (atomic write + .bak backup, never clobbers sibling servers).\nUse --dry-run to preview the merged file without writing, --output <path> to target a custom file, --server-name <name> for multi-host setups, and --local to always emit http://127.0.0.1:<port>.",
                 )?;
                 return Ok(true);
             }

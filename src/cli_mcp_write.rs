@@ -4,7 +4,7 @@
 use super::{build_mcp_config_entry, McpClient};
 use anyhow::{bail, Context, Result};
 use serde_json::{Map, Value};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub(crate) const DEFAULT_MCP_SERVER_NAME: &str = "computer-use-mini";
@@ -18,10 +18,21 @@ pub(crate) struct WriteReport {
     pub rendered: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RollbackReport {
+    pub path: PathBuf,
+    pub backup_path: PathBuf,
+    pub restored: bool,
+    pub rendered: String,
+}
+
 pub(crate) fn validate_server_name(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
         bail!("--server-name must be 1..=64 characters");
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.starts_with('-') {
+        bail!("--server-name '{trimmed}' cannot be '.', '..', or start with '-'");
     }
     if !trimmed
         .chars()
@@ -83,6 +94,7 @@ fn default_client_config_path_with_env(
         McpClient::Claude => app_support
             .join("Claude")
             .join("claude_desktop_config.json"),
+        McpClient::ClaudeCode => home.join(".claude.json"),
         McpClient::Cursor => home.join(".cursor").join("mcp.json"),
         McpClient::Vscode => app_support.join("Code").join("User").join("mcp.json"),
         McpClient::Gemini => home.join(".gemini").join("settings.json"),
@@ -92,6 +104,9 @@ fn default_client_config_path_with_env(
             .join(".codeium")
             .join("windsurf")
             .join("mcp_config.json"),
+        #[cfg(windows)]
+        McpClient::Zed => app_support.join("Zed").join("settings.json"),
+        #[cfg(not(windows))]
         McpClient::Zed => xdg_base.join("zed").join("settings.json"),
         McpClient::Cline => app_support
             .join("Code")
@@ -131,16 +146,247 @@ pub(crate) fn merge_mcp_config_value(
     Ok((Value::Object(root_obj), changed))
 }
 
-fn backup_path_for(target: &Path) -> PathBuf {
+/// Pure JSON removal: removes `root[section][server_name]` while preserving
+/// all unrelated top-level keys, sibling MCP servers, and env vars.
+/// Returns `(updated_root, changed)`.
+pub(crate) fn remove_mcp_config_value(
+    existing: Option<Value>,
+    client: McpClient,
+    server_name: &str,
+) -> Result<(Value, bool)> {
+    let (section_key, _) = build_mcp_config_entry("", Some(client));
+    let mut root_obj = match existing {
+        None => return Ok((Value::Object(Map::new()), false)),
+        Some(Value::Object(map)) => map,
+        Some(_) => bail!("existing config root must be a JSON object"),
+    };
+
+    let Some(section_val) = root_obj.get_mut(section_key) else {
+        return Ok((Value::Object(root_obj), false));
+    };
+    let Some(section_map) = section_val.as_object_mut() else {
+        bail!("existing '{section_key}' field must be a JSON object");
+    };
+    let changed = section_map.remove(server_name).is_some();
+    Ok((Value::Object(root_obj), changed))
+}
+
+fn check_parent_not_symlink(path: &Path, label: &str) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_symlink() => bail!(
+                "refusing to use {label} {}: parent directory {} is a symlink",
+                path.display(),
+                parent.display()
+            ),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("failed to inspect parent directory {}", parent.display())
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn inspect_regular_or_missing(path: &Path, label: &str) -> Result<bool> {
+    check_parent_not_symlink(path, label)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "refusing to use {label} {}: path is a symlink",
+                    path.display()
+                );
+            }
+            if meta.is_dir() {
+                bail!(
+                    "refusing to overwrite {label} {}: target path is a directory",
+                    path.display()
+                );
+            }
+            if !meta.file_type().is_file() {
+                bail!(
+                    "refusing to use {label} {}: path is not a regular file",
+                    path.display()
+                );
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("failed to inspect {label} {}", path.display())),
+    }
+}
+
+fn read_regular_file_if_exists(path: &Path, label: &str) -> Result<Option<String>> {
+    check_parent_not_symlink(path, label)?;
+    let meta_before = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(e).with_context(|| format!("failed to inspect {label} {}", path.display()));
+        }
+    };
+    if meta_before.file_type().is_symlink() {
+        bail!(
+            "refusing to use {label} {}: path is a symlink",
+            path.display()
+        );
+    }
+    if meta_before.is_dir() {
+        bail!(
+            "refusing to overwrite {label} {}: target path is a directory",
+            path.display()
+        );
+    }
+    if !meta_before.file_type().is_file() {
+        bail!(
+            "refusing to use {label} {}: path is not a regular file",
+            path.display()
+        );
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0100 | 0x0100_0000); // O_NOFOLLOW | O_CLOEXEC
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o400000 | 0o2000000); // O_NOFOLLOW | O_CLOEXEC
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o100000 | 0o2000000); // O_NOFOLLOW | O_CLOEXEC
+    }
+
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            #[cfg(unix)]
+            if e.raw_os_error() == Some(40) || e.raw_os_error() == Some(62) {
+                bail!(
+                    "refusing to use {label} {}: path is a symlink",
+                    path.display()
+                );
+            }
+            return Err(e).with_context(|| format!("failed to open {label} {}", path.display()));
+        }
+    };
+    let meta_after = file
+        .metadata()
+        .with_context(|| format!("failed to stat open {label} {}", path.display()))?;
+    if !meta_after.file_type().is_file() {
+        bail!(
+            "refusing to use {label} {}: path is not a regular file",
+            path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta_before.dev() != meta_after.dev() || meta_before.ino() != meta_after.ino() {
+            bail!(
+                "refusing to use {label} {}: file changed concurrently during open",
+                path.display()
+            );
+        }
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .with_context(|| format!("failed to read {label} {}", path.display()))?;
+    Ok(Some(raw))
+}
+
+struct FileLockGuard {
+    path: PathBuf,
+}
+
+impl FileLockGuard {
+    fn acquire(target: &Path) -> Result<Self> {
+        check_parent_not_symlink(target, "config path")?;
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create parent directory {}", parent.display()))?;
+        let lock_name = format!(
+            ".{}.lock",
+            target
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("mcp.json")
+        );
+        let lock_path = parent.join(lock_name);
+        let try_create = || {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(&lock_path)
+        };
+        let mut file = match try_create() {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::symlink_metadata(&lock_path)
+                    .ok()
+                    .filter(|m| m.file_type().is_file())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > std::time::Duration::from_secs(30));
+                if stale && std::fs::remove_file(&lock_path).is_ok() {
+                    try_create().map_err(|err| {
+                        anyhow::anyhow!(
+                            "config lock {} is held by another process (remove manually if stale): {err}",
+                            lock_path.display()
+                        )
+                    })?
+                } else {
+                    bail!(
+                        "config lock {} is held by another process (remove manually if stale); retry shortly",
+                        lock_path.display()
+                    );
+                }
+            }
+            Err(e) => bail!("failed to create lock {}: {e}", lock_path.display()),
+        };
+        let _ = file.write_all(format!("pid={}\n", std::process::id()).as_bytes());
+        Ok(Self { path: lock_path })
+    }
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn backup_path_with_suffix(target: &Path, suffix: &str) -> PathBuf {
     let mut name = target
         .file_name()
         .map(|s| s.to_os_string())
         .unwrap_or_else(|| "mcp.json".into());
-    name.push(".bak");
+    name.push(suffix);
     target.with_file_name(name)
 }
 
+fn backup_path_for(target: &Path) -> PathBuf {
+    backup_path_with_suffix(target, ".bak")
+}
+
 fn write_file_atomic_restricted(target: &Path, content: &[u8]) -> Result<()> {
+    check_parent_not_symlink(target, "config path")?;
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -206,30 +452,13 @@ pub(crate) fn apply_mcp_config_write(
     url: &str,
     dry_run: bool,
 ) -> Result<WriteReport> {
-    let existed = match std::fs::symlink_metadata(target) {
-        Ok(meta) => {
-            if meta.is_dir() {
-                bail!(
-                    "refusing to overwrite {}: target path is a directory",
-                    target.display()
-                );
-            }
-            true
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("failed to inspect config path {}", target.display()));
-        }
-    };
-    let existing_raw = if existed {
-        Some(
-            std::fs::read_to_string(target)
-                .with_context(|| format!("failed to read existing config {}", target.display()))?,
-        )
-    } else {
+    let _lock = if dry_run {
         None
+    } else {
+        Some(FileLockGuard::acquire(target)?)
     };
+    let existing_raw = read_regular_file_if_exists(target, "config path")?;
+    let existed = existing_raw.is_some();
 
     let existing_val = match existing_raw.as_deref() {
         None => None,
@@ -249,6 +478,13 @@ pub(crate) fn apply_mcp_config_write(
     let mut rendered = serde_json::to_string_pretty(&merged)?;
     rendered.push('\n');
 
+    let bak = backup_path_for(target);
+    let bak_exists = if existed && changed {
+        inspect_regular_or_missing(&bak, "backup path")?
+    } else {
+        false
+    };
+
     if dry_run || !changed {
         return Ok(WriteReport {
             path: target.to_path_buf(),
@@ -259,15 +495,27 @@ pub(crate) fn apply_mcp_config_write(
         });
     }
 
+    let mut created_bak = false;
     let backup_path = if let Some(raw) = existing_raw.as_deref() {
-        let bak = backup_path_for(target);
-        write_file_atomic_restricted(&bak, raw.as_bytes())?;
+        if !bak_exists {
+            write_file_atomic_restricted(&bak, raw.as_bytes())
+                .with_context(|| format!("backup phase failed for {}", bak.display()))?;
+            created_bak = true;
+        }
         Some(bak)
     } else {
         None
     };
 
-    write_file_atomic_restricted(target, rendered.as_bytes())?;
+    if let Err(e) = write_file_atomic_restricted(target, rendered.as_bytes()) {
+        if created_bak {
+            if let Some(ref bp) = backup_path {
+                let _ = std::fs::remove_file(bp);
+            }
+        }
+        return Err(e)
+            .with_context(|| format!("target write phase failed for {}", target.display()));
+    }
 
     Ok(WriteReport {
         path: target.to_path_buf(),
@@ -278,201 +526,135 @@ pub(crate) fn apply_mcp_config_write(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn validate_server_name_enforces_safe_charset() {
-        assert_eq!(
-            validate_server_name("mini-linux_01.prod").unwrap(),
-            "mini-linux_01.prod"
-        );
-        assert!(validate_server_name("").is_err());
-        assert!(validate_server_name("   ").is_err());
-        assert!(validate_server_name("has space").is_err());
-        assert!(validate_server_name("../escape").is_err());
-        assert!(validate_server_name(&"a".repeat(65)).is_err());
-    }
-
-    #[test]
-    fn merge_preserves_existing_keys_and_sibling_servers() {
-        let existing = json!({
-            "theme": "dark",
-            "mcpServers": {
-                "other-server": {"url": "http://localhost:9999"}
-            }
+/// Safely removes `server_name` from `target` without clobbering sibling servers or env vars.
+pub(crate) fn remove_mcp_config_entry(
+    target: &Path,
+    client: McpClient,
+    server_name: &str,
+    dry_run: bool,
+) -> Result<WriteReport> {
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(FileLockGuard::acquire(target)?)
+    };
+    let Some(existing_raw) = read_regular_file_if_exists(target, "config path")? else {
+        return Ok(WriteReport {
+            path: target.to_path_buf(),
+            backup_path: None,
+            changed: false,
+            created: false,
+            rendered: String::new(),
         });
-        let (merged, changed) = merge_mcp_config_value(
-            Some(existing),
-            McpClient::Cursor,
-            DEFAULT_MCP_SERVER_NAME,
-            "http://127.0.0.1:8787/mcp-secret",
-        )
-        .unwrap();
-        assert!(changed);
-        assert_eq!(merged["theme"], "dark");
-        assert_eq!(
-            merged["mcpServers"]["other-server"]["url"],
-            "http://localhost:9999"
-        );
-        assert_eq!(
-            merged["mcpServers"]["computer-use-mini"]["url"],
-            "http://127.0.0.1:8787/mcp-secret"
-        );
+    };
+    let existing_val = if existing_raw.trim().is_empty() {
+        None
+    } else {
+        let parsed: Value = serde_json::from_str(&existing_raw).with_context(|| {
+            format!(
+                "refusing to modify {}: existing file is not valid JSON",
+                target.display()
+            )
+        })?;
+        Some(parsed)
+    };
+    let (updated, changed) = remove_mcp_config_value(existing_val, client, server_name)?;
+    let mut rendered = serde_json::to_string_pretty(&updated)?;
+    rendered.push('\n');
 
-        // Second merge with identical URL is idempotent (changed == false)
-        let (_merged2, changed2) = merge_mcp_config_value(
-            Some(merged),
-            McpClient::Cursor,
-            DEFAULT_MCP_SERVER_NAME,
-            "http://127.0.0.1:8787/mcp-secret",
-        )
-        .unwrap();
-        assert!(!changed2);
+    let bak = backup_path_for(target);
+    let bak_exists = if changed {
+        inspect_regular_or_missing(&bak, "backup path")?
+    } else {
+        false
+    };
+
+    if dry_run || !changed {
+        return Ok(WriteReport {
+            path: target.to_path_buf(),
+            backup_path: None,
+            changed,
+            created: false,
+            rendered,
+        });
     }
 
-    #[test]
-    fn merge_rejects_non_object_root_or_section() {
-        assert!(merge_mcp_config_value(
-            Some(json!([1, 2, 3])),
-            McpClient::Claude,
-            "mini",
-            "http://127.0.0.1:8787/mcp-s"
-        )
-        .is_err());
-        assert!(merge_mcp_config_value(
-            Some(json!({"servers": "not-an-object"})),
-            McpClient::Vscode,
-            "mini",
-            "http://127.0.0.1:8787/mcp-s"
-        )
-        .is_err());
+    let mut created_bak = false;
+    if !bak_exists {
+        write_file_atomic_restricted(&bak, existing_raw.as_bytes())
+            .with_context(|| format!("backup phase failed for {}", bak.display()))?;
+        created_bak = true;
+    }
+    if let Err(e) = write_file_atomic_restricted(target, rendered.as_bytes()) {
+        if created_bak {
+            let _ = std::fs::remove_file(&bak);
+        }
+        return Err(e)
+            .with_context(|| format!("target write phase failed for {}", target.display()));
     }
 
-    #[test]
-    fn apply_write_creates_merges_backs_up_and_is_idempotent() {
-        let tmp = std::env::temp_dir().join(format!(
-            "mini_mcp_write_test_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let cfg_path = tmp.join("nested").join("settings.json");
+    Ok(WriteReport {
+        path: target.to_path_buf(),
+        backup_path: Some(bak),
+        changed: true,
+        created: false,
+        rendered,
+    })
+}
 
-        // 1. Dry-run does not touch disk
-        let dry = apply_mcp_config_write(
-            &cfg_path,
-            McpClient::Zed,
-            "mini-linux",
-            "http://127.0.0.1:8787/mcp-1",
-            true,
-        )
-        .unwrap();
-        assert!(dry.created && dry.changed);
-        assert!(!cfg_path.exists());
-
-        // 2. Real create
-        let created = apply_mcp_config_write(
-            &cfg_path,
-            McpClient::Zed,
-            "mini-linux",
-            "http://127.0.0.1:8787/mcp-1",
-            false,
-        )
-        .unwrap();
-        assert!(created.created && created.changed);
-        assert!(created.backup_path.is_none());
-        assert!(cfg_path.exists());
-
-        // 3. Idempotent re-run makes no backup and reports unchanged
-        let same = apply_mcp_config_write(
-            &cfg_path,
-            McpClient::Zed,
-            "mini-linux",
-            "http://127.0.0.1:8787/mcp-1",
-            false,
-        )
-        .unwrap();
-        assert!(!same.created && !same.changed);
-        assert!(same.backup_path.is_none());
-
-        // 4. Updating URL creates .bak and preserves sibling custom server
-        let updated = apply_mcp_config_write(
-            &cfg_path,
-            McpClient::Zed,
-            "mini-win",
-            "http://127.0.0.1:8787/mcp-2",
-            false,
-        )
-        .unwrap();
-        assert!(!updated.created && updated.changed);
-        let bak = updated.backup_path.expect("backup path expected");
-        assert!(bak.exists());
-
-        let final_json: Value =
-            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
-        assert_eq!(
-            final_json["context_servers"]["mini-linux"]["url"],
-            "http://127.0.0.1:8787/mcp-1"
+/// Atomically restores `target` from its `.bak` backup file created during connect/write.
+pub(crate) fn rollback_mcp_config_write(target: &Path, dry_run: bool) -> Result<RollbackReport> {
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(FileLockGuard::acquire(target)?)
+    };
+    let current_raw = read_regular_file_if_exists(target, "config path")?;
+    let bak = backup_path_for(target);
+    let Some(raw) = read_regular_file_if_exists(&bak, "backup path")? else {
+        bail!(
+            "no backup file found at {} (run 'mini-mcpd connect <client>' first)",
+            bak.display()
         );
-        assert_eq!(
-            final_json["context_servers"]["mini-win"]["url"],
-            "http://127.0.0.1:8787/mcp-2"
-        );
-
-        // 5. Malformed JSON is refused without overwriting
-        std::fs::write(&cfg_path, "{ invalid json").unwrap();
-        assert!(apply_mcp_config_write(
-            &cfg_path,
-            McpClient::Zed,
-            "mini-linux",
-            "http://127.0.0.1:8787/mcp-1",
-            false
-        )
-        .is_err());
-
-        // 6. Directory target is refused cleanly
-        let dir_target = tmp.join("a_directory");
-        std::fs::create_dir_all(&dir_target).unwrap();
-        let dir_err = apply_mcp_config_write(
-            &dir_target,
-            McpClient::Zed,
-            "mini-linux",
-            "http://127.0.0.1:8787/mcp-1",
-            false,
-        )
-        .unwrap_err();
-        assert!(dir_err.to_string().contains("directory"));
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn default_client_paths_cover_all_nine_clients() {
-        let home = PathBuf::from("/tmp/fakehome");
-        let xdg = Some(PathBuf::from("/tmp/fakexdg"));
-        for client in [
-            McpClient::Claude,
-            McpClient::Cursor,
-            McpClient::Vscode,
-            McpClient::Gemini,
-            McpClient::Codex,
-            McpClient::Opencode,
-            McpClient::Windsurf,
-            McpClient::Zed,
-            McpClient::Cline,
-        ] {
-            let p = default_client_config_path_with_env(client, &home, xdg.clone(), None);
-            assert!(
-                p.extension().and_then(|e| e.to_str()) == Some("json"),
-                "expected .json path for {:?}, got {}",
-                client,
-                p.display()
+    };
+    if !raw.trim().is_empty() {
+        let parsed: Value = serde_json::from_str(&raw).with_context(|| {
+            format!(
+                "refusing to restore {}: backup file is not valid JSON",
+                bak.display()
+            )
+        })?;
+        if !parsed.is_object() {
+            bail!(
+                "refusing to restore {}: backup root must be a JSON object",
+                bak.display()
             );
         }
     }
+    if dry_run {
+        return Ok(RollbackReport {
+            path: target.to_path_buf(),
+            backup_path: bak,
+            restored: false,
+            rendered: raw,
+        });
+    }
+    if let Some(cur) = current_raw.as_deref() {
+        if cur != raw {
+            let pre_rb = backup_path_with_suffix(target, ".pre-rollback.bak");
+            inspect_regular_or_missing(&pre_rb, "pre-rollback backup path")?;
+            write_file_atomic_restricted(&pre_rb, cur.as_bytes())?;
+        }
+    }
+    write_file_atomic_restricted(target, raw.as_bytes())?;
+    Ok(RollbackReport {
+        path: target.to_path_buf(),
+        backup_path: bak,
+        restored: true,
+        rendered: raw,
+    })
 }
+
+#[cfg(test)]
+#[path = "cli_mcp_write_tests.rs"]
+mod tests;

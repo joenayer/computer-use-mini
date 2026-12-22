@@ -10,7 +10,8 @@ use std::time::Duration;
 
 pub(crate) use cli_doctor::{detect_browser_binary, parse_doctor_args, run_doctor};
 pub(crate) use cli_mcp_write::{
-    apply_mcp_config_write, default_client_config_path, DEFAULT_MCP_SERVER_NAME,
+    apply_mcp_config_write, default_client_config_path, remove_mcp_config_entry,
+    rollback_mcp_config_write, DEFAULT_MCP_SERVER_NAME,
 };
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ use cli_doctor::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpClient {
     Claude,
+    ClaudeCode,
     Cursor,
     Vscode,
     Gemini,
@@ -31,11 +33,12 @@ pub(crate) enum McpClient {
 
 impl McpClient {
     pub(crate) const SUPPORTED_LIST: &'static str =
-        "claude, cursor, vscode, gemini, codex, opencode, windsurf, zed, cline";
+        "claude, claude-code, cursor, vscode, gemini, codex, opencode, windsurf, zed, cline";
 
     pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "claude" => Ok(Self::Claude),
+            "claude-code" | "claude_code" | "claudecode" => Ok(Self::ClaudeCode),
             "cursor" => Ok(Self::Cursor),
             "vscode" | "vs-code" => Ok(Self::Vscode),
             "gemini" => Ok(Self::Gemini),
@@ -54,6 +57,7 @@ impl McpClient {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
+            Self::ClaudeCode => "claude-code",
             Self::Cursor => "cursor",
             Self::Vscode => "vscode",
             Self::Gemini => "gemini",
@@ -64,6 +68,28 @@ impl McpClient {
             Self::Cline => "cline",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ConnectAction {
+    #[default]
+    Connect,
+    Rollback,
+    Disconnect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct ConnectArgs {
+    pub client: Option<McpClient>,
+    pub action: ConnectAction,
+    pub agent: Option<String>,
+    pub local: bool,
+    pub port: Option<u16>,
+    pub dry_run: bool,
+    pub output: Option<PathBuf>,
+    pub server_name: Option<String>,
+    pub json: bool,
+    pub help: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -199,6 +225,113 @@ pub(crate) fn parse_mcp_config_args(args: &[String]) -> anyhow::Result<McpConfig
     }
     if out.output.is_some() && !out.write && !out.dry_run {
         anyhow::bail!("--output requires --write or --dry-run");
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_connect_args(
+    args: &[String],
+    default_action: ConnectAction,
+) -> anyhow::Result<ConnectArgs> {
+    let mut out = ConnectArgs {
+        action: default_action,
+        ..ConnectArgs::default()
+    };
+    let mut explicit_action: Option<ConnectAction> = match default_action {
+        ConnectAction::Connect => None,
+        other => Some(other),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if matches!(arg, "-h" | "--help") {
+            out.help = true;
+            return Ok(out);
+        } else if arg == "--local" {
+            out.local = true;
+            i += 1;
+        } else if arg == "--dry-run" {
+            out.dry_run = true;
+            i += 1;
+        } else if arg == "--json" {
+            out.json = true;
+            i += 1;
+        } else if matches!(arg, "--rollback" | "--undo") {
+            if explicit_action.is_some_and(|a| a != ConnectAction::Rollback) {
+                anyhow::bail!("--rollback cannot be combined with --disconnect");
+            }
+            explicit_action = Some(ConnectAction::Rollback);
+            out.action = ConnectAction::Rollback;
+            i += 1;
+        } else if matches!(arg, "--disconnect" | "--remove") {
+            if explicit_action.is_some_and(|a| a != ConnectAction::Disconnect) {
+                anyhow::bail!("--disconnect cannot be combined with --rollback");
+            }
+            explicit_action = Some(ConnectAction::Disconnect);
+            out.action = ConnectAction::Disconnect;
+            i += 1;
+        } else if let Some(v) = match take_flag_value(args, &mut i, "--output", "<path>")? {
+            Some(v) => Some(v),
+            None => take_flag_value(args, &mut i, "--config-path", "<path>")?,
+        } {
+            if out.output.is_some() {
+                anyhow::bail!("duplicate --output/--config-path flag");
+            }
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("--output requires a non-empty file path");
+            }
+            out.output = Some(PathBuf::from(trimmed));
+        } else if let Some(v) = take_flag_value(args, &mut i, "--server-name", "<name>")? {
+            if out.server_name.is_some() {
+                anyhow::bail!("duplicate --server-name flag");
+            }
+            out.server_name = Some(cli_mcp_write::validate_server_name(v)?);
+        } else if let Some(v) =
+            take_flag_value(args, &mut i, "--client", McpClient::SUPPORTED_LIST)?
+        {
+            if out.client.is_some() {
+                anyhow::bail!("duplicate client argument");
+            }
+            out.client = Some(McpClient::parse(v)?);
+        } else if let Some(v) = take_flag_value(args, &mut i, "--agent", "<id>")? {
+            if out.agent.is_some() {
+                anyhow::bail!("duplicate --agent flag");
+            }
+            out.agent = Some(validate_agent_id(v)?);
+        } else if let Some(v) = take_flag_value(args, &mut i, "--port", "1..=65535")? {
+            if out.port.is_some() {
+                anyhow::bail!("duplicate --port flag");
+            }
+            out.port = Some(parse_port_value(v)?);
+        } else if !arg.starts_with('-') && out.client.is_none() {
+            out.client = Some(McpClient::parse(arg)?);
+            i += 1;
+        } else {
+            anyhow::bail!(
+                "unexpected argument '{}' for connect. Usage: mini-mcpd connect <{}> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--server-name <name>] [--json]",
+                arg,
+                McpClient::SUPPORTED_LIST
+            );
+        }
+    }
+    if out.client.is_none() {
+        anyhow::bail!(
+            "connect requires a client target: <{}>. Example: mini-mcpd connect cursor",
+            McpClient::SUPPORTED_LIST
+        );
+    }
+    if out.action == ConnectAction::Rollback
+        && (out.agent.is_some() || out.local || out.port.is_some() || out.server_name.is_some())
+    {
+        anyhow::bail!(
+            "--rollback restores the saved .bak file and cannot be combined with --agent, --local, --port, or --server-name"
+        );
+    }
+    if out.action == ConnectAction::Disconnect
+        && (out.agent.is_some() || out.local || out.port.is_some())
+    {
+        anyhow::bail!("--disconnect cannot be combined with --agent, --local, or --port");
     }
     Ok(out)
 }
@@ -467,7 +600,7 @@ pub(crate) fn build_mcp_config_entry(
         Some(McpClient::Windsurf) => ("mcpServers", json!({"serverUrl": url})),
         Some(McpClient::Zed) => ("context_servers", json!({"source": "custom", "url": url})),
         Some(McpClient::Cline) => ("mcpServers", json!({"type": "streamableHttp", "url": url})),
-        Some(McpClient::Codex) | Some(McpClient::Claude) | None => {
+        Some(McpClient::Codex) | Some(McpClient::Claude) | Some(McpClient::ClaudeCode) | None => {
             ("mcpServers", json!({"type": "http", "url": url}))
         }
     }
