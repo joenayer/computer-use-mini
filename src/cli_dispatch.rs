@@ -278,7 +278,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             let opts = cli::parse_connect_args(rest, default_action)?;
             if opts.help {
                 write_stdout_line(
-                    "USAGE:\n  mini-mcpd connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--server-name <name>] [--json]\n  mini-mcpd connect --list [--server-name <name>] [--json]\n\nAtomically register computer-use-mini into an AI client's native MCP config without clobbering sibling servers or env vars.\nCreates a .bak backup before modifying an existing file; use --list/--status to audit all 10 clients read-only, --dry-run to preview, --rollback to restore .bak, or --disconnect to remove only this server entry.",
+                    "USAGE:\n  mini-mcpd connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--server-name <name>] [--json]\n  mini-mcpd connect --list|--status [--server-name <name>] [--json]\n\nAtomically register computer-use-mini into an AI client's native MCP config without clobbering sibling servers or env vars.\nCreates a .bak backup before modifying an existing file; use --list/--status to audit all 10 clients read-only, --dry-run to preview, --rollback to restore .bak, or --disconnect to remove only this server entry.",
                 )?;
                 return Ok(true);
             }
@@ -286,31 +286,35 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
                 .server_name
                 .as_deref()
                 .unwrap_or(cli::DEFAULT_MCP_SERVER_NAME);
-            if opts.action == cli::ConnectAction::List {
-                let items = cli::inspect_all_clients(server_name)?;
-                if opts.json {
-                    write_stdout_line(&serde_json::to_string(&cli::format_connect_list_json(
-                        &items,
-                        server_name,
-                    ))?)?;
-                } else {
-                    write_stdout_line(&cli::format_connect_list_table(&items, server_name))?;
-                }
-                return Ok(true);
-            }
-            let client = opts.client.ok_or_else(|| {
-                anyhow::anyhow!(
-                    "connect requires a client target: {}",
-                    cli::McpClient::SUPPORTED_LIST
-                )
-            })?;
-            let target = match opts.output {
-                Some(p) => p,
-                None => cli::default_client_config_path(client)?,
-            };
+            let resolve_target =
+                |client_opt: Option<cli::McpClient>,
+                 output_opt: Option<std::path::PathBuf>|
+                 -> anyhow::Result<(cli::McpClient, std::path::PathBuf)> {
+                    let client = client_opt.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "connect requires a client target: {}",
+                            cli::McpClient::SUPPORTED_LIST
+                        )
+                    })?;
+                    let target = match output_opt {
+                        Some(p) => p,
+                        None => cli::default_client_config_path(client)?,
+                    };
+                    Ok((client, target))
+                };
             match opts.action {
-                cli::ConnectAction::List => {}
+                cli::ConnectAction::List => {
+                    let items = cli::inspect_all_clients(server_name);
+                    if opts.json {
+                        write_stdout_line(&serde_json::to_string(
+                            &cli::format_connect_list_json(&items, server_name),
+                        )?)?;
+                    } else {
+                        write_stdout_line(&cli::format_connect_list_table(&items, server_name))?;
+                    }
+                }
                 cli::ConnectAction::Rollback => {
+                    let (client, target) = resolve_target(opts.client, opts.output)?;
                     let report = cli::rollback_mcp_config_write(&target, opts.dry_run)?;
                     if opts.json {
                         write_stdout_line(&serde_json::to_string(&json!({
@@ -338,6 +342,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
                     }
                 }
                 cli::ConnectAction::Disconnect => {
+                    let (client, target) = resolve_target(opts.client, opts.output)?;
                     let report =
                         cli::remove_mcp_config_entry(&target, client, server_name, opts.dry_run)?;
                     if opts.json {
@@ -388,6 +393,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
                     }
                 }
                 cli::ConnectAction::Connect => {
+                    let (client, target) = resolve_target(opts.client, opts.output)?;
                     let cfg_policy = policy::PolicyStore::load_default().snapshot();
                     let base_url = if opts.local || opts.port.is_some() {
                         cli::local_bind_url_for_port(opts.port).0

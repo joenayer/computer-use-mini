@@ -432,9 +432,13 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
     assert_eq!(connected.status, ClientStatus::Connected);
     assert!(connected.has_backup);
 
-    // 5. Error (invalid JSON)
+    // 5. Error (invalid JSON with embedded secret — secret must never leak into detail/table/JSON)
     let invalid_cfg = tmp.join("broken.json");
-    std::fs::write(&invalid_cfg, "{not valid json").unwrap();
+    std::fs::write(
+        &invalid_cfg,
+        "{not valid json \"url\":\"https://example.invalid/mcp-MALFORMED-SECRET-777\"",
+    )
+    .unwrap();
     let broken = inspect_client_config(&invalid_cfg, McpClient::Codex, DEFAULT_MCP_SERVER_NAME);
     assert_eq!(broken.status, ClientStatus::Error);
     assert!(broken
@@ -442,8 +446,67 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
         .as_deref()
         .unwrap_or("")
         .contains("invalid JSON"));
+    assert!(!broken
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("MALFORMED-SECRET-777"));
 
-    // 6. Error (symlink on Unix)
+    // 6. Empty/whitespace-only file -> Configured; non-object root & non-object section -> Error
+    let empty_cfg = tmp.join("empty.json");
+    std::fs::write(&empty_cfg, "   \n\t ").unwrap();
+    assert_eq!(
+        inspect_client_config(&empty_cfg, McpClient::Zed, DEFAULT_MCP_SERVER_NAME).status,
+        ClientStatus::Configured
+    );
+
+    let array_root_cfg = tmp.join("array_root.json");
+    std::fs::write(&array_root_cfg, "[1, 2, 3]").unwrap();
+    let array_root =
+        inspect_client_config(&array_root_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(array_root.status, ClientStatus::Error);
+    assert!(array_root
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("JSON object"));
+
+    let bad_section_cfg = tmp.join("bad_section.json");
+    std::fs::write(&bad_section_cfg, "{\"mcpServers\": []}").unwrap();
+    let bad_section =
+        inspect_client_config(&bad_section_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(bad_section.status, ClientStatus::Error);
+    assert!(bad_section
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("mcpServers"));
+
+    // 7. ClaudeCode (~/.claude.json in $HOME) must not false-positive Detected when ~/.claude/ is absent
+    let fake_home = tmp.join("fake_home");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let claude_code_cfg = fake_home.join(".claude.json");
+    assert_eq!(
+        inspect_client_config(
+            &claude_code_cfg,
+            McpClient::ClaudeCode,
+            DEFAULT_MCP_SERVER_NAME
+        )
+        .status,
+        ClientStatus::NotFound
+    );
+    std::fs::create_dir_all(fake_home.join(".claude")).unwrap();
+    assert_eq!(
+        inspect_client_config(
+            &claude_code_cfg,
+            McpClient::ClaudeCode,
+            DEFAULT_MCP_SERVER_NAME
+        )
+        .status,
+        ClientStatus::Detected
+    );
+
+    // 8. Error (symlink config & symlink backup on Unix)
     #[cfg(unix)]
     {
         let sym_cfg = tmp.join("sym.json");
@@ -451,9 +514,27 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
         let sym = inspect_client_config(&sym_cfg, McpClient::Vscode, DEFAULT_MCP_SERVER_NAME);
         assert_eq!(sym.status, ClientStatus::Error);
         assert!(sym.detail.as_deref().unwrap_or("").contains("symlink"));
+
+        let good_cfg = tmp.join("good_with_sym_bak.json");
+        std::fs::write(&good_cfg, "{}").unwrap();
+        let sym_bak = backup_path_for(&good_cfg);
+        std::os::unix::fs::symlink(&configured_cfg, &sym_bak).unwrap();
+        let bad_bak = inspect_client_config(&good_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+        assert_eq!(bad_bak.status, ClientStatus::Error);
+        assert!(!bad_bak.has_backup);
+        assert!(bad_bak
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("backup path"));
     }
 
-    // Formatters must summarize counts and never leak capability secret URLs
+    // Verify all 10 McpClient::ALL entries have unique canonical names
+    let unique_names: std::collections::BTreeSet<&str> =
+        McpClient::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(unique_names.len(), 10);
+
+    // Formatters must summarize counts, render detail, and never leak capability secret URLs
     let items = vec![not_found, detected, configured, connected, broken];
     let table = format_connect_list_table(&items, DEFAULT_MCP_SERVER_NAME);
     assert!(table.contains("connected"));
@@ -461,7 +542,9 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
     assert!(table.contains("detected"));
     assert!(table.contains("not_found"));
     assert!(table.contains("error"));
+    assert!(table.contains("(invalid JSON config)"));
     assert!(!table.contains("SUPER-SECRET-TOKEN-999"));
+    assert!(!table.contains("MALFORMED-SECRET-777"));
 
     let json_val = format_connect_list_json(&items, DEFAULT_MCP_SERVER_NAME);
     assert_eq!(json_val["ok"], serde_json::json!(false));
@@ -471,6 +554,7 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
     assert_eq!(json_val["summary"]["not_found"], serde_json::json!(1));
     assert_eq!(json_val["summary"]["error"], serde_json::json!(1));
     assert!(!json_val.to_string().contains("SUPER-SECRET-TOKEN-999"));
+    assert!(!json_val.to_string().contains("MALFORMED-SECRET-777"));
 
     // Clean summary (zero errors) must report ok: true
     let clean_items = items

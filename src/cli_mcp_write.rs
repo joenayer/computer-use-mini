@@ -154,7 +154,7 @@ pub(crate) fn remove_mcp_config_value(
     client: McpClient,
     server_name: &str,
 ) -> Result<(Value, bool)> {
-    let (section_key, _) = build_mcp_config_entry("", Some(client));
+    let section_key = client.config_section_key();
     let mut root_obj = match existing {
         None => return Ok((Value::Object(Map::new()), false)),
         Some(Value::Object(map)) => map,
@@ -685,6 +685,21 @@ pub(crate) struct ClientInspection {
     pub detail: Option<String>,
 }
 
+fn sanitize_inspect_io_error(err: &anyhow::Error) -> &'static str {
+    let msg = err.to_string();
+    if msg.contains("symlink") {
+        "config path or parent is a symlink"
+    } else if msg.contains("is a directory") {
+        "config path is a directory"
+    } else if msg.contains("not a regular file") {
+        "config path is not a regular file"
+    } else if msg.contains("exceeds") || msg.contains("too large") || msg.contains("size limit") {
+        "config file exceeds size limit"
+    } else {
+        "unable to read config file"
+    }
+}
+
 /// Read-only inspection of one AI client's MCP config file without following symlinks
 /// or exposing stored capability URLs/tokens.
 pub(crate) fn inspect_client_config(
@@ -693,7 +708,18 @@ pub(crate) fn inspect_client_config(
     server_name: &str,
 ) -> ClientInspection {
     let bak = backup_path_for(path);
-    let has_backup = inspect_regular_or_missing(&bak, "backup path").unwrap_or(false);
+    let has_backup = match inspect_regular_or_missing(&bak, "backup path") {
+        Ok(exists) => exists,
+        Err(_) => {
+            return ClientInspection {
+                client,
+                path: path.to_path_buf(),
+                status: ClientStatus::Error,
+                has_backup: false,
+                detail: Some("backup path is invalid or a symlink".to_string()),
+            };
+        }
+    };
 
     let existing_raw = match read_regular_file_if_exists(path, "config path") {
         Ok(raw) => raw,
@@ -703,14 +729,19 @@ pub(crate) fn inspect_client_config(
                 path: path.to_path_buf(),
                 status: ClientStatus::Error,
                 has_backup,
-                detail: Some(err.to_string()),
+                detail: Some(sanitize_inspect_io_error(&err).to_string()),
             };
         }
     };
 
     let Some(raw) = existing_raw else {
-        let parent_exists = path
-            .parent()
+        let marker_dir = match client {
+            // ~/.claude.json lives directly in $HOME; probe ~/.claude/ so $HOME alone
+            // does not report false-positive `detected` when Claude Code is absent.
+            McpClient::ClaudeCode => path.parent().map(|p| p.join(".claude")),
+            _ => path.parent().map(Path::to_path_buf),
+        };
+        let parent_exists = marker_dir
             .and_then(|p| std::fs::symlink_metadata(p).ok())
             .is_some_and(|m| m.is_dir());
         return ClientInspection {
@@ -759,7 +790,7 @@ pub(crate) fn inspect_client_config(
         };
     };
 
-    let (section_key, _) = build_mcp_config_entry("", Some(client));
+    let section_key = client.config_section_key();
     let status = match root_obj.get(section_key) {
         None => ClientStatus::Configured,
         Some(Value::Object(section_map)) => {
@@ -790,13 +821,22 @@ pub(crate) fn inspect_client_config(
 }
 
 /// Read-only inspection of all 10 supported AI clients on the current host.
-pub(crate) fn inspect_all_clients(server_name: &str) -> Result<Vec<ClientInspection>> {
+/// Per-client path resolution failures degrade to an `error` entry instead of aborting the scan.
+pub(crate) fn inspect_all_clients(server_name: &str) -> Vec<ClientInspection> {
     let mut out = Vec::with_capacity(McpClient::ALL.len());
     for client in McpClient::ALL {
-        let path = default_client_config_path(client)?;
-        out.push(inspect_client_config(&path, client, server_name));
+        match default_client_config_path(client) {
+            Ok(path) => out.push(inspect_client_config(&path, client, server_name)),
+            Err(_) => out.push(ClientInspection {
+                client,
+                path: PathBuf::new(),
+                status: ClientStatus::Error,
+                has_backup: false,
+                detail: Some("unable to resolve default config path".to_string()),
+            }),
+        }
     }
-    Ok(out)
+    out
 }
 
 fn summarize_inspections(items: &[ClientInspection]) -> (usize, usize, usize, usize, usize) {

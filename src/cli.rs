@@ -82,6 +82,21 @@ impl McpClient {
             Self::Cline => "cline",
         }
     }
+
+    pub(crate) fn config_section_key(self) -> &'static str {
+        match self {
+            Self::Vscode => "servers",
+            Self::Opencode => "mcp",
+            Self::Zed => "context_servers",
+            Self::Claude
+            | Self::ClaudeCode
+            | Self::Cursor
+            | Self::Gemini
+            | Self::Codex
+            | Self::Windsurf
+            | Self::Cline => "mcpServers",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

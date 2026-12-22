@@ -675,4 +675,51 @@ fn parse_connect_list_and_status_flags_and_reject_conflicts() {
         ConnectAction::Connect,
     )
     .is_err());
+    assert!(parse_connect_args(
+        &[
+            "--list".to_string(),
+            "--agent".to_string(),
+            "research".to_string()
+        ],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--list".to_string(), "--local".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &[
+            "--list".to_string(),
+            "--port".to_string(),
+            "8790".to_string()
+        ],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--status".to_string(), "--rollback".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--status".to_string(), "--disconnect".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--status".to_string(), "--dry-run".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &[
+            "--status".to_string(),
+            "--output".to_string(),
+            "/tmp/a.json".to_string()
+        ],
+        ConnectAction::Connect,
+    )
+    .is_err());
 }
