@@ -245,7 +245,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 
 ### Waves 116–119 Topic Swap, DSH PR & #863 Fix (Dec 21, 2026)
 - [x] Swapped repo topic `open-source` -> `dsh` on `joenayer/computer-use-mini` (maintaining 20/20 cap) to unblock DeepSeek Harness listings.
-- [ ] Opened `Dominic789654/awesome-deepseek-harness#991` (465 stars, EN & ZH `docs/categories/mcp-servers*.md`, MIT/Apache-2.0 noted, `Check Duplicates` & `Validate PR` `SUCCESS`, `CLEAN` / `MERGEABLE`).
+- [x] **MERGED:** `Dominic789654/awesome-deepseek-harness#991` (465 stars, EN & ZH `docs/categories/mcp-servers*.md`, merged `2026-12-22T01:03:01Z`).
 - [x] Fixed `QAInsights/awesome-ai-tools#863` fork push: rebased onto `upstream/main` (`2269654` -> `3d0f728`) and force-pushed to `joenayer/awesome-ai-tools-2:add-computer-use-mini` (`MERGEABLE`, 0 failing checks).
 - [ ] **Unlocked owner gate (Wave 117):** `hesreallyhim/awesome-claude-code` (60,483 stars) 14-day repo-age rule cleared on `2026-12-21`; requires Web UI issue form (`recommend-resource.yml`) rather than CLI/API.
 - [x] Traction snapshot (Wave 119, `2026-12-21 16:13 EST`): 5 stars, 2 forks, 0 actual open issues, 171 views (49 unique), 1,865 clones (572 unique). All 20 tracked external PRs `OPEN`, `MERGEABLE`, 0 failing checks.
