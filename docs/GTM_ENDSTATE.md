@@ -139,7 +139,7 @@ Ordered strictly by **highest ROI / download & star impact first**, minor polish
 - [ ] `Albertchamberlain/Awesome-MCP#305` (30 stars) — open, validated `data/catalog.yaml` + `README.md` + `pytest` passing (Wave 35).
 - [ ] `thechampagne/awesome-windows#255` (318 stars) — open, added under `Developer Tools` (Wave 33).
 - [ ] `cuongtk8/awesome-linux-apps#146` (272 stars) — open, added under `Utilities` (Wave 33).
-- [ ] `jaywcjlove/awesome-rust-apps#61` (177 stars) — open, added under `AI & Machine Learning` (Wave 33).
+- [ ] `jaywcjlove/awesome-rust-apps#61` (177 stars) — open, added under `AI & Machine Learning` (Wave 33). (MERGED 2026-12-22T06:26:14Z)
 - [ ] `alvinreal/awesome-openclaw#166` (752 stars) — open; shortened entry to one factual sentence (`8e5dcd2`) and replied with OpenClaw Streamable HTTP MCP config + `v0.10.27` details (Wave 45).
 - [ ] `travisvn/awesome-claude-skills#1591` (16k+ stars) — open, clean.
 - [ ] `trycua/acu#51` (1.8k+ stars, Awesome Computer Use) — open, added under `Projects -> Automation`.
