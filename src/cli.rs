@@ -10,7 +10,8 @@ use std::time::Duration;
 
 pub(crate) use cli_doctor::{detect_browser_binary, parse_doctor_args, run_doctor};
 pub(crate) use cli_mcp_write::{
-    apply_mcp_config_write, default_client_config_path, remove_mcp_config_entry,
+    apply_mcp_config_write, default_client_config_path, format_connect_list_json,
+    format_connect_list_table, inspect_all_clients, remove_mcp_config_entry,
     rollback_mcp_config_write, DEFAULT_MCP_SERVER_NAME,
 };
 
@@ -32,6 +33,19 @@ pub(crate) enum McpClient {
 }
 
 impl McpClient {
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Claude,
+        Self::ClaudeCode,
+        Self::Cursor,
+        Self::Vscode,
+        Self::Gemini,
+        Self::Codex,
+        Self::Opencode,
+        Self::Windsurf,
+        Self::Zed,
+        Self::Cline,
+    ];
+
     pub(crate) const SUPPORTED_LIST: &'static str =
         "claude, claude-code, cursor, vscode, gemini, codex, opencode, windsurf, zed, cline";
 
@@ -76,6 +90,7 @@ pub(crate) enum ConnectAction {
     Connect,
     Rollback,
     Disconnect,
+    List,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -258,17 +273,24 @@ pub(crate) fn parse_connect_args(
             i += 1;
         } else if matches!(arg, "--rollback" | "--undo") {
             if explicit_action.is_some_and(|a| a != ConnectAction::Rollback) {
-                anyhow::bail!("--rollback cannot be combined with --disconnect");
+                anyhow::bail!("--rollback cannot be combined with --disconnect or --list");
             }
             explicit_action = Some(ConnectAction::Rollback);
             out.action = ConnectAction::Rollback;
             i += 1;
         } else if matches!(arg, "--disconnect" | "--remove") {
             if explicit_action.is_some_and(|a| a != ConnectAction::Disconnect) {
-                anyhow::bail!("--disconnect cannot be combined with --rollback");
+                anyhow::bail!("--disconnect cannot be combined with --rollback or --list");
             }
             explicit_action = Some(ConnectAction::Disconnect);
             out.action = ConnectAction::Disconnect;
+            i += 1;
+        } else if matches!(arg, "--list" | "--status") {
+            if explicit_action.is_some_and(|a| a != ConnectAction::List) {
+                anyhow::bail!("--list/--status cannot be combined with --rollback or --disconnect");
+            }
+            explicit_action = Some(ConnectAction::List);
+            out.action = ConnectAction::List;
             i += 1;
         } else if let Some(v) = match take_flag_value(args, &mut i, "--output", "<path>")? {
             Some(v) => Some(v),
@@ -315,9 +337,23 @@ pub(crate) fn parse_connect_args(
             );
         }
     }
+    if out.action == ConnectAction::List {
+        if out.client.is_some()
+            || out.output.is_some()
+            || out.dry_run
+            || out.agent.is_some()
+            || out.local
+            || out.port.is_some()
+        {
+            anyhow::bail!(
+                "--list/--status inspects all supported clients read-only and cannot be combined with a client target, --output, --dry-run, --agent, --local, or --port"
+            );
+        }
+        return Ok(out);
+    }
     if out.client.is_none() {
         anyhow::bail!(
-            "connect requires a client target: <{}>. Example: mini-mcpd connect cursor",
+            "connect requires a client target: <{}> (or pass --list). Example: mini-mcpd connect cursor",
             McpClient::SUPPORTED_LIST
         );
     }
