@@ -7,7 +7,7 @@ pub(super) const MAX_TOTAL_STEPS_WAIT_MS: u64 = 30_000;
 pub(super) const SET_VALUE_READBACK_TIMEOUT_MS: u64 = 900;
 pub(super) const SET_VALUE_DRIVER_TIMEOUT_MS: u64 = 800;
 
-pub(super) const SUPPORTED_DESKTOP_ACTIONS: &str = "click, double_click, right_click, type_text, press_key, hotkey, scroll, drag, parallel_drag, mouse_down, mouse_drag, mouse_up, move_cursor, set_value, select_tab, invoke_menu, launch_app, kill_app, set_window_frame, bring_to_front, verify_state, wait_ms";
+pub(super) const SUPPORTED_DESKTOP_ACTIONS: &str = "click, double_click, right_click, type_text, press_key, hotkey, scroll, drag, parallel_drag, mouse_down, mouse_drag, mouse_up, move_cursor, set_value, select_tab, invoke_menu, launch_app, kill_app, set_window_frame, bring_to_front, verify_state, wait_ms, resume";
 
 pub(super) fn is_supported_step_action(action: &str) -> bool {
     matches!(

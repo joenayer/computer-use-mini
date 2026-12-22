@@ -145,6 +145,11 @@ impl CuaClient {
                 ));
             }
         };
+        let res = self.observe_inner(mode, args).await?;
+        Ok(self.record_and_tag_frame(mode, args, res))
+    }
+
+    async fn observe_inner(&self, mode: &str, args: &Value) -> Result<Value> {
         match mode {
             "apps" => {
                 let res = self.call_tool("list_apps", json!({})).await?;

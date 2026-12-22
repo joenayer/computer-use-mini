@@ -420,11 +420,12 @@ fn build_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "parallel_drag", "mouse_down", "mouse_drag", "mouse_up", "move_cursor", "set_value", "select_tab", "invoke_menu", "launch_app", "kill_app", "set_window_frame", "bring_to_front", "verify_state", "wait_ms"]},
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag", "parallel_drag", "mouse_down", "mouse_drag", "mouse_up", "move_cursor", "set_value", "select_tab", "invoke_menu", "launch_app", "kill_app", "set_window_frame", "bring_to_front", "verify_state", "wait_ms", "resume"]},
                     "pid": {"type": "integer"},
                     "window_id": {"type": "integer"},
                     "window_title": {"type": "string"},
                     "expected_title": {"type": "string"},
+                    "expected_frame_id": {"type": "string"},
                     "tab": {"type": "string"},
                     "index": {"type": "integer"},
                     "ms": {"type": "integer"},

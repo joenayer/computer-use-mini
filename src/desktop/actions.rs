@@ -13,6 +13,7 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
 use super::steps::*;
+use super::takeover::extract_target_cursor_coords;
 
 fn pick_u64(w: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter().find_map(|k| {
@@ -382,6 +383,25 @@ impl CuaClient {
 
     /// Tool: desktop_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
+        let single_action_hint = args
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if args.get("steps").is_none_or(Value::is_null)
+            && single_action_hint.is_some_and(|a| a.eq_ignore_ascii_case("resume"))
+        {
+            return Ok(self.takeover.resume());
+        }
+        if let Some(paused) = self
+            .check_foreground_takeover(args, single_action_hint)
+            .await
+        {
+            return Ok(paused);
+        }
+        if let Some(stale) = self.check_expected_frame(args).await {
+            return Ok(stale);
+        }
         if let Some(mismatch) = self.check_expected_title(args).await {
             return Ok(mismatch);
         }
@@ -440,6 +460,7 @@ impl CuaClient {
                 let mut base = args.as_object().cloned().unwrap_or_default();
                 base.remove("confirm_destructive");
                 base.remove("expected_title");
+                base.remove("expected_frame_id");
                 base.remove("action");
                 base.remove("window");
                 base.remove("hwnd");
@@ -458,20 +479,31 @@ impl CuaClient {
                 )
             });
             if !has_native_step {
+                for step in &steps {
+                    if let Some(act_name) = step.get("action").and_then(Value::as_str) {
+                        self.takeover.track_action_modifiers(act_name, step);
+                    }
+                    if let Some((x, y)) = extract_target_cursor_coords(step) {
+                        self.takeover.record_agent_cursor(x, y);
+                    }
+                }
                 let mut forward_obj = build_clean_run_steps_base();
                 let cleaned_steps: Vec<Value> = steps
                     .into_iter()
                     .map(|mut s| {
                         if let Some(sobj) = s.as_object_mut() {
                             sobj.remove("confirm_destructive");
+                            sobj.remove("expected_frame_id");
                         }
                         s
                     })
                     .collect();
                 forward_obj.insert("steps".into(), Value::Array(cleaned_steps));
-                return self
+                let res = self
                     .call_tool("run_steps", Value::Object(forward_obj))
                     .await;
+                self.takeover.clear_transient_modifiers();
+                return self.handle_possible_driver_interrupt(res).await;
             }
             // Split around native wait_ms / select_tab steps so multi-step GUI workflows stay 1 call.
             let mut base_args = build_clean_run_steps_base();
@@ -482,6 +514,9 @@ impl CuaClient {
             let mut ran_chunk = false;
             let mut waited_total_ms = 0u64;
             for step in &steps {
+                if let Some(paused) = self.check_foreground_takeover(args, None).await {
+                    return Ok(paused);
+                }
                 let step_act = step.get("action").and_then(|v| v.as_str());
                 if matches!(step_act, Some("wait_ms" | "select_tab")) {
                     if !chunk.is_empty() {
@@ -598,6 +633,7 @@ impl CuaClient {
         p.remove("action");
         p.remove("confirm_destructive");
         p.remove("expected_title");
+        p.remove("expected_frame_id");
         if action == "kill_app" {
             if let Some(reason) = check_kill_app_guard(&normalized, confirm).await {
                 return Ok(json!({"blocked": true, "reason": reason}));
@@ -647,12 +683,25 @@ impl CuaClient {
                 ));
             }
         };
+        self.takeover.track_action_modifiers(tool_name, &normalized);
+        if let Some((x, y)) = extract_target_cursor_coords(&normalized) {
+            self.takeover.record_agent_cursor(x, y);
+        }
         if tool_name == "set_value" {
             let p_snapshot = Value::Object(p.clone());
-            let res = self.call_tool(tool_name, Value::Object(p)).await?;
+            let res = self.call_tool(tool_name, Value::Object(p)).await;
+            self.takeover.clear_transient_modifiers();
+            let res = self.handle_possible_driver_interrupt(res).await?;
+            if res.get("paused_by_user").and_then(Value::as_bool) == Some(true) {
+                return Ok(res);
+            }
             return Ok(self.verify_set_value_readback(&p_snapshot, res).await);
         }
-        self.call_tool_with_dialog_fallback(tool_name, p).await
+        let res = self.call_tool_with_dialog_fallback(tool_name, p).await;
+        if !matches!(tool_name, "mouse_button_down") {
+            self.takeover.clear_transient_modifiers();
+        }
+        self.handle_possible_driver_interrupt(res).await
     }
 
     /// Tool: desktop_clipboard
@@ -733,12 +782,18 @@ impl CuaClient {
             "browser_set_input_files",
             "browser_motion_policy",
             "page",
+            "takeover_status",
+            "resume_takeover",
+            "trigger_takeover_stop",
         ];
         if !allowed.contains(&op) {
             return Err(anyhow!(
                 "unsupported op '{op}'; supported: {}",
                 allowed.join(", ")
             ));
+        }
+        if let Some(handled) = self.handle_takeover_advanced_op(op, &params).await {
+            return handled;
         }
         if op == "run_script" {
             let script = params
