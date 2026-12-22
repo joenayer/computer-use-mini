@@ -1,6 +1,6 @@
 # CONSTRAINTS.md — `computer-use-mini` Quality Contract
 
-All invariants below are enforced automatically by `scripts/check_guardrails.sh` (35 guardrails) and `.woodpecker/ci.yml` on every commit and PR.
+All invariants below are enforced automatically by `scripts/check_guardrails.sh` (41 guardrails) and `.woodpecker/ci.yml` on every commit and PR.
 
 | Dimension | Enforced Threshold / Invariant | Verification Gate |
 | :--- | :--- | :--- |

@@ -18,6 +18,14 @@ pub(crate) struct WriteReport {
     pub rendered: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RollbackReport {
+    pub path: PathBuf,
+    pub backup_path: PathBuf,
+    pub restored: bool,
+    pub rendered: String,
+}
+
 pub(crate) fn validate_server_name(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
@@ -83,6 +91,7 @@ fn default_client_config_path_with_env(
         McpClient::Claude => app_support
             .join("Claude")
             .join("claude_desktop_config.json"),
+        McpClient::ClaudeCode => home.join(".claude.json"),
         McpClient::Cursor => home.join(".cursor").join("mcp.json"),
         McpClient::Vscode => app_support.join("Code").join("User").join("mcp.json"),
         McpClient::Gemini => home.join(".gemini").join("settings.json"),
@@ -129,6 +138,53 @@ pub(crate) fn merge_mcp_config_value(
     let changed = section_map.get(server_name) != Some(&entry);
     section_map.insert(server_name.to_string(), entry);
     Ok((Value::Object(root_obj), changed))
+}
+
+/// Pure JSON removal: removes `root[section][server_name]` while preserving
+/// all unrelated top-level keys, sibling MCP servers, and env vars.
+/// Returns `(updated_root, changed)`.
+pub(crate) fn remove_mcp_config_value(
+    existing: Option<Value>,
+    client: McpClient,
+    server_name: &str,
+) -> Result<(Value, bool)> {
+    let (section_key, _) = build_mcp_config_entry("", Some(client));
+    let mut root_obj = match existing {
+        None => return Ok((Value::Object(Map::new()), false)),
+        Some(Value::Object(map)) => map,
+        Some(_) => bail!("existing config root must be a JSON object"),
+    };
+
+    let Some(section_val) = root_obj.get_mut(section_key) else {
+        return Ok((Value::Object(root_obj), false));
+    };
+    let Some(section_map) = section_val.as_object_mut() else {
+        bail!("existing '{section_key}' field must be a JSON object");
+    };
+    let changed = section_map.remove(server_name).is_some();
+    Ok((Value::Object(root_obj), changed))
+}
+
+fn inspect_regular_or_missing(path: &Path, label: &str) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "refusing to use {label} {}: path is a symlink",
+                    path.display()
+                );
+            }
+            if meta.is_dir() {
+                bail!(
+                    "refusing to overwrite {label} {}: target path is a directory",
+                    path.display()
+                );
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("failed to inspect {label} {}", path.display())),
+    }
 }
 
 fn backup_path_for(target: &Path) -> PathBuf {
@@ -206,22 +262,7 @@ pub(crate) fn apply_mcp_config_write(
     url: &str,
     dry_run: bool,
 ) -> Result<WriteReport> {
-    let existed = match std::fs::symlink_metadata(target) {
-        Ok(meta) => {
-            if meta.is_dir() {
-                bail!(
-                    "refusing to overwrite {}: target path is a directory",
-                    target.display()
-                );
-            }
-            true
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("failed to inspect config path {}", target.display()));
-        }
-    };
+    let existed = inspect_regular_or_missing(target, "config path")?;
     let existing_raw = if existed {
         Some(
             std::fs::read_to_string(target)
@@ -261,6 +302,7 @@ pub(crate) fn apply_mcp_config_write(
 
     let backup_path = if let Some(raw) = existing_raw.as_deref() {
         let bak = backup_path_for(target);
+        inspect_regular_or_missing(&bak, "backup path")?;
         write_file_atomic_restricted(&bak, raw.as_bytes())?;
         Some(bak)
     } else {
@@ -275,6 +317,108 @@ pub(crate) fn apply_mcp_config_write(
         changed: true,
         created: !existed,
         rendered,
+    })
+}
+
+/// Safely removes `server_name` from `target` without clobbering sibling servers or env vars.
+pub(crate) fn remove_mcp_config_entry(
+    target: &Path,
+    client: McpClient,
+    server_name: &str,
+    dry_run: bool,
+) -> Result<WriteReport> {
+    let existed = inspect_regular_or_missing(target, "config path")?;
+    if !existed {
+        return Ok(WriteReport {
+            path: target.to_path_buf(),
+            backup_path: None,
+            changed: false,
+            created: false,
+            rendered: "{}\n".to_string(),
+        });
+    }
+    let existing_raw = std::fs::read_to_string(target)
+        .with_context(|| format!("failed to read existing config {}", target.display()))?;
+    let existing_val = if existing_raw.trim().is_empty() {
+        None
+    } else {
+        let parsed: Value = serde_json::from_str(&existing_raw).with_context(|| {
+            format!(
+                "refusing to modify {}: existing file is not valid JSON",
+                target.display()
+            )
+        })?;
+        Some(parsed)
+    };
+    let (updated, changed) = remove_mcp_config_value(existing_val, client, server_name)?;
+    let mut rendered = serde_json::to_string_pretty(&updated)?;
+    rendered.push('\n');
+
+    if dry_run || !changed {
+        return Ok(WriteReport {
+            path: target.to_path_buf(),
+            backup_path: None,
+            changed,
+            created: false,
+            rendered,
+        });
+    }
+
+    let bak = backup_path_for(target);
+    inspect_regular_or_missing(&bak, "backup path")?;
+    write_file_atomic_restricted(&bak, existing_raw.as_bytes())?;
+    write_file_atomic_restricted(target, rendered.as_bytes())?;
+
+    Ok(WriteReport {
+        path: target.to_path_buf(),
+        backup_path: Some(bak),
+        changed: true,
+        created: false,
+        rendered,
+    })
+}
+
+/// Atomically restores `target` from its `.bak` backup file created during connect/write.
+pub(crate) fn rollback_mcp_config_write(target: &Path, dry_run: bool) -> Result<RollbackReport> {
+    inspect_regular_or_missing(target, "config path")?;
+    let bak = backup_path_for(target);
+    let bak_exists = inspect_regular_or_missing(&bak, "backup path")?;
+    if !bak_exists {
+        bail!(
+            "no backup file found at {} (run 'mini-mcpd connect <client>' first)",
+            bak.display()
+        );
+    }
+    let raw = std::fs::read_to_string(&bak)
+        .with_context(|| format!("failed to read backup file {}", bak.display()))?;
+    if !raw.trim().is_empty() {
+        let parsed: Value = serde_json::from_str(&raw).with_context(|| {
+            format!(
+                "refusing to restore {}: backup file is not valid JSON",
+                bak.display()
+            )
+        })?;
+        if !parsed.is_object() {
+            bail!(
+                "refusing to restore {}: backup root must be a JSON object",
+                bak.display()
+            );
+        }
+    }
+    if dry_run {
+        return Ok(RollbackReport {
+            path: target.to_path_buf(),
+            backup_path: bak,
+            restored: false,
+            rendered: raw,
+        });
+    }
+    write_file_atomic_restricted(target, raw.as_bytes())?;
+    Ok(RollbackReport {
+        path: target.to_path_buf(),
+        backup_path: bak,
+        restored: true,
+        rendered: raw,
     })
 }
 
@@ -452,11 +596,12 @@ mod tests {
     }
 
     #[test]
-    fn default_client_paths_cover_all_nine_clients() {
+    fn default_client_paths_cover_all_ten_clients() {
         let home = PathBuf::from("/tmp/fakehome");
         let xdg = Some(PathBuf::from("/tmp/fakexdg"));
         for client in [
             McpClient::Claude,
+            McpClient::ClaudeCode,
             McpClient::Cursor,
             McpClient::Vscode,
             McpClient::Gemini,
@@ -474,5 +619,154 @@ mod tests {
                 p.display()
             );
         }
+        assert_eq!(
+            default_client_config_path_with_env(McpClient::ClaudeCode, &home, xdg, None),
+            home.join(".claude.json")
+        );
+    }
+
+    #[test]
+    fn connect_roundtrip_rollback_and_disconnect_across_all_ten_clients() {
+        let tmp = std::env::temp_dir().join(format!(
+            "mini-mcpd-connect-roundtrip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let url = "https://mini.example.com/mcp-connect-test";
+        for client in [
+            McpClient::Claude,
+            McpClient::ClaudeCode,
+            McpClient::Cursor,
+            McpClient::Vscode,
+            McpClient::Gemini,
+            McpClient::Codex,
+            McpClient::Opencode,
+            McpClient::Windsurf,
+            McpClient::Zed,
+            McpClient::Cline,
+        ] {
+            let target = tmp.join(format!("{}.json", client.as_str()));
+            let (section_key, expected_entry) = build_mcp_config_entry(url, Some(client));
+            let initial = json!({
+                "theme": "dark",
+                section_key: {
+                    "existing-provider": {
+                        "command": "npx",
+                        "args": ["-y", "@org/mcp-server"],
+                        "env": { "API_KEY": "keep-me-intact" }
+                    }
+                }
+            });
+            let initial_raw = format!("{}\n", serde_json::to_string_pretty(&initial).unwrap());
+            std::fs::write(&target, &initial_raw).unwrap();
+
+            // 1. Dry-run makes zero filesystem changes
+            let dry = apply_mcp_config_write(&target, client, DEFAULT_MCP_SERVER_NAME, url, true)
+                .unwrap();
+            assert!(dry.changed);
+            assert!(!dry.created);
+            assert!(dry.backup_path.is_none());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), initial_raw);
+            assert!(!backup_path_for(&target).exists());
+
+            // 2. Connect atomically writes entry, preserves sibling + env vars, and creates .bak
+            let connected =
+                apply_mcp_config_write(&target, client, DEFAULT_MCP_SERVER_NAME, url, false)
+                    .unwrap();
+            assert!(connected.changed);
+            let bak = connected.backup_path.clone().unwrap();
+            assert_eq!(std::fs::read_to_string(&bak).unwrap(), initial_raw);
+            let after_connect: Value =
+                serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+            assert_eq!(after_connect["theme"], "dark");
+            assert_eq!(
+                after_connect[section_key]["existing-provider"]["env"]["API_KEY"],
+                "keep-me-intact"
+            );
+            assert_eq!(
+                after_connect[section_key][DEFAULT_MCP_SERVER_NAME],
+                expected_entry
+            );
+
+            // 3. Second connect is idempotent
+            let idem = apply_mcp_config_write(&target, client, DEFAULT_MCP_SERVER_NAME, url, false)
+                .unwrap();
+            assert!(!idem.changed);
+
+            // 4. Rollback dry-run previews without modifying target
+            let rb_dry = rollback_mcp_config_write(&target, true).unwrap();
+            assert!(!rb_dry.restored);
+            assert_eq!(rb_dry.rendered, initial_raw);
+
+            // 5. Rollback restores exact pre-connect content
+            let rb = rollback_mcp_config_write(&target, false).unwrap();
+            assert!(rb.restored);
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), initial_raw);
+
+            // 6. Re-connect then disconnect removes only computer-use-mini and preserves sibling
+            apply_mcp_config_write(&target, client, DEFAULT_MCP_SERVER_NAME, url, false).unwrap();
+            let disc_dry =
+                remove_mcp_config_entry(&target, client, DEFAULT_MCP_SERVER_NAME, true).unwrap();
+            assert!(disc_dry.changed);
+            let disc =
+                remove_mcp_config_entry(&target, client, DEFAULT_MCP_SERVER_NAME, false).unwrap();
+            assert!(disc.changed);
+            let after_disc: Value =
+                serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+            assert!(after_disc[section_key]
+                .get(DEFAULT_MCP_SERVER_NAME)
+                .is_none());
+            assert_eq!(
+                after_disc[section_key]["existing-provider"]["env"]["API_KEY"],
+                "keep-me-intact"
+            );
+
+            // 7. Second disconnect is idempotent
+            let disc_idem =
+                remove_mcp_config_entry(&target, client, DEFAULT_MCP_SERVER_NAME, false).unwrap();
+            assert!(!disc_idem.changed);
+        }
+
+        // Rollback fails closed when no .bak exists
+        let missing_target = tmp.join("no-backup.json");
+        assert!(rollback_mcp_config_write(&missing_target, false).is_err());
+
+        // Symlink guard on Unix: refuse symlinked target and symlinked .bak
+        #[cfg(unix)]
+        {
+            let real_file = tmp.join("real.json");
+            std::fs::write(&real_file, "{}\n").unwrap();
+            let sym_target = tmp.join("symlink-target.json");
+            std::os::unix::fs::symlink(&real_file, &sym_target).unwrap();
+            let sym_err = apply_mcp_config_write(
+                &sym_target,
+                McpClient::ClaudeCode,
+                DEFAULT_MCP_SERVER_NAME,
+                url,
+                false,
+            )
+            .unwrap_err();
+            assert!(sym_err.to_string().contains("symlink"));
+
+            let normal_target = tmp.join("normal.json");
+            std::fs::write(&normal_target, "{}\n").unwrap();
+            let sym_bak = backup_path_for(&normal_target);
+            std::os::unix::fs::symlink(&real_file, &sym_bak).unwrap();
+            let bak_err = apply_mcp_config_write(
+                &normal_target,
+                McpClient::ClaudeCode,
+                DEFAULT_MCP_SERVER_NAME,
+                url,
+                false,
+            )
+            .unwrap_err();
+            assert!(bak_err.to_string().contains("symlink"));
+            let rb_sym_err = rollback_mcp_config_write(&normal_target, false).unwrap_err();
+            assert!(rb_sym_err.to_string().contains("symlink"));
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

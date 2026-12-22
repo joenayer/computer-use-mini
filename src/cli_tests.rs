@@ -414,3 +414,81 @@ fn mcp_config_write_and_dry_run_arg_parsing() {
         json!({"mcpServers": {"mini-linux": {"url": "http://127.0.0.1:8787/mcp-x"}}})
     );
 }
+
+#[test]
+fn connect_cli_arg_parsing_covers_all_clients_actions_and_conflicts() {
+    assert!(
+        parse_connect_args(&["--help".into()], ConnectAction::Connect)
+            .unwrap()
+            .help
+    );
+
+    let cc = parse_connect_args(
+        &[
+            "claude-code".into(),
+            "--dry-run".into(),
+            "--local".into(),
+            "--port=8790".into(),
+            "--agent".into(),
+            "ops-1".into(),
+            "--output".into(),
+            "/tmp/cc.json".into(),
+            "--server-name".into(),
+            "mini-box".into(),
+            "--json".into(),
+        ],
+        ConnectAction::Connect,
+    )
+    .unwrap();
+    assert_eq!(cc.client, Some(McpClient::ClaudeCode));
+    assert_eq!(cc.action, ConnectAction::Connect);
+    assert!(cc.dry_run);
+    assert!(cc.local);
+    assert_eq!(cc.port, Some(8790));
+    assert_eq!(cc.agent.as_deref(), Some("ops-1"));
+    assert_eq!(
+        cc.output.as_deref(),
+        Some(std::path::Path::new("/tmp/cc.json"))
+    );
+    assert_eq!(cc.server_name.as_deref(), Some("mini-box"));
+    assert!(cc.json);
+
+    let rb = parse_connect_args(
+        &[
+            "--client=cursor".into(),
+            "--rollback".into(),
+            "--config-path=/tmp/cursor.json".into(),
+        ],
+        ConnectAction::Connect,
+    )
+    .unwrap();
+    assert_eq!(rb.client, Some(McpClient::Cursor));
+    assert_eq!(rb.action, ConnectAction::Rollback);
+    assert_eq!(
+        rb.output.as_deref(),
+        Some(std::path::Path::new("/tmp/cursor.json"))
+    );
+
+    let disc = parse_connect_args(&["codex".into()], ConnectAction::Disconnect).unwrap();
+    assert_eq!(disc.client, Some(McpClient::Codex));
+    assert_eq!(disc.action, ConnectAction::Disconnect);
+
+    // Missing client, duplicate client, and conflicting actions fail closed
+    assert!(parse_connect_args(&[], ConnectAction::Connect).is_err());
+    assert!(parse_connect_args(&["cursor".into(), "zed".into()], ConnectAction::Connect).is_err());
+    assert!(parse_connect_args(
+        &["cursor".into(), "--rollback".into(), "--disconnect".into()],
+        ConnectAction::Connect
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["cursor".into(), "--rollback".into(), "--local".into()],
+        ConnectAction::Connect
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["cursor".into(), "--disconnect".into(), "--port=8790".into()],
+        ConnectAction::Connect
+    )
+    .is_err());
+}

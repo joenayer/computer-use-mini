@@ -97,7 +97,9 @@ Pin a specific release or custom directory with `MINI_MCP_VERSION=v0.10.28` and 
 
 ```bash
 mini-mcpd --init --preset gemini-safe --client gemini
-mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> --write
+# Or one-command atomic registration (creates .bak backup; supports --dry-run, --rollback, --disconnect)
+mini-mcpd connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>
+mini-mcpd --mcp-config --client <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> --write
 mini-mcpd --doctor
 ```
 
@@ -161,7 +163,7 @@ Measured on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_W
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms (**7.7x faster**) |
-| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 45/45 ext unit · 355+ Rust tests · 40/40 guardrails · 0 CVEs** | — |
+| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 45/45 ext unit · 367+ Rust tests · 41/41 guardrails · 0 CVEs** | — |
 
 ### Same-Host Competing MCP Servers
 
@@ -241,7 +243,7 @@ Start-ScheduledTask -TaskName "ComputerUseMiniMcp"
 
 ```bash
 cargo build --release --locked
-bash scripts/check_guardrails.sh   # 40/40 codified guardrails
+bash scripts/check_guardrails.sh   # 41/41 codified guardrails
 make verify && make verify-win
 make test-ext                      # tests/ext_unit_tests.mjs (extension JS unit tests)
 make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome hostile-DOM E2E)
