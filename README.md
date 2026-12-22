@@ -64,7 +64,20 @@ yay -S computer-use-mini-bin
 # or: paru -S computer-use-mini-bin
 ```
 
-Also listed in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=computer-use-mini)** as `io.github.joenayer/computer-use-mini`.
+Also listed in the **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=computer-use-mini)** as `io.github.joenayer/computer-use-mini` (with [glama.json](glama.json) and [llms.txt](llms.txt) / [llms-install.md](llms-install.md)).
+
+### Install the First-Party Agent Skill (or Paste Setup Prompt into Your Coding Agent)
+
+```bash
+# Install the first-party SKILL.md into Claude Code, Cursor, Codex, Gemini CLI, Windsurf, etc.
+npx skills add joenayer/computer-use-mini
+```
+
+Or copy-paste this prompt into any coding agent to install, connect, and verify `mini-mcpd` automatically:
+
+```text
+Follow https://raw.githubusercontent.com/joenayer/computer-use-mini/main/llms-install.md to install `mini-mcpd`, run `mini-mcpd --init --preset gemini-safe` (least-privilege baseline for any client), preview my client config with `mini-mcpd connect <client> --dry-run` for my approval before running `mini-mcpd connect <client>`, and verify with `mini-mcpd --doctor --json`.
+```
 
 ### 1. Install
 Copy and paste one command for your computer:
@@ -163,7 +176,7 @@ Measured on Ubuntu 24.04 LTS x86_64 and headless Windows 11 x86_64 (`CREATE_NO_W
 | **Linux Warm `system_info` (p50)** | **0.22–0.57 ms** | 102.31 ms (**180x–463x faster**) |
 | **Windows 11 Warm `system_info` (p50)** | **0.422 ms** | 228.57 ms (**541x faster**) |
 | **Windows 11 4-Tool Parallel `batch`** | **29.16 ms** | 224.15 ms (**7.7x faster**) |
-| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 45/45 ext unit · 367+ Rust tests · 41/41 guardrails · 0 CVEs** | — |
+| **Verification Gate** | **43/43 E2E · 15/15 hostile-DOM E2E · 45/45 ext unit · 369+ Rust tests · 42/42 guardrails · 0 CVEs** | — |
 
 ### Same-Host Competing MCP Servers
 
@@ -243,7 +256,7 @@ Start-ScheduledTask -TaskName "ComputerUseMiniMcp"
 
 ```bash
 cargo build --release --locked
-bash scripts/check_guardrails.sh   # 41/41 codified guardrails
+bash scripts/check_guardrails.sh   # 42/42 codified guardrails
 make verify && make verify-win
 make test-ext                      # tests/ext_unit_tests.mjs (extension JS unit tests)
 make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome hostile-DOM E2E)

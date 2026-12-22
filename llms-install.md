@@ -2,7 +2,7 @@
 
 This guide is written for AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, OpenCode, Windsurf, VS Code, Zed, Cline) installing and configuring `computer-use-mini` (`v0.10.28`) on a user's machine.
 
-`mini-mcpd` is a single zero-`unsafe` Rust binary exposing 21 tools (`4,415 / 5,000` est. schema tokens, `~8–17 MB` RAM) over **Streamable HTTP MCP (`2025-06-18`)** using a constant-time high-entropy capability URL. It is registered in the Official MCP Registry as `io.github.joenayer/computer-use-mini` and does **not** use `stdio` transport.
+`mini-mcpd` is a single zero-`unsafe` Rust binary exposing 21 tools (`4,459 / 5,000` est. schema tokens, `~8–17 MB` RAM) over **Streamable HTTP MCP (`2025-06-18`)** using a constant-time high-entropy capability URL. It is registered in the Official MCP Registry as `io.github.joenayer/computer-use-mini` (with root `glama.json` for Glama discovery) and does **not** use `stdio` transport. You can also install the first-party Agent Skill directly via `npx skills add joenayer/computer-use-mini`.
 
 ## 1. Install the `mini-mcpd` Binary
 
@@ -48,12 +48,18 @@ mini-mcpd --print-url
 
 Store the printed URL (for example, `http://127.0.0.1:8790/mcp-<secret>`) — this is the sole endpoint required for MCP clients. Never log or commit the secret URL to public files.
 
-## 3. Configure Any of the 9 Supported MCP Clients (Atomic `--write`)
+## 3. Configure Any Supported MCP Client (One-Command `connect` or `--mcp-config --write`)
 
-`mini-mcpd` supports all 9 native client formats (`claude`, `cursor`, `vscode`, `gemini`, `codex`, `opencode`, `windsurf`, `zed`, `cline`) and can atomically merge into each client's config file (writing a `.bak` backup and preserving existing sibling servers):
+`mini-mcpd` supports 10 native client formats (`claude`, `claude-code`, `cursor`, `vscode`, `gemini`, `codex`, `opencode`, `windsurf`, `zed`, `cline`) and can atomically merge into each client's config file (writing a `.bak` backup, preserving existing sibling servers, and supporting `--rollback` and `disconnect`):
 
 ```bash
-# Preview changes without modifying disk:
+# Recommended one-command registration (preview first with --dry-run):
+mini-mcpd connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> --dry-run
+mini-mcpd connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>
+mini-mcpd connect <client> --rollback   # restore .bak backup
+mini-mcpd disconnect <client>           # remove computer-use-mini entry cleanly
+
+# Equivalent explicit --mcp-config --write flags:
 mini-mcpd --mcp-config --client <claude|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> --dry-run
 
 # Atomically write to the client's default config path:
