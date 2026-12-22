@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Automated CI & local engineering guardrails for computer-use-mini (mini-mcpd).
-# Enforces all 35 non-negotiable repository invariants.
+# Enforces all 40 non-negotiable repository invariants.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1938,15 +1938,15 @@ if not errors:
     act = pathlib.Path("src/desktop/actions.rs").read_text(encoding="utf-8")
     defs = pathlib.Path("src/mcp/tool_defs.rs").read_text(encoding="utf-8")
 
-    for needle in ('"stale_frame"', "expected_frame_id", "record_and_tag_frame", "check_expected_frame"):
+    for needle in ('"stale_frame"', "expected_frame_id", "record_and_tag_frame", "check_expected_frame", "is_valid_frame_id", "tokio::time::timeout"):
         if needle not in ff:
             errors.append(f"src/desktop/frame_fence.rs missing required invariant: {needle}")
-    for needle in ('"paused_by_user": true', '"kill_switch":', "CURSOR_DEADBAND_PX", "DOUBLE_ESC_WINDOW_MS", "release_held_modifiers"):
+    for needle in ('"paused_by_user"', '"kill_switch"', "CURSOR_DEADBAND_PX", "DOUBLE_ESC_WINDOW_MS", "release_held_modifiers", '"key_up"'):
         if needle not in tk:
             errors.append(f"src/desktop/takeover.rs missing required invariant: {needle}")
     if "record_and_tag_frame" not in obs:
         errors.append("src/desktop/observe.rs does not invoke record_and_tag_frame")
-    for needle in ("check_foreground_takeover", "check_expected_frame", 'remove("expected_frame_id")', "handle_possible_driver_interrupt", "handle_takeover_advanced_op"):
+    for needle in ("check_foreground_takeover", "check_expected_frame", "clean_step_for_driver", "run_steps_chunk", "handle_possible_driver_interrupt", "handle_takeover_advanced_op", "is_paused()"):
         if needle not in act:
             errors.append(f"src/desktop/actions.rs missing required safety wiring: {needle}")
     for needle in ('"expected_frame_id"', '"resume"'):

@@ -216,6 +216,13 @@ async fn check_kill_app_guard(obj: &Value, confirm: bool) -> Option<String> {
     None
 }
 
+fn clean_step_for_driver(step: &mut Value) {
+    if let Some(sobj) = step.as_object_mut() {
+        sobj.remove("confirm_destructive");
+        sobj.remove("expected_frame_id");
+    }
+}
+
 impl CuaClient {
     async fn execute_select_tab(&self, args: &Value) -> Result<Value> {
         #[cfg(not(windows))]
@@ -388,7 +395,11 @@ impl CuaClient {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        if args.get("steps").is_none_or(Value::is_null)
+        let has_non_empty_steps = args
+            .get("steps")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if !has_non_empty_steps
             && single_action_hint.is_some_and(|a| a.eq_ignore_ascii_case("resume"))
         {
             return Ok(self.takeover.resume());
@@ -480,30 +491,12 @@ impl CuaClient {
             });
             if !has_native_step {
                 for step in &steps {
-                    if let Some(act_name) = step.get("action").and_then(Value::as_str) {
-                        self.takeover.track_action_modifiers(act_name, step);
-                    }
-                    if let Some((x, y)) = extract_target_cursor_coords(step) {
-                        self.takeover.record_agent_cursor(x, y);
+                    if let Some(stale) = self.check_expected_frame(step).await {
+                        return Ok(stale);
                     }
                 }
-                let mut forward_obj = build_clean_run_steps_base();
-                let cleaned_steps: Vec<Value> = steps
-                    .into_iter()
-                    .map(|mut s| {
-                        if let Some(sobj) = s.as_object_mut() {
-                            sobj.remove("confirm_destructive");
-                            sobj.remove("expected_frame_id");
-                        }
-                        s
-                    })
-                    .collect();
-                forward_obj.insert("steps".into(), Value::Array(cleaned_steps));
-                let res = self
-                    .call_tool("run_steps", Value::Object(forward_obj))
-                    .await;
-                self.takeover.clear_transient_modifiers();
-                return self.handle_possible_driver_interrupt(res).await;
+                let base = build_clean_run_steps_base();
+                return self.run_steps_chunk(base, steps, None).await;
             }
             // Split around native wait_ms / select_tab steps so multi-step GUI workflows stay 1 call.
             let mut base_args = build_clean_run_steps_base();
@@ -513,20 +506,28 @@ impl CuaClient {
             let mut last_res = json!({"ok": true, "steps_executed": 0});
             let mut ran_chunk = false;
             let mut waited_total_ms = 0u64;
+            let mut need_recheck = false;
             for step in &steps {
-                if let Some(paused) = self.check_foreground_takeover(args, None).await {
-                    return Ok(paused);
-                }
                 let step_act = step.get("action").and_then(|v| v.as_str());
                 if matches!(step_act, Some("wait_ms" | "select_tab")) {
                     if !chunk.is_empty() {
-                        let mut chunk_args = base_args.clone();
-                        chunk_args.insert("steps".into(), Value::Array(std::mem::take(&mut chunk)));
+                        if need_recheck {
+                            if let Some(paused) = self.check_foreground_takeover(args, None).await {
+                                return Ok(paused);
+                            }
+                            if let Some(stale) = self.check_expected_frame(args).await {
+                                return Ok(stale);
+                            }
+                            need_recheck = false;
+                        }
                         last_res = self
-                            .call_tool("run_steps", Value::Object(chunk_args))
+                            .run_steps_chunk(base_args.clone(), std::mem::take(&mut chunk), None)
                             .await?;
                         ran_chunk = true;
-                        if is_mcp_tool_error(&last_res) {
+                        if last_res.get("paused_by_user").and_then(Value::as_bool) == Some(true)
+                            || last_res.get("stale_frame").and_then(Value::as_bool) == Some(true)
+                            || is_mcp_tool_error(&last_res)
+                        {
                             return Ok(last_res);
                         }
                     }
@@ -535,9 +536,22 @@ impl CuaClient {
                         if ms > 0 {
                             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                             waited_total_ms = waited_total_ms.saturating_add(ms);
+                            need_recheck = true;
                         }
                     } else {
+                        if need_recheck {
+                            if let Some(paused) = self.check_foreground_takeover(args, None).await {
+                                return Ok(paused);
+                            }
+                            if let Some(stale) = self.check_expected_frame(args).await {
+                                return Ok(stale);
+                            }
+                        }
+                        if let Some(stale) = self.check_expected_frame(step).await {
+                            return Ok(stale);
+                        }
                         let mut merged = step.as_object().cloned().unwrap_or_default();
+                        merged.remove("expected_frame_id");
                         for k in ["pid", "window_id", "window_title", "app", "delivery_mode"] {
                             if !merged.contains_key(k) {
                                 if let Some(v) = base_args.get(k).filter(|v| !v.is_null()) {
@@ -547,6 +561,7 @@ impl CuaClient {
                         }
                         last_res = self.execute_select_tab(&Value::Object(merged)).await?;
                         ran_chunk = true;
+                        need_recheck = true;
                         if last_res.get("ok").and_then(|v| v.as_bool()) == Some(false)
                             || is_mcp_tool_error(&last_res)
                         {
@@ -554,21 +569,23 @@ impl CuaClient {
                         }
                     }
                 } else {
-                    let mut cleaned = step.clone();
-                    if let Some(sobj) = cleaned.as_object_mut() {
-                        sobj.remove("confirm_destructive");
+                    if let Some(stale) = self.check_expected_frame(step).await {
+                        return Ok(stale);
                     }
-                    chunk.push(cleaned);
+                    chunk.push(step.clone());
                 }
             }
             if !chunk.is_empty() {
-                let mut chunk_args = base_args;
-                chunk_args.insert("steps".into(), Value::Array(chunk));
-                if let Some(obs) = final_observe {
-                    chunk_args.insert("observe".into(), obs);
+                if need_recheck {
+                    if let Some(paused) = self.check_foreground_takeover(args, None).await {
+                        return Ok(paused);
+                    }
+                    if let Some(stale) = self.check_expected_frame(args).await {
+                        return Ok(stale);
+                    }
                 }
                 last_res = self
-                    .call_tool("run_steps", Value::Object(chunk_args))
+                    .run_steps_chunk(base_args, chunk, final_observe)
                     .await?;
                 return Ok(last_res);
             }
@@ -684,9 +701,7 @@ impl CuaClient {
             }
         };
         self.takeover.track_action_modifiers(tool_name, &normalized);
-        if let Some((x, y)) = extract_target_cursor_coords(&normalized) {
-            self.takeover.record_agent_cursor(x, y);
-        }
+        let target_coords = extract_target_cursor_coords(&normalized);
         if tool_name == "set_value" {
             let p_snapshot = Value::Object(p.clone());
             let res = self.call_tool(tool_name, Value::Object(p)).await;
@@ -695,13 +710,61 @@ impl CuaClient {
             if res.get("paused_by_user").and_then(Value::as_bool) == Some(true) {
                 return Ok(res);
             }
+            if !is_mcp_tool_error(&res) {
+                if let Some((x, y)) = target_coords {
+                    self.takeover.record_agent_cursor(x, y);
+                }
+            }
             return Ok(self.verify_set_value_readback(&p_snapshot, res).await);
         }
         let res = self.call_tool_with_dialog_fallback(tool_name, p).await;
         if !matches!(tool_name, "mouse_button_down") {
             self.takeover.clear_transient_modifiers();
         }
-        self.handle_possible_driver_interrupt(res).await
+        let res = self.handle_possible_driver_interrupt(res).await?;
+        if res.get("paused_by_user").and_then(Value::as_bool) != Some(true)
+            && !is_mcp_tool_error(&res)
+        {
+            if let Some((x, y)) = target_coords {
+                self.takeover.record_agent_cursor(x, y);
+            }
+        }
+        Ok(res)
+    }
+
+    async fn run_steps_chunk(
+        &self,
+        mut base_args: serde_json::Map<String, Value>,
+        steps: Vec<Value>,
+        final_observe: Option<Value>,
+    ) -> Result<Value> {
+        let mut last_coords: Option<(f64, f64)> = None;
+        let mut cleaned_steps: Vec<Value> = Vec::with_capacity(steps.len());
+        for mut step in steps {
+            if let Some(act_name) = step.get("action").and_then(Value::as_str) {
+                self.takeover.track_action_modifiers(act_name, &step);
+            }
+            if let Some(coords) = extract_target_cursor_coords(&step) {
+                last_coords = Some(coords);
+            }
+            clean_step_for_driver(&mut step);
+            cleaned_steps.push(step);
+        }
+        base_args.insert("steps".into(), Value::Array(cleaned_steps));
+        if let Some(obs) = final_observe {
+            base_args.insert("observe".into(), obs);
+        }
+        let res = self.call_tool("run_steps", Value::Object(base_args)).await;
+        self.takeover.clear_transient_modifiers();
+        let res = self.handle_possible_driver_interrupt(res).await?;
+        if res.get("paused_by_user").and_then(Value::as_bool) != Some(true)
+            && !is_mcp_tool_error(&res)
+        {
+            if let Some((x, y)) = last_coords {
+                self.takeover.record_agent_cursor(x, y);
+            }
+        }
+        Ok(res)
     }
 
     /// Tool: desktop_clipboard
@@ -720,6 +783,9 @@ impl CuaClient {
                     .await
             }
             "write" => {
+                if self.takeover.is_paused() {
+                    return Ok(self.takeover.paused_payload(&[]));
+                }
                 let mut p = serde_json::Map::new();
                 for k in ["text", "image_path", "file_path"] {
                     if let Some(v) = args.get(k) {
@@ -794,6 +860,25 @@ impl CuaClient {
         }
         if let Some(handled) = self.handle_takeover_advanced_op(op, &params).await {
             return handled;
+        }
+        let is_read_only_op = matches!(
+            op,
+            "parse_visual_regions"
+                | "get_recording_state"
+                | "get_session"
+                | "list_sessions"
+                | "get_config"
+                | "get_guide"
+                | "check_permissions"
+                | "check_for_update"
+                | "get_agent_cursor_state"
+                | "get_screen_size"
+                | "get_cursor_position"
+                | "health_report"
+                | "get_browser_state"
+        );
+        if !is_read_only_op && self.takeover.is_paused() {
+            return Ok(self.takeover.paused_payload(&[]));
         }
         if op == "run_script" {
             let script = params

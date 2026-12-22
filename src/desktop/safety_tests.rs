@@ -312,3 +312,170 @@ async fn double_escape_kill_switch_and_driver_interrupt_both_latch_paused_by_use
     assert_eq!(interrupted["ok"], json!(false));
     assert_eq!(interrupted["paused_by_user"], json!(true));
 }
+
+#[tokio::test]
+async fn malformed_or_empty_expected_frame_id_fails_closed() {
+    let state = Arc::new(Mutex::new(MockDriverState {
+        window_x: 10,
+        window_y: 20,
+        ..Default::default()
+    }));
+    let url = start_mock_cua_driver(Arc::clone(&state)).await;
+    let client = CuaClient::with_url(url);
+
+    for bad in [
+        json!(""),
+        json!("   "),
+        json!(12345),
+        json!("frm_not_hex_zz"),
+    ] {
+        let res = client
+            .act(&json!({
+                "action": "click",
+                "x": 15,
+                "y": 25,
+                "expected_frame_id": bad
+            }))
+            .await
+            .expect("malformed expected_frame_id returns structured stale_frame");
+        assert_eq!(res["ok"], json!(false));
+        assert_eq!(res["stale_frame"], json!(true));
+    }
+
+    // No click must have been dispatched to the driver
+    let clicks = state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .calls
+        .iter()
+        .filter(|(n, _)| n == "click")
+        .count();
+    assert_eq!(clicks, 0);
+
+    // Explicit null skips the fence cleanly
+    let ok = client
+        .act(&json!({
+            "action": "click",
+            "x": 15,
+            "y": 25,
+            "expected_frame_id": null
+        }))
+        .await
+        .expect("null expected_frame_id allowed");
+    assert!(ok.get("stale_frame").is_none());
+}
+
+#[tokio::test]
+async fn mixed_steps_enforces_frame_fence_strips_wrapper_fields_and_handles_interrupts() {
+    let state = Arc::new(Mutex::new(MockDriverState {
+        window_x: 10,
+        window_y: 20,
+        ..Default::default()
+    }));
+    let url = start_mock_cua_driver(Arc::clone(&state)).await;
+    let client = CuaClient::with_url(url);
+
+    let obs = client
+        .observe(&json!({"mode": "window", "pid": 4242}))
+        .await
+        .expect("observe");
+    let frame_id = obs["frame_id"].as_str().expect("frame_id").to_string();
+
+    // Mixed wait_ms + click with matching expected_frame_id succeeds and strips expected_frame_id
+    let ok_steps = client
+        .act(&json!({
+            "pid": 4242,
+            "expected_frame_id": frame_id,
+            "steps": [
+                {"action": "wait_ms", "ms": 1},
+                {"action": "click", "x": 50, "y": 60, "expected_frame_id": frame_id}
+            ]
+        }))
+        .await
+        .expect("mixed steps succeed");
+    assert!(ok_steps.get("stale_frame").is_none());
+    {
+        let st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let batch_args = st
+            .calls
+            .iter()
+            .find(|(n, _)| n == "run_steps")
+            .map(|(_, a)| a)
+            .expect("run_steps called");
+        let serialized = batch_args.to_string();
+        assert!(
+            !serialized.contains("expected_frame_id"),
+            "wrapper field leaked into driver args: {serialized}"
+        );
+    }
+
+    // Window moves -> stale_frame blocks the second chunk after wait_ms
+    state.lock().unwrap_or_else(|p| p.into_inner()).window_x = 900;
+    let stale_steps = client
+        .act(&json!({
+            "pid": 4242,
+            "steps": [
+                {"action": "wait_ms", "ms": 1},
+                {"action": "click", "x": 50, "y": 60, "expected_frame_id": frame_id}
+            ]
+        }))
+        .await
+        .expect("stale step blocked");
+    assert_eq!(stale_steps["ok"], json!(false));
+    assert_eq!(stale_steps["stale_frame"], json!(true));
+}
+
+#[tokio::test]
+async fn paused_by_user_blocks_clipboard_write_and_mutating_advanced_ops_until_resumed() {
+    let state = Arc::new(Mutex::new(MockDriverState::default()));
+    let url = start_mock_cua_driver(Arc::clone(&state)).await;
+    let client = CuaClient::with_url(url);
+
+    // Pause via takeover stop
+    let paused = client
+        .advanced(&json!({"op": "trigger_takeover_stop", "params": {"key": "Escape"}}))
+        .await
+        .expect("pause");
+    assert_eq!(paused["paused_by_user"], json!(true));
+
+    // clipboard write and mutating advanced op are blocked
+    let clip_write = client
+        .clipboard(&json!({"action": "write", "text": "blocked"}))
+        .await
+        .expect("clipboard write blocked");
+    assert_eq!(clip_write["ok"], json!(false));
+    assert_eq!(clip_write["paused_by_user"], json!(true));
+
+    let adv_mut = client
+        .advanced(&json!({"op": "run_script", "params": {"script": "echo hi"}}))
+        .await
+        .expect("advanced run_script blocked");
+    assert_eq!(adv_mut["ok"], json!(false));
+    assert_eq!(adv_mut["paused_by_user"], json!(true));
+
+    // Read-only clipboard read and takeover_status remain accessible
+    let clip_read = client
+        .clipboard(&json!({"action": "read"}))
+        .await
+        .expect("clipboard read allowed");
+    assert!(clip_read.get("paused_by_user").is_none());
+
+    let status = client
+        .advanced(&json!({"op": "takeover_status"}))
+        .await
+        .expect("takeover_status allowed");
+    assert_eq!(status["paused_by_user"], json!(true));
+
+    // Resume unblocks both
+    let resumed = client
+        .act(&json!({"action": "resume", "steps": []}))
+        .await
+        .expect("resume");
+    assert_eq!(resumed["resumed"], json!(true));
+
+    let clip_after = client
+        .clipboard(&json!({"action": "write", "text": "allowed"}))
+        .await
+        .expect("clipboard write unblocked");
+    assert!(clip_after.get("paused_by_user").is_none());
+}

@@ -105,16 +105,25 @@ impl TakeoverMonitor {
 
     pub fn paused_payload(&self, modifiers_released: &[String]) -> Value {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        Self::format_paused_payload(guard.reason.as_ref(), modifiers_released)
+        Self::format_paused_payload(guard.reason.as_ref(), modifiers_released, &[])
     }
 
-    pub fn paused_payload_for_event(ev: &TakeoverEvent, modifiers_released: &[String]) -> Value {
-        Self::format_paused_payload(Some(&ev.reason), modifiers_released)
+    pub fn paused_payload_for_event(
+        ev: &TakeoverEvent,
+        modifiers_released: &[String],
+        modifiers_release_failed: &[String],
+    ) -> Value {
+        Self::format_paused_payload(
+            Some(&ev.reason),
+            modifiers_released,
+            modifiers_release_failed,
+        )
     }
 
     fn format_paused_payload(
         reason: Option<&TakeoverReason>,
         modifiers_released: &[String],
+        modifiers_release_failed: &[String],
     ) -> Value {
         let kill_switch = reason.is_some_and(TakeoverReason::is_kill_switch);
         let reason_text = reason
@@ -125,14 +134,23 @@ impl TakeoverMonitor {
         } else {
             "Automation paused because physical user input was detected. Confirm with the user, then call desktop_act(action='resume') before continuing."
         };
-        json!({
+        let mut payload = json!({
             "ok": false,
             "paused_by_user": true,
             "kill_switch": kill_switch,
             "reason": reason_text,
             "modifiers_released": modifiers_released,
             "hint": hint
-        })
+        });
+        if !modifiers_release_failed.is_empty() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "modifiers_release_failed".to_string(),
+                    json!(modifiers_release_failed),
+                );
+            }
+        }
+        payload
     }
 
     pub fn resume(&self) -> Value {
@@ -232,14 +250,16 @@ impl TakeoverMonitor {
             trimmed.eq_ignore_ascii_case("escape") || trimmed.eq_ignore_ascii_case("esc");
         if is_escape {
             if let Some(prev_ms) = guard.last_escape_at_ms {
-                let interval_ms = now_ms.saturating_sub(prev_ms);
-                if interval_ms <= DOUBLE_ESC_WINDOW_MS {
-                    guard.last_escape_at_ms = None;
-                    return Self::latch_pause(
-                        &mut guard,
-                        TakeoverReason::DoubleEscapeKillSwitch { interval_ms },
-                        now_ms,
-                    );
+                if now_ms >= prev_ms {
+                    let interval_ms = now_ms - prev_ms;
+                    if interval_ms <= DOUBLE_ESC_WINDOW_MS {
+                        guard.last_escape_at_ms = None;
+                        return Self::latch_pause(
+                            &mut guard,
+                            TakeoverReason::DoubleEscapeKillSwitch { interval_ms },
+                            now_ms,
+                        );
+                    }
                 }
             }
             guard.last_escape_at_ms = Some(now_ms);
@@ -417,24 +437,49 @@ fn looks_like_driver_interrupt(err_text: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+fn driver_release_succeeded(
+    res: std::result::Result<Result<Value>, tokio::time::error::Elapsed>,
+) -> bool {
+    matches!(res, Ok(Ok(ref v)) if !is_mcp_tool_error(v))
+}
+
 impl CuaClient {
-    pub(super) async fn release_held_modifiers(&self, ev: &TakeoverEvent) -> Vec<String> {
+    pub(super) async fn release_held_modifiers(
+        &self,
+        ev: &TakeoverEvent,
+    ) -> (Vec<String>, Vec<String>) {
         let mut released: Vec<String> = Vec::new();
+        let mut failed: Vec<String> = Vec::new();
         let timeout = std::time::Duration::from_millis(300);
         if ev.mouse_button_held {
-            let _ =
+            let res =
                 tokio::time::timeout(timeout, self.call_tool("mouse_button_up", json!({}))).await;
-            released.push("mouse_button".to_string());
+            if driver_release_succeeded(res) {
+                released.push("mouse_button".to_string());
+            } else {
+                failed.push("mouse_button".to_string());
+            }
         }
         for modifier in &ev.held_modifiers {
-            let _ = tokio::time::timeout(
+            let up_res =
+                tokio::time::timeout(timeout, self.call_tool("key_up", json!({"key": modifier})))
+                    .await;
+            if driver_release_succeeded(up_res) {
+                released.push(modifier.clone());
+                continue;
+            }
+            let fallback_res = tokio::time::timeout(
                 timeout,
                 self.call_tool("press_key", json!({"key": modifier})),
             )
             .await;
-            released.push(modifier.clone());
+            if driver_release_succeeded(fallback_res) {
+                released.push(modifier.clone());
+            } else {
+                failed.push(modifier.clone());
+            }
         }
-        released
+        (released, failed)
     }
 
     pub(super) async fn check_foreground_takeover(
@@ -457,8 +502,10 @@ impl CuaClient {
         {
             if let Some((x, y)) = parse_cursor_position_payload(&cursor_res) {
                 if let Some(ev) = self.takeover.check_cursor_sample(x, y, now_epoch_ms()) {
-                    let released = self.release_held_modifiers(&ev).await;
-                    return Some(TakeoverMonitor::paused_payload_for_event(&ev, &released));
+                    let (released, failed) = self.release_held_modifiers(&ev).await;
+                    return Some(TakeoverMonitor::paused_payload_for_event(
+                        &ev, &released, &failed,
+                    ));
                 }
             }
         }
@@ -476,8 +523,10 @@ impl CuaClient {
         };
         if let Some(msg) = err_text {
             if let Some(ev) = self.takeover.check_driver_interrupt(&msg, now_epoch_ms()) {
-                let released = self.release_held_modifiers(&ev).await;
-                return Ok(TakeoverMonitor::paused_payload_for_event(&ev, &released));
+                let (released, failed) = self.release_held_modifiers(&ev).await;
+                return Ok(TakeoverMonitor::paused_payload_for_event(
+                    &ev, &released, &failed,
+                ));
             }
         }
         res
@@ -497,9 +546,9 @@ impl CuaClient {
                     .and_then(Value::as_str)
                     .unwrap_or("Escape");
                 let ev = self.takeover.record_physical_key(key, now_epoch_ms());
-                let released = self.release_held_modifiers(&ev).await;
+                let (released, failed) = self.release_held_modifiers(&ev).await;
                 Some(Ok(TakeoverMonitor::paused_payload_for_event(
-                    &ev, &released,
+                    &ev, &released, &failed,
                 )))
             }
             _ => None,
