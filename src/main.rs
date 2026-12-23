@@ -16,6 +16,7 @@ mod mcp_activity;
 mod metrics;
 mod net_guard;
 mod policy;
+mod secret_io;
 mod shell;
 mod sysinfo_mod;
 mod time_util;
@@ -31,10 +32,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
-use std::fs;
-use std::io::Write;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -44,66 +42,11 @@ const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 const MAX_RPC_BATCH_SIZE: usize = 64;
 pub(crate) const DEFAULT_MCP_PORT: u16 = 8790;
 
-fn normalize_secret_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.starts_with('/') {
-        Some(trimmed.to_string())
-    } else {
-        Some(format!("/{trimmed}"))
-    }
-}
-
-/// Split a full capability URL such as `https://host/prefix/mcp-abc` into
-/// `(base_url, secret_path)` without ever splitting inside the `http(s)://` scheme.
-fn split_capability_url(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let scheme_pos = trimmed.find("://")?;
-    let scheme = &trimmed[..scheme_pos];
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return None;
-    }
-    let after_scheme = scheme_pos + 3;
-    let rel_slash = trimmed[after_scheme..].rfind('/')?;
-    let slash_idx = after_scheme + rel_slash;
-    let base = &trimmed[..slash_idx];
-    let seg = &trimmed[slash_idx + 1..];
-    if base.len() <= after_scheme || seg.is_empty() {
-        return None;
-    }
-    Some((base.to_string(), format!("/{seg}")))
-}
-
-fn persist_secret_path_atomic(path: &Path, secret: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
-    {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(format!("{secret}\n").as_bytes())?;
-        f.sync_all()?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
-}
+#[cfg(test)]
+use secret_io::{
+    normalize_secret_path, persist_secret_path_atomic, read_icon_file_safe, read_secret_path_from,
+    resolve_base_url_from, split_capability_url, MAX_ICON_FILE_BYTES, MAX_SECRET_FILE_BYTES,
+};
 
 fn config_dir() -> std::path::PathBuf {
     guard::user_home_dir()
@@ -120,47 +63,11 @@ pub(crate) fn url_file_path() -> std::path::PathBuf {
         .unwrap_or_else(|| config_dir().join("mcp-url.txt"))
 }
 
-fn read_secret_path_from(
-    env_val: Option<&str>,
-    url_file: &Path,
-    persisted_secret_file: &Path,
-) -> String {
-    if let Some(raw) = env_val {
-        if let Some(norm) = normalize_secret_path(raw) {
-            return norm;
-        }
-    }
-    if let Ok(content) = fs::read_to_string(url_file) {
-        if let Some((_, seg)) = split_capability_url(&content) {
-            return seg;
-        }
-    }
-    if let Ok(content) = fs::read_to_string(persisted_secret_file) {
-        if let Some(norm) = normalize_secret_path(&content) {
-            return norm;
-        }
-    }
-    let generated = policy::generate_secret_path();
-    if let Err(e) = persist_secret_path_atomic(persisted_secret_file, &generated) {
-        if let Ok(content) = fs::read_to_string(persisted_secret_file) {
-            if let Some(norm) = normalize_secret_path(&content) {
-                return norm;
-            }
-        }
-        tracing::warn!(
-            path = %persisted_secret_file.display(),
-            error = %e,
-            "Failed to persist generated secret path; using ephemeral secret path for this run"
-        );
-    }
-    generated
-}
-
 pub(crate) fn read_secret_path() -> String {
     let env_val = std::env::var("MINI_MCP_SECRET_PATH").ok();
     let url_file = url_file_path();
     let persisted_path = config_dir().join("secret-path");
-    read_secret_path_from(env_val.as_deref(), &url_file, &persisted_path)
+    secret_io::read_secret_path_from(env_val.as_deref(), &url_file, &persisted_path)
 }
 
 fn with_security_headers(mut resp: Response) -> Response {
@@ -181,7 +88,7 @@ fn cached_icon() -> &'static [u8] {
     static ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     ICON.get_or_init(|| {
         let p = config_dir().join("icon.png");
-        fs::read(p).ok()
+        secret_io::read_icon_file_safe(&p)
     })
     .as_deref()
     .unwrap_or(EMBEDDED_ICON_PNG)
@@ -666,22 +573,12 @@ pub(crate) fn configured_port() -> u16 {
 }
 
 pub(crate) fn resolve_base_url() -> String {
-    if let Ok(pub_url) = std::env::var("MINI_MCP_PUBLIC_URL") {
-        let trimmed = pub_url.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
+    let pub_url = std::env::var("MINI_MCP_PUBLIC_URL").ok();
     let path = url_file_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Some((base, _)) = split_capability_url(&content) {
-            return base;
-        }
-    }
     let host =
         format_client_host(&std::env::var("MINI_MCP_HOST").unwrap_or_else(|_| "127.0.0.1".into()));
     let port = configured_port();
-    format!("http://{host}:{port}")
+    secret_io::resolve_base_url_from(pub_url.as_deref(), &path, &host, port)
 }
 
 pub(crate) fn resolve_capability_url() -> String {
