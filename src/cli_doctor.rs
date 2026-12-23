@@ -1,5 +1,12 @@
+#[path = "cli_doctor_checks.rs"]
+mod checks;
+
 use super::local_http_client;
 use crate::{guard, policy};
+use checks::check_mcp_clients;
+pub(super) use checks::check_policy_file;
+#[cfg(test)]
+use checks::{classify_mcp_clients, MAX_POLICY_FILE_BYTES};
 use serde_json::{json, Value};
 use std::fs;
 use std::time::Duration;
@@ -120,50 +127,6 @@ pub(super) fn format_health_summary(body: &Value) -> String {
     };
     let agent_windows = ext["agent_windows"].as_u64().unwrap_or(0);
     format!("v{version}, {tools} tools, MV3 extension: {ext_state}, {agent_windows} agent windows")
-}
-
-pub(super) fn check_policy_file(path: &std::path::Path) -> DoctorCheck {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = meta.permissions().mode() & 0o777;
-                if mode == 0o600 {
-                    DoctorCheck::new(
-                        "policy",
-                        DoctorStatus::Pass,
-                        format!("{} (mode 0600)", path.display()),
-                    )
-                } else {
-                    DoctorCheck::new(
-                        "policy",
-                        DoctorStatus::Warn,
-                        format!(
-                            "{} (mode {:04o}, expected 0600; fix: chmod 600 '{}')",
-                            path.display(),
-                            mode,
-                            path.display()
-                        ),
-                    )
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = meta;
-                DoctorCheck::new(
-                    "policy",
-                    DoctorStatus::Pass,
-                    format!("{} (exists)", path.display()),
-                )
-            }
-        }
-        Err(_) => DoctorCheck::new(
-            "policy",
-            DoctorStatus::Warn,
-            format!("{} not found (using built-in defaults)", path.display()),
-        ),
-    }
 }
 
 fn find_in_path(candidates: &[&str]) -> Option<std::path::PathBuf> {
@@ -719,6 +682,7 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
         health_check,
         ext_check,
         check_policy_file(&policy::policy_file_path()),
+        check_mcp_clients(),
         match detect_browser_binary() {
             Some(bin) => DoctorCheck::new("browser", DoctorStatus::Pass, bin),
             None => DoctorCheck::new(
@@ -752,112 +716,5 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extension_check_handles_connected_mismatch_disconnected_and_custom_port() {
-        let pkg_ver = env!("CARGO_PKG_VERSION");
-
-        let ok_body = json!({
-            "extension": {
-                "connected": true,
-                "browser": "Chrome",
-                "version": pkg_ver,
-                "agent_windows": 1
-            }
-        });
-        let pass = check_extension_status(Some(&ok_body), 8790);
-        assert_eq!(pass.name, "extension");
-        assert_eq!(pass.status, DoctorStatus::Pass);
-        assert!(pass.detail.contains(pkg_ver));
-        assert!(!pass.detail.contains("custom port"));
-
-        let mismatch_body = json!({
-            "extension": {
-                "connected": true,
-                "browser": "Chrome",
-                "version": "0.0.1",
-                "agent_windows": 0
-            }
-        });
-        let mismatch = check_extension_status(Some(&mismatch_body), 8790);
-        assert_eq!(mismatch.status, DoctorStatus::Warn);
-        assert!(mismatch.detail.contains("0.0.1"));
-        assert!(mismatch.detail.contains(pkg_ver));
-
-        let disc_body = json!({
-            "extension": {
-                "connected": false,
-                "version": null,
-                "agent_windows": 0
-            }
-        });
-        let disc = check_extension_status(Some(&disc_body), 9999);
-        assert_eq!(disc.status, DoctorStatus::Warn);
-        assert!(disc.detail.contains("disconnected"));
-        assert!(disc.detail.contains("9999"));
-
-        let unreachable = check_extension_status(None, 9999);
-        assert_eq!(unreachable.status, DoctorStatus::Warn);
-        assert!(unreachable.detail.contains("9999"));
-    }
-
-    #[test]
-    fn linux_keyring_helpers_parse_windows_detect_chrome_flags_and_classify_states() {
-        assert_eq!(parse_xdotool_window_ids(""), 0);
-        assert_eq!(parse_xdotool_window_ids("44040220\n  44040227 \n\n"), 2);
-        assert_eq!(parse_xdotool_window_ids("err: no display\n12345\n"), 1);
-
-        assert!(is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome"
-        ]));
-        assert!(is_interactive_chrome_without_basic_store(&[
-            "google-chrome-stable",
-            "--enable-features=UseOzonePlatform"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--password-store=basic"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--type=renderer"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--headless=new"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--user-data-dir=/tmp/google-chrome-mcp"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/usr/bin/bash"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[]));
-
-        let blocked = classify_linux_keyring_state(false, 2, true, true);
-        assert_eq!(blocked.name, "keyring");
-        assert_eq!(blocked.status, DoctorStatus::Warn);
-        assert!(blocked.detail.contains("2 visible window(s)"));
-        assert!(blocked.detail.contains("blocking Chrome NetworkService"));
-
-        let prompt_while_connected = classify_linux_keyring_state(true, 1, true, true);
-        assert_eq!(prompt_while_connected.status, DoctorStatus::Warn);
-        assert!(prompt_while_connected
-            .detail
-            .contains("1 visible window(s)"));
-
-        let suspected = classify_linux_keyring_state(false, 0, true, true);
-        assert_eq!(suspected.status, DoctorStatus::Warn);
-        assert!(suspected.detail.contains("--password-store=basic"));
-
-        let healthy = classify_linux_keyring_state(true, 0, true, true);
-        assert_eq!(healthy.status, DoctorStatus::Pass);
-        assert!(healthy.detail.contains("no blocking"));
-
-        let basic_store_ok = classify_linux_keyring_state(false, 0, true, false);
-        assert_eq!(basic_store_ok.status, DoctorStatus::Pass);
-    }
-}
+#[path = "cli_doctor_tests.rs"]
+mod tests;
