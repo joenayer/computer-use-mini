@@ -354,7 +354,7 @@ async function rpcTabs(params = {}) {
         try {
           tab = await chrome.tabs.create({ url, active: openActive });
         } catch (_) {
-          const win = await chrome.windows.create({ url, focused: false, width: 1280, height: 840 });
+          const win = await chrome.windows.create({ url, focused: openActive, width: 1280, height: 840 });
           tab = win.tabs[0];
         }
       }

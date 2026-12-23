@@ -159,8 +159,14 @@ pub(super) fn validate_tabs_action(action: &str) -> Result<()> {
 }
 
 pub(super) fn validate_tabs_visibility(args: &Value) -> Result<Option<String>> {
-    let Some(raw) = args.get("visibility").and_then(|v| v.as_str()) else {
-        return Ok(None);
+    let raw = match args.get("visibility") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => {
+            return Err(anyhow!(
+                "visibility must be a string; use headless, background, or visible"
+            ));
+        }
     };
     let norm = raw.trim().to_ascii_lowercase();
     match norm.as_str() {
@@ -894,6 +900,12 @@ mod tests {
             err.to_string()
                 .contains("use headless, background, or visible"),
             "{err}"
+        );
+        let non_str = validate_tabs_visibility(&json!({"visibility": true}))
+            .expect_err("non-string visibility must fail closed");
+        assert!(
+            non_str.to_string().contains("visibility must be a string"),
+            "{non_str}"
         );
 
         let routed = effective_tabs_args(

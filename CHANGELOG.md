@@ -3,9 +3,11 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [0.10.28] - 2026-12-17
+## [0.10.28] - 2026-12-23
 
 ### Added
+- **3-mode silent browser visibility & ~100-token built-in MCP instructions (`src/browser/tabs.rs`, `extension/lib/tabs.js`, `src/sysinfo_mod.rs`, `src/mcp/tool_defs.rs`, Guardrail #46)**: Added `visibility` (`headless` -> invisible `--headless=new` CDP agent profile, `background` -> minimized dedicated Chrome window with zero focus flash, `visible` -> active tab in user's current window) plus concise built-in MCP `initialize.result.instructions` routing ladder.
+- **Read-only CLI client auditor & doctor policy checks (`mini-mcpd connect --list / --status`, `mini-mcpd doctor`, Guardrail #43)**: Audits 10 MCP clients safely and validates `policy.json` without mutating configs.
 - **Atomic 9-client `--mcp-config --write` / `--dry-run` installer (`src/cli_mcp_write.rs`, `docs/CLIENTS.md`)**: Auto-detects native config paths across Claude Desktop, Cursor, VS Code, Gemini CLI, Codex (`~/.codex/mcp.json`), OpenCode, Windsurf, Zed, and Cline; merges safely without clobbering sibling servers, writes `.bak` backups on updates, and enforces `0600` permissions on Unix.
 - **Zero-mock self-update E2E harness (`tests/e2e_self_update.py`)**: Verifies isolated daemon startup, GitHub ETag `304 Not Modified`, fail-closed tampered SHA-256 rejection, `--no-restart` extension swap + reload, full restart + watchdog + post-restart reload, and CLI `--update --json` flows end-to-end.
 - **Cross-platform packaging & distribution**: Added Nix flake (`flake.nix`), Arch Linux AUR package (`packaging/aur/{PKGBUILD,.SRCINFO}`), `crates.io` (`cargo install mini-mcpd` / `cargo binstall mini-mcpd`), Official MCP Registry (`server.json`), and native AI-client plugin manifests (`.claude-plugin`, `.cursor-plugin`, `.codex-plugin`, `gemini-extension.json`).
@@ -13,7 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Changed
 - **Zero-focus-steal background Chrome automation**: Kept tab groups, snapshots, and actions running in the background without stealing OS window focus.
-- **Leaner MCP schema & stricter code hygiene**: Trimmed MCP tool schemas to `4,415 / 5,000` estimated tokens across 21 tools, eliminated all `#[allow(...)]` suppressions in production Rust (Guardrail #30), and expanded mechanical guardrails to `39/39`.
+- **Leaner MCP schema & stricter code hygiene**: Trimmed MCP tool schemas to `4,415 / 5,000` estimated tokens across 21 tools, eliminated all `#[allow(...)]` suppressions in production Rust (Guardrail #30), and expanded mechanical guardrails to `46/46`.
 
 ### Fixed
 - **Windows self-updater hardening (`src/updater/{apply.rs,extract.rs,tests.rs}`)**: Pauses the 1-minute `ComputerUseMiniMcp` watchdog via `disabled.flag` during binary swap, waits for `WaitForExit` with `5×250ms` handle retries, respects stopped daemon state in CLI `--update`, launches headlessly via `wscript.exe //B //NoLogo` with zero console flash, writes UTF-8 BOM on `.ps1` scripts for PowerShell 5.1, logs failures/rollbacks to `last_update.log`, and adds `%LOCALAPPDATA%` + lock-retry fallback to atomic extension swaps.
@@ -22,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **MCP multi-text coalescing & desktop hybrid `pid` resolution**: Coalesced multi-text MCP content blocks (Guardrail #32) and fixed desktop window/hybrid `pid` targeting.
 
 ### Security
+- **Fail-closed safe I/O & confirm-gate hardening (Guardrails #40, #44, #45)**: Extracted confirm-gate classifier with fail-closed deep nesting rejection (`#79`), enforced fail-closed symlink/size-bounded safe I/O in `PolicyStore` (`#81`) and daemon secret-path, capability URL, and custom icon file reads (`#82`).
 - **Path, command, download & updater hardening**: Enforced fail-closed loopback/GitHub download URL validation, symlink-aware Protected Path Guard checks, and `LICENSE` + `README.md` parity in `scripts/package_release.sh`.
 
 ## [0.10.27] - 2026-12-14
