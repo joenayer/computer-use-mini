@@ -53,12 +53,22 @@ async function ensureAgentWindow(agentId, initialUrl) {
 
   let initialTab = null;
   const createPromise = (async () => {
-    const win = await chrome.windows.create({
-      url: initialUrl || "about:blank",
-      focused: false,
-      width: 1280,
-      height: 840,
-    });
+    let win;
+    try {
+      // Dedicated background agent window starts minimized so it never flashes over the user's screen
+      win = await chrome.windows.create({
+        url: initialUrl || "about:blank",
+        focused: false,
+        state: "minimized",
+      });
+    } catch (_) {
+      win = await chrome.windows.create({
+        url: initialUrl || "about:blank",
+        focused: false,
+        width: 1280,
+        height: 840,
+      });
+    }
     initialTab = Array.isArray(win.tabs) && win.tabs.length > 0 ? win.tabs[0] : null;
     agentWindows.set(agentId, win.id);
     await persistAgentWindows();
@@ -319,8 +329,17 @@ async function rpcTabs(params = {}) {
         : "about:blank";
       const waitForLoad = params.wait_for_load !== false;
       const waitMs = params.wait_ms || 10_000;
-      const useIsolated = params.current_window !== true && params.isolated_window !== false;
+      const visibility =
+        typeof params.visibility === "string" ? params.visibility.trim().toLowerCase() : "";
+      const useIsolated =
+        visibility === "visible"
+          ? false
+          : visibility === "background" || visibility === "headless"
+            ? true
+            : params.current_window !== true && params.isolated_window !== false;
       const isolatedKey = useIsolated ? (agentId || "__isolated__") : null;
+      const openActive =
+        visibility === "visible" ? params.active !== false : params.active === true;
 
       let tab;
       if (isolatedKey) {
@@ -328,14 +347,14 @@ async function rpcTabs(params = {}) {
         if (created && initialTab) {
           tab = initialTab;
         } else {
-          // Open inside the dedicated unfocused agent window without stealing user focus
+          // Open inside the dedicated minimized agent window without stealing user focus
           tab = await chrome.tabs.create({ windowId, url, active: true });
         }
       } else {
         try {
-          tab = await chrome.tabs.create({ url, active: params.active === true });
+          tab = await chrome.tabs.create({ url, active: openActive });
         } catch (_) {
-          const win = await chrome.windows.create({ url, focused: false, width: 1280, height: 840 });
+          const win = await chrome.windows.create({ url, focused: openActive, width: 1280, height: 840 });
           tab = win.tabs[0];
         }
       }
@@ -352,6 +371,7 @@ async function rpcTabs(params = {}) {
       return {
         action: "open",
         agent_id: isolatedKey,
+        visibility: useIsolated ? "background" : "visible",
         ...serializeTab(tab),
       };
     }

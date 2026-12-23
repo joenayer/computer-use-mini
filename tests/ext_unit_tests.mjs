@@ -2012,7 +2012,10 @@ await testAsync("tabs.js: isAgentWindow + open defaults to isolated unfocused wi
     const res1 = await rpcTabs({ action: "open", url: "https://example.com", wait_for_load: false });
     assert.equal(calls.windowsCreate.length, 1);
     assert.equal(calls.windowsCreate[0].focused, false);
+    assert.equal(calls.windowsCreate[0].state, "minimized");
+    assert.equal(calls.windowsCreate[0].width, undefined);
     assert.equal(res1.agent_id, "__isolated__");
+    assert.equal(res1.visibility, "background");
     assert.equal(isAgentWindow(res1.window_id), true);
 
     // Subsequent open reuses the same unfocused agent window
@@ -2033,6 +2036,44 @@ await testAsync("tabs.js: isAgentWindow + open defaults to isolated unfocused wi
     assert.equal(calls.tabsCreate.length, 2);
     assert.equal(calls.tabsCreate[1].active, false);
     assert.equal(calls.windowsUpdate.length, 0);
+
+    // Explicit visibility: "visible" opens active tab directly in the user's current window (zero new-window flash)
+    const res4 = await rpcTabs({
+      action: "open",
+      url: "https://example.edu",
+      visibility: "visible",
+      wait_for_load: false,
+    });
+    assert.equal(res4.agent_id, null);
+    assert.equal(res4.visibility, "visible");
+    assert.equal(calls.windowsCreate.length, 1);
+    assert.equal(calls.tabsCreate.length, 3);
+    assert.equal(calls.tabsCreate[2].active, true);
+  });
+});
+
+await testAsync("tabs.js: ensureAgentWindow falls back cleanly if state: minimized is rejected", async () => {
+  await withMockChrome(async ({ calls }) => {
+    const origCreate = globalThis.chrome.windows.create;
+    let attempt = 0;
+    globalThis.chrome.windows.create = async (opts) => {
+      attempt += 1;
+      if (attempt === 1 && opts.state === "minimized") {
+        throw new Error("minimized unsupported on mock WM");
+      }
+      return origCreate(opts);
+    };
+    const res = await rpcTabs({
+      action: "open",
+      url: "https://fallback.example",
+      visibility: "background",
+      wait_for_load: false,
+    });
+    assert.equal(attempt, 2);
+    assert.equal(calls.windowsCreate.length, 1);
+    assert.equal(calls.windowsCreate[0].focused, false);
+    assert.equal(calls.windowsCreate[0].width, 1280);
+    assert.equal(res.visibility, "background");
   });
 });
 

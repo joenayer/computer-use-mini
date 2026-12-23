@@ -450,3 +450,28 @@ fn tool_defs_and_batch_validation_envelope_are_consistent() {
     assert_eq!(body["had_blocked"], json!(false));
     assert_eq!(body["error"], json!("bad input"));
 }
+
+#[test]
+fn server_instructions_is_concise_and_covers_routing_ladder() {
+    let instr = crate::sysinfo_mod::server_instructions();
+    assert!(
+        instr.len() <= 900,
+        "server_instructions should stay ~100 tokens (<= 900 chars), got {}",
+        instr.len()
+    );
+    for required in [
+        "fast_fetch",
+        "visibility=\"headless\"",
+        "visibility=\"background\"",
+        "visibility=\"visible\"",
+        "fs_*",
+        "shell_exec",
+        "desktop_observe",
+        "browser_tabs(action=\"finish\")",
+    ] {
+        assert!(
+            instr.contains(required),
+            "server_instructions missing '{required}': {instr}"
+        );
+    }
+}

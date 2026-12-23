@@ -28,14 +28,19 @@ pub fn server_instructions() -> String {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    match note {
-        Some(n) => format!(
-            "Connected to {host} ({os}). {n} Call about_this_machine first for orientation."
-        ),
-        None => format!(
-            "Connected to {host} ({os}) via computer-use-mini. Call about_this_machine first for orientation."
-        ),
-    }
+    let header = match note {
+        Some(n) => format!("Connected to {host} ({os}). {n}"),
+        None => format!("Connected to {host} ({os}) via computer-use-mini."),
+    };
+    format!(
+        "{header} Full local access: shell/sudo, PTY, files, headless & logged-in Chrome, desktop GUI, batch.\n\
+- Public web: try browser_inspect(fast_fetch) first; if JS needed, browser_tabs(action=\"open\", visibility=\"headless\").\n\
+- Logged-in web user shouldn't see: visibility=\"background\" (minimized dedicated window; never bother user).\n\
+- Page user must see/sign in: visibility=\"visible\" (opens in user's current window).\n\
+- Files/code/system: use fs_* or shell_exec directly, never GUI.\n\
+- Native app GUI only: desktop_observe -> desktop_act (background).\n\
+- Cleanup: call browser_tabs(action=\"finish\") when done."
+    )
 }
 
 pub fn about_text() -> String {
