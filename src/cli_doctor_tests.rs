@@ -3,6 +3,29 @@ use crate::cli::cli_mcp_write::{ClientInspection, ClientStatus};
 use crate::cli::McpClient;
 use std::path::PathBuf;
 
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "mini-mcpd-doctor-{label}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn extension_check_handles_connected_mismatch_disconnected_and_custom_port() {
     let pkg_ver = env!("CARGO_PKG_VERSION");
@@ -110,31 +133,42 @@ fn linux_keyring_helpers_parse_windows_detect_chrome_flags_and_classify_states()
 }
 
 #[test]
-fn policy_check_fails_on_invalid_json_without_leaking_secrets() {
-    let dir = std::env::temp_dir().join(format!(
-        "mini-mcpd-doctor-badjson-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("policy.json");
-    fs::write(
-        &file,
-        "{\"primary_secret_path\": \"/super-secret-token-xyz\", broken",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+fn policy_check_warns_when_missing() {
+    let dir = TempDir::new("missing");
+    let file = dir.path().join("policy.json");
 
     let res = check_policy_file(&file);
     assert_eq!(res.name, "policy");
-    assert_eq!(res.status, DoctorStatus::Fail);
-    assert!(res.detail.contains("invalid policy JSON"));
-    assert!(!res.detail.contains("super-secret-token-xyz"));
+    assert_eq!(res.status, DoctorStatus::Warn);
+    assert!(res.detail.contains("not found (using built-in defaults)"));
+}
 
-    let _ = fs::remove_dir_all(&dir);
+#[test]
+fn policy_check_fails_on_invalid_json_without_leaking_secrets() {
+    let dir = TempDir::new("badjson");
+    let file = dir.path().join("policy.json");
+    let invalid_cases = [
+        r#"{"primary_secret_path": "/super-secret-token-xyz", broken"#,
+        "[]",
+        r#""super-secret-token-xyz""#,
+        "null",
+        r#"{"primary_enabled":"yes","primary_secret_path":"/super-secret-token-xyz"}"#,
+    ];
+
+    for payload in invalid_cases {
+        fs::write(&file, payload).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let res = check_policy_file(&file);
+        assert_eq!(res.name, "policy");
+        assert_eq!(res.status, DoctorStatus::Fail, "payload: {payload}");
+        assert!(res.detail.contains("invalid policy JSON"));
+        assert!(!res.detail.contains("super-secret-token-xyz"));
+    }
 }
 
 #[cfg(unix)]
@@ -142,13 +176,9 @@ fn policy_check_fails_on_invalid_json_without_leaking_secrets() {
 fn policy_check_fails_on_symlink() {
     use std::os::unix::fs::symlink;
 
-    let dir = std::env::temp_dir().join(format!(
-        "mini-mcpd-doctor-symlink-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let target = dir.join("real-policy.json");
-    let link = dir.join("policy.json");
+    let dir = TempDir::new("symlink");
+    let target = dir.path().join("real-policy.json");
+    let link = dir.path().join("policy.json");
     fs::write(&target, "{}").unwrap();
     symlink(&target, &link).unwrap();
 
@@ -156,37 +186,51 @@ fn policy_check_fails_on_symlink() {
     assert_eq!(res.name, "policy");
     assert_eq!(res.status, DoctorStatus::Fail);
     assert!(res.detail.contains("symlink"));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn policy_check_fails_on_oversized_file() {
-    let dir = std::env::temp_dir().join(format!(
-        "mini-mcpd-doctor-oversize-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("policy.json");
-    let big = " ".repeat(512 * 1024 + 16);
-    fs::write(&file, big).unwrap();
-
-    let res = check_policy_file(&file);
+fn policy_check_fails_on_directory() {
+    let dir = TempDir::new("dir");
+    let res = check_policy_file(dir.path());
     assert_eq!(res.name, "policy");
     assert_eq!(res.status, DoctorStatus::Fail);
-    assert!(res.detail.contains("512 KiB"));
-
-    let _ = fs::remove_dir_all(&dir);
+    assert!(res.detail.contains("not a regular file"));
 }
 
 #[test]
-fn policy_check_reports_agent_summary_without_exposing_secret_path() {
-    let dir = std::env::temp_dir().join(format!(
-        "mini-mcpd-doctor-summary-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("policy.json");
+fn policy_check_enforces_exact_512_kib_size_boundary() {
+    let dir = TempDir::new("size-boundary");
+    let file = dir.path().join("policy.json");
+
+    // Exact 512 KiB valid JSON must pass size check
+    let mut exact = String::from("{}");
+    exact.push_str(&" ".repeat((MAX_POLICY_FILE_BYTES as usize) - 2));
+    assert_eq!(exact.len() as u64, MAX_POLICY_FILE_BYTES);
+    fs::write(&file, &exact).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let ok = check_policy_file(&file);
+    assert_eq!(ok.status, DoctorStatus::Pass);
+
+    // 512 KiB + 1 byte must fail
+    exact.push(' ');
+    assert_eq!(exact.len() as u64, MAX_POLICY_FILE_BYTES + 1);
+    fs::write(&file, &exact).unwrap();
+    let too_big = check_policy_file(&file);
+    assert_eq!(too_big.name, "policy");
+    assert_eq!(too_big.status, DoctorStatus::Fail);
+    assert!(too_big.detail.contains("512 KiB"));
+}
+
+#[test]
+fn policy_check_reports_agent_summary_permissions_and_redacts_secrets() {
+    let dir = TempDir::new("summary");
+    let file = dir.path().join("policy.json");
+
+    // Primary disabled, 0 agents, 0600 -> Pass
     fs::write(
         &file,
         r#"{"primary_enabled":false,"primary_secret_path":"/ultra-secret-999","agents":[]}"#,
@@ -197,14 +241,64 @@ fn policy_check_reports_agent_summary_without_exposing_secret_path() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
+    let disabled = check_policy_file(&file);
+    assert_eq!(disabled.name, "policy");
+    assert_eq!(disabled.status, DoctorStatus::Pass);
+    assert!(disabled.detail.contains("0 agent(s)"));
+    assert!(disabled.detail.contains("primary disabled"));
+    assert!(!disabled.detail.contains("ultra-secret-999"));
+    #[cfg(unix)]
+    assert!(disabled.detail.contains("mode 0600"));
 
-    let res = check_policy_file(&file);
-    assert_eq!(res.status, DoctorStatus::Pass);
-    assert!(res.detail.contains("0 agent(s)"));
-    assert!(res.detail.contains("primary disabled"));
-    assert!(!res.detail.contains("ultra-secret-999"));
+    // Primary enabled, 2 agents -> Pass (0600) and Warn (0644)
+    let two_agents = json!({
+        "primary_enabled": true,
+        "primary_secret_path": "/ultra-secret-999",
+        "agents": [
+            {
+                "id": "a1",
+                "name": "Alpha",
+                "secret_path": "/agent-secret-1",
+                "created_at": "2026-12-22T00:00:00Z",
+                "preset": "claude-dev",
+                "enabled": true,
+                "permissions": serde_json::to_value(policy::PermissionSet::default()).unwrap()
+            },
+            {
+                "id": "a2",
+                "name": "Beta",
+                "secret_path": "/agent-secret-2",
+                "created_at": "2026-12-22T00:00:00Z",
+                "preset": "readonly",
+                "enabled": true,
+                "permissions": serde_json::to_value(policy::PermissionSet::default()).unwrap()
+            }
+        ]
+    });
+    fs::write(&file, two_agents.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let enabled = check_policy_file(&file);
+    assert_eq!(enabled.status, DoctorStatus::Pass);
+    assert!(enabled.detail.contains("2 agent(s)"));
+    assert!(enabled.detail.contains("primary enabled"));
+    assert!(!enabled.detail.contains("ultra-secret-999"));
+    assert!(!enabled.detail.contains("agent-secret-1"));
 
-    let _ = fs::remove_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let loose = check_policy_file(&file);
+        assert_eq!(loose.status, DoctorStatus::Warn);
+        assert!(loose.detail.contains("mode 0644"));
+        assert!(loose.detail.contains("expected 0600"));
+        assert!(loose.detail.contains("chmod 600"));
+        assert!(loose.detail.contains("2 agent(s)"));
+    }
 }
 
 fn mock_inspection(client: McpClient, status: ClientStatus) -> ClientInspection {
@@ -219,6 +313,14 @@ fn mock_inspection(client: McpClient, status: ClientStatus) -> ClientInspection 
 
 #[test]
 fn mcp_clients_check_classifies_connected_empty_and_errors() {
+    let empty_slice = classify_mcp_clients(&[]);
+    assert_eq!(empty_slice.name, "mcp clients");
+    assert_eq!(empty_slice.status, DoctorStatus::Warn);
+    assert_eq!(
+        empty_slice.detail,
+        "0/0 connected (run: mini-mcpd connect <client>)"
+    );
+
     let connected = vec![
         mock_inspection(McpClient::Claude, ClientStatus::Connected),
         mock_inspection(McpClient::Cursor, ClientStatus::Connected),
@@ -255,38 +357,24 @@ fn mcp_clients_check_classifies_connected_empty_and_errors() {
     let warn_err = classify_mcp_clients(&with_error);
     assert_eq!(warn_err.status, DoctorStatus::Warn);
     assert!(warn_err.detail.contains("1/2 connected"));
+    assert!(warn_err.detail.contains("claude"));
     assert!(warn_err.detail.contains("1 config error(s)"));
     assert!(warn_err.detail.contains("cursor"));
     assert!(warn_err.detail.contains("connect --list"));
 }
 
 #[test]
-fn policy_check_fails_on_directory() {
-    let dir = std::env::temp_dir().join(format!(
-        "mini-mcpd-doctor-dir-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-
-    let res = check_policy_file(&dir);
-    assert_eq!(res.name, "policy");
-    assert_eq!(res.status, DoctorStatus::Fail);
-    assert!(res.detail.contains("not a regular file"));
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn mcp_clients_check_reports_zero_connected_with_errors() {
-    let zero_with_err = vec![
-        mock_inspection(McpClient::Claude, ClientStatus::NotFound),
+fn mcp_clients_check_reports_zero_connected_with_multiple_errors() {
+    let zero_with_errs = vec![
+        mock_inspection(McpClient::Claude, ClientStatus::Detected),
         mock_inspection(McpClient::Cursor, ClientStatus::Error),
+        mock_inspection(McpClient::Zed, ClientStatus::Error),
     ];
-    let res = classify_mcp_clients(&zero_with_err);
+    let res = classify_mcp_clients(&zero_with_errs);
     assert_eq!(res.name, "mcp clients");
     assert_eq!(res.status, DoctorStatus::Warn);
     assert!(res
         .detail
-        .contains("0/2 connected; 1 config error(s) (cursor)"));
+        .contains("0/3 connected; 2 config error(s) (cursor, zed)"));
     assert!(res.detail.contains("connect --list"));
 }

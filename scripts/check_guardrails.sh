@@ -2166,46 +2166,61 @@ fi
 
 # 43. Doctor policy JSON validation & MCP client audit wiring
 if DOCTOR_GUARD_OUT="$(python3 - << 'PY'
-import pathlib, sys
+import pathlib, re, sys
+
+def strip_line_comments(src: str) -> str:
+    return "\n".join(line.split("//", 1)[0] for line in src.splitlines())
 
 errors = []
 doc_path = pathlib.Path("src/cli_doctor.rs")
+checks_path = pathlib.Path("src/cli_doctor_checks.rs")
 test_path = pathlib.Path("src/cli_doctor_tests.rs")
-if not doc_path.is_file():
-    errors.append("missing src/cli_doctor.rs")
-if not test_path.is_file():
-    errors.append("missing src/cli_doctor_tests.rs")
+for p in (doc_path, checks_path, test_path):
+    if not p.is_file():
+        errors.append(f"missing {p}")
 
 if not errors:
-    doc = doc_path.read_text(encoding="utf-8")
+    doc = strip_line_comments(doc_path.read_text(encoding="utf-8"))
+    for needle in ("check_policy_file(", "check_mcp_clients(", "mod checks;", "mod tests;"):
+        if needle not in doc:
+            errors.append(f"src/cli_doctor.rs missing required doctor wiring: {needle}")
+
+    checks = strip_line_comments(checks_path.read_text(encoding="utf-8"))
     for needle in (
         "MAX_POLICY_FILE_BYTES",
         "symlink_metadata",
+        ".is_symlink()",
+        ".is_file()",
+        "custom_flags(",
+        ".take(MAX_POLICY_FILE_BYTES + 1)",
         "serde_json::from_slice",
         "policy::PolicyConfig",
-        "classify_mcp_clients",
-        "check_mcp_clients()",
-        "inspect_all_clients",
-        '#[path = "cli_doctor_tests.rs"]',
+        "inspect_all_clients(",
+        "classify_mcp_clients(",
     ):
-        if needle not in doc:
-            errors.append(f"src/cli_doctor.rs missing required doctor invariant: {needle}")
+        if needle not in checks:
+            errors.append(f"src/cli_doctor_checks.rs missing required invariant: {needle}")
 
-    tests = test_path.read_text(encoding="utf-8")
-    for needle in (
+    tests = strip_line_comments(test_path.read_text(encoding="utf-8"))
+    for fn_name in (
+        "policy_check_warns_when_missing",
         "policy_check_fails_on_invalid_json_without_leaking_secrets",
         "policy_check_fails_on_symlink",
-        "policy_check_fails_on_oversized_file",
+        "policy_check_fails_on_directory",
+        "policy_check_enforces_exact_512_kib_size_boundary",
+        "policy_check_reports_agent_summary_permissions_and_redacts_secrets",
         "mcp_clients_check_classifies_connected_empty_and_errors",
+        "mcp_clients_check_reports_zero_connected_with_multiple_errors",
     ):
-        if needle not in tests:
-            errors.append(f"src/cli_doctor_tests.rs missing required regression test: {needle}")
+        pat = rf"#\[test\](?:\s*#\[(?!ignore\b)[^\]]+\])*\s*fn\s+{re.escape(fn_name)}\s*\("
+        if not re.search(pat, tests):
+            errors.append(f"src/cli_doctor_tests.rs missing active #[test] fn {fn_name}()")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
 
-print("cli_doctor.rs policy JSON/symlink/size validation + 10-client MCP audit + tests verified")
+print("cli_doctor.rs + cli_doctor_checks.rs policy JSON/symlink/O_NOFOLLOW/size validation + 10-client MCP audit + 8 tests verified")
 PY
 )"; then
   pass "43/43: Doctor policy JSON validation & MCP client audit ($DOCTOR_GUARD_OUT)"
