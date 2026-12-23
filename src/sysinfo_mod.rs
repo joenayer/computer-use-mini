@@ -989,5 +989,4 @@ mod tests {
             "valid sections hint should include mcp: {hint}"
         );
     }
-
 }

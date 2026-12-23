@@ -891,7 +891,8 @@ mod tests {
         let err = validate_tabs_visibility(&json!({"visibility": "popup"}))
             .expect_err("invalid visibility must fail closed");
         assert!(
-            err.to_string().contains("use headless, background, or visible"),
+            err.to_string()
+                .contains("use headless, background, or visible"),
             "{err}"
         );
 
