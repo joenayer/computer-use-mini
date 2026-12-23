@@ -622,3 +622,307 @@ fn fail_closed_tool_lookup_preset_backfill_control_plane_and_inline_sudo() {
     let mut pty_args = json!({"session_id": "pty-1", "input": "sudo id\n"});
     assert!(enforce_tool_policy(&no_sudo, "pty_io", &mut pty_args).is_err());
 }
+
+struct PolicyTestDir(PathBuf);
+
+impl PolicyTestDir {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "mini_mcp_policy_io_{label}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for PolicyTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn policy_store_reload_rejects_non_object_json_and_preserves_active_policy() {
+    let dir = PolicyTestDir::new("non_object");
+    let path = dir.path().join("policy.json");
+    let store = PolicyStore::load_from(path.clone());
+
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 2;
+    store.save_config(restricted).expect("save restricted");
+
+    for payload in ["[]", "null", "\"hello\"", "42", "true"] {
+        fs::write(&path, payload).expect("write non-object payload");
+        let err = store
+            .reload()
+            .expect_err(&format!("non-object payload {payload} must fail reload"));
+        assert!(
+            err.to_string().to_lowercase().contains("object"),
+            "expected object error for {payload}, got: {err}"
+        );
+        let snap = store.snapshot();
+        assert!(
+            !snap.primary_enabled && snap.global.max_fs_depth == 2,
+            "failed reload on {payload} must preserve active in-memory policy"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_store_reload_and_load_reject_symlink_and_preserve_active_policy() {
+    let dir = PolicyTestDir::new("symlink");
+    let path = dir.path().join("policy.json");
+    let target = dir.path().join("real_target.json");
+
+    let store = PolicyStore::load_from(path.clone());
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 2;
+    store.save_config(restricted).expect("save restricted");
+
+    fs::write(
+        &target,
+        r#"{"version":1,"primary_enabled":true,"global":{"tools":{},"max_fs_depth":5}}"#,
+    )
+    .expect("write target");
+    fs::remove_file(&path).expect("remove original");
+    std::os::unix::fs::symlink(&target, &path).expect("create symlink");
+
+    let err = store.reload().expect_err("symlink reload must fail");
+    assert!(
+        err.to_string().to_lowercase().contains("symlink"),
+        "expected symlink error, got: {err}"
+    );
+    let snap = store.snapshot();
+    assert!(!snap.primary_enabled);
+    assert_eq!(snap.global.max_fs_depth, 2);
+
+    // load_from must not follow symlink target's custom max_fs_depth=5
+    let fresh = PolicyStore::load_from(path.clone());
+    assert_eq!(
+        fresh.snapshot().global.max_fs_depth,
+        PolicyConfig::default().global.max_fs_depth
+    );
+
+    // Dangling symlink must fail closed (never treated as NotFound/default)
+    let dangling = dir.path().join("does_not_exist.json");
+    fs::remove_file(&path).expect("remove first symlink");
+    std::os::unix::fs::symlink(&dangling, &path).expect("create dangling symlink");
+    let dangling_err = store
+        .reload()
+        .expect_err("dangling symlink reload must fail");
+    assert!(
+        dangling_err.to_string().to_lowercase().contains("symlink"),
+        "expected symlink error for dangling symlink, got: {dangling_err}"
+    );
+    let snap_after_dangling = store.snapshot();
+    assert!(!snap_after_dangling.primary_enabled);
+    assert_eq!(snap_after_dangling.global.max_fs_depth, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_store_reload_rejects_fifo_without_blocking() {
+    let dir = PolicyTestDir::new("fifo");
+    let path = dir.path().join("policy.json");
+    let store = PolicyStore::load_from(path.clone());
+
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 2;
+    store.save_config(restricted).expect("save restricted");
+
+    fs::remove_file(&path).expect("remove regular policy.json");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed");
+
+    let err = store
+        .reload()
+        .expect_err("FIFO at policy.json must fail without blocking");
+    assert!(
+        err.to_string().to_lowercase().contains("regular file"),
+        "expected regular file error for FIFO, got: {err}"
+    );
+    let snap = store.snapshot();
+    assert!(!snap.primary_enabled);
+    assert_eq!(snap.global.max_fs_depth, 2);
+}
+
+#[test]
+fn policy_store_reload_rejects_duplicate_keys_and_preserves_active_policy() {
+    let dir = PolicyTestDir::new("dup_keys");
+    let path = dir.path().join("policy.json");
+    let store = PolicyStore::load_from(path.clone());
+
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 2;
+    store.save_config(restricted).expect("save restricted");
+
+    fs::write(
+        &path,
+        r#"{"version":1,"primary_enabled":false,"primary_enabled":true}"#,
+    )
+    .expect("write duplicate-key payload");
+    let err = store
+        .reload()
+        .expect_err("duplicate JSON keys must fail reload");
+    assert!(
+        err.to_string().contains("invalid schema"),
+        "expected invalid schema error for duplicate keys, got: {err}"
+    );
+    let snap = store.snapshot();
+    assert!(!snap.primary_enabled);
+    assert_eq!(snap.global.max_fs_depth, 2);
+}
+
+#[test]
+fn policy_store_reload_rejects_directory_and_preserves_active_policy() {
+    let dir = PolicyTestDir::new("directory");
+    let path = dir.path().join("policy.json");
+    let store = PolicyStore::load_from(path.clone());
+
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 3;
+    store.save_config(restricted).expect("save restricted");
+
+    fs::remove_file(&path).expect("remove file");
+    fs::create_dir(&path).expect("create dir at policy.json");
+
+    let err = store
+        .reload()
+        .expect_err("directory at policy.json must fail reload");
+    assert!(
+        err.to_string().to_lowercase().contains("regular file"),
+        "expected regular file error for directory, got: {err}"
+    );
+    let snap = store.snapshot();
+    assert!(!snap.primary_enabled);
+    assert_eq!(snap.global.max_fs_depth, 3);
+}
+
+#[test]
+fn policy_store_reload_enforces_512kib_boundary() {
+    let dir = PolicyTestDir::new("size_boundary");
+    let path = dir.path().join("policy.json");
+    let store = PolicyStore::load_from(path.clone());
+
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 2;
+    store.save_config(restricted).expect("save restricted");
+
+    // Exact 512 KiB valid JSON object succeeds
+    let base = r#"{"version":1,"primary_enabled":false,"global":{"tools":{},"max_fs_depth":4}}"#;
+    let exact_limit = 512 * 1024usize;
+    let mut exact_payload = String::with_capacity(exact_limit);
+    exact_payload.push_str(base);
+    exact_payload.extend(std::iter::repeat_n(' ', exact_limit - base.len()));
+    assert_eq!(exact_payload.len(), exact_limit);
+    fs::write(&path, &exact_payload).expect("write exact 512 KiB");
+    let reloaded = store.reload().expect("exact 512 KiB must pass reload");
+    assert_eq!(reloaded.global.max_fs_depth, 4);
+
+    // 512 KiB + 1 byte fails closed and preserves active policy (max_fs_depth=4)
+    let mut over_payload = exact_payload;
+    over_payload.push(' ');
+    assert_eq!(over_payload.len(), exact_limit + 1);
+    fs::write(&path, &over_payload).expect("write 512 KiB + 1");
+    let over_err = store
+        .reload()
+        .expect_err("512 KiB + 1 byte policy.json must fail reload");
+    assert!(
+        over_err.to_string().contains("512 KiB"),
+        "expected 512 KiB limit error, got: {over_err}"
+    );
+    let snap = store.snapshot();
+    assert!(!snap.primary_enabled);
+    assert_eq!(snap.global.max_fs_depth, 4);
+}
+
+#[test]
+fn policy_store_reload_redacts_secrets_on_syntax_and_schema_errors() {
+    let dir = PolicyTestDir::new("secret_redaction");
+    let path = dir.path().join("policy.json");
+    let store = PolicyStore::load_from(path.clone());
+
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 2;
+    store.save_config(restricted).expect("save restricted");
+
+    let syntax_secret = "/mcp-super-secret-syntax-999";
+    fs::write(
+        &path,
+        format!(r#"{{"primary_secret_path":"{syntax_secret}", broken}}"#),
+    )
+    .expect("write broken json");
+    let syntax_err = store
+        .reload()
+        .expect_err("broken json must fail")
+        .to_string();
+    assert!(
+        syntax_err.contains("invalid JSON") && syntax_err.contains("line "),
+        "expected sanitized syntax error, got: {syntax_err}"
+    );
+    assert!(
+        !syntax_err.contains(syntax_secret),
+        "syntax error leaked secret: {syntax_err}"
+    );
+    assert!(!store.snapshot().primary_enabled);
+    assert_eq!(store.snapshot().global.max_fs_depth, 2);
+
+    // Place secret directly inside the offending field value to prove serde error redaction
+    let schema_secret = "/mcp-super-secret-schema-888";
+    fs::write(
+        &path,
+        format!(r#"{{"version":1,"primary_enabled":"{schema_secret}"}}"#),
+    )
+    .expect("write schema mismatch json");
+    let schema_err = store
+        .reload()
+        .expect_err("schema mismatch must fail")
+        .to_string();
+    assert!(
+        schema_err.contains("invalid schema") && schema_err.contains("category:"),
+        "expected sanitized schema error, got: {schema_err}"
+    );
+    assert!(
+        !schema_err.contains(schema_secret),
+        "schema error leaked secret: {schema_err}"
+    );
+    assert!(!store.snapshot().primary_enabled);
+    assert_eq!(store.snapshot().global.max_fs_depth, 2);
+}
+
+#[test]
+fn policy_store_reload_missing_file_resets_to_default() {
+    let dir = PolicyTestDir::new("missing_reset");
+    let path = dir.path().join("policy.json");
+    let store = PolicyStore::load_from(path.clone());
+
+    let mut restricted = store.snapshot();
+    restricted.primary_enabled = false;
+    restricted.global.max_fs_depth = 2;
+    store.save_config(restricted).expect("save restricted");
+
+    fs::remove_file(&path).expect("delete policy.json");
+    let reloaded = store.reload().expect("missing file resets to default");
+    let default_cfg = PolicyConfig::default();
+    assert_eq!(reloaded.primary_enabled, default_cfg.primary_enabled);
+    assert_eq!(
+        reloaded.global.max_fs_depth,
+        default_cfg.global.max_fs_depth
+    );
+}

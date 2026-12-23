@@ -1,4 +1,5 @@
 use super::eval::path_matches_ct;
+use super::io::{read_policy_file_strict, PolicyFileState};
 use super::isolation::{
     default_mon_offset_x, provision_input_seat, provision_virtual_monitor, sanitize_hex_color,
     teardown_input_seat, teardown_virtual_monitor, InputSeatConfig, VirtualMonitorConfig,
@@ -29,20 +30,22 @@ impl PolicyStore {
         Self::load_from(policy_file_path())
     }
 
+    /// Loads `policy.json` using strict bounded/symlink-safe I/O.
+    /// Intentionally falls back to `PolicyConfig::default()` on missing or
+    /// unreadable/corrupt disk files so initial daemon boot never crash-loops
+    /// (verified by `policy_store_persists_and_normalizes_config`).
     pub fn load_from(path: PathBuf) -> Self {
-        let mut cfg = match fs::read_to_string(&path) {
-            Ok(s) => match serde_json::from_str::<PolicyConfig>(&s) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    tracing::warn!(
-                        path = %path.display(),
-                        error = %e,
-                        "Failed to parse existing policy.json; falling back to default policy"
-                    );
-                    PolicyConfig::default()
-                }
-            },
-            Err(_) => PolicyConfig::default(),
+        let mut cfg = match read_policy_file_strict(&path) {
+            Ok(PolicyFileState::Loaded(parsed)) => *parsed,
+            Ok(PolicyFileState::Missing) => PolicyConfig::default(),
+            Err(e) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "Failed to load existing policy.json; falling back to default policy"
+                );
+                PolicyConfig::default()
+            }
         };
         cfg.normalize();
         Self {
@@ -60,13 +63,15 @@ impl PolicyStore {
         self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Reloads `policy.json` from disk under `write_lock`. Fails closed on any
+    /// I/O, symlink, FIFO, size, non-object, duplicate-key, or schema error,
+    /// preserving the active in-memory `PolicyConfig` untouched. When the file
+    /// is explicitly absent (`NotFound`), resets to `PolicyConfig::default()`.
     pub fn reload(&self) -> Result<PolicyConfig> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut cfg = if self.path.exists() {
-            let s = fs::read_to_string(&self.path)?;
-            serde_json::from_str::<PolicyConfig>(&s)?
-        } else {
-            PolicyConfig::default()
+        let mut cfg = match read_policy_file_strict(&self.path)? {
+            PolicyFileState::Loaded(parsed) => *parsed,
+            PolicyFileState::Missing => PolicyConfig::default(),
         };
         cfg.normalize();
         *self.inner.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
