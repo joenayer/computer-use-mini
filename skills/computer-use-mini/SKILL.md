@@ -28,6 +28,9 @@ Initialize the daemon with a preset (`gemini-safe` is the recommended least-priv
 
 ```bash
 mini-mcpd --init --preset gemini-safe
+# Audit registration status across all 10 supported clients (read-only, secret-free):
+mini-mcpd connect --list
+mini-mcpd connect --list --json
 # Preview first without touching disk:
 mini-mcpd connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> --dry-run
 # Write atomically:

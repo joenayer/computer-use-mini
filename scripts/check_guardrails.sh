@@ -1974,13 +1974,13 @@ cli_rs = pathlib.Path("src/cli.rs").read_text(encoding="utf-8")
 dispatch_rs = pathlib.Path("src/cli_dispatch.rs").read_text(encoding="utf-8")
 write_rs = pathlib.Path("src/cli_mcp_write.rs").read_text(encoding="utf-8")
 
-for needle in ("ClaudeCode", "claude-code", "parse_connect_args", "ConnectAction"):
+for needle in ("ClaudeCode", "claude-code", "parse_connect_args", "ConnectAction", "ConnectAction::List", "config_section_key"):
     if needle not in cli_rs:
         errors.append(f"src/cli.rs missing connect invariant: {needle}")
-for needle in ('"connect" | "--connect" | "disconnect" | "--disconnect"', "rollback_mcp_config_write", "remove_mcp_config_entry"):
+for needle in ('"connect" | "--connect" | "disconnect" | "--disconnect"', "rollback_mcp_config_write", "remove_mcp_config_entry", "inspect_all_clients", "format_connect_list_json", "format_connect_list_table"):
     if needle not in dispatch_rs:
         errors.append(f"src/cli_dispatch.rs missing connect dispatch invariant: {needle}")
-for needle in ("rollback_mcp_config_write", "remove_mcp_config_entry", "inspect_regular_or_missing", "is_symlink", ".claude.json"):
+for needle in ("rollback_mcp_config_write", "remove_mcp_config_entry", "inspect_regular_or_missing", "is_symlink", ".claude.json", "inspect_client_config", "inspect_all_clients", "format_connect_list_json", "format_connect_list_table", "sanitize_inspect_io_error"):
     if needle not in write_rs:
         errors.append(f"src/cli_mcp_write.rs missing safe-write/rollback invariant: {needle}")
 

@@ -622,3 +622,104 @@ fn connect_hardening_preserves_original_bak_snapshots_rollback_and_blocks_symlin
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn parse_connect_list_and_status_flags_and_reject_conflicts() {
+    let list = parse_connect_args(&["--list".to_string()], ConnectAction::Connect).unwrap();
+    assert_eq!(list.action, ConnectAction::List);
+    assert!(list.client.is_none());
+    assert!(!list.json);
+
+    let status_json = parse_connect_args(
+        &[
+            "--status".to_string(),
+            "--json".to_string(),
+            "--server-name".to_string(),
+            "work-mini".to_string(),
+        ],
+        ConnectAction::Connect,
+    )
+    .unwrap();
+    assert_eq!(status_json.action, ConnectAction::List);
+    assert!(status_json.json);
+    assert_eq!(status_json.server_name.as_deref(), Some("work-mini"));
+
+    // Contradictory combinations must fail closed
+    assert!(parse_connect_args(
+        &["--list".to_string(), "--rollback".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--list".to_string(), "--disconnect".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(&["--list".to_string()], ConnectAction::Disconnect,).is_err());
+    assert!(parse_connect_args(
+        &["cursor".to_string(), "--list".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--list".to_string(), "--dry-run".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &[
+            "--list".to_string(),
+            "--output".to_string(),
+            "/tmp/a.json".to_string()
+        ],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &[
+            "--list".to_string(),
+            "--agent".to_string(),
+            "research".to_string()
+        ],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--list".to_string(), "--local".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &[
+            "--list".to_string(),
+            "--port".to_string(),
+            "8790".to_string()
+        ],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--status".to_string(), "--rollback".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--status".to_string(), "--disconnect".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &["--status".to_string(), "--dry-run".to_string()],
+        ConnectAction::Connect,
+    )
+    .is_err());
+    assert!(parse_connect_args(
+        &[
+            "--status".to_string(),
+            "--output".to_string(),
+            "/tmp/a.json".to_string()
+        ],
+        ConnectAction::Connect,
+    )
+    .is_err());
+}

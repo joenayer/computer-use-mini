@@ -379,3 +379,191 @@ fn file_lock_guard_blocks_concurrent_writer_and_cleans_up_on_drop() {
     assert!(ok.changed);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn inspect_client_config_reports_all_states_without_leaking_secrets() {
+    assert_eq!(McpClient::ALL.len(), 10);
+
+    let tmp = std::env::temp_dir().join(format!(
+        "mini-mcpd-inspect-test-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. NotFound (missing parent dir and missing file)
+    let missing_dir_cfg = tmp.join("nope").join("mcp.json");
+    let not_found =
+        inspect_client_config(&missing_dir_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(not_found.status, ClientStatus::NotFound);
+    assert!(!not_found.has_backup);
+
+    // 2. Detected (parent dir exists, config file absent)
+    let detected_dir = tmp.join("detected");
+    std::fs::create_dir_all(&detected_dir).unwrap();
+    let detected_cfg = detected_dir.join("settings.json");
+    let detected = inspect_client_config(&detected_cfg, McpClient::Gemini, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(detected.status, ClientStatus::Detected);
+    assert!(!detected.has_backup);
+
+    // 3. Configured (valid JSON exists, server not registered yet)
+    let configured_cfg = tmp.join("configured.json");
+    std::fs::write(
+        &configured_cfg,
+        "{\"mcpServers\":{\"other\":{\"url\":\"http://x\"}}}\n",
+    )
+    .unwrap();
+    let configured =
+        inspect_client_config(&configured_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(configured.status, ClientStatus::Configured);
+    assert!(!configured.has_backup);
+
+    // 4. Connected (after apply_mcp_config_write, has_backup is true and secret never leaks)
+    let secret_url = "https://example.invalid/mcp-SUPER-SECRET-TOKEN-999";
+    apply_mcp_config_write(
+        &configured_cfg,
+        McpClient::Cursor,
+        DEFAULT_MCP_SERVER_NAME,
+        secret_url,
+        false,
+    )
+    .unwrap();
+    let connected =
+        inspect_client_config(&configured_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(connected.status, ClientStatus::Connected);
+    assert!(connected.has_backup);
+
+    // 5. Error (invalid JSON with embedded secret — secret must never leak into detail/table/JSON)
+    let invalid_cfg = tmp.join("broken.json");
+    std::fs::write(
+        &invalid_cfg,
+        "{not valid json \"url\":\"https://example.invalid/mcp-MALFORMED-SECRET-777\"",
+    )
+    .unwrap();
+    let broken = inspect_client_config(&invalid_cfg, McpClient::Codex, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(broken.status, ClientStatus::Error);
+    assert!(broken
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("invalid JSON"));
+    assert!(!broken
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("MALFORMED-SECRET-777"));
+
+    // 6. Empty/whitespace-only file -> Configured; non-object root & non-object section -> Error
+    let empty_cfg = tmp.join("empty.json");
+    std::fs::write(&empty_cfg, "   \n\t ").unwrap();
+    assert_eq!(
+        inspect_client_config(&empty_cfg, McpClient::Zed, DEFAULT_MCP_SERVER_NAME).status,
+        ClientStatus::Configured
+    );
+
+    let array_root_cfg = tmp.join("array_root.json");
+    std::fs::write(&array_root_cfg, "[1, 2, 3]").unwrap();
+    let array_root =
+        inspect_client_config(&array_root_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(array_root.status, ClientStatus::Error);
+    assert!(array_root
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("JSON object"));
+
+    let bad_section_cfg = tmp.join("bad_section.json");
+    std::fs::write(&bad_section_cfg, "{\"mcpServers\": []}").unwrap();
+    let bad_section =
+        inspect_client_config(&bad_section_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(bad_section.status, ClientStatus::Error);
+    assert!(bad_section
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("mcpServers"));
+
+    // 7. ClaudeCode (~/.claude.json in $HOME) must not false-positive Detected when ~/.claude/ is absent
+    let fake_home = tmp.join("fake_home");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let claude_code_cfg = fake_home.join(".claude.json");
+    assert_eq!(
+        inspect_client_config(
+            &claude_code_cfg,
+            McpClient::ClaudeCode,
+            DEFAULT_MCP_SERVER_NAME
+        )
+        .status,
+        ClientStatus::NotFound
+    );
+    std::fs::create_dir_all(fake_home.join(".claude")).unwrap();
+    assert_eq!(
+        inspect_client_config(
+            &claude_code_cfg,
+            McpClient::ClaudeCode,
+            DEFAULT_MCP_SERVER_NAME
+        )
+        .status,
+        ClientStatus::Detected
+    );
+
+    // 8. Error (symlink config & symlink backup on Unix)
+    #[cfg(unix)]
+    {
+        let sym_cfg = tmp.join("sym.json");
+        std::os::unix::fs::symlink(&configured_cfg, &sym_cfg).unwrap();
+        let sym = inspect_client_config(&sym_cfg, McpClient::Vscode, DEFAULT_MCP_SERVER_NAME);
+        assert_eq!(sym.status, ClientStatus::Error);
+        assert!(sym.detail.as_deref().unwrap_or("").contains("symlink"));
+
+        let good_cfg = tmp.join("good_with_sym_bak.json");
+        std::fs::write(&good_cfg, "{}").unwrap();
+        let sym_bak = backup_path_for(&good_cfg);
+        std::os::unix::fs::symlink(&configured_cfg, &sym_bak).unwrap();
+        let bad_bak = inspect_client_config(&good_cfg, McpClient::Cursor, DEFAULT_MCP_SERVER_NAME);
+        assert_eq!(bad_bak.status, ClientStatus::Error);
+        assert!(!bad_bak.has_backup);
+        assert!(bad_bak
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("backup path"));
+    }
+
+    // Verify all 10 McpClient::ALL entries have unique canonical names
+    let unique_names: std::collections::BTreeSet<&str> =
+        McpClient::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(unique_names.len(), 10);
+
+    // Formatters must summarize counts, render detail, and never leak capability secret URLs
+    let items = vec![not_found, detected, configured, connected, broken];
+    let table = format_connect_list_table(&items, DEFAULT_MCP_SERVER_NAME);
+    assert!(table.contains("connected"));
+    assert!(table.contains("configured"));
+    assert!(table.contains("detected"));
+    assert!(table.contains("not_found"));
+    assert!(table.contains("error"));
+    assert!(table.contains("(invalid JSON config)"));
+    assert!(!table.contains("SUPER-SECRET-TOKEN-999"));
+    assert!(!table.contains("MALFORMED-SECRET-777"));
+
+    let json_val = format_connect_list_json(&items, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(json_val["ok"], serde_json::json!(false));
+    assert_eq!(json_val["summary"]["connected"], serde_json::json!(1));
+    assert_eq!(json_val["summary"]["configured"], serde_json::json!(1));
+    assert_eq!(json_val["summary"]["detected"], serde_json::json!(1));
+    assert_eq!(json_val["summary"]["not_found"], serde_json::json!(1));
+    assert_eq!(json_val["summary"]["error"], serde_json::json!(1));
+    assert!(!json_val.to_string().contains("SUPER-SECRET-TOKEN-999"));
+    assert!(!json_val.to_string().contains("MALFORMED-SECRET-777"));
+
+    // Clean summary (zero errors) must report ok: true
+    let clean_items = items
+        .into_iter()
+        .filter(|i| i.status != ClientStatus::Error)
+        .collect::<Vec<_>>();
+    let clean_json = format_connect_list_json(&clean_items, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(clean_json["ok"], serde_json::json!(true));
+    assert_eq!(clean_json["summary"]["error"], serde_json::json!(0));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

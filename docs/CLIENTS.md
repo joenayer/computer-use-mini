@@ -2,7 +2,7 @@
 
 `computer-use-mini` (`mini-mcpd`) speaks standard **Streamable HTTP MCP (`2025-06-18`)** over a **single constant-time high-entropy capability URL** (registered in the Official MCP Registry as `io.github.joenayer/computer-use-mini`). There is no OAuth callback wizard, no custom header configuration, and no local `stdio` bridge required.
 
-For all 9 local CLI/IDE clients (`claude`, `cursor`, `vscode`, `gemini`, `codex`, `opencode`, `windsurf`, `zed`, `cline`), `mini-mcpd --mcp-config --client <name> --write` merges the exact native schema atomically into your client config (creating a `.bak` backup and preserving existing servers). Pass `--dry-run` to preview, `--output <path>` to target a custom path, or `--server-name <name>` to customize the server key.
+For all 10 local CLI/IDE clients (`claude`, `claude-code`, `cursor`, `vscode`, `gemini`, `codex`, `opencode`, `windsurf`, `zed`, `cline`), `mini-mcpd connect <client>` (or `mini-mcpd --mcp-config --client <name> --write`) merges the exact native schema atomically into your client config (creating a `.bak` backup and preserving existing servers). Run `mini-mcpd connect --list` (or `--status --json`) to audit registration status across all 10 clients without touching disk or printing capability secrets. Pass `--dry-run` to preview, `--rollback` to restore `.bak`, `mini-mcpd disconnect <client>` to remove the entry, `--output <path>` to target a custom path, or `--server-name <name>` to customize the server key.
 
 ---
 
