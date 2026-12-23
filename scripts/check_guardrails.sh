@@ -2392,8 +2392,64 @@ else
   fail "45/45: Daemon secret/URL/icon fail-closed safe I/O invariants check failed"
 fi
 
+# ---------------------------------------------------------------------------
+# 46/46: Silent browser visibility routing (headless/minimized/visible) & concise MCP instructions
+# ---------------------------------------------------------------------------
+if VIS_OUT="$(python3 - << 'PY'
+import re, sys
+from pathlib import Path
+
+errors = []
+sysinfo_src = Path("src/sysinfo_mod.rs").read_text()
+tabs_rs_src = Path("src/browser/tabs.rs").read_text()
+tool_defs_src = Path("src/mcp/tool_defs.rs").read_text()
+tabs_js_src = Path("extension/lib/tabs.js").read_text()
+
+for tok in (
+    "fast_fetch",
+    'visibility=\\"headless\\"',
+    'visibility=\\"background\\"',
+    'visibility=\\"visible\\"',
+    "desktop_observe",
+    'browser_tabs(action=\\"finish\\")',
+):
+    if tok not in sysinfo_src:
+        errors.append(f"src/sysinfo_mod.rs server_instructions missing `{tok}`")
+
+for tok in ("validate_tabs_visibility", "effective_tabs_args", '"headless"', '"background"', '"visible"'):
+    if tok not in tabs_rs_src:
+        errors.append(f"src/browser/tabs.rs missing visibility routing invariant `{tok}`")
+
+if '"visibility"' not in tool_defs_src:
+    errors.append("src/mcp/tool_defs.rs browser_tabs schema missing `visibility` enum")
+
+if 'state: "minimized"' not in tabs_js_src:
+    errors.append('extension/lib/tabs.js ensureAgentWindow must create background window with `state: "minimized"`')
+
+if 'visibility === "visible"' not in tabs_js_src:
+    errors.append('extension/lib/tabs.js open handler must route `visibility === "visible"` into current window')
+
+mcp_tests_src = Path("src/mcp_tests.rs").read_text()
+if not re.search(r"#\[test\]\s*fn\s+server_instructions_is_concise_and_covers_routing_ladder\s*\(", mcp_tests_src):
+    errors.append("src/mcp_tests.rs missing active #[test] server_instructions_is_concise_and_covers_routing_ladder")
+
+if not re.search(r"#\[test\]\s*fn\s+browser_tabs_visibility_validates_and_routes_headless_to_agent_cdp\s*\(", tabs_rs_src):
+    errors.append("src/browser/tabs.rs missing active #[test] browser_tabs_visibility_validates_and_routes_headless_to_agent_cdp")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("browser visibility (headless/minimized/visible) + concise MCP instructions verified")
+PY
+)"; then
+  pass "46/46: Silent browser visibility routing & concise built-in MCP instructions ($VIS_OUT)"
+else
+  fail "46/46: Silent browser visibility routing & concise built-in MCP instructions check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 45 guardrails PASSED."
+echo "All 46 guardrails PASSED."

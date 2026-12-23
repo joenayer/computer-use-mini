@@ -158,6 +158,39 @@ pub(super) fn validate_tabs_action(action: &str) -> Result<()> {
     }
 }
 
+pub(super) fn validate_tabs_visibility(args: &Value) -> Result<Option<String>> {
+    let Some(raw) = args.get("visibility").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "" => Ok(None),
+        "headless" | "background" | "visible" => Ok(Some(norm)),
+        other => Err(anyhow!(
+            "unknown visibility '{other}'; use headless, background, or visible"
+        )),
+    }
+}
+
+/// For `action="open"` with `visibility="headless"`, force CDP + `profile="agent"`
+/// (`--headless=new`) so silent web tasks never touch or flash the user's Chrome window.
+pub(super) fn effective_tabs_args(requested_action: &str, args: &Value) -> Value {
+    if requested_action == "open"
+        && args
+            .get("visibility")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("headless"))
+    {
+        let mut routed = args.clone();
+        if let Some(obj) = routed.as_object_mut() {
+            obj.insert("transport".to_string(), json!("cdp"));
+            obj.insert("profile".to_string(), json!("agent"));
+        }
+        return routed;
+    }
+    args.clone()
+}
+
 impl BrowserEngine {
     /// Tool: browser_tabs
     pub async fn tabs(&self, args: &Value) -> Result<Value> {
@@ -166,6 +199,9 @@ impl BrowserEngine {
             .and_then(|v| v.as_str())
             .unwrap_or("list");
         validate_tabs_action(requested_action)?;
+        validate_tabs_visibility(args)?;
+        let effective_args = effective_tabs_args(requested_action, args);
+        let args = &effective_args;
         if self.transport.select(args).is_extension() {
             return self
                 .transport
@@ -842,5 +878,35 @@ mod tests {
             msg.contains("list, open, navigate, focus, select, claim, release, close, or finish"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn browser_tabs_visibility_validates_and_routes_headless_to_agent_cdp() {
+        for valid in ["headless", "background", "visible", "HEADLESS"] {
+            assert!(
+                validate_tabs_visibility(&json!({"visibility": valid})).is_ok(),
+                "expected {valid} valid"
+            );
+        }
+        let err = validate_tabs_visibility(&json!({"visibility": "popup"}))
+            .expect_err("invalid visibility must fail closed");
+        assert!(
+            err.to_string().contains("use headless, background, or visible"),
+            "{err}"
+        );
+
+        let routed = effective_tabs_args(
+            "open",
+            &json!({"action": "open", "url": "https://example.com", "visibility": "headless"}),
+        );
+        assert_eq!(routed["transport"], "cdp");
+        assert_eq!(routed["profile"], "agent");
+
+        let bg = effective_tabs_args(
+            "open",
+            &json!({"action": "open", "url": "https://example.com", "visibility": "background"}),
+        );
+        assert!(bg.get("transport").is_none());
+        assert!(bg.get("profile").is_none());
     }
 }

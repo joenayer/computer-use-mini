@@ -252,7 +252,13 @@ fn build_tool_definitions() -> Value {
                     "expected_title": {"type": "string"},
                     "agent_id": {"type": "string"},
                     "all": {"type": "boolean", "default": false},
-                    "isolated_window": {"type": "boolean", "default": false},
+                    "visibility": {
+                        "type": "string",
+                        "enum": ["headless", "background", "visible"],
+                        "description": "headless (invisible --headless=new), background (minimized dedicated window), or visible (user's current window)"
+                    },
+                    "current_window": {"type": "boolean", "default": false},
+                    "isolated_window": {"type": "boolean", "default": true},
                     "wait_for_load": {"type": "boolean", "default": true},
                     "wait_ms": {"type": "integer", "default": 2500},
                     "filter": {"type": "string"},
