@@ -1,8 +1,14 @@
+use super::cli_mcp_write::{
+    inspect_all_clients, ClientInspection, ClientStatus, DEFAULT_MCP_SERVER_NAME,
+};
 use super::local_http_client;
 use crate::{guard, policy};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Read;
 use std::time::Duration;
+
+const MAX_POLICY_FILE_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DoctorStatus {
@@ -123,47 +129,242 @@ pub(super) fn format_health_summary(body: &Value) -> String {
 }
 
 pub(super) fn check_policy_file(path: &std::path::Path) -> DoctorCheck {
-    match fs::metadata(path) {
-        Ok(meta) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = meta.permissions().mode() & 0o777;
-                if mode == 0o600 {
-                    DoctorCheck::new(
-                        "policy",
-                        DoctorStatus::Pass,
-                        format!("{} (mode 0600)", path.display()),
-                    )
-                } else {
-                    DoctorCheck::new(
-                        "policy",
-                        DoctorStatus::Warn,
-                        format!(
-                            "{} (mode {:04o}, expected 0600; fix: chmod 600 '{}')",
-                            path.display(),
-                            mode,
-                            path.display()
-                        ),
-                    )
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = meta;
-                DoctorCheck::new(
-                    "policy",
-                    DoctorStatus::Pass,
-                    format!("{} (exists)", path.display()),
-                )
-            }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return DoctorCheck::new(
+                "policy",
+                DoctorStatus::Warn,
+                format!("{} not found (using built-in defaults)", path.display()),
+            );
         }
-        Err(_) => DoctorCheck::new(
+        Err(_) => {
+            return DoctorCheck::new(
+                "policy",
+                DoctorStatus::Fail,
+                format!("{} metadata could not be read", path.display()),
+            );
+        }
+    };
+
+    if meta.file_type().is_symlink() {
+        return DoctorCheck::new(
             "policy",
-            DoctorStatus::Warn,
-            format!("{} not found (using built-in defaults)", path.display()),
-        ),
+            DoctorStatus::Fail,
+            format!(
+                "{} is a symlink (refusing to load policy through symlink)",
+                path.display()
+            ),
+        );
     }
+    if !meta.file_type().is_file() {
+        return DoctorCheck::new(
+            "policy",
+            DoctorStatus::Fail,
+            format!("{} is not a regular file", path.display()),
+        );
+    }
+    if meta.len() > MAX_POLICY_FILE_BYTES {
+        return DoctorCheck::new(
+            "policy",
+            DoctorStatus::Fail,
+            format!("{} exceeds 512 KiB policy size limit", path.display()),
+        );
+    }
+
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0100 | 0x0100_0000); // O_NOFOLLOW | O_CLOEXEC
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o400000 | 0o2000000); // O_NOFOLLOW | O_CLOEXEC
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o100000 | 0o2000000); // O_NOFOLLOW | O_CLOEXEC
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            #[cfg(unix)]
+            if e.raw_os_error() == Some(40) || e.raw_os_error() == Some(62) {
+                return DoctorCheck::new(
+                    "policy",
+                    DoctorStatus::Fail,
+                    format!(
+                        "{} is a symlink (refusing to load policy through symlink)",
+                        path.display()
+                    ),
+                );
+            }
+            let _ = e;
+            return DoctorCheck::new(
+                "policy",
+                DoctorStatus::Fail,
+                format!("{} could not be opened for reading", path.display()),
+            );
+        }
+    };
+    let fd_meta = match file.metadata() {
+        Ok(m) if m.file_type().is_file() => m,
+        Ok(_) => {
+            return DoctorCheck::new(
+                "policy",
+                DoctorStatus::Fail,
+                format!("{} is not a regular file", path.display()),
+            );
+        }
+        Err(_) => {
+            return DoctorCheck::new(
+                "policy",
+                DoctorStatus::Fail,
+                format!("{} metadata could not be read", path.display()),
+            );
+        }
+    };
+    let mut buf = Vec::new();
+    if file
+        .by_ref()
+        .take(MAX_POLICY_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return DoctorCheck::new(
+            "policy",
+            DoctorStatus::Fail,
+            format!("{} could not be read", path.display()),
+        );
+    }
+    if buf.len() as u64 > MAX_POLICY_FILE_BYTES {
+        return DoctorCheck::new(
+            "policy",
+            DoctorStatus::Fail,
+            format!("{} exceeds 512 KiB policy size limit", path.display()),
+        );
+    }
+
+    let cfg: policy::PolicyConfig = match serde_json::from_slice(&buf) {
+        Ok(c) => c,
+        Err(e) => {
+            return DoctorCheck::new(
+                "policy",
+                DoctorStatus::Fail,
+                format!(
+                    "{} contains invalid policy JSON (line {}, col {}); fix or restore policy.json",
+                    path.display(),
+                    e.line(),
+                    e.column()
+                ),
+            );
+        }
+    };
+
+    let summary = format!(
+        "{} agent(s), primary {}",
+        cfg.agents.len(),
+        if cfg.primary_enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fd_meta.permissions().mode() & 0o777;
+        if mode == 0o600 {
+            DoctorCheck::new(
+                "policy",
+                DoctorStatus::Pass,
+                format!("{} (mode 0600, {summary})", path.display()),
+            )
+        } else {
+            DoctorCheck::new(
+                "policy",
+                DoctorStatus::Warn,
+                format!(
+                    "{} (mode {:04o}, expected 0600, {summary}; fix: chmod 600 '{}')",
+                    path.display(),
+                    mode,
+                    path.display()
+                ),
+            )
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fd_meta;
+        DoctorCheck::new(
+            "policy",
+            DoctorStatus::Pass,
+            format!("{} (valid, {summary})", path.display()),
+        )
+    }
+}
+
+pub(super) fn classify_mcp_clients(items: &[ClientInspection]) -> DoctorCheck {
+    let total = items.len();
+    let mut connected: Vec<&str> = Vec::new();
+    let mut errors: Vec<&str> = Vec::new();
+    let mut detected_count = 0usize;
+
+    for item in items {
+        match item.status {
+            ClientStatus::Connected => connected.push(item.client.as_str()),
+            ClientStatus::Error => errors.push(item.client.as_str()),
+            ClientStatus::Configured | ClientStatus::Detected => detected_count += 1,
+            ClientStatus::NotFound => {}
+        }
+    }
+
+    if !errors.is_empty() {
+        let err_list = errors.join(", ");
+        let detail = if connected.is_empty() {
+            format!(
+                "0/{total} connected; {} config error(s) ({err_list}) — run: mini-mcpd connect --list",
+                errors.len()
+            )
+        } else {
+            format!(
+                "{}/{total} connected ({}); {} config error(s) ({err_list}) — run: mini-mcpd connect --list",
+                connected.len(),
+                connected.join(", "),
+                errors.len()
+            )
+        };
+        return DoctorCheck::new("mcp clients", DoctorStatus::Warn, detail);
+    }
+
+    if !connected.is_empty() {
+        return DoctorCheck::new(
+            "mcp clients",
+            DoctorStatus::Pass,
+            format!(
+                "{}/{total} connected ({})",
+                connected.len(),
+                connected.join(", ")
+            ),
+        );
+    }
+
+    let detail = if detected_count > 0 {
+        format!("0/{total} connected ({detected_count} detected; run: mini-mcpd connect <client>)")
+    } else {
+        format!("0/{total} connected (run: mini-mcpd connect <client>)")
+    };
+    DoctorCheck::new("mcp clients", DoctorStatus::Warn, detail)
+}
+
+fn check_mcp_clients() -> DoctorCheck {
+    let items = inspect_all_clients(DEFAULT_MCP_SERVER_NAME);
+    classify_mcp_clients(&items)
 }
 
 fn find_in_path(candidates: &[&str]) -> Option<std::path::PathBuf> {
@@ -719,6 +920,7 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
         health_check,
         ext_check,
         check_policy_file(&policy::policy_file_path()),
+        check_mcp_clients(),
         match detect_browser_binary() {
             Some(bin) => DoctorCheck::new("browser", DoctorStatus::Pass, bin),
             None => DoctorCheck::new(
@@ -752,112 +954,5 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extension_check_handles_connected_mismatch_disconnected_and_custom_port() {
-        let pkg_ver = env!("CARGO_PKG_VERSION");
-
-        let ok_body = json!({
-            "extension": {
-                "connected": true,
-                "browser": "Chrome",
-                "version": pkg_ver,
-                "agent_windows": 1
-            }
-        });
-        let pass = check_extension_status(Some(&ok_body), 8790);
-        assert_eq!(pass.name, "extension");
-        assert_eq!(pass.status, DoctorStatus::Pass);
-        assert!(pass.detail.contains(pkg_ver));
-        assert!(!pass.detail.contains("custom port"));
-
-        let mismatch_body = json!({
-            "extension": {
-                "connected": true,
-                "browser": "Chrome",
-                "version": "0.0.1",
-                "agent_windows": 0
-            }
-        });
-        let mismatch = check_extension_status(Some(&mismatch_body), 8790);
-        assert_eq!(mismatch.status, DoctorStatus::Warn);
-        assert!(mismatch.detail.contains("0.0.1"));
-        assert!(mismatch.detail.contains(pkg_ver));
-
-        let disc_body = json!({
-            "extension": {
-                "connected": false,
-                "version": null,
-                "agent_windows": 0
-            }
-        });
-        let disc = check_extension_status(Some(&disc_body), 9999);
-        assert_eq!(disc.status, DoctorStatus::Warn);
-        assert!(disc.detail.contains("disconnected"));
-        assert!(disc.detail.contains("9999"));
-
-        let unreachable = check_extension_status(None, 9999);
-        assert_eq!(unreachable.status, DoctorStatus::Warn);
-        assert!(unreachable.detail.contains("9999"));
-    }
-
-    #[test]
-    fn linux_keyring_helpers_parse_windows_detect_chrome_flags_and_classify_states() {
-        assert_eq!(parse_xdotool_window_ids(""), 0);
-        assert_eq!(parse_xdotool_window_ids("44040220\n  44040227 \n\n"), 2);
-        assert_eq!(parse_xdotool_window_ids("err: no display\n12345\n"), 1);
-
-        assert!(is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome"
-        ]));
-        assert!(is_interactive_chrome_without_basic_store(&[
-            "google-chrome-stable",
-            "--enable-features=UseOzonePlatform"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--password-store=basic"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--type=renderer"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--headless=new"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/opt/google/chrome/chrome",
-            "--user-data-dir=/tmp/google-chrome-mcp"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[
-            "/usr/bin/bash"
-        ]));
-        assert!(!is_interactive_chrome_without_basic_store(&[]));
-
-        let blocked = classify_linux_keyring_state(false, 2, true, true);
-        assert_eq!(blocked.name, "keyring");
-        assert_eq!(blocked.status, DoctorStatus::Warn);
-        assert!(blocked.detail.contains("2 visible window(s)"));
-        assert!(blocked.detail.contains("blocking Chrome NetworkService"));
-
-        let prompt_while_connected = classify_linux_keyring_state(true, 1, true, true);
-        assert_eq!(prompt_while_connected.status, DoctorStatus::Warn);
-        assert!(prompt_while_connected
-            .detail
-            .contains("1 visible window(s)"));
-
-        let suspected = classify_linux_keyring_state(false, 0, true, true);
-        assert_eq!(suspected.status, DoctorStatus::Warn);
-        assert!(suspected.detail.contains("--password-store=basic"));
-
-        let healthy = classify_linux_keyring_state(true, 0, true, true);
-        assert_eq!(healthy.status, DoctorStatus::Pass);
-        assert!(healthy.detail.contains("no blocking"));
-
-        let basic_store_ok = classify_linux_keyring_state(false, 0, true, false);
-        assert_eq!(basic_store_ok.status, DoctorStatus::Pass);
-    }
-}
+#[path = "cli_doctor_tests.rs"]
+mod tests;
