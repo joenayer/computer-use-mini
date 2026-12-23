@@ -169,7 +169,9 @@ fn ensure_target_safe_to_replace(path: &Path) -> io::Result<()> {
 pub(crate) fn persist_secret_path_atomic(path: &Path, secret: &str) -> io::Result<()> {
     ensure_target_safe_to_replace(path)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
     }
     let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
     {
@@ -192,8 +194,14 @@ pub(crate) fn persist_secret_path_atomic(path: &Path, secret: &str) -> io::Resul
             opts.custom_flags(UNIX_CREATE_FLAGS);
         }
         let mut f = opts.open(&tmp)?;
-        f.write_all(format!("{secret}\n").as_bytes())?;
-        f.sync_all()?;
+        if let Err(e) = f
+            .write_all(format!("{secret}\n").as_bytes())
+            .and_then(|()| f.sync_all())
+        {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
     #[cfg(unix)]
     {

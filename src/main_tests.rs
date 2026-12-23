@@ -489,33 +489,54 @@ fn secret_path_rejects_oversized_url_and_persisted_files() {
     assert!(resolved.starts_with("/mcp-") && resolved.len() >= 48);
 }
 
-#[cfg(unix)]
 #[test]
 fn persist_secret_path_atomic_refuses_existing_symlink_and_directory() {
-    use std::os::unix::fs::symlink;
-
     let td = MainIoTestDir::new("persist-refuse");
-    let target = td.path.join("real-target");
-    fs::write(&target, "original").unwrap();
-    let link = td.path.join("secret-link");
-    symlink(&target, &link).unwrap();
-
-    let err = persist_secret_path_atomic(&link, "/mcp-new-secret")
-        .expect_err("must refuse overwriting existing symlink");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert_eq!(fs::read_to_string(&target).unwrap(), "original");
-
-    let dangling = td.path.join("dangling-link");
-    symlink(td.path.join("does-not-exist"), &dangling).unwrap();
-    let err_dangling = persist_secret_path_atomic(&dangling, "/mcp-new-secret")
-        .expect_err("must refuse overwriting dangling symlink");
-    assert_eq!(err_dangling.kind(), std::io::ErrorKind::InvalidInput);
 
     let dir_target = td.path.join("dir-target");
     fs::create_dir_all(&dir_target).unwrap();
     let err_dir = persist_secret_path_atomic(&dir_target, "/mcp-new-secret")
         .expect_err("must refuse overwriting directory");
     assert_eq!(err_dir.kind(), std::io::ErrorKind::InvalidInput);
+
+    // Overwriting an existing regular file succeeds atomically
+    let regular = td.path.join("regular-secret");
+    fs::write(
+        &regular,
+        "/mcp-old-secret
+",
+    )
+    .unwrap();
+    persist_secret_path_atomic(&regular, "/mcp-updated-secret").unwrap();
+    assert_eq!(
+        fs::read_to_string(&regular).unwrap(),
+        "/mcp-updated-secret
+"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let mode = fs::metadata(&regular).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let target = td.path.join("real-target");
+        fs::write(&target, "original").unwrap();
+        let link = td.path.join("secret-link");
+        symlink(&target, &link).unwrap();
+
+        let err = persist_secret_path_atomic(&link, "/mcp-new-secret")
+            .expect_err("must refuse overwriting existing symlink");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+
+        let dangling = td.path.join("dangling-link");
+        symlink(td.path.join("does-not-exist"), &dangling).unwrap();
+        let err_dangling = persist_secret_path_atomic(&dangling, "/mcp-new-secret")
+            .expect_err("must refuse overwriting dangling symlink");
+        assert_eq!(err_dangling.kind(), std::io::ErrorKind::InvalidInput);
+    }
 }
 
 #[test]
