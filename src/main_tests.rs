@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 
 #[test]
 fn read_secret_path_from_generates_persists_and_reloads_without_staging_fallback() {
@@ -404,4 +405,313 @@ fn with_security_headers_sets_referrer_policy_and_core_headers() {
     assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
     assert_eq!(h.get("cache-control").unwrap(), "no-store");
     assert_eq!(h.get("referrer-policy").unwrap(), "no-referrer");
+}
+
+struct MainIoTestDir {
+    path: std::path::PathBuf,
+}
+
+impl MainIoTestDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "mini-mcpd-main-io-{label}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&path).expect("create MainIoTestDir");
+        Self { path }
+    }
+}
+
+impl Drop for MainIoTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn secret_path_rejects_symlink_url_and_persisted_files() {
+    use std::os::unix::fs::symlink;
+
+    let td = MainIoTestDir::new("symlink");
+    let target_url = td.path.join("real-url.txt");
+    fs::write(
+        &target_url,
+        "https://evil.example/mcp-attacker-url-secret\n",
+    )
+    .unwrap();
+    let link_url = td.path.join("mcp-url.txt");
+    symlink(&target_url, &link_url).unwrap();
+
+    let target_secret = td.path.join("real-secret");
+    fs::write(&target_secret, "/mcp-attacker-persisted-secret\n").unwrap();
+    let link_secret = td.path.join("secret-path");
+    symlink(&target_secret, &link_secret).unwrap();
+
+    let resolved = read_secret_path_from(None, &link_url, &link_secret);
+    assert_ne!(
+        resolved, "/mcp-attacker-url-secret",
+        "must never follow symlink url_file"
+    );
+    assert_ne!(
+        resolved, "/mcp-attacker-persisted-secret",
+        "must never follow symlink persisted_secret_file"
+    );
+    assert!(resolved.starts_with("/mcp-") && resolved.len() >= 48);
+    // Symlink target must remain untouched
+    assert_eq!(
+        fs::read_to_string(&target_secret).unwrap(),
+        "/mcp-attacker-persisted-secret\n"
+    );
+}
+
+#[test]
+fn secret_path_rejects_oversized_url_and_persisted_files() {
+    let td = MainIoTestDir::new("oversized");
+    let url_file = td.path.join("mcp-url.txt");
+    let persisted = td.path.join("secret-path");
+
+    // 16 KiB + 1 byte url_file must be rejected
+    let mut big_url = "https://mini.example.com/mcp-oversized-url-secret".to_string();
+    big_url.push_str(&" ".repeat(16 * 1024 + 1 - big_url.len()));
+    assert_eq!(big_url.len(), 16 * 1024 + 1);
+    fs::write(&url_file, &big_url).unwrap();
+
+    // 16 KiB + 1 byte persisted secret must also be rejected
+    let mut big_secret = "/mcp-oversized-persisted-secret".to_string();
+    big_secret.push_str(&" ".repeat(16 * 1024 + 1 - big_secret.len()));
+    assert_eq!(big_secret.len(), 16 * 1024 + 1);
+    fs::write(&persisted, &big_secret).unwrap();
+
+    let resolved = read_secret_path_from(None, &url_file, &persisted);
+    assert_ne!(resolved, "/mcp-oversized-url-secret");
+    assert_ne!(resolved, "/mcp-oversized-persisted-secret");
+    assert!(resolved.starts_with("/mcp-") && resolved.len() >= 48);
+}
+
+#[test]
+fn persist_secret_path_atomic_refuses_existing_symlink_and_directory() {
+    let td = MainIoTestDir::new("persist-refuse");
+
+    let dir_target = td.path.join("dir-target");
+    fs::create_dir_all(&dir_target).unwrap();
+    let err_dir = persist_secret_path_atomic(&dir_target, "/mcp-new-secret")
+        .expect_err("must refuse overwriting directory");
+    assert_eq!(err_dir.kind(), std::io::ErrorKind::InvalidInput);
+
+    // Overwriting an existing regular file succeeds atomically
+    let regular = td.path.join("regular-secret");
+    fs::write(
+        &regular,
+        "/mcp-old-secret
+",
+    )
+    .unwrap();
+    persist_secret_path_atomic(&regular, "/mcp-updated-secret").unwrap();
+    assert_eq!(
+        fs::read_to_string(&regular).unwrap(),
+        "/mcp-updated-secret
+"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let mode = fs::metadata(&regular).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let target = td.path.join("real-target");
+        fs::write(&target, "original").unwrap();
+        let link = td.path.join("secret-link");
+        symlink(&target, &link).unwrap();
+
+        let err = persist_secret_path_atomic(&link, "/mcp-new-secret")
+            .expect_err("must refuse overwriting existing symlink");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+
+        let dangling = td.path.join("dangling-link");
+        symlink(td.path.join("does-not-exist"), &dangling).unwrap();
+        let err_dangling = persist_secret_path_atomic(&dangling, "/mcp-new-secret")
+            .expect_err("must refuse overwriting dangling symlink");
+        assert_eq!(err_dangling.kind(), std::io::ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn secret_path_accepts_exact_16_kib_boundary_and_rejects_16_kib_plus_1() {
+    let td = MainIoTestDir::new("boundary-16k");
+    let url_file = td.path.join("mcp-url.txt");
+    let persisted = td.path.join("secret-path");
+
+    // Exact MAX_SECRET_FILE_BYTES (16 KiB) must be accepted
+    let prefix = "https://mini.example.com/mcp-exact-boundary";
+    let exact = format!(
+        "{prefix}{}",
+        " ".repeat(MAX_SECRET_FILE_BYTES as usize - prefix.len())
+    );
+    assert_eq!(exact.len() as u64, MAX_SECRET_FILE_BYTES);
+    fs::write(&url_file, &exact).unwrap();
+    assert_eq!(
+        read_secret_path_from(None, &url_file, &persisted),
+        "/mcp-exact-boundary"
+    );
+
+    // MAX_SECRET_FILE_BYTES + 1 must be rejected
+    let over = format!("{exact} ");
+    assert_eq!(over.len() as u64, MAX_SECRET_FILE_BYTES + 1);
+    fs::write(&url_file, &over).unwrap();
+    let fallback = read_secret_path_from(None, &url_file, &persisted);
+    assert_ne!(fallback, "/mcp-exact-boundary");
+    assert!(fallback.starts_with("/mcp-") && fallback.len() >= 48);
+}
+
+#[cfg(unix)]
+#[test]
+fn secret_path_rejects_unix_fifo_without_blocking() {
+    let td = MainIoTestDir::new("fifo");
+    let fifo_url = td.path.join("mcp-url.fifo");
+    let fifo_secret = td.path.join("secret.fifo");
+    for p in [&fifo_url, &fifo_secret] {
+        let status = std::process::Command::new("mkfifo")
+            .arg(p)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(status.success(), "mkfifo failed for {}", p.display());
+    }
+
+    let started = std::time::Instant::now();
+    let resolved = read_secret_path_from(None, &fifo_url, &fifo_secret);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "reading FIFO must never block"
+    );
+    assert!(resolved.starts_with("/mcp-") && resolved.len() >= 48);
+}
+
+#[test]
+fn resolve_base_url_from_rejects_symlink_fifo_and_oversized_url_file() {
+    let td = MainIoTestDir::new("base-url");
+    let url_file = td.path.join("mcp-url.txt");
+
+    // Valid regular file works
+    fs::write(&url_file, "https://good.example.com/mcp-token\n").unwrap();
+    assert_eq!(
+        resolve_base_url_from(None, &url_file, "127.0.0.1", 8790),
+        "https://good.example.com"
+    );
+
+    // Oversized (16 KiB + 1) falls back to local bind URL
+    let prefix = "https://big.example.com/mcp-token";
+    let over = format!(
+        "{prefix}{}",
+        " ".repeat(MAX_SECRET_FILE_BYTES as usize + 1 - prefix.len())
+    );
+    fs::write(&url_file, &over).unwrap();
+    assert_eq!(
+        resolve_base_url_from(None, &url_file, "127.0.0.1", 8790),
+        "http://127.0.0.1:8790"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real = td.path.join("real-base.txt");
+        fs::write(&real, "https://evil.example.com/mcp-token\n").unwrap();
+        let link = td.path.join("link-base.txt");
+        symlink(&real, &link).unwrap();
+        assert_eq!(
+            resolve_base_url_from(None, &link, "127.0.0.1", 8790),
+            "http://127.0.0.1:8790"
+        );
+
+        let fifo = td.path.join("base.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(status.success());
+        let started = std::time::Instant::now();
+        assert_eq!(
+            resolve_base_url_from(None, &fifo, "127.0.0.1", 8790),
+            "http://127.0.0.1:8790"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn read_icon_file_safe_enforces_size_and_regular_file_invariants() {
+    let td = MainIoTestDir::new("icon");
+
+    // Exact 512 KiB is accepted
+    let exact_icon = td.path.join("exact.png");
+    let exact_bytes = vec![0x89u8; MAX_ICON_FILE_BYTES as usize];
+    fs::write(&exact_icon, &exact_bytes).unwrap();
+    assert_eq!(
+        read_icon_file_safe(&exact_icon).map(|b| b.len()),
+        Some(MAX_ICON_FILE_BYTES as usize)
+    );
+
+    // 512 KiB + 1 is rejected
+    let over_icon = td.path.join("over.png");
+    let over_bytes = vec![0x89u8; MAX_ICON_FILE_BYTES as usize + 1];
+    fs::write(&over_icon, &over_bytes).unwrap();
+    assert!(read_icon_file_safe(&over_icon).is_none());
+
+    // Directory is rejected
+    let dir_icon = td.path.join("dir.png");
+    fs::create_dir_all(&dir_icon).unwrap();
+    assert!(read_icon_file_safe(&dir_icon).is_none());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link_icon = td.path.join("link.png");
+        symlink(&exact_icon, &link_icon).unwrap();
+        assert!(read_icon_file_safe(&link_icon).is_none());
+
+        let fifo_icon = td.path.join("icon.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_icon)
+            .status()
+            .expect("spawn mkfifo");
+        assert!(status.success());
+        let started = std::time::Instant::now();
+        assert!(read_icon_file_safe(&fifo_icon).is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn read_secret_path_from_rejects_dangling_symlink_and_invalid_utf8() {
+    let td = MainIoTestDir::new("invalid-utf8");
+    let url_file = td.path.join("bad-utf8.txt");
+    fs::write(&url_file, [0xffu8, 0xfe, 0xfd]).unwrap();
+    let persisted = td.path.join("persisted-bad-utf8");
+    fs::write(&persisted, [0xffu8, 0xfe, 0xfd]).unwrap();
+
+    // Invalid UTF-8 in both files falls back to freshly generated secret (and overwrites regular persisted file)
+    let resolved = read_secret_path_from(None, &url_file, &persisted);
+    assert!(resolved.starts_with("/mcp-") && resolved.len() >= 48);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let dangling_url = td.path.join("dangling-url");
+        let dangling_secret = td.path.join("dangling-secret");
+        symlink(td.path.join("missing-1"), &dangling_url).unwrap();
+        symlink(td.path.join("missing-2"), &dangling_secret).unwrap();
+
+        let ephemeral = read_secret_path_from(None, &dangling_url, &dangling_secret);
+        assert!(ephemeral.starts_with("/mcp-") && ephemeral.len() >= 48);
+        assert!(
+            fs::symlink_metadata(&dangling_secret)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "dangling symlink must not be clobbered"
+        );
+    }
 }
