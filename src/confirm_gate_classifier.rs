@@ -4,13 +4,93 @@
 //! maintainability ceiling while enforcing fail-closed classification on deeply
 //! nested shell substitutions, destructive git ref operations, and admin API access.
 
-use super::{HighRiskAction, MAX_SUMMARY_PREVIEW_CHARS};
+use super::HighRiskAction;
 use crate::guard;
 use serde_json::Value;
+
+const MAX_SUMMARY_PREVIEW_CHARS: usize = 160;
 
 /// Maximum recursive command-substitution depth (`$(...)` / `` `...` ``) allowed
 /// before the classifier fails closed with `"excessive_shell_nesting"`.
 const MAX_SHELL_SUBSTITUTION_DEPTH: usize = 4;
+
+/// Unescape one layer of POSIX backtick escapes (`\\` -> `\`, `` \` `` -> `` ` ``,
+/// `\$` -> `$`) so nested backtick substitutions like `` `echo \`rm -rf /\`` ``
+/// are recursively parsed and subject to `MAX_SHELL_SUBSTITUTION_DEPTH`.
+fn unescape_backtick_inner(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&next) = chars.peek() {
+                if matches!(next, '\\' | '`' | '$') {
+                    out.push(next);
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn percent_decode_ascii_lower(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                let b = ((hi << 4) | lo) as u8;
+                out.push(b.to_ascii_lowercase());
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i].to_ascii_lowercase());
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Check whether a lowercased CLI argument references `/api/admin` either
+/// directly, after percent-decoding (e.g. `/api/%61dmin`), or after resolving
+/// `.` / `..` dot segments (e.g. `/api/./admin`, `/api/x/../admin`).
+fn contains_admin_api_path(lc_arg: &str) -> bool {
+    if lc_arg.contains("/api/admin") {
+        return true;
+    }
+    let decoded = percent_decode_ascii_lower(&percent_decode_ascii_lower(lc_arg));
+    if decoded.contains("/api/admin") {
+        return true;
+    }
+    for token in decoded.split(|c: char| {
+        c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '?' | '#' | '(' | ')' | ';' | ',')
+    }) {
+        if !token.contains('/') {
+            continue;
+        }
+        let mut stack: Vec<&str> = Vec::new();
+        for seg in token.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    stack.pop();
+                }
+                other => stack.push(other),
+            }
+        }
+        let normalized = format!("/{}", stack.join("/"));
+        if normalized.contains("/api/admin") {
+            return true;
+        }
+    }
+    false
+}
 
 fn preview_text(s: &str) -> String {
     let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -118,7 +198,8 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
                 }
                 j += 1;
             }
-            let inner: String = chars[start..j].iter().collect();
+            let raw_inner: String = chars[start..j].iter().collect();
+            let inner = unescape_backtick_inner(&raw_inner);
             segments.extend(split_shell_segments_depth(&inner, depth + 1)?);
             i = (j + 1).min(chars.len());
             continue;
@@ -262,7 +343,7 @@ fn is_high_risk_shell_segment(cmd: &str, args: &[String]) -> Option<&'static str
             | "perl"
             | "ruby"
     ) || cmd.starts_with("python");
-    if is_http_or_script && lc_args.iter().any(|a| a.contains("/api/admin")) {
+    if is_http_or_script && lc_args.iter().any(|a| contains_admin_api_path(a)) {
         return Some("admin_api_access");
     }
 

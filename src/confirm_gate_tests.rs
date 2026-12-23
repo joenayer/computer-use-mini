@@ -305,36 +305,51 @@ fn confirm_gate_tracks_synthetic_input_cooldown_and_locks_concurrent_tools() {
 
 #[test]
 fn deeply_nested_shell_substitution_fails_closed() {
-    // 6 levels of nested $(...) exceeds depth > 4 and must fail closed
+    // 5 levels of nested $(...) reaches depth=5 > MAX_SHELL_SUBSTITUTION_DEPTH (4) and fails closed
     let deep_obfuscated = "echo $(echo $(echo $(echo $(echo $(rm -rf /tmp/x)))))";
     let hit = classify_scoped_high_risk("shell_exec", &json!({"command": deep_obfuscated}))
         .expect("deeply nested shell substitution must fail closed");
     assert_eq!(hit.category, "excessive_shell_nesting");
 
-    // Even benign-looking commands beyond max nesting depth fail closed
+    // Even benign-looking commands at depth=5 fail closed
     let deep_benign = "echo $(echo $(echo $(echo $(echo $(echo hi)))))";
     let hit_benign = classify_scoped_high_risk("shell_exec", &json!({"command": deep_benign}))
         .expect("excessive nesting must fail closed regardless of inner command");
     assert_eq!(hit_benign.category, "excessive_shell_nesting");
 
-    // Normal nesting within depth <= 4 remains allowed for benign commands
-    let shallow_benign = "echo $(echo $(echo hi))";
+    // Exact boundary: 4 levels of benign $(...) (depth=4 <= 4) remains allowed
+    let boundary_depth4 = "echo $(echo $(echo $(echo $(echo hi))))";
     assert!(
-        classify_scoped_high_risk("shell_exec", &json!({"command": shallow_benign})).is_none(),
-        "shallow benign substitution should not trigger excessive_shell_nesting"
+        classify_scoped_high_risk("shell_exec", &json!({"command": boundary_depth4})).is_none(),
+        "depth=4 benign substitution should remain allowed at exact boundary"
     );
+
+    // Nested POSIX backticks unescape one layer per recursion so inner destructive commands are caught
+    let nested_bt = r#"echo `echo \`rm -rf /tmp/x\``"#;
+    let bt_hit = classify_scoped_high_risk("shell_exec", &json!({"command": nested_bt}))
+        .expect("nested POSIX backtick destructive command must be caught");
+    assert_eq!(bt_hit.category, "recursive_delete");
+
+    // Mixed $(...) + backtick nesting exceeding depth=4 fails closed
+    let mixed_deep = "echo $(echo $(echo $(echo `echo $(echo hi)`)))";
+    let mixed_hit = classify_scoped_high_risk("shell_exec", &json!({"command": mixed_deep}))
+        .expect("mixed $(...) and backtick nesting > 4 must fail closed");
+    assert_eq!(mixed_hit.category, "excessive_shell_nesting");
 }
 
 #[test]
 fn git_destructive_ref_operations_are_high_risk_while_safe_delete_is_allowed() {
     for cmd in [
         "git branch -D feature/old",
+        "git -C /tmp branch -D feature/old",
         "git branch --delete --force feature/old",
         "git branch -df feature/old",
         "git push --delete origin feature/old",
+        "git --git-dir=/tmp/.git push --delete origin feature/old",
         "git push -d origin feature/old",
         "git push origin :feature/old",
         "git push origin :refs/heads/main",
+        "git push origin -- :feature/old",
     ] {
         let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
             .unwrap_or_else(|| panic!("expected high risk for `{cmd}`"));
@@ -344,12 +359,14 @@ fn git_destructive_ref_operations_are_high_risk_while_safe_delete_is_allowed() {
         );
     }
 
-    // Safe merged branch deletion and normal push must remain ungated
+    // Safe merged branch deletion, normal push, --dry-run, and `--` literal branch names remain ungated
     for safe_cmd in [
         "git branch -d feature/merged",
         "git branch --delete feature/merged",
+        "git branch -d -- -D",
         "git push origin main",
         "git push origin feature/new",
+        "git push --dry-run origin main",
     ] {
         assert!(
             classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
@@ -364,10 +381,23 @@ fn admin_api_access_matches_root_query_and_encoded_paths() {
         "curl http://127.0.0.1:8787/api/admin",
         "curl http://127.0.0.1:8787/api/admin?format=json",
         "curl http://127.0.0.1:8787/api/admin%2fconfirm",
+        "curl http://127.0.0.1:8787/api/%61dmin",
+        "curl http://127.0.0.1:8787/api/./admin",
+        "curl http://127.0.0.1:8787/api/x/../admin/confirm",
         "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/admin')\"",
     ] {
         let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
             .unwrap_or_else(|| panic!("expected admin_api_access for `{cmd}`"));
         assert_eq!(hit.category, "admin_api_access", "wrong category for `{cmd}`");
     }
+
+    // Non-admin API endpoints remain ungated
+    assert!(
+        classify_scoped_high_risk(
+            "shell_exec",
+            &json!({"command": "curl http://127.0.0.1:8787/api/health"})
+        )
+        .is_none(),
+        "non-admin /api/health endpoint should not trigger admin_api_access"
+    );
 }

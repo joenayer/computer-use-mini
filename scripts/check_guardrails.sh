@@ -1942,6 +1942,9 @@ if not errors:
     defs = pathlib.Path("src/mcp/tool_defs.rs").read_text(encoding="utf-8")
     cg = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
     cgc = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+    mcp_rs = pathlib.Path("src/mcp.rs").read_text(encoding="utf-8")
+    handoff_rs = pathlib.Path("src/handoff.rs").read_text(encoding="utf-8")
+    admin_handlers_rs = pathlib.Path("src/admin_ui/handlers.rs").read_text(encoding="utf-8")
 
     for needle in ('"stale_frame"', "expected_frame_id", "record_and_tag_frame", "check_expected_frame", "is_valid_frame_id", "tokio::time::timeout"):
         if needle not in ff:
@@ -1965,6 +1968,7 @@ if not errors:
         "is_locked_during_confirm_gate",
         "enforce_dispatch_gate",
         "classify_scoped_high_risk",
+        "mod tests;",
     ):
         if needle not in cg:
             errors.append(f"src/confirm_gate.rs missing required Confirm Gate invariant: {needle}")
@@ -1973,10 +1977,35 @@ if not errors:
         '"excessive_shell_nesting"',
         '"git_destructive_ref"',
         '"admin_api_access"',
+        "unescape_backtick_inner",
+        "contains_admin_api_path",
         "classify_scoped_high_risk",
     ):
         if needle not in cgc:
             errors.append(f"src/confirm_gate_classifier.rs missing required classifier invariant: {needle}")
+    for needle in (
+        "enforce_dispatch_gate",
+        "is_synthetic_desktop_input",
+        "record_synthetic_input",
+        "record_gate_locked",
+    ):
+        if needle not in mcp_rs:
+            errors.append(f"src/mcp.rs missing required Confirm Gate dispatch wiring: {needle}")
+    for needle in (
+        "resolve_with_attestation",
+        "verify_approval_attestation",
+        "has_pending_confirm_gate",
+        "MAX_CONFIRM_ATTEMPTS",
+    ):
+        if needle not in handoff_rs:
+            errors.append(f"src/handoff.rs missing required Confirm Gate attestation wiring: {needle}")
+    for needle in (
+        "ConfirmAttestation",
+        "resolve_with_attestation",
+        "&state.confirm_gate",
+    ):
+        if needle not in admin_handlers_rs:
+            errors.append(f"src/admin_ui/handlers.rs missing required Confirm Gate UI wiring: {needle}")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)

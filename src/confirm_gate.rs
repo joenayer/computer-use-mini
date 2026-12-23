@@ -28,8 +28,6 @@ pub const SYNTHETIC_INPUT_COOLDOWN_MS: u64 = 2_000;
 /// automatically denied and removed (fail-closed anti-brute-force).
 pub const MAX_CONFIRM_ATTEMPTS: u8 = 3;
 
-const MAX_SUMMARY_PREVIEW_CHARS: usize = 160;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighRiskAction {
     pub tool: String,
