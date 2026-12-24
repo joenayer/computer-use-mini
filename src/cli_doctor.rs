@@ -4,7 +4,7 @@ mod checks;
 use super::local_http_client;
 use crate::{guard, policy};
 use checks::check_mcp_clients;
-pub(super) use checks::check_policy_file;
+pub(super) use checks::{check_policy_file, check_secret_files};
 #[cfg(test)]
 use checks::{classify_mcp_clients, MAX_POLICY_FILE_BYTES};
 use serde_json::{json, Value};
@@ -682,6 +682,10 @@ pub(crate) async fn run_doctor(args: DoctorArgs) -> i32 {
         health_check,
         ext_check,
         check_policy_file(&policy::policy_file_path()),
+        check_secret_files(
+            &crate::url_file_path(),
+            &crate::config_dir().join("secret-path"),
+        ),
         check_mcp_clients(),
         match detect_browser_binary() {
             Some(bin) => DoctorCheck::new("browser", DoctorStatus::Pass, bin),

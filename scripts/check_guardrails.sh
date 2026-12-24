@@ -2443,13 +2443,50 @@ if errors:
 print("browser visibility (headless/minimized/visible) + concise MCP instructions verified")
 PY
 )"; then
-  pass "46/46: Silent browser visibility routing & concise built-in MCP instructions ($VIS_OUT)"
+  pass "46/47: Silent browser visibility routing & concise built-in MCP instructions ($VIS_OUT)"
 else
-  fail "46/46: Silent browser visibility routing & concise built-in MCP instructions check failed"
+  fail "46/47: Silent browser visibility routing & concise built-in MCP instructions check failed"
+fi
+
+if SEC_OUT="$(python3 - <<'PY'
+import re
+import sys
+from pathlib import Path
+
+secret_io_src = Path("src/secret_io.rs").read_text()
+updater_src = Path("src/updater/mod.rs").read_text()
+doctor_src = Path("src/cli_doctor.rs").read_text()
+doctor_checks_src = Path("src/cli_doctor_checks.rs").read_text()
+main_tests_src = Path("src/main_tests.rs").read_text()
+
+errors = []
+for tok in ("pub(crate) fn audit_secret_files", "pub(crate) fn check_secret_files_preflight"):
+    if tok not in secret_io_src:
+        errors.append(f"src/secret_io.rs missing `{tok}`")
+
+if "check_secret_files_preflight(" not in updater_src:
+    errors.append("src/updater/mod.rs must call check_secret_files_preflight before swapping/restarting")
+
+if "check_secret_files(" not in doctor_src or "fn check_secret_files(" not in doctor_checks_src:
+    errors.append("cli_doctor must expose and run check_secret_files")
+
+if not re.search(r"#\[test\]\s*fn\s+secret_files_preflight_blocks_symlink_and_invalid_without_leaking_secret\s*\(", main_tests_src):
+    errors.append("src/main_tests.rs missing active #[test] secret_files_preflight_blocks_symlink_and_invalid_without_leaking_secret")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("updater preflight & doctor secret-file stability invariants verified")
+PY
+)"; then
+  pass "47/47: Secret-path stability pre-flight gate & doctor check ($SEC_OUT)"
+else
+  fail "47/47: Secret-path stability pre-flight gate & doctor check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 46 guardrails PASSED."
+echo "All 47 guardrails PASSED."

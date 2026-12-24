@@ -320,3 +320,153 @@ pub(crate) fn read_icon_file_safe(path: &Path) -> Option<Vec<u8>> {
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SecretFilesAudit {
+    pub warnings: Vec<String>,
+    pub summary: String,
+}
+
+fn inspect_secret_file(
+    path: &Path,
+    label: &str,
+    expect_url: bool,
+) -> Result<Option<(String, bool)>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "{label} ({}) metadata could not be read ({:?})",
+                path.display(),
+                e.kind()
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "{label} ({}) is a symlink — mini-mcpd refuses symlinks and would silently rotate your MCP URL on restart; replace it with a 0600 regular file",
+            path.display()
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "{label} ({}) is not a regular file",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_SECRET_FILE_BYTES {
+        return Err(format!(
+            "{label} ({}) exceeds {} byte limit",
+            path.display(),
+            MAX_SECRET_FILE_BYTES
+        ));
+    }
+    let content = read_bounded_regular_utf8(path, MAX_SECRET_FILE_BYTES).map_err(|e| {
+        format!(
+            "{label} ({}) could not be read safely ({:?})",
+            path.display(),
+            e.kind()
+        )
+    })?;
+    let seg = if expect_url {
+        split_capability_url(&content)
+            .map(|(_, seg)| seg)
+            .ok_or_else(|| {
+                format!(
+                    "{label} ({}) does not contain a valid http(s)://.../secret-path URL",
+                    path.display()
+                )
+            })?
+    } else {
+        normalize_secret_path(&content)
+            .ok_or_else(|| format!("{label} ({}) is empty or invalid", path.display()))?
+    };
+
+    #[cfg(unix)]
+    let permissive = {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o077) != 0
+    };
+    #[cfg(not(unix))]
+    let permissive = false;
+
+    Ok(Some((seg, permissive)))
+}
+
+/// Audit `mcp-url.txt` and `secret-path` without following symlinks or leaking secret bytes.
+/// Returns `Err(errors)` if any existing file is unsafe/unreadable/invalid (which would cause
+/// silent secret-path rotation on restart).
+pub(crate) fn audit_secret_files(
+    url_file: &Path,
+    persisted_secret_file: &Path,
+) -> Result<SecretFilesAudit, Vec<String>> {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    let url_res = match inspect_secret_file(url_file, "mcp-url.txt", true) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    };
+    let persisted_res = match inspect_secret_file(persisted_secret_file, "secret-path", false) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    };
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    if let Some((_, true)) = &url_res {
+        warnings.push(format!(
+            "mcp-url.txt ({}) is group/world-accessible (recommend chmod 0600)",
+            url_file.display()
+        ));
+    }
+    if let Some((_, true)) = &persisted_res {
+        warnings.push(format!(
+            "secret-path ({}) is group/world-accessible (recommend chmod 0600)",
+            persisted_secret_file.display()
+        ));
+    }
+    if let (Some((u_seg, _)), Some((p_seg, _))) = (&url_res, &persisted_res) {
+        if u_seg != p_seg {
+            warnings.push(
+                "mcp-url.txt and secret-path contain different secret paths (mcp-url.txt takes precedence; remove stale secret-path to avoid drift)"
+                    .to_string(),
+            );
+        }
+    }
+
+    let summary = match (&url_res, &persisted_res) {
+        (Some(_), Some(_)) => "mcp-url.txt and secret-path valid (regular files)".to_string(),
+        (Some(_), None) => "mcp-url.txt valid (regular file)".to_string(),
+        (None, Some(_)) => "secret-path valid (regular file)".to_string(),
+        (None, None) => {
+            "no secret files yet (fresh install; 0600 secret-path will be generated on first start)"
+                .to_string()
+        }
+    };
+
+    Ok(SecretFilesAudit { warnings, summary })
+}
+
+/// Fail-closed pre-flight check invoked by the self-updater before swapping the binary
+/// or restarting the daemon, preventing silent secret-path rotation and client 404 lockouts.
+pub(crate) fn check_secret_files_preflight(
+    url_file: &Path,
+    persisted_secret_file: &Path,
+) -> Result<SecretFilesAudit, String> {
+    audit_secret_files(url_file, persisted_secret_file).map_err(|errs| {
+        format!(
+            "Aborting update before restart to prevent silent MCP URL rotation: {}",
+            errs.join("; ")
+        )
+    })
+}
