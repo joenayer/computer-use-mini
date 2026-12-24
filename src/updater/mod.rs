@@ -117,6 +117,11 @@ async fn execute_update_pipeline(
             .ok_or_else(|| anyhow!("extracted archive missing mini-mcpd binary"))?;
 
         apply::verify_staged_binary(&staged_bin, &info.tag_name).await?;
+        crate::secret_io::check_secret_files_preflight(
+            &crate::url_file_path(),
+            &crate::config_dir().join("secret-path"),
+        )
+        .map_err(|msg| anyhow!("{msg}"))?;
 
         let (ext_updated, ext_warning) = if auto_cfg.auto_reload_extension {
             match apply::update_extension_if_enabled(

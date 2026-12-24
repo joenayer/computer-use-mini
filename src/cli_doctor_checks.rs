@@ -283,3 +283,18 @@ pub(super) fn check_mcp_clients() -> DoctorCheck {
     let items = inspect_all_clients(DEFAULT_MCP_SERVER_NAME);
     classify_mcp_clients(&items)
 }
+
+pub(in crate::cli) fn check_secret_files(
+    url_file: &std::path::Path,
+    persisted_secret_file: &std::path::Path,
+) -> DoctorCheck {
+    match crate::secret_io::audit_secret_files(url_file, persisted_secret_file) {
+        Err(errors) => DoctorCheck::new("secret_files", DoctorStatus::Fail, errors.join("; ")),
+        Ok(audit) if !audit.warnings.is_empty() => DoctorCheck::new(
+            "secret_files",
+            DoctorStatus::Warn,
+            audit.warnings.join("; "),
+        ),
+        Ok(audit) => DoctorCheck::new("secret_files", DoctorStatus::Pass, audit.summary),
+    }
+}

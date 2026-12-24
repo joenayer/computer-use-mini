@@ -715,3 +715,86 @@ fn read_secret_path_from_rejects_dangling_symlink_and_invalid_utf8() {
         );
     }
 }
+
+#[test]
+fn secret_files_preflight_blocks_symlink_and_invalid_without_leaking_secret() {
+    let td = MainIoTestDir::new("preflight-secret");
+    let url_file = td.path.join("mcp-url.txt");
+    let persisted = td.path.join("secret-path");
+
+    // Fresh install (neither file exists) passes cleanly.
+    let fresh = crate::secret_io::check_secret_files_preflight(&url_file, &persisted)
+        .expect("fresh install should pass preflight");
+    assert!(fresh.warnings.is_empty());
+
+    // Invalid/malformed mcp-url.txt fails closed without leaking file contents.
+    fs::write(&url_file, "not-a-valid-url-super-secret-token-xyz\n").unwrap();
+    let err = crate::secret_io::check_secret_files_preflight(&url_file, &persisted)
+        .expect_err("malformed mcp-url.txt must block update before restart");
+    assert!(err.contains("Aborting update before restart"));
+    assert!(!err.contains("super-secret-token-xyz"));
+
+    // Oversized mcp-url.txt fails closed.
+    let big = format!(
+        "https://mini.example.com/mcp-big{}",
+        " ".repeat(MAX_SECRET_FILE_BYTES as usize)
+    );
+    fs::write(&url_file, big).unwrap();
+    let err_big = crate::secret_io::check_secret_files_preflight(&url_file, &persisted)
+        .expect_err("oversized mcp-url.txt must block update before restart");
+    assert!(err_big.contains("exceeds"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real_target = td.path.join("real-url.txt");
+        fs::write(
+            &real_target,
+            "https://mini.example.com/mcp-live-secret-999\n",
+        )
+        .unwrap();
+        let _ = fs::remove_file(&url_file);
+        symlink(&real_target, &url_file).unwrap();
+
+        let err_sym = crate::secret_io::check_secret_files_preflight(&url_file, &persisted)
+            .expect_err("symlinked mcp-url.txt must block update before restart");
+        assert!(err_sym.contains("symlink"));
+        assert!(!err_sym.contains("mcp-live-secret-999"));
+    }
+}
+
+#[test]
+fn secret_files_audit_warns_on_divergence_and_passes_clean_regular_files() {
+    let td = MainIoTestDir::new("audit-secret");
+    let url_file = td.path.join("mcp-url.txt");
+    let persisted = td.path.join("secret-path");
+
+    fs::write(&url_file, "https://mini.example.com/mcp-alpha-secret-111\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&url_file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let ok = crate::secret_io::audit_secret_files(&url_file, &persisted)
+        .expect("0600 regular mcp-url.txt must pass");
+    assert!(
+        ok.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        ok.warnings
+    );
+
+    // Divergent secret-path produces a warning without leaking either secret.
+    fs::write(&persisted, "/mcp-beta-secret-222\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&persisted, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let div = crate::secret_io::audit_secret_files(&url_file, &persisted)
+        .expect("valid regular files with drift should warn, not fail");
+    assert_eq!(div.warnings.len(), 1);
+    assert!(div.warnings[0].contains("different secret paths"));
+    assert!(!div.warnings[0].contains("mcp-alpha-secret-111"));
+    assert!(!div.warnings[0].contains("mcp-beta-secret-222"));
+}
