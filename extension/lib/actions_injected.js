@@ -475,51 +475,51 @@ function injectedExecuteSteps(steps) {
     const raw = rawKey === undefined || rawKey === null ? "Enter" : rawKey;
     const trimmed = raw === " " ? " " : raw.trim();
     if (!trimmed) throw new Error("press_key 'key' must not be empty");
-    const modSet = new Set(
-      Array.isArray(step.modifiers)
-        ? step.modifiers.map((m) => String(m || "").toLowerCase())
-        : []
-    );
-    let ctrlKey = Boolean(step.ctrl || step.ctrlKey || modSet.has("ctrl") || modSet.has("control"));
-    let altKey = Boolean(step.alt || step.altKey || modSet.has("alt"));
-    let shiftKey = Boolean(step.shift || step.shiftKey || modSet.has("shift"));
-    let metaKey = Boolean(step.meta || step.metaKey || modSet.has("meta") || modSet.has("cmd") || modSet.has("command"));
+    let ctrlKey = false, altKey = false, shiftKey = false, metaKey = false;
     const applyMod = (tok) => {
-      const m = tok.toLowerCase();
+      const m = tok.trim().toLowerCase();
       if (m === "ctrl" || m === "control") { ctrlKey = true; return true; }
       if (m === "alt" || m === "option") { altKey = true; return true; }
       if (m === "shift") { shiftKey = true; return true; }
       if (m === "meta" || m === "cmd" || m === "command") { metaKey = true; return true; }
       return false;
     };
-    const canon = (k) => {
-      const map = { esc: "Escape", escape: "Escape", enter: "Enter", return: "Enter", tab: "Tab", backspace: "Backspace", del: "Delete", delete: "Delete", space: " ", spacebar: " ", up: "ArrowUp", arrowup: "ArrowUp", down: "ArrowDown", arrowdown: "ArrowDown", left: "ArrowLeft", arrowleft: "ArrowLeft", right: "ArrowRight", arrowright: "ArrowRight", home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown" };
-      return map[k.toLowerCase()] || k;
-    };
+    if (step.modifiers !== undefined && step.modifiers !== null) {
+      if (!Array.isArray(step.modifiers)) throw new Error("press_key 'modifiers' must be an array of modifier strings");
+      for (let i = 0; i < step.modifiers.length; i++) {
+        const item = step.modifiers[i];
+        if (typeof item !== "string") throw new Error(`press_key 'modifiers[${i}]' must be a modifier string`);
+        if (!applyMod(item)) throw new Error(`unknown modifier '${item}' in press_key 'modifiers'`);
+      }
+    }
+    for (const [k, m] of [["ctrl","ctrl"],["ctrlKey","ctrl"],["alt","alt"],["altKey","alt"],["shift","shift"],["shiftKey","shift"],["meta","meta"],["metaKey","meta"]]) {
+      if (step[k] !== undefined && step[k] !== null) {
+        if (typeof step[k] !== "boolean") throw new Error(`press_key '${k}' must be a boolean`);
+        if (step[k]) applyMod(m);
+      }
+    }
+    if (step.code !== undefined && step.code !== null && (typeof step.code !== "string" || !step.code.trim())) {
+      throw new Error("press_key 'code' must be a non-empty string");
+    }
+    const canon = (k) => ({ esc: "Escape", escape: "Escape", enter: "Enter", return: "Enter", tab: "Tab", backspace: "Backspace", del: "Delete", delete: "Delete", space: " ", spacebar: " ", up: "ArrowUp", arrowup: "ArrowUp", down: "ArrowDown", arrowdown: "ArrowDown", left: "ArrowLeft", arrowleft: "ArrowLeft", right: "ArrowRight", arrowright: "ArrowRight", home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown" }[k.toLowerCase()] || k);
     let finalKey = trimmed;
     if (trimmed !== "+" && trimmed !== " ") {
       if (trimmed.endsWith("++")) {
-        const prefix = trimmed.slice(0, -2);
-        const parts = prefix.split("+").map((t) => t.trim());
-        if (!prefix.trim() || parts.some((p) => !p)) {
-          throw new Error(`malformed key chord '${raw}'`);
-        }
-        for (const tok of parts) {
-          if (!applyMod(tok)) throw new Error(`unknown modifier '${tok}' in key chord '${raw}'`);
-        }
+        const prefix = trimmed.slice(0, -2), parts = prefix.split("+").map((t) => t.trim());
+        if (!prefix.trim() || parts.some((p) => !p)) throw new Error(`malformed key chord '${raw}'`);
+        for (const tok of parts) if (!applyMod(tok)) throw new Error(`unknown modifier '${tok}' in key chord '${raw}'`);
         finalKey = "+";
       } else if (trimmed.includes("+")) {
         const parts = trimmed.split("+").map((t) => t.trim());
         if (parts.some((p) => !p)) throw new Error(`malformed key chord '${raw}'`);
-        for (let idx = 0; idx < parts.length - 1; idx++) {
-          if (!applyMod(parts[idx])) throw new Error(`unknown modifier '${parts[idx]}' in key chord '${raw}'`);
-        }
+        for (let idx = 0; idx < parts.length - 1; idx++) if (!applyMod(parts[idx])) throw new Error(`unknown modifier '${parts[idx]}' in key chord '${raw}'`);
         finalKey = canon(parts[parts.length - 1]);
       } else {
         finalKey = canon(trimmed);
       }
     }
-    return { key: finalKey, code: step.code || (finalKey === " " ? "Space" : finalKey), ctrlKey, altKey, shiftKey, metaKey };
+    if (shiftKey && !ctrlKey && !altKey && !metaKey && finalKey.length === 1 && /[a-z]/i.test(finalKey)) finalKey = finalKey.toUpperCase();
+    return { key: finalKey, code: step.code ? step.code.trim() : (finalKey === " " ? "Space" : finalKey), ctrlKey, altKey, shiftKey, metaKey };
   }
 
   function dispatchKey(el, key, step) {

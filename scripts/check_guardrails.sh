@@ -3111,9 +3111,50 @@ else
   fail "61/61: CDP/MV3 pointer/scroll x/y coordinate & selector strict validation parity check failed"
 fi
 
+if ACT13_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+transport = (root / "src/browser/transport.rs").read_text()
+ops = (root / "src/browser/act_cdp_ops.rs").read_text()
+inj = (root / "extension/lib/actions_injected.js").read_text()
+
+errors = []
+for needle in (
+    "pub(super) fn parse_modifiers_strict(",
+    "press_key 'modifiers' must be an array of modifier strings",
+    "press_key 'code' must be a non-empty string",
+    "if let Ok(mods) = parse_modifiers_strict(step)",
+):
+    if needle not in transport:
+        errors.append(f"src/browser/transport.rs missing `{needle}`")
+if "press_key 'key' must be a string" not in ops or "chord.code.as_deref()" not in ops:
+    errors.append("src/browser/act_cdp_ops.rs missing strict non-string key or code override handling")
+for needle in (
+    "press_key 'modifiers' must be an array of modifier strings",
+    "press_key 'code' must be a non-empty string",
+    "must be a boolean",
+    "finalKey.toUpperCase()",
+):
+    if needle not in inj:
+        errors.append(f"extension/lib/actions_injected.js missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 press_key strict modifiers/flags/code & Shift+letter parity verified")
+PY
+)"; then
+  pass "62/62: CDP/MV3 press_key strict modifiers/flags/code & Shift+letter parity ($ACT13_OUT)"
+else
+  fail "62/62: CDP/MV3 press_key strict modifiers/flags/code & Shift+letter parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 61 guardrails PASSED."
+echo "All 62 guardrails PASSED."
 
