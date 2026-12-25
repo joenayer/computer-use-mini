@@ -136,6 +136,8 @@ pub(super) fn target_entry_js(step: &Value) -> Result<String> {
     }
 }
 
+const CDP_IS_DISABLED_JS: &str = r#"(el.disabled === true || (el.matches && el.matches(':disabled')) || (function(n){const seen=new Set();let c=n;while(c&&!seen.has(c)){seen.add(c);if(c.nodeType===1&&(c.inert===true||(c.hasAttribute&&c.hasAttribute('inert'))||(c.getAttribute&&c.getAttribute('aria-disabled')==='true')))return true;let next=c.assignedSlot||c.parentElement;if(!next&&c.getRootNode){const r=c.getRootNode();if(r&&r!==c&&r.nodeType===11&&r.host)next=r.host;}c=next||null;}return false;})(el))"#;
+
 pub(super) fn locate_element_center_js(target_entry: &str, force: bool) -> String {
     let force_js = if force { "true" } else { "false" };
     format!(
@@ -143,7 +145,7 @@ pub(super) fn locate_element_center_js(target_entry: &str, force: bool) -> Strin
             const entry = {target_entry};
             if (!entry || !entry.el) return null;
             const el = entry.el;
-            if (!{force_js} && (el.disabled === true || (el.matches && el.matches(':disabled')) || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('[aria-disabled="true"]')))) {{
+            if (!{force_js} && {CDP_IS_DISABLED_JS}) {{
                 return {{
                     ok: false,
                     disabled: true,
@@ -283,7 +285,7 @@ pub(super) fn focus_and_clear_js(
             const entry = {target_entry};
             if (!entry || !entry.el) return {{ok: false, handled: false}};
             const el = entry.el;
-            if (!{force_js} && (el.disabled === true || (el.matches && el.matches(':disabled')) || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('[aria-disabled="true"]')))) {{
+            if (!{force_js} && {CDP_IS_DISABLED_JS}) {{
                 return {{
                     ok: false,
                     disabled: true,
@@ -391,7 +393,7 @@ pub(super) fn select_option_js(target_entry: &str, value: &str, force: bool) -> 
             const entry = {target_entry};
             if (!entry || !entry.el) return {{ok: false, reason: 'element not found'}};
             const el = entry.el;
-            if (!{force_js} && (el.disabled === true || (el.matches && el.matches(':disabled')) || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('[aria-disabled="true"]')))) {{
+            if (!{force_js} && {CDP_IS_DISABLED_JS}) {{
                 return {{
                     ok: false,
                     disabled: true,
@@ -964,5 +966,27 @@ mod tests {
             "null",
             "parse_step_ref must reject signed numeric strings"
         );
+    }
+
+    #[test]
+    fn disabled_checks_traverse_shadow_hosts_and_inert_ancestors() {
+        let locate = locate_element_center_js("window.__mcpRefMap[1]", false);
+        let fill = focus_and_clear_js("window.__mcpRefMap[1]", true, Some("hi"), false).unwrap();
+        let select = select_option_js("window.__mcpRefMap[1]", "Opt", false).unwrap();
+        for (name, js) in [("locate", locate), ("fill", fill), ("select", select)] {
+            for tok in [
+                "getRootNode",
+                "r.nodeType===11&&r.host",
+                "assignedSlot",
+                "new Set()",
+                "hasAttribute('inert')",
+                "c.inert===true",
+            ] {
+                assert!(
+                    js.contains(tok),
+                    "{name} JS must include shadow/inert check {tok}"
+                );
+            }
+        }
     }
 }

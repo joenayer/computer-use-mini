@@ -118,6 +118,12 @@ pub(super) fn compute_micro_delta(
 
 const SUPPORTED_BROWSER_ACTIONS: &str = "click, double_click, right_click, hover, drag, fill, type, press_key, select, upload, dialog, scroll, wait_ms, navigate, wait_for, emulate, block_urls";
 
+pub(super) fn is_retryable_actionability_block(blocked: &Value) -> bool {
+    blocked.get("ok").and_then(|v| v.as_bool()) == Some(false)
+        && (blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+            || blocked.get("occluded").and_then(|v| v.as_bool()) == Some(true))
+}
+
 pub(super) fn parse_cdp_frame_ref(raw_ref: &str) -> (Option<usize>, String) {
     let trimmed = raw_ref.trim();
     let inner = trimmed
@@ -394,7 +400,7 @@ impl BrowserEngine {
                         .map_err(|e| ctx.err(action, e))?
                     {
                         LocateOutcome::Blocked(blocked) => {
-                            if blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+                            if is_retryable_actionability_block(&blocked)
                                 && deadline.is_some_and(|dl| tokio::time::Instant::now() < dl)
                             {
                                 tokio::time::sleep(Duration::from_millis(
@@ -494,7 +500,7 @@ impl BrowserEngine {
                 if let Some(val) = res.pointer("/result/value") {
                     match classify_text_focus_result(action, val) {
                         TextFocusOutcome::Blocked(blocked) => {
-                            if blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+                            if is_retryable_actionability_block(&blocked)
                                 && deadline.is_some_and(|dl| tokio::time::Instant::now() < dl)
                             {
                                 tokio::time::sleep(Duration::from_millis(
@@ -592,7 +598,7 @@ impl BrowserEngine {
             match classify_select_result(&out_v) {
                 SelectOutcome::Selected(payload) => return Ok(payload),
                 SelectOutcome::Blocked(blocked) => {
-                    if blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+                    if is_retryable_actionability_block(&blocked)
                         && deadline.is_some_and(|dl| tokio::time::Instant::now() < dl)
                     {
                         tokio::time::sleep(Duration::from_millis(SELECTOR_AUTOWAIT_POLL_MS)).await;
@@ -870,5 +876,21 @@ mod tests {
             resolve_step_target_js(&json!({"action": "click", "ref": "f2:9"})).unwrap();
         assert_eq!(fidx, Some(2));
         assert!(js.contains("__mcpRefMap[9]"));
+    }
+
+    #[test]
+    fn is_retryable_actionability_block_covers_disabled_and_occluded() {
+        assert!(is_retryable_actionability_block(
+            &json!({"action": "click", "ok": false, "disabled": true})
+        ));
+        assert!(is_retryable_actionability_block(
+            &json!({"action": "click", "ok": false, "occluded": true})
+        ));
+        assert!(!is_retryable_actionability_block(
+            &json!({"action": "click", "ok": false, "error": "other"})
+        ));
+        assert!(!is_retryable_actionability_block(
+            &json!({"action": "click", "ok": true})
+        ));
     }
 }

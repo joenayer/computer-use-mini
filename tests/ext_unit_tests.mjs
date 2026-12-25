@@ -7,6 +7,7 @@ import {
   mergeChildFrameSnapshots,
 } from "../extension/lib/frame_routing.js";
 import { injectedExecuteSteps } from "../extension/lib/actions_injected.js";
+import * as actionsNav from "../extension/lib/actions_nav.js";
 import { injectedProbeBlockersCleared } from "../extension/lib/actions_cdp.js";
 import {
   applyTabListFilterAndLimit,
@@ -2399,6 +2400,143 @@ await testAsync("actions_injected: strict numeric ref parsing, disabled type fai
     assert.equal(ambigFp.ok, false, "ambiguous >=2 fingerprint matches must not heal");
     assert.equal(ambigFp.steps[0].stale_ref, true, "ambiguous fingerprint must report stale_ref: true");
     assert.equal(ambigFp.steps[0].candidate_count, 2, "ambiguous fingerprint must short-circuit at candidate_count 2");
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
+test("actions_nav + actions_injected: retryable actionability, top-level stop_on_error, shadow-host aria-disabled & inert", () => {
+  assert.equal(typeof actionsNav.isRetryableActionabilityFailure, "function", "actions_nav must export isRetryableActionabilityFailure");
+  assert.equal(typeof actionsNav.shouldStopOnError, "function", "actions_nav must export shouldStopOnError");
+
+  assert.equal(actionsNav.isRetryableActionabilityFailure({ ok: false, disabled: true }), true);
+  assert.equal(actionsNav.isRetryableActionabilityFailure({ ok: false, occluded: true }), true);
+  assert.equal(actionsNav.isRetryableActionabilityFailure({ ok: false, error: "click failed: element not found" }), true);
+  assert.equal(actionsNav.isRetryableActionabilityFailure({ ok: false, error: "Invalid ref" }), false);
+  assert.equal(actionsNav.isRetryableActionabilityFailure({ ok: true, disabled: true }), false);
+
+  assert.equal(actionsNav.shouldStopOnError({}, {}), true);
+  assert.equal(actionsNav.shouldStopOnError({}, { stop_on_error: false }), false);
+  assert.equal(actionsNav.shouldStopOnError({ stop_on_error: null }, { stop_on_error: false }), false);
+  assert.equal(actionsNav.shouldStopOnError({ stop_on_error: true }, { stop_on_error: false }), true);
+  assert.equal(actionsNav.shouldStopOnError({ stop_on_error: false }, { stop_on_error: true }), false);
+
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  try {
+    const doc = {
+      title: "ShadowTest",
+      body: { textContent: "" },
+      activeElement: null,
+      defaultView: null,
+      elementFromPoint() { return inertBtn; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getElementsByTagName() { return []; },
+    };
+    const shadowHost = {
+      nodeType: 1,
+      parentElement: null,
+      getAttribute(k) { return k === "aria-disabled" ? "true" : null; },
+      hasAttribute() { return false; },
+      getRootNode() { return doc; },
+    };
+    const shadowRoot = { nodeType: 11, host: shadowHost };
+    const shadowBtn = {
+      nodeType: 1,
+      tagName: "BUTTON",
+      isConnected: true,
+      disabled: false,
+      parentElement: null,
+      getRootNode() { return shadowRoot; },
+      getAttribute() { return null; },
+      hasAttribute() { return false; },
+      matches() { return false; },
+      closest() { return null; },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { left: 10, top: 10, width: 80, height: 30, right: 90, bottom: 40 }; },
+      focus() {},
+      click() {},
+      dispatchEvent() { return true; },
+    };
+    const inertWrapper = {
+      nodeType: 1,
+      inert: true,
+      parentElement: null,
+      getAttribute() { return null; },
+      hasAttribute(k) { return k === "inert"; },
+      getRootNode() { return doc; },
+    };
+    const inertBtn = {
+      ...shadowBtn,
+      parentElement: inertWrapper,
+      getRootNode() { return doc; },
+    };
+    const slotEl = {
+      nodeType: 1,
+      parentElement: inertWrapper,
+      getAttribute() { return null; },
+      hasAttribute() { return false; },
+      getRootNode() { return doc; },
+    };
+    const slottedBtn = {
+      ...shadowBtn,
+      parentElement: null,
+      assignedSlot: slotEl,
+      getRootNode() { return doc; },
+    };
+    const detachedAnchor = {
+      ...shadowBtn,
+      tagName: "A",
+      host: "example.com",
+      parentElement: null,
+      getRootNode() { return detachedAnchor; },
+    };
+    const win = {
+      location: { href: "https://example.com" },
+      innerWidth: 1280,
+      innerHeight: 800,
+      __mcpRefMap: new Map([["1", shadowBtn], ["2", inertBtn], ["3", slottedBtn], ["4", detachedAnchor]]),
+      getComputedStyle() { return { display: "block", visibility: "visible", opacity: "1" }; },
+      Event: class { constructor(t) { this.type = t; } },
+      InputEvent: class { constructor(t) { this.type = t; } },
+      KeyboardEvent: class { constructor(t) { this.type = t; } },
+      PointerEvent: class { constructor(t) { this.type = t; } },
+      MouseEvent: class { constructor(t) { this.type = t; } },
+      HTMLInputElement: { prototype: {} },
+      HTMLTextAreaElement: { prototype: {} },
+      HTMLSelectElement: { prototype: {} },
+    };
+    doc.defaultView = win;
+    shadowBtn.ownerDocument = doc;
+    inertBtn.ownerDocument = doc;
+    globalThis.window = win;
+    globalThis.document = doc;
+    globalThis.location = win.location;
+
+    const rShadow = injectedExecuteSteps([{ action: "click", ref: 1 }]);
+    assert.equal(rShadow.ok, false, "click inside aria-disabled shadow host must fail");
+    assert.equal(rShadow.steps[0].disabled, true, "click inside aria-disabled shadow host must report disabled: true");
+
+    const rInert = injectedExecuteSteps([{ action: "click", ref: 2 }]);
+    assert.equal(rInert.ok, false, "click inside inert ancestor must fail");
+    assert.equal(rInert.steps[0].disabled, true, "click inside inert ancestor must report disabled: true");
+
+    const rInertForced = injectedExecuteSteps([{ action: "click", ref: 2, force: true }]);
+    assert.equal(rInertForced.ok, true, "click inside inert ancestor with force: true must proceed");
+
+    const rSlotted = injectedExecuteSteps([{ action: "click", ref: 3 }]);
+    assert.equal(rSlotted.ok, false, "click on element slotted inside inert ancestor must fail");
+    assert.equal(rSlotted.steps[0].disabled, true, "slotted element under inert ancestor must report disabled: true");
+
+    doc.elementFromPoint = () => detachedAnchor;
+    detachedAnchor.ownerDocument = doc;
+    slottedBtn.ownerDocument = doc;
+    const rAnchor = injectedExecuteSteps([{ action: "click", ref: 4 }]);
+    assert.equal(rAnchor.ok, true, "detached anchor with string host must not crash or loop in isAncDisabled");
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;

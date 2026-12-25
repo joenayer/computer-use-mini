@@ -647,7 +647,7 @@ function injectedExecuteSteps(steps) {
       }
       const el = target.el;
       const withMeta = (res) => (target.re_resolved ? { ...res, re_resolved: true } : res);
-      const isDisabled = el.disabled === true || (el.matches && el.matches(":disabled")) || (el.getAttribute && el.getAttribute("aria-disabled") === "true") || Boolean(el.closest && el.closest('[aria-disabled="true"]'));
+      const isDisabled = el.disabled === true || (el.matches && el.matches(":disabled")) || (function isAncDisabled(n) { const seen = new Set(); let c = n; while (c && !seen.has(c)) { seen.add(c); if (c.nodeType === 1 && (c.inert === true || (c.hasAttribute && c.hasAttribute("inert")) || (c.getAttribute && c.getAttribute("aria-disabled") === "true"))) return true; let next = c.assignedSlot || c.parentElement; if (!next && c.getRootNode) { const r = c.getRootNode(); if (r && r !== c && r.nodeType === 11 && r.host) next = r.host; } c = next || null; } return false; })(el);
       if (isDisabled && step.force !== true && (action === "click" || action === "double_click" || action === "right_click" || action === "fill" || action === "type" || action === "select")) {
         results.push(withMeta({
           index: i, action, ok: false, disabled: true,

@@ -6,11 +6,12 @@ use super::{parse_observe_mode, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
-fn step_should_halt_batch(step: &Value, step_res: &Value) -> bool {
+fn step_should_halt_batch(step: &Value, args: &Value, step_res: &Value) -> bool {
     let failed = step_res.get("ok").and_then(|v| v.as_bool()) == Some(false);
     let stop_on_error = step
         .get("stop_on_error")
         .and_then(|v| v.as_bool())
+        .or_else(|| args.get("stop_on_error").and_then(|v| v.as_bool()))
         .unwrap_or(true);
     failed && stop_on_error
 }
@@ -71,7 +72,7 @@ impl BrowserEngine {
             } else {
                 dialog_blocked = false;
             }
-            let halt_on_fail = step_should_halt_batch(step, &step_res);
+            let halt_on_fail = step_should_halt_batch(step, args, &step_res);
             step_results.push(step_res);
             if halt_on_fail {
                 break;
@@ -135,15 +136,46 @@ mod tests {
 
     #[test]
     fn step_should_halt_batch_stops_on_disabled_and_occluded_unless_opted_out() {
+        let top_default = json!({});
+        let top_continue = json!({"stop_on_error": false});
         let step_default = json!({"action": "click", "ref": 1});
         let step_continue = json!({"action": "click", "ref": 1, "stop_on_error": false});
+        let step_null_stop = json!({"action": "click", "ref": 1, "stop_on_error": null});
+        let step_force_stop = json!({"action": "click", "ref": 1, "stop_on_error": true});
         let disabled = json!({"action": "click", "ok": false, "disabled": true});
         let occluded = json!({"action": "click", "ok": false, "occluded": true});
         let ok = json!({"action": "click", "ok": true});
 
-        assert!(step_should_halt_batch(&step_default, &disabled));
-        assert!(step_should_halt_batch(&step_default, &occluded));
-        assert!(!step_should_halt_batch(&step_continue, &disabled));
-        assert!(!step_should_halt_batch(&step_default, &ok));
+        assert!(step_should_halt_batch(
+            &step_default,
+            &top_default,
+            &disabled
+        ));
+        assert!(step_should_halt_batch(
+            &step_default,
+            &top_default,
+            &occluded
+        ));
+        assert!(!step_should_halt_batch(
+            &step_continue,
+            &top_default,
+            &disabled
+        ));
+        assert!(!step_should_halt_batch(
+            &step_default,
+            &top_continue,
+            &disabled
+        ));
+        assert!(!step_should_halt_batch(
+            &step_null_stop,
+            &top_continue,
+            &disabled
+        ));
+        assert!(step_should_halt_batch(
+            &step_force_stop,
+            &top_continue,
+            &disabled
+        ));
+        assert!(!step_should_halt_batch(&step_default, &top_default, &ok));
     }
 }

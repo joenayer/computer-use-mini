@@ -2556,9 +2556,9 @@ if errors:
 print("CDP ref auto-healing, string refs, frame-error mapping & late-reject guard verified")
 PY
 )"; then
-  pass "49/50: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard ($HEAL_OUT)"
+  pass "49/51: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard ($HEAL_OUT)"
 else
-  fail "49/50: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard check failed"
+  fail "49/51: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard check failed"
 fi
 
 if ACT_OUT="$(python3 - <<'PY'
@@ -2599,13 +2599,67 @@ if errors:
 print("CDP + MV3 actionability, disabled/force parity & strict ref parsing verified")
 PY
 )"; then
-  pass "50/50: CDP + MV3 actionability, disabled/force parity & strict ref parsing ($ACT_OUT)"
+  pass "50/51: CDP + MV3 actionability, disabled/force parity & strict ref parsing ($ACT_OUT)"
 else
-  fail "50/50: CDP + MV3 actionability, disabled/force parity & strict ref parsing check failed"
+  fail "50/51: CDP + MV3 actionability, disabled/force parity & strict ref parsing check failed"
+fi
+
+if ACT2_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+act_rs = Path("src/browser/act.rs").read_text()
+act_steps = Path("src/browser/act_steps.rs").read_text()
+dom_js = Path("src/browser/dom_js.rs").read_text()
+actions_nav = Path("extension/lib/actions_nav.js").read_text()
+actions_js = Path("extension/lib/actions.js").read_text()
+injected = Path("extension/lib/actions_injected.js").read_text()
+
+errors = []
+if '.and_then(|v| v.as_bool())\n        .or_else(|| args.get("stop_on_error").and_then(|v| v.as_bool()))' not in act_rs:
+    errors.append("src/browser/act.rs step_should_halt_batch must parse step stop_on_error as_bool before falling back to args")
+if "fn is_retryable_actionability_block(" not in act_steps or act_steps.count("is_retryable_actionability_block(&blocked)") < 3:
+    errors.append("src/browser/act_steps.rs must poll retryable actionability blocks (disabled/occluded) in pointer/text/select")
+cdp_disabled_m = re.search(r"const CDP_IS_DISABLED_JS: &str = r#\"([^\n]+)\"#;", dom_js)
+if not cdp_disabled_m:
+    errors.append("src/browser/dom_js.rs missing CDP_IS_DISABLED_JS constant")
+else:
+    cdp_disabled = cdp_disabled_m.group(1)
+    for pat in (r"new Set\(\)", r"assignedSlot", r"r\.nodeType===11&&r\.host", r"hasAttribute\(['\"]inert['\"]\)"):
+        if not re.search(pat, cdp_disabled):
+            errors.append(f"src/browser/dom_js.rs CDP_IS_DISABLED_JS missing `{pat}`")
+if "function isRetryableActionabilityFailure(" not in actions_nav or "function shouldStopOnError(" not in actions_nav:
+    errors.append("extension/lib/actions_nav.js must define isRetryableActionabilityFailure and shouldStopOnError")
+if actions_js.count("isRetryableActionabilityFailure(") < 3 or "isRetryableActionabilityFailure(stepRes) && batchResults.length <= k + 1" not in actions_js:
+    errors.append("extension/lib/actions.js must use isRetryableActionabilityFailure across poll, guarded batch, and single-step retries")
+actions_js_nocmt = re.sub(r"//.*", "", actions_js)
+if "shouldStopOnError(" not in actions_js or re.search(r"stop_on_error\s*!==\s*false", actions_js_nocmt):
+    errors.append("extension/lib/actions.js must route all stop_on_error checks through shouldStopOnError(step, params)")
+if 'typeof b.step.stop_on_error !== "boolean"' not in actions_js or 'typeof rawSingleStep.stop_on_error !== "boolean"' not in actions_js:
+    errors.append("extension/lib/actions.js must propagate top-level stop_on_error whenever step stop_on_error is not boolean")
+inj_anc_m = re.search(r"function isAncDisabled\(n\) \{[^\n]+\}", injected)
+if not inj_anc_m:
+    errors.append("extension/lib/actions_injected.js missing isAncDisabled helper")
+else:
+    inj_anc = inj_anc_m.group(0)
+    for pat in (r"new Set\(\)", r"assignedSlot", r"r\.nodeType === 11 && r\.host", r"hasAttribute\(['\"]inert['\"]\)"):
+        if not re.search(pat, inj_anc):
+            errors.append(f"extension/lib/actions_injected.js isAncDisabled missing `{pat}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP + MV3 autowait on disabled/occluded, top-level stop_on_error & shadow/inert parity verified")
+PY
+)"; then
+  pass "51/51: CDP + MV3 autowait on disabled/occluded, top-level stop_on_error & shadow/inert parity ($ACT2_OUT)"
+else
+  fail "51/51: CDP + MV3 autowait on disabled/occluded, top-level stop_on_error & shadow/inert parity check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 50 guardrails PASSED."
+echo "All 51 guardrails PASSED."

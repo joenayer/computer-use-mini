@@ -204,11 +204,29 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
   });
 }
 
+function isRetryableActionabilityFailure(stepRes) {
+  return Boolean(
+    stepRes &&
+      stepRes.ok === false &&
+      (isTargetNotFoundError(stepRes.error) ||
+        stepRes.disabled === true ||
+        stepRes.occluded === true)
+  );
+}
+
+function shouldStopOnError(step, params) {
+  if (typeof step?.stop_on_error === "boolean") return step.stop_on_error;
+  if (typeof params?.stop_on_error === "boolean") return params.stop_on_error;
+  return true;
+}
+
 export {
   ACT_NAV_WAIT_TIMEOUT_MS,
   SPA_AUTO_WAIT_POLL_MS,
   isNavigationContextError,
   isTargetNotFoundError,
+  isRetryableActionabilityFailure,
+  shouldStopOnError,
   resolveAutoWaitMs,
   stepMayNavigate,
   executeScriptNavSafe,
