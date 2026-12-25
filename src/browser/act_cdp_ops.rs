@@ -185,9 +185,7 @@ impl BrowserEngine {
         params: Value,
     ) -> Result<bool> {
         let res = self.dispatch_mouse_dialog_aware(ctx, sess, params).await?;
-        Ok(res
-            .get("dialog_opened")
-            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false)))
+        Ok(is_dialog_opened(&res))
     }
 
     pub(super) async fn dispatch_mouse_click(
@@ -254,7 +252,7 @@ impl BrowserEngine {
                     } else {
                         self.eval_dialog_aware(ctx, sess, &locate_js, true).await?
                     };
-                    if loc.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                    if is_dialog_opened(&loc) {
                         return Ok(None);
                     }
                     if let Some(exc) = loc.get("exceptionDetails") {
@@ -337,7 +335,7 @@ impl BrowserEngine {
                 json!({"type": "mouseMoved", "x": from_x, "y": from_y}),
             )
             .await?;
-        if mv0.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+        if is_dialog_opened(&mv0) {
             return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
         }
         let press = self
@@ -347,7 +345,7 @@ impl BrowserEngine {
                 json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1}),
             )
             .await?;
-        if press.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+        if is_dialog_opened(&press) {
             let _ = self
                 .dispatch_mouse(
                     ctx,
@@ -375,7 +373,7 @@ impl BrowserEngine {
                 Ok(mv) => {
                     last_x = cx;
                     last_y = cy;
-                    if mv.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                    if is_dialog_opened(&mv) {
                         let _ = self
                             .dispatch_mouse(
                                 ctx,
@@ -407,7 +405,7 @@ impl BrowserEngine {
                 json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1}),
             )
             .await?;
-        if rel.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+        if is_dialog_opened(&rel) {
             return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
         }
         Ok(json!({"action": "drag", "ok": true}))
@@ -434,7 +432,7 @@ impl BrowserEngine {
             let deadline = ctx.autowait_deadline();
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
-                if res.get("dialog_opened").is_some() {
+                if is_dialog_opened(&res) {
                     return Ok(
                         json!({"action": "press_key", "ok": false, "blocked_by_dialog": true}),
                     );
@@ -492,7 +490,7 @@ impl BrowserEngine {
                     payload,
                 )
                 .await?;
-            if res.get("dialog_opened").is_some() {
+            if is_dialog_opened(&res) {
                 return Ok(json!({"action": "press_key", "ok": false, "blocked_by_dialog": true}));
             }
         }
@@ -517,7 +515,7 @@ impl BrowserEngine {
         let deadline = ctx.autowait_deadline();
         let resolved_obj_id: Option<String> = loop {
             let chk = self.eval_in_ctx(ctx, sess, &check_js).await?;
-            if chk.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+            if is_dialog_opened(&chk) {
                 break None;
             }
             if let Some(exc) = chk.get("exceptionDetails") {
@@ -561,7 +559,7 @@ impl BrowserEngine {
                         self.eval_dialog_aware(ctx, sess, &resolve_js, false)
                             .await?
                     };
-                    if eval_obj.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                    if is_dialog_opened(&eval_obj) {
                         break None;
                     }
                     if let Some(exc) = eval_obj.get("exceptionDetails") {

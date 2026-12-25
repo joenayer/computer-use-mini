@@ -18,7 +18,7 @@ import {
   verifyTabClaim,
 } from "../extension/lib/tabs.js";
 import { rpcSnapshot } from "../extension/lib/snapshot.js";
-import { agentWindows } from "../extension/lib/state.js";
+import { activeDialogs, agentWindows } from "../extension/lib/state.js";
 
 let passed = 0;
 let failed = 0;
@@ -2945,6 +2945,64 @@ test("actions_injected.js: hover enforces occlusion/visibility parity while allo
       assert.equal(r.ok, false, `non-string key ${JSON.stringify(badKey)} must fail`);
     }
   });
+});
+
+await testAsync("actions.js: wait_for short-circuits on activeDialogs and guards NaN timeout_ms", async () => {
+  const prevChrome = globalThis.chrome;
+  try {
+    const fakeTab = { id: 808, url: "https://example.com/wait-test", title: "Wait", status: "complete" };
+    let execCalls = 0;
+    let throwWithDialog = false;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          if (throwWithDialog) {
+            activeDialogs.set(808, { type: "alert", message: "Mid-probe dialog" });
+            throw new Error("Execution interrupted by dialog");
+          }
+          return [{
+            result: { matched: true, ready_state: "complete", url: fakeTab.url, title: fakeTab.title },
+          }];
+        },
+      },
+    };
+
+    // 1. Active JS dialog at loop top must short-circuit wait_for without invoking executeScript
+    activeDialogs.set(808, { type: "confirm", message: "Delete item?" });
+    const dlgRes = await rpcAct({ tab_id: 808, steps: [{ action: "wait_for", selector: "#done", timeout_ms: 500 }] });
+    assert.equal(dlgRes.ok, false);
+    assert.equal(execCalls, 0, "executeScript must not run when activeDialogs already has a dialog");
+    assert.equal(dlgRes.steps[0].blocked_by_dialog, true, `expected blocked_by_dialog:true, got ${JSON.stringify(dlgRes.steps[0])}`);
+    assert.equal(dlgRes.steps[0].dialog?.type, "confirm");
+    assert.match(dlgRes.steps[0].error || "", /blocked by active confirm dialog/);
+    activeDialogs.delete(808);
+
+    // 2. Dialog opened mid-probe (catch branch) must short-circuit immediately
+    throwWithDialog = true;
+    const catchDlgRes = await rpcAct({ tab_id: 808, steps: [{ action: "wait_for", selector: "#done", timeout_ms: 500 }] });
+    throwWithDialog = false;
+    assert.equal(catchDlgRes.ok, false);
+    assert.equal(execCalls, 1);
+    assert.equal(catchDlgRes.steps[0].blocked_by_dialog, true);
+    assert.equal(catchDlgRes.steps[0].dialog?.type, "alert");
+    assert.match(catchDlgRes.steps[0].error || "", /blocked by active alert dialog/);
+    activeDialogs.delete(808);
+
+    // 3. Non-numeric / empty / boolean / array / Infinity timeout_ms must fall back cleanly
+    for (const badTimeout of ["bad", "", "   ", false, [], Infinity, -Infinity]) {
+      const res = await rpcAct({ tab_id: 808, steps: [{ action: "wait_for", url_contains: "/wait-test", timeout_ms: badTimeout }] });
+      assert.equal(res.ok, true, `timeout_ms=${JSON.stringify(badTimeout)} should fall back cleanly, got ${JSON.stringify(res)}`);
+    }
+  } finally {
+    activeDialogs.delete(808);
+    globalThis.chrome = prevChrome;
+  }
 });
 
 if (failed > 0) {

@@ -255,3 +255,22 @@ fn parse_drag_endpoint_rejects_malformed_refs_and_parse_upload_files_validates_e
     assert!(parse_upload_files(&json!({"files": ["/tmp/a.pdf", "   "]})).is_err());
     assert!(parse_upload_files(&json!({"files": ["/tmp/a.pdf", 123]})).is_err());
 }
+
+#[test]
+fn is_dialog_opened_detects_object_and_true_and_rejects_false_null_missing() {
+    assert!(is_dialog_opened(
+        &json!({"dialog_opened": {"type": "alert", "message": "Confirm?"}})
+    ));
+    assert!(is_dialog_opened(&json!({"dialog_opened": {}})));
+    assert!(is_dialog_opened(&json!({"dialog_opened": true})));
+    assert!(!is_dialog_opened(&json!({"dialog_opened": false})));
+    assert!(!is_dialog_opened(&json!({"dialog_opened": null})));
+    assert!(!is_dialog_opened(&json!({"dialog_opened": ""})));
+    assert!(!is_dialog_opened(&json!({"dialog_opened": "false"})));
+    assert!(!is_dialog_opened(&json!({"dialog_opened": 0})));
+    assert!(!is_dialog_opened(&json!({"dialog_opened": []})));
+    assert!(!is_dialog_opened(&json!({})));
+    assert!(!is_dialog_opened(&json!(null)));
+    assert!(!is_dialog_opened(&json!(true)));
+    assert!(!is_dialog_opened(&json!([])));
+}

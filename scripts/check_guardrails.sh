@@ -2784,7 +2784,7 @@ if "injectedExecuteScroll" not in actions_js:
     errors.append("extension/lib/actions.js must wire injectedExecuteScroll")
 if "pub(super) fn parse_key_chord(" not in transport:
     errors.append("src/browser/transport.rs missing parse_key_chord")
-for needle in ("parse_key_chord(", "focus_and_clear_js(", '"dialog_opened"'):
+for needle in ("parse_key_chord(", "focus_and_clear_js(", "is_dialog_opened("):
     if needle not in act_cdp_ops:
         errors.append(f"src/browser/act_cdp_ops.rs missing `{needle}` in step_press_key")
 if '"press_key"' not in autowait:
@@ -2847,9 +2847,53 @@ else
   fail "55/55: CDP + MV3 hover/dialog parity & act_cdp_ops.rs modular split check failed"
 fi
 
+if ACT7_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+ops = (root / "src/browser/act_cdp_ops.rs").read_text()
+steps = (root / "src/browser/act_steps.rs").read_text()
+actions_js = (root / "extension/lib/actions.js").read_text()
+
+errors = []
+if "fn is_dialog_opened(" not in classify:
+    errors.append("src/browser/act_cdp_classify.rs missing is_dialog_opened helper")
+if "is_dialog_opened(" not in ops or "is_dialog_opened(" not in steps:
+    errors.append("src/browser/act_cdp_ops.rs and act_steps.rs must use is_dialog_opened")
+broken_re = re.compile(
+    r'(?:\.get\("dialog_opened"\)\s*(?:\.and_then\([^)]*as_bool\(\)\)|\?\s*\.as_bool\(\))|\[\s*"dialog_opened"\s*\]\s*\.as_bool\(\))',
+    re.S,
+)
+for rs_file in sorted((root / "src/browser").rglob("*.rs")):
+    if broken_re.search(rs_file.read_text()):
+        errors.append(f"{rs_file} still uses broken boolean-only dialog_opened check (dialog_opened is a JSON object)")
+if 'json!({"action": "select", "ok": false, "blocked_by_dialog": true})' not in steps:
+    errors.append("src/browser/act_steps.rs step_select must return ok:false, blocked_by_dialog:true on dialog_opened")
+wait_for_m = re.search(r"const handleWaitFor = async.*?(?=\n  const |\n  for \(let i = 0)", actions_js, re.S)
+if not wait_for_m:
+    errors.append("extension/lib/actions.js missing handleWaitFor block")
+else:
+    wf = wait_for_m.group(0)
+    if "Number.isFinite(rawTimeout)" not in wf or "blocked_by_dialog: true" not in wf:
+        errors.append("extension/lib/actions.js handleWaitFor must guard NaN timeout_ms and short-circuit on activeDialogs")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("unified dialog_opened object helper & MV3 wait_for dialog/NaN guards verified")
+PY
+)"; then
+  pass "56/56: CDP dialog_opened object helper & MV3 wait_for dialog/NaN parity ($ACT7_OUT)"
+else
+  fail "56/56: CDP dialog_opened object helper & MV3 wait_for dialog/NaN parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 55 guardrails PASSED."
+echo "All 56 guardrails PASSED."
 

@@ -1,6 +1,14 @@
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
+/// Returns `true` when a dialog-aware CDP response reports an opened JavaScript dialog.
+/// `call_tab_cdp_dialog_aware` returns `{"dialog_opened": <object>}` (or `true`), while
+/// absent, `null`, or `false` values must not trigger dialog-blocked handling.
+pub(super) fn is_dialog_opened(val: &Value) -> bool {
+    val.get("dialog_opened")
+        .is_some_and(|v| matches!(v, Value::Object(_) | Value::Bool(true)))
+}
+
 #[derive(Debug)]
 pub(super) enum LocateOutcome {
     Point(f64, f64),
