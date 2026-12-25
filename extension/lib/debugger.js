@@ -112,9 +112,9 @@ async function executeScriptWithDialogGuard(
     ]);
     if (raceResult === SCRIPT_TIMEOUT_SENTINEL) {
       const dlg = activeDialogs.get(tabId) || (await probeDialogViaDebugger(tabId, 600));
-      return { blocked: true, dialog: dlg };
+      return { blocked: Boolean(dlg), dialog: dlg, timedOut: !dlg };
     }
-    return { blocked: false, results: raceResult };
+    return { blocked: false, timedOut: false, results: raceResult };
   } finally {
     if (timerId !== null) clearTimeout(timerId);
   }

@@ -13,6 +13,19 @@ import { waitIfTabPaused } from "./visuals.js";
 import { resolveTab } from "./tabs.js";
 import { injectedExtractText } from "./extract_text.js";
 
+function buildScriptTimeoutResponse(tab, mode) {
+  return {
+    ok: false,
+    error: "script_timeout",
+    tab_id: String(tab.id),
+    window_id: tab.windowId,
+    mode,
+    url: tab.url || "",
+    title: tab.title || "",
+    hint: "Page script timed out with no JS dialog open; the tab may be busy or unresponsive.",
+  };
+}
+
 async function rpcInspect(params = {}) {
   const mode = String(params.mode || "text").toLowerCase();
   const tab = await resolveTab(params);
@@ -34,6 +47,9 @@ async function rpcInspect(params = {}) {
     });
     if (guardRes.blocked) {
       return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "text" });
+    }
+    if (guardRes.timedOut) {
+      return buildScriptTimeoutResponse(tab, "text");
     }
     const result = guardRes.results?.[0]?.result;
     return withSw({
@@ -124,6 +140,9 @@ async function rpcInspect(params = {}) {
     });
     if (guardRes.blocked) {
       return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "perf" });
+    }
+    if (guardRes.timedOut) {
+      return buildScriptTimeoutResponse(tab, "perf");
     }
     const result = guardRes.results?.[0]?.result;
     return withSw({
@@ -319,6 +338,9 @@ async function rpcInspect(params = {}) {
     if (guardRes.blocked) {
       return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "youtube_transcript" });
     }
+    if (guardRes.timedOut) {
+      return buildScriptTimeoutResponse(tab, "youtube_transcript");
+    }
     const result = guardRes.results?.[0]?.result;
     return withSw({
       tab_id: String(tab.id),
@@ -424,6 +446,9 @@ async function rpcInspect(params = {}) {
     if (guardRes.blocked) {
       return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "workspace_export" });
     }
+    if (guardRes.timedOut) {
+      return buildScriptTimeoutResponse(tab, "workspace_export");
+    }
     const result = guardRes.results?.[0]?.result;
     return withSw({
       tab_id: String(tab.id),
@@ -511,6 +536,9 @@ async function rpcInspect(params = {}) {
     });
     if (guardRes.blocked) {
       return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "webmcp" });
+    }
+    if (guardRes.timedOut) {
+      return buildScriptTimeoutResponse(tab, "webmcp");
     }
     const result = guardRes.results?.[0]?.result;
     return withSw({

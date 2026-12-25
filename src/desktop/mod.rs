@@ -305,7 +305,8 @@ impl CuaClient {
             "jsonrpc": "2.0",
             "method": "notifications/initialized"
         });
-        let mut nreq = self.post_json(&notif).timeout(handshake_timeout);
+        let notif_timeout = std::time::Duration::from_secs(2);
+        let mut nreq = self.post_json(&notif).timeout(notif_timeout);
         if !sid.is_empty() {
             nreq = nreq.header("mcp-session-id", &sid);
         }

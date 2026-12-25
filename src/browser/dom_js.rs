@@ -69,18 +69,33 @@ pub(super) const PERF_METRICS_JS: &str = r#"(() => {
 /// Verified by `dom_walker_parity_between_cdp_and_mv3` in `src/mcp_tests.rs`.
 const DOM_WALKER_JS: &str = include_str!("../../extension/lib/dom_walker.js");
 
+#[cfg(test)]
 pub(super) fn snapshot_walk_js(
     query: &str,
     max_elements: u64,
     viewport_only: bool,
+) -> Result<String> {
+    snapshot_walk_js_scoped(query, max_elements, viewport_only, None, false)
+}
+
+pub(super) fn snapshot_walk_js_scoped(
+    query: &str,
+    max_elements: u64,
+    viewport_only: bool,
+    root_ref: Option<&str>,
+    interactive_only: bool,
 ) -> Result<String> {
     let walker_body = DOM_WALKER_JS
         .trim_end()
         .strip_suffix("export { injectedSnapshotPass };")
         .unwrap_or(DOM_WALKER_JS)
         .trim_end();
+    let root_json = match root_ref {
+        Some(r) if !r.trim().is_empty() => serde_json::to_string(r)?,
+        _ => "null".to_string(),
+    };
     Ok(format!(
-        "(() => {{\n{walker_body}\nreturn injectedSnapshotPass({q_json}, {max_elements}, {viewport_only}, false);\n}})()",
+        "(() => {{\n{walker_body}\nreturn injectedSnapshotPass({q_json}, {max_elements}, {viewport_only}, false, {root_json}, {interactive_only});\n}})()",
         q_json = serde_json::to_string(query)?,
     ))
 }
@@ -683,7 +698,7 @@ mod tests {
     fn snapshot_walk_js_embeds_canonical_dom_walker_without_export() {
         let js = snapshot_walk_js("checkout", 80, true).unwrap();
         assert!(!js.contains("export { injectedSnapshotPass }"));
-        assert!(js.contains("injectedSnapshotPass(\"checkout\", 80, true, false)"));
+        assert!(js.contains("injectedSnapshotPass(\"checkout\", 80, true, false, null, false)"));
         for sel_part in [
             r#"a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],"#,
             r#"[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],"#,

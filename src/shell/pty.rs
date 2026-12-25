@@ -65,6 +65,8 @@ pub(super) fn terminate_and_reap_session(sess: Arc<PtySession>) {
         let _ = ch.kill();
         let _ = ch.wait();
     }
+    drop(ch);
+    sess.release_slot();
 }
 
 fn prune_exited_sessions_locked(map: &mut HashMap<String, Arc<PtySession>>) {
@@ -165,7 +167,8 @@ impl PtyManager {
             tokio::task::spawn_blocking(move || terminate_and_reap_session(reap_sess)),
         )
         .await;
-        removed.release_slot();
+        // Note: `terminate_and_reap_session` releases the semaphore slot once reaping completes
+        // (or on Drop if the blocking task finishes later), preventing >MAX_PTY_SESSIONS live procs.
         guard::log_audit("pty_kill", json!({"session_id": sid, "pid": pid}));
         Ok(pid)
     }

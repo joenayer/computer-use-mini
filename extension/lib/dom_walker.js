@@ -4,7 +4,16 @@
 // Must remain completely self-contained inside `injectedSnapshotPass` so MV3
 // `chrome.scripting.executeScript({ func: injectedSnapshotPass })` serializes cleanly.
 
-function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
+function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom, rootRef, interactiveOnly) {
+  if (window !== window.top) {
+    try {
+      if (window.top && window.top.document) {
+        return { skipped: 'same_origin_frame', url: location.href, title: document.title, rows: [], total_interactive: 0 };
+      }
+    } catch (_) {
+      // Cross-origin ancestor frame — top frame could not traverse into this frame.
+    }
+  }
   const existingOverlay = document.getElementById('__mcp_som_overlay__');
   if (existingOverlay) existingOverlay.remove();
 
@@ -12,6 +21,36 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
   const maxEl = Number(maxElements) || 120;
   const vpOnly = Boolean(viewportOnly);
   const wantSom = Boolean(renderSom);
+  const compactInteractive = Boolean(interactiveOnly);
+  const rawRootStr = rootRef != null ? String(rootRef).trim() : '';
+  const rawRootId = rawRootStr.replace(/^f\d+:/i, '');
+  let walkRoot = document;
+  let startOx = 0;
+  let startOy = 0;
+  if (rawRootId) {
+    const prevMap = window.__mcpRefMap || {};
+    const prevHitObj = prevMap[rawRootId];
+    const prevHit = prevHitObj && prevHitObj.el;
+    const digits = rawRootId.replace(/[^0-9]/g, '');
+    const candidate = (prevHit && prevHit.isConnected)
+      ? prevHit
+      : (digits ? document.querySelector(`[data-mcp-ref="${digits}"]`) : null);
+    if (!candidate || !candidate.isConnected) {
+      return {
+        url: location.href,
+        title: document.title,
+        viewport: { w: window.innerWidth, h: window.innerHeight, scrollY: Math.round(window.scrollY) },
+        total_interactive: 0,
+        rows: [],
+        error: 'root_ref_not_found',
+      };
+    }
+    walkRoot = candidate;
+    if (prevHitObj && prevHit === candidate) {
+      startOx = prevHitObj.ox || 0;
+      startOy = prevHitObj.oy || 0;
+    }
+  }
   const MAX_MS = 1500;
   const MAX_NODES = 15000;
   const MAX_DEPTH = 15;
@@ -31,9 +70,9 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
   const CAPTCHA_RE = /recaptcha|hcaptcha|turnstile|challenges\.cloudflare\.com/i;
   const LOGIN_HEADING_RE = /\b(log\s*in|sign\s*in|authenticate|welcome back)\b/i;
 
-  const refMap = {};
+  const refMap = walkRoot === document ? {} : { ...(window.__mcpRefMap || {}) };
   window.__mcpRefMap = refMap;
-  const refMeta = new Map();
+  const refMeta = walkRoot === document ? new Map() : new Map(window.__mcpRefMeta || []);
   window.__mcpRefMeta = refMeta;
   const refWeakMap = window.__mcpRefWeakMap || (window.__mcpRefWeakMap = new WeakMap());
   let nextId = Number.isInteger(window.__mcpRefNextId) && window.__mcpRefNextId > 0 ? window.__mcpRefNextId : 1;
@@ -45,6 +84,19 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
   const taggedSet = new Set();
   const visited = new Set();
   const blockerSet = new Set();
+  const valueSetterCache = new WeakMap();
+  function hasValueSetter(view, tag) {
+    if (!view || (tag !== 'input' && tag !== 'textarea')) return false;
+    let entry = valueSetterCache.get(view);
+    if (!entry) {
+      entry = {
+        input: Boolean(view.HTMLInputElement && Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')?.set),
+        textarea: Boolean(view.HTMLTextAreaElement && Object.getOwnPropertyDescriptor(view.HTMLTextAreaElement.prototype, 'value')?.set),
+      };
+      valueSetterCache.set(view, entry);
+    }
+    return entry[tag];
+  }
   let totalInteractive = 0;
   let visitedNodes = 0;
   let truncatedReason = '';
@@ -246,13 +298,13 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
 
           const isFormVal = tag === 'input' || tag === 'textarea' || tag === 'select';
           const rawVal = isFormVal ? String(node.value || '') : node.isContentEditable ? String(node.textContent || '') : '';
-          const val = sensitive ? (rawVal ? '[value redacted]' : '') : isFormVal ? rawVal.slice(0, 60) : '';
-          const href = tag === 'a' ? (node.getAttribute('href') || '').slice(0, 80) : '';
+          const valLimit = compactInteractive ? 32 : 60;
+          const val = sensitive ? (rawVal ? '[value redacted]' : '') : isFormVal ? rawVal.slice(0, valLimit) : '';
+          const href = !compactInteractive && tag === 'a' ? (node.getAttribute('href') || '').slice(0, 80) : '';
 
           const hints = [];
           const isDisabled = node.disabled === true || node.getAttribute('aria-disabled') === 'true';
-          const proto = tag === 'textarea' ? view.HTMLTextAreaElement : tag === 'input' ? view.HTMLInputElement : null;
-          const hasSetter = Boolean(proto && Object.getOwnPropertyDescriptor(proto.prototype, 'value')?.set);
+          const hasSetter = hasValueSetter(view, tag);
           const isEditable = !isDisabled && !node.readOnly && Boolean(node.isContentEditable || (hasSetter && !NON_TEXT_INPUT.test(node.type || '')));
           if (isEditable) hints.push('[editable]');
           if (isDisabled) hints.push('[disabled]');
@@ -263,12 +315,17 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
           if (node.selected === true || node.getAttribute('aria-selected') === 'true') hints.push('[selected]');
           const hintStr = hints.length ? ' ' + hints.join(' ') : '';
 
-          const line = `[${id}]${prefix} ${role} "${label}"${hintStr}${val ? ' val="' + val + '"' : ''}${href ? ' href="' + href + '"' : ''}`;
-          if (!q || line.toLowerCase().includes(q)) {
-            if (rows.length < maxEl) {
-              rows.push(line);
-              if (wantSom && inViewport) {
-                boxes.push({ ref: id, left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) });
+          const displayLabel = compactInteractive ? label.slice(0, 50) : label;
+          if (compactInteractive && !displayLabel && !INTERACTIVE_TAGS.has(upperTag) && !node.getAttribute('role')) {
+            // Skip unlabeled generic onclick wrappers in interactive_only mode
+          } else {
+            const line = `[${id}]${prefix} ${role} "${displayLabel}"${hintStr}${val ? ' val="' + val + '"' : ''}${href ? ' href="' + href + '"' : ''}`;
+            if (!q || line.toLowerCase().includes(q)) {
+              if (rows.length < maxEl) {
+                rows.push(line);
+                if (wantSom && inViewport) {
+                  boxes.push({ ref: id, left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) });
+                }
               }
             }
           }
@@ -296,7 +353,7 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom) {
     }
   }
 
-  walkNode(document, 0, 0, '', 0);
+  walkNode(walkRoot, startOx, startOy, '', 0);
   window.__mcpRefNextId = nextId;
   if (hasVisiblePassword && hasLoginHeading) blockerSet.add('login_wall');
   if (truncatedReason) rows.push(`[truncated: ${truncatedReason}]`);

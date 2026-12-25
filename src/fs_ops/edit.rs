@@ -106,9 +106,20 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
         }
 
         // Guard-check all target paths before reading or modifying anything
+        const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
         for (p, _, _, _, _) in &ops {
             if let Some(reason) = guard::check_path_guard(&p.to_string_lossy(), confirm) {
                 return Ok(json!({"blocked": true, "reason": reason}));
+            }
+            let meta = fs::metadata(p)
+                .map_err(|e| anyhow!("failed to stat {}: {e}", p.display()))?;
+            if meta.len() > MAX_EDIT_FILE_BYTES {
+                return Err(anyhow!(
+                    "file {} is {} bytes (exceeds MAX_EDIT_FILE_BYTES = {} bytes); use targeted shell/stream tools for huge files",
+                    p.display(),
+                    meta.len(),
+                    MAX_EDIT_FILE_BYTES
+                ));
             }
         }
 
@@ -645,6 +656,36 @@ mod tests {
             "expected capped 10-of-12 line list, got: {msg_many}"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_edit_rejects_file_exceeding_max_edit_file_bytes() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_big_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("huge.txt");
+        let f = fs::File::create(&file).unwrap();
+        f.set_len(17 * 1024 * 1024).unwrap();
+        drop(f);
+
+        let store = RollbackStore::new();
+        let err = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": "a",
+                "new_string": "b"
+            }),
+            &store,
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("MAX_EDIT_FILE_BYTES")
+                || msg.contains("too large")
+                || msg.contains("exceeds"),
+            "expected size-cap error without reading huge file, got: {msg}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -13,7 +13,6 @@ use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 pub(super) struct UiBundle {
-    pub(super) html: String,
     pub(super) gzip: Vec<u8>,
     pub(super) etag_str: String,
     pub(super) etag: HeaderValue,
@@ -39,7 +38,6 @@ impl UiBundle {
             )
         });
         Self {
-            html,
             gzip,
             etag_str,
             etag,
@@ -236,7 +234,7 @@ impl AdminResponse {
                 } else if gzip {
                     Body::from(bundle.gzip.as_slice())
                 } else {
-                    Body::from(bundle.html.as_bytes())
+                    Body::from(super::render_admin_html())
                 };
                 let mut resp = with_admin_security_headers((StatusCode::OK, body).into_response());
                 let h = resp.headers_mut();

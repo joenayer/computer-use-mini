@@ -475,3 +475,30 @@ fn server_instructions_is_concise_and_covers_routing_ladder() {
         );
     }
 }
+
+#[test]
+fn browser_tool_schemas_support_iframe_refs_root_scoping_and_silent_tab_default() {
+    let tools = tool_definitions();
+    let arr = tools.as_array().expect("tool_definitions array");
+    let find = |name: &str| {
+        arr.iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+    };
+    let tabs = find("browser_tabs");
+    assert_eq!(
+        tabs["inputSchema"]["properties"]["isolated_window"]["default"],
+        json!(false)
+    );
+    let snap = find("browser_snapshot");
+    assert!(snap["inputSchema"]["properties"]["root_ref"]["anyOf"].is_array());
+    assert_eq!(
+        snap["inputSchema"]["properties"]["interactive_only"]["type"],
+        json!("boolean")
+    );
+    let act = find("browser_act");
+    assert_eq!(
+        act["inputSchema"]["properties"]["ref"]["anyOf"],
+        json!([{"type": "integer"}, {"type": "string"}])
+    );
+}

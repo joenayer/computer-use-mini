@@ -258,7 +258,7 @@ fn build_tool_definitions() -> Value {
                         "description": "headless (invisible --headless=new), background (minimized dedicated window), or visible (user's current window)"
                     },
                     "current_window": {"type": "boolean", "default": false},
-                    "isolated_window": {"type": "boolean", "default": true},
+                    "isolated_window": {"type": "boolean", "default": false},
                     "wait_for_load": {"type": "boolean", "default": true},
                     "wait_ms": {"type": "integer", "default": 2500},
                     "filter": {"type": "string"},
@@ -282,6 +282,8 @@ fn build_tool_definitions() -> Value {
                     "since": {"type": "string", "description": "'latest' for diff"},
                     "max_elements": {"type": "integer", "default": 150},
                     "viewport_only": {"type": "boolean", "default": false},
+                    "root_ref": {"anyOf": [{"type": "integer"}, {"type": "string"}], "description": "Scope walk to subtree ref"},
+                    "interactive_only": {"type": "boolean", "default": false},
                     "include_screenshot": {"type": "boolean", "default": false},
                     "quality": {"type": "integer", "default": 55},
                     "screenshot_format": {"type": "string", "enum": ["jpeg", "webp"], "default": "jpeg"}
@@ -300,7 +302,7 @@ fn build_tool_definitions() -> Value {
                     "tab_id": {"type": "string"},
                     "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "fill", "type", "press_key", "select", "upload", "dialog", "hover", "scroll", "navigate", "wait_ms", "wait_for", "emulate", "block_urls", "ask_user"]},
                     "message": {"type": "string", "description": "Prompt for ask_user"},
-                    "ref": {"type": "integer"},
+                    "ref": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
                     "selector": {"type": "string"},
                     "url": {"type": "string"},
                     "url_contains": {"type": "string"},
