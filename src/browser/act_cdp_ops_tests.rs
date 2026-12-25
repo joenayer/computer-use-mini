@@ -539,3 +539,78 @@ fn parse_emulate_spec_validates_metrics_bounds_and_non_empty() {
     assert_eq!(media_only.dark_mode, Some(false));
     assert_eq!(media_only.reduced_motion, Some(false));
 }
+
+#[test]
+fn parse_block_urls_spec_validates_array_and_non_empty_strings() {
+    for bad in [
+        json!({"action": "block_urls"}),
+        json!({"action": "block_urls", "patterns": null}),
+        json!({"action": "block_urls", "patterns": "*.png"}),
+        json!({"action": "block_urls", "patterns": 123}),
+        json!({"action": "block_urls", "patterns": [123]}),
+        json!({"action": "block_urls", "patterns": [null]}),
+        json!({"action": "block_urls", "patterns": [""]}),
+        json!({"action": "block_urls", "patterns": ["   "]}),
+        json!({"action": "block_urls", "patterns": ["*.png", "  "]}),
+    ] {
+        assert!(
+            parse_block_urls_spec(&bad).is_err(),
+            "expected error for {bad}"
+        );
+    }
+
+    let cleared = parse_block_urls_spec(&json!({"action": "block_urls", "patterns": []})).unwrap();
+    assert!(cleared.is_empty());
+
+    let trimmed = parse_block_urls_spec(&json!({
+        "action": "block_urls",
+        "patterns": [" *://ads.example/* ", "*.tracker.js"]
+    }))
+    .unwrap();
+    assert_eq!(trimmed, vec!["*://ads.example/*", "*.tracker.js"]);
+}
+
+#[test]
+fn parse_dialog_spec_rejects_malformed_accept_and_prompt_text() {
+    for bad in [
+        json!({"action": "dialog", "accept": "false"}),
+        json!({"action": "dialog", "accept": 0}),
+        json!({"action": "dialog", "accept": 1}),
+        json!({"action": "dialog", "prompt_text": 123}),
+        json!({"action": "dialog", "prompt_text": true}),
+        json!({"action": "dialog", "prompt_text": {}}),
+    ] {
+        assert!(parse_dialog_spec(&bad).is_err(), "expected error for {bad}");
+    }
+
+    let def = parse_dialog_spec(&json!({"action": "dialog"})).unwrap();
+    assert!(def.accept);
+    assert_eq!(def.prompt_text, None);
+
+    let nulls = parse_dialog_spec(&json!({
+        "action": "dialog",
+        "accept": null,
+        "prompt_text": null
+    }))
+    .unwrap();
+    assert!(nulls.accept);
+    assert_eq!(nulls.prompt_text, None);
+
+    let dismiss = parse_dialog_spec(&json!({
+        "action": "dialog",
+        "accept": false,
+        "prompt_text": ""
+    }))
+    .unwrap();
+    assert!(!dismiss.accept);
+    assert_eq!(dismiss.prompt_text.as_deref(), Some(""));
+
+    let prompt = parse_dialog_spec(&json!({
+        "action": "dialog",
+        "accept": true,
+        "prompt_text": "confirmed"
+    }))
+    .unwrap();
+    assert!(prompt.accept);
+    assert_eq!(prompt.prompt_text.as_deref(), Some("confirmed"));
+}

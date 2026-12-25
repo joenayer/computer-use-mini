@@ -449,3 +449,47 @@ pub(super) fn parse_emulate_spec(step: &Value) -> Result<EmulateSpec> {
         reduced_motion,
     })
 }
+
+pub(super) fn parse_block_urls_spec(step: &Value) -> Result<Vec<String>> {
+    let arr = step
+        .get("patterns")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("block_urls step requires 'patterns' array"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let trimmed = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("block_urls 'patterns[{idx}]' must be a non-empty string"))?;
+        out.push(trimmed.to_string());
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DialogSpec {
+    pub(super) accept: bool,
+    pub(super) prompt_text: Option<String>,
+}
+
+pub(super) fn parse_dialog_spec(step: &Value) -> Result<DialogSpec> {
+    let accept = match step.get("accept").filter(|v| !v.is_null()) {
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| anyhow!("dialog 'accept' must be a boolean"))?,
+        None => true,
+    };
+    let prompt_text = match step.get("prompt_text").filter(|v| !v.is_null()) {
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| anyhow!("dialog 'prompt_text' must be a string"))?
+                .to_string(),
+        ),
+        None => None,
+    };
+    Ok(DialogSpec {
+        accept,
+        prompt_text,
+    })
+}

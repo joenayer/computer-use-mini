@@ -3233,6 +3233,132 @@ await testAsync("actions_cdp.js & tabs.js: emulate validates metrics/non-empty s
   }
 });
 
+await testAsync("actions_cdp.js: block_urls and dialog reject malformed inputs without attaching debugger and emit exact CDP payloads", async () => {
+  const { handleBlockUrlsStep, handleDialogStep } = await import("../extension/lib/actions_cdp.js");
+  const prevChrome = globalThis.chrome;
+  const attachCalls = [];
+  const sendCalls = [];
+  try {
+    globalThis.chrome = {
+      debugger: {
+        attach: async (target, version) => {
+          attachCalls.push({ target, version });
+        },
+        sendCommand: async (target, method, params) => {
+          sendCalls.push({ target, method, params });
+          return {};
+        },
+      },
+    };
+
+    // 1. block_urls rejects missing/non-array/non-string/blank patterns without attaching debugger
+    for (const badStep of [
+      { action: "block_urls" },
+      { action: "block_urls", patterns: null },
+      { action: "block_urls", patterns: "*.png" },
+      { action: "block_urls", patterns: 123 },
+      { action: "block_urls", patterns: [123] },
+      { action: "block_urls", patterns: [null] },
+      { action: "block_urls", patterns: [{}] },
+      { action: "block_urls", patterns: [""] },
+      { action: "block_urls", patterns: ["   "] },
+      { action: "block_urls", patterns: ["*.png", "  "] },
+    ]) {
+      attachCalls.length = 0;
+      sendCalls.length = 0;
+      const out = await handleBlockUrlsStep(820, badStep, 0);
+      assert.equal(out.result.ok, false, `block_urls must reject ${JSON.stringify(badStep)}`);
+      assert.ok(out.result.error, `block_urls rejection must include error for ${JSON.stringify(badStep)}`);
+      assert.equal(attachCalls.length, 0, `block_urls must not attach debugger for ${JSON.stringify(badStep)}`);
+      assert.equal(sendCalls.length, 0, `block_urls must not send CDP commands for ${JSON.stringify(badStep)}`);
+    }
+
+    // 2. dialog rejects malformed accept / prompt_text without attaching debugger
+    for (const badStep of [
+      { action: "dialog", accept: "false" },
+      { action: "dialog", accept: 0 },
+      { action: "dialog", accept: {} },
+      { action: "dialog", prompt_text: 123 },
+      { action: "dialog", prompt_text: true },
+      { action: "dialog", prompt_text: [] },
+    ]) {
+      attachCalls.length = 0;
+      sendCalls.length = 0;
+      const out = await handleDialogStep(820, badStep, 0);
+      assert.equal(out.result.ok, false, `dialog must reject ${JSON.stringify(badStep)}`);
+      assert.ok(out.result.error, `dialog rejection must include error for ${JSON.stringify(badStep)}`);
+      assert.equal(attachCalls.length, 0, `dialog must not attach debugger for ${JSON.stringify(badStep)}`);
+      assert.equal(sendCalls.length, 0, `dialog must not send CDP commands for ${JSON.stringify(badStep)}`);
+    }
+
+    // 3. block_urls happy paths: explicit [] clears, trimmed strings pass through
+    attachCalls.length = 0;
+    sendCalls.length = 0;
+    const clearRes = await handleBlockUrlsStep(821, { action: "block_urls", patterns: [] }, 1);
+    assert.deepEqual(clearRes, {
+      result: { index: 1, action: "block_urls", count: 0, ok: true },
+      resetsPostState: false,
+    });
+    assert.equal(attachCalls.length, 1);
+    assert.deepEqual(sendCalls, [
+      { target: { tabId: 821 }, method: "Network.enable", params: {} },
+      { target: { tabId: 821 }, method: "Network.setBlockedURLs", params: { urls: [] } },
+    ]);
+
+    sendCalls.length = 0;
+    const trimRes = await handleBlockUrlsStep(
+      821,
+      { action: "block_urls", patterns: [" *://ads.invalid/* ", "*.gif"] },
+      2
+    );
+    assert.deepEqual(trimRes, {
+      result: { index: 2, action: "block_urls", count: 2, ok: true },
+      resetsPostState: false,
+    });
+    assert.deepEqual(sendCalls, [
+      { target: { tabId: 821 }, method: "Network.enable", params: {} },
+      {
+        target: { tabId: 821 },
+        method: "Network.setBlockedURLs",
+        params: { urls: ["*://ads.invalid/*", "*.gif"] },
+      },
+    ]);
+
+    // 4. dialog happy paths: default/null accept=true, explicit false + prompt_text
+    sendCalls.length = 0;
+    const defDlg = await handleDialogStep(821, { action: "dialog", accept: null, prompt_text: null }, 3);
+    assert.deepEqual(defDlg, {
+      result: { index: 3, action: "dialog", accept: true, ok: true },
+      resetsPostState: true,
+    });
+    assert.deepEqual(sendCalls, [
+      { target: { tabId: 821 }, method: "Page.enable", params: {} },
+      { target: { tabId: 821 }, method: "Page.handleJavaScriptDialog", params: { accept: true } },
+    ]);
+
+    sendCalls.length = 0;
+    const dismissDlg = await handleDialogStep(
+      821,
+      { action: "dialog", accept: false, prompt_text: "cancel" },
+      4
+    );
+    assert.deepEqual(dismissDlg, {
+      result: { index: 4, action: "dialog", accept: false, ok: true },
+      resetsPostState: true,
+    });
+    assert.deepEqual(sendCalls, [
+      { target: { tabId: 821 }, method: "Page.enable", params: {} },
+      {
+        target: { tabId: 821 },
+        method: "Page.handleJavaScriptDialog",
+        params: { accept: false, promptText: "cancel" },
+      },
+    ]);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
