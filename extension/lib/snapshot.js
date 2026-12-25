@@ -130,13 +130,27 @@ function stripRefPrefix(row) {
   return row;
 }
 
+const MISSING_FRAME_ERR_RE = /no frame|frame .* (removed|not found|detached)/i;
+
 async function runSnapshotPassWithFallback(tabId, args, includeFrames, targetFrameId = null) {
   if (Number.isInteger(targetFrameId) && targetFrameId > 0) {
-    return executeScriptWithDialogGuard(tabId, {
-      target: { tabId, frameIds: [targetFrameId] },
-      func: injectedSnapshotPass,
-      args,
-    });
+    try {
+      return await executeScriptWithDialogGuard(tabId, {
+        target: { tabId, frameIds: [targetFrameId] },
+        func: injectedSnapshotPass,
+        args,
+      });
+    } catch (err) {
+      if (!MISSING_FRAME_ERR_RE.test(String(err?.message || err))) {
+        throw err;
+      }
+      logIgnored("rpcSnapshot.targetFrame", err);
+      return {
+        blocked: false,
+        timedOut: false,
+        results: [{ frameId: targetFrameId, result: { error: "root_ref_not_found" } }],
+      };
+    }
   }
   if (!includeFrames) {
     return executeScriptWithDialogGuard(tabId, {
@@ -447,9 +461,13 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
       if (somRendered) {
         // Non-blocking cleanup: screenshot is already captured; pendingSomCleanup ensures
         // an immediate visual snapshot waits if needed, and injectedSnapshotPass strips any leftover.
+        const somTarget =
+          Number.isInteger(targetFrameId) && targetFrameId > 0
+            ? { tabId: tab.id, frameIds: [targetFrameId] }
+            : { tabId: tab.id, allFrames: includeFrames };
         const cleanupP = chrome.scripting
           .executeScript({
-            target: { tabId: tab.id, allFrames: includeFrames },
+            target: somTarget,
             func: injectedRemoveSomOverlay,
           })
           .catch((err) => {

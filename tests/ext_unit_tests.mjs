@@ -2221,6 +2221,92 @@ test("actions_nav: stepMayNavigate excludes select and uses shared onUpdated lis
   );
 });
 
+await testAsync("debugger: executeScriptWithDialogGuard suppresses late rejection after timeout", async () => {
+  const { executeScriptWithDialogGuard } = await import("../extension/lib/debugger.js");
+  await withMockChrome(async () => {
+    let rejectScript;
+    const origExec = globalThis.chrome.scripting.executeScript;
+    globalThis.chrome.scripting.executeScript = () =>
+      new Promise((_, reject) => {
+        rejectScript = reject;
+      });
+    let unhandled = 0;
+    const onUnhandled = () => {
+      unhandled += 1;
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const res = await executeScriptWithDialogGuard(101, { func: () => 1 }, 10);
+      assert.equal(res.timedOut, true);
+      rejectScript(new Error("Tab was closed"));
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(unhandled, 0, "late script rejection after timeout must not trigger unhandledRejection");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      globalThis.chrome.scripting.executeScript = origExec;
+    }
+  });
+});
+
+await testAsync("snapshot: missing target frame maps to root_ref_not_found, non-frame errors propagate, and somCleanup targets frameIds", async () => {
+  const { rpcSnapshot } = await import("../extension/lib/snapshot.js");
+  await withMockChrome(async ({ tabsById }) => {
+    tabsById.set(102, {
+      id: 102,
+      windowId: 1,
+      url: "https://example.com",
+      title: "Example",
+      active: true,
+      status: "complete",
+    });
+    const origExec = globalThis.chrome.scripting.executeScript;
+    const origCap = globalThis.chrome.tabs.captureVisibleTab;
+    try {
+      globalThis.chrome.scripting.executeScript = async () => {
+        throw new Error("No frame with id 9 in tab 102");
+      };
+      const res = await rpcSnapshot({ tab_id: "102", root_ref: "f9:5" });
+      assert.equal(res.ok, false);
+      assert.equal(res.error, "root_ref_not_found");
+
+      globalThis.chrome.scripting.executeScript = async () => {
+        throw new Error("Cannot access contents of url");
+      };
+      await assert.rejects(
+        () => rpcSnapshot({ tab_id: "102", root_ref: "f9:5" }),
+        /Cannot access contents of url/
+      );
+
+      const targets = [];
+      globalThis.chrome.tabs.captureVisibleTab = async () => "data:image/jpeg;base64,AAAA";
+      globalThis.chrome.scripting.executeScript = async (inj) => {
+        targets.push(inj.target);
+        if (targets.length === 1) {
+          return [{
+            frameId: 9,
+            result: {
+              url: "https://example.com/frame",
+              title: "Frame",
+              rows: ['[5] button "Go"'],
+              total_interactive: 1,
+              som_rendered: true,
+            },
+          }];
+        }
+        return [{ frameId: 9, result: null }];
+      };
+      const hybridRes = await rpcSnapshot({ tab_id: "102", mode: "hybrid", root_ref: "f9:5" });
+      assert.equal(hybridRes.tree, '[f9:5] button "Go"');
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(targets.length, 2, "hybrid snapshot should invoke somCleanup");
+      assert.deepEqual(targets[1], { tabId: 102, frameIds: [9] });
+    } finally {
+      globalThis.chrome.scripting.executeScript = origExec;
+      globalThis.chrome.tabs.captureVisibleTab = origCap;
+    }
+  });
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

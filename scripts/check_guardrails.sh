@@ -2524,13 +2524,45 @@ if errors:
 print("beta3 perf/lightness/reliability invariants verified")
 PY
 )"; then
-  pass "48/48: Snapshot token strip, root_ref/interactive_only, binary dedup, fs_edit cap & PTY reap slot ($PERF_OUT)"
+  pass "48/49: Snapshot token strip, root_ref/interactive_only, binary dedup, fs_edit cap & PTY reap slot ($PERF_OUT)"
 else
-  fail "48/48: Snapshot token strip, root_ref/interactive_only, binary dedup, fs_edit cap & PTY reap slot check failed"
+  fail "48/49: Snapshot token strip, root_ref/interactive_only, binary dedup, fs_edit cap & PTY reap slot check failed"
+fi
+
+if HEAL_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+dom_js = Path("src/browser/dom_js.rs").read_text()
+snap_rs = Path("src/browser/snapshot.rs").read_text()
+debugger_js = Path("extension/lib/debugger.js").read_text()
+snap_js = Path("extension/lib/snapshot.js").read_text()
+
+errors = []
+for tok in ("fn parse_step_ref(", ".isConnected", "window.__mcpRefMeta", "matches.length === 1", "ox+fr.left"):
+    if tok not in dom_js:
+        errors.append(f"src/browser/dom_js.rs missing `{tok}`")
+if "fn is_missing_frame_cdp_error(" not in snap_rs or "Err(e) if is_missing_frame_cdp_error(&e)" not in snap_rs:
+    errors.append("src/browser/snapshot.rs must map only missing-frame Page.createIsolatedWorld failures to root_ref_not_found")
+if "debugger.executeScript.lateReject" not in debugger_js:
+    errors.append("extension/lib/debugger.js must suppress late scriptPromise rejection after timeout")
+if "MISSING_FRAME_ERR_RE" not in snap_js or "Number.isInteger(targetFrameId) && targetFrameId > 0" not in snap_js:
+    errors.append("extension/lib/snapshot.js must gate targetFrameId catch on MISSING_FRAME_ERR_RE and scope somCleanup via integer guard")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP ref auto-healing, string refs, frame-error mapping & late-reject guard verified")
+PY
+)"; then
+  pass "49/49: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard ($HEAL_OUT)"
+else
+  fail "49/49: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 48 guardrails PASSED."
+echo "All 49 guardrails PASSED."
