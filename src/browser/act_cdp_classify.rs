@@ -221,3 +221,99 @@ pub(super) fn resolve_drag_step_spec(step: &Value) -> Result<DragSpec> {
     let to = parse_drag_endpoint(step, "to_ref", "to_selector", "to_x", "to_y")?;
     Ok(DragSpec { from, to })
 }
+
+#[derive(Debug, Clone)]
+pub(super) struct WaitForSpec {
+    pub(super) selector: Option<String>,
+    pub(super) text: Option<String>,
+    pub(super) url_contains: Option<String>,
+    pub(super) url_not_contains: Option<String>,
+    pub(super) blocker_cleared: bool,
+    pub(super) timeout_ms: u64,
+    pub(super) condition_desc: String,
+}
+
+pub(super) fn parse_wait_ms(step: &Value) -> u64 {
+    step.get("ms")
+        .and_then(|v| v.as_u64())
+        .or_else(|| step.get("wait_ms").and_then(|v| v.as_u64()))
+        .unwrap_or(500)
+        .min(15_000)
+}
+
+pub(super) fn parse_wait_for_spec(step: &Value) -> Result<WaitForSpec> {
+    let selector = step
+        .get("selector")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let text = step
+        .get("text")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let url_contains = step
+        .get("url_contains")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let url_not_contains = step
+        .get("url_not_contains")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let blocker_cleared = step
+        .get("blocker_cleared")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if selector.is_none()
+        && text.is_none()
+        && url_contains.is_none()
+        && url_not_contains.is_none()
+        && !blocker_cleared
+    {
+        return Err(anyhow!(
+            "wait_for requires 'selector', 'text', 'url_contains', 'url_not_contains', or 'blocker_cleared'"
+        ));
+    }
+
+    let max_timeout = if blocker_cleared || url_not_contains.is_some() {
+        120_000
+    } else {
+        20_000
+    };
+    let timeout_ms = step
+        .get("timeout_ms")
+        .and_then(|v| v.as_u64())
+        .or_else(|| step.get("ms").and_then(|v| v.as_u64()))
+        .unwrap_or(5_000)
+        .clamp(100, max_timeout);
+
+    let mut awaited_parts: Vec<String> = Vec::new();
+    if let Some(s) = selector.as_deref() {
+        awaited_parts.push(format!("selector={s:?}"));
+    }
+    if let Some(t) = text.as_deref() {
+        awaited_parts.push(format!("text={t:?}"));
+    }
+    if let Some(u) = url_contains.as_deref() {
+        awaited_parts.push(format!("url_contains={u:?}"));
+    }
+    if let Some(u_not) = url_not_contains.as_deref() {
+        awaited_parts.push(format!("url_not_contains={u_not:?}"));
+    }
+    if blocker_cleared {
+        awaited_parts.push("blocker_cleared=true".to_string());
+    }
+
+    Ok(WaitForSpec {
+        selector,
+        text,
+        url_contains,
+        url_not_contains,
+        blocker_cleared,
+        timeout_ms,
+        condition_desc: awaited_parts.join(" && "),
+    })
+}

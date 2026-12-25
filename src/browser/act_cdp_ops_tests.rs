@@ -274,3 +274,134 @@ fn is_dialog_opened_detects_object_and_true_and_rejects_false_null_missing() {
     assert!(!is_dialog_opened(&json!(true)));
     assert!(!is_dialog_opened(&json!([])));
 }
+
+#[test]
+fn parse_wait_for_spec_validates_conditions_timeout_precedence_and_floor() {
+    assert!(parse_wait_for_spec(&json!({"action": "wait_for"})).is_err());
+    assert!(parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "selector": "",
+        "text": "",
+        "url_contains": "",
+        "url_not_contains": "",
+        "blocker_cleared": false
+    }))
+    .is_err());
+    assert!(parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "selector": "   ",
+        "text": "\t\n",
+        "url_contains": "  ",
+        "url_not_contains": " "
+    }))
+    .is_err());
+
+    let pref = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "selector": "#ready",
+        "timeout_ms": 1200,
+        "ms": 9999
+    }))
+    .unwrap();
+    assert_eq!(pref.timeout_ms, 1200);
+    assert_eq!(pref.selector.as_deref(), Some("#ready"));
+    assert_eq!(pref.condition_desc, "selector=\"#ready\"");
+
+    let null_fallback = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "selector": "#ready",
+        "text": "Loaded",
+        "timeout_ms": null,
+        "ms": 1800
+    }))
+    .unwrap();
+    assert_eq!(null_fallback.timeout_ms, 1800);
+    assert_eq!(
+        null_fallback.condition_desc,
+        "selector=\"#ready\" && text=\"Loaded\""
+    );
+
+    let ms_only = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "text": "Done",
+        "ms": 2200
+    }))
+    .unwrap();
+    assert_eq!(ms_only.timeout_ms, 2200);
+
+    let neg_float_fallback = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "text": "Done",
+        "timeout_ms": -50,
+        "ms": 250.5
+    }))
+    .unwrap();
+    assert_eq!(neg_float_fallback.timeout_ms, 5_000);
+
+    let floor = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "text": "Done",
+        "timeout_ms": 0
+    }))
+    .unwrap();
+    assert_eq!(floor.timeout_ms, 100);
+
+    let cap = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "url_contains": "/home",
+        "timeout_ms": 999_999
+    }))
+    .unwrap();
+    assert_eq!(cap.timeout_ms, 20_000);
+
+    let url_not_cap = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "url_not_contains": "/challenge",
+        "timeout_ms": 999_999
+    }))
+    .unwrap();
+    assert_eq!(url_not_cap.timeout_ms, 120_000);
+
+    let blk = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "blocker_cleared": true,
+        "timeout_ms": 999_999
+    }))
+    .unwrap();
+    assert_eq!(blk.timeout_ms, 120_000);
+    assert!(blk.blocker_cleared);
+}
+
+#[test]
+fn parse_wait_ms_accepts_ms_or_wait_ms_and_clamps() {
+    assert_eq!(parse_wait_ms(&json!({"action": "wait_ms"})), 500);
+    assert_eq!(
+        parse_wait_ms(&json!({"action": "wait_ms", "ms": 120, "wait_ms": 900})),
+        120
+    );
+    assert_eq!(
+        parse_wait_ms(&json!({"action": "wait_ms", "ms": null, "wait_ms": 350})),
+        350
+    );
+    assert_eq!(
+        parse_wait_ms(&json!({"action": "wait_ms", "ms": "bad", "wait_ms": 400})),
+        400
+    );
+    assert_eq!(
+        parse_wait_ms(&json!({"action": "wait_ms", "wait_ms": 350})),
+        350
+    );
+    assert_eq!(
+        parse_wait_ms(&json!({"action": "wait_ms", "wait_ms": 99_999})),
+        15_000
+    );
+    assert_eq!(
+        parse_wait_ms(&json!({"action": "wait_ms", "ms": "bad"})),
+        500
+    );
+    assert_eq!(parse_wait_ms(&json!({"action": "wait_ms", "ms": -10})), 500);
+    assert_eq!(
+        parse_wait_ms(&json!({"action": "wait_ms", "ms": 250.5})),
+        500
+    );
+}

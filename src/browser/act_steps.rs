@@ -1,7 +1,7 @@
 use super::act_cdp_ops::{
     build_wait_for_probe_js, classify_locate_result, classify_select_result,
-    classify_text_focus_result, is_dialog_opened, LocateOutcome, SelectOutcome, TextFocusOutcome,
-    BLOCKER_CLEAR_POLL_MS,
+    classify_text_focus_result, is_dialog_opened, parse_wait_for_spec, parse_wait_ms,
+    LocateOutcome, SelectOutcome, TextFocusOutcome, BLOCKER_CLEAR_POLL_MS,
 };
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::cdp::{ActiveProfile, TabSession};
@@ -699,63 +699,24 @@ impl BrowserEngine {
     }
 
     async fn step_wait_ms(&self, step: &Value) -> Result<Value> {
-        let ms = step
-            .get("ms")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(500)
-            .min(15_000);
+        let ms = parse_wait_ms(step);
         tokio::time::sleep(Duration::from_millis(ms)).await;
         Ok(json!({"action": "wait_ms", "ms": ms, "ok": true}))
     }
 
     async fn step_wait_for(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let sel = ctx.step.get("selector").and_then(|v| v.as_str());
-        let text = ctx.step.get("text").and_then(|v| v.as_str());
-        let url_contains = ctx.step.get("url_contains").and_then(|v| v.as_str());
-        let url_not_contains = ctx
-            .step
-            .get("url_not_contains")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-        let blocker_cleared = ctx
-            .step
-            .get("blocker_cleared")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let max_timeout = if blocker_cleared || url_not_contains.is_some() {
-            120_000
-        } else {
-            20_000
-        };
-        let timeout_ms = ctx
-            .step
-            .get("ms")
-            .or_else(|| ctx.step.get("timeout_ms"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(5000)
-            .min(max_timeout);
+        let spec = parse_wait_for_spec(ctx.step)?;
+        let timeout_ms = spec.timeout_ms;
+        let condition_desc = &spec.condition_desc;
 
-        let mut awaited_parts: Vec<String> = Vec::new();
-        if let Some(s) = sel {
-            awaited_parts.push(format!("selector={s:?}"));
-        }
-        if let Some(t) = text {
-            awaited_parts.push(format!("text={t:?}"));
-        }
-        if let Some(u) = url_contains {
-            awaited_parts.push(format!("url_contains={u:?}"));
-        }
-        if let Some(u_not) = url_not_contains {
-            awaited_parts.push(format!("url_not_contains={u_not:?}"));
-        }
-        if blocker_cleared {
-            awaited_parts.push("blocker_cleared=true".to_string());
-        }
-        let condition_desc = awaited_parts.join(" && ");
-
-        let check_js =
-            build_wait_for_probe_js(sel, text, url_contains, url_not_contains, blocker_cleared)?;
-        let poll_ms = if blocker_cleared {
+        let check_js = build_wait_for_probe_js(
+            spec.selector.as_deref(),
+            spec.text.as_deref(),
+            spec.url_contains.as_deref(),
+            spec.url_not_contains.as_deref(),
+            spec.blocker_cleared,
+        )?;
+        let poll_ms = if spec.blocker_cleared {
             BLOCKER_CLEAR_POLL_MS
         } else {
             80
@@ -818,11 +779,11 @@ impl BrowserEngine {
             Err(anyhow!(
                 "wait_for timed out after {timeout_ms}ms waiting for {condition_desc} (url={cur_url}, title={cur_title:?}, status={status}, ready_state={ready_state})"
             ))
-        } else if blocker_cleared {
+        } else if spec.blocker_cleared {
             Ok(
                 json!({"action": "wait_for", "ok": true, "blocker_cleared": true, "url": matched_url}),
             )
-        } else if url_not_contains.is_some() {
+        } else if spec.url_not_contains.is_some() {
             Ok(json!({"action": "wait_for", "ok": true, "url": matched_url}))
         } else {
             Ok(json!({"action": "wait_for", "ok": true}))
