@@ -624,19 +624,60 @@ impl BrowserEngine {
     }
 
     async fn step_scroll(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let dx = ctx
-            .step
-            .get("delta_x")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        let dy = ctx
-            .step
-            .get("delta_y")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(500);
-        let js = dom_js::scroll_by_js(dx, dy);
-        let res = self.eval_in_ctx(ctx, sess, &js).await?;
-        Ok(json!({"action": "scroll", "scrollY": res.pointer("/result/value"), "ok": true}))
+        let spec = parse_scroll_spec(ctx.step).map_err(|e| ctx.err("scroll", e))?;
+        let target_opt = if spec.has_target {
+            Some(ctx.target_entry_js.as_str())
+        } else {
+            None
+        };
+        let js = dom_js::scroll_js(target_opt, spec.dx, spec.dy, spec.to.as_deref())
+            .map_err(|e| ctx.err("scroll", e))?;
+        let deadline = if spec.has_target {
+            ctx.autowait_deadline()
+        } else {
+            None
+        };
+        loop {
+            let res = self.eval_in_ctx(ctx, sess, &js).await?;
+            if res.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                return Ok(json!({"action": "scroll", "ok": false, "blocked_by_dialog": true}));
+            }
+            if let Some(exc) = res.get("exceptionDetails") {
+                return Err(ctx.err("scroll", anyhow!("scroll eval failed: {exc}")));
+            }
+            if let Some(val) = res.pointer("/result/value") {
+                if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                    let mut out = json!({
+                        "action": "scroll",
+                        "scrollX": val.get("scrollX").cloned().unwrap_or_else(|| json!(0)),
+                        "scrollY": val.get("scrollY").cloned().unwrap_or_else(|| json!(0)),
+                        "ok": true
+                    });
+                    if val.get("scrolled_container").and_then(|v| v.as_bool()) == Some(true) {
+                        out["scrolled_container"] = json!(true);
+                    }
+                    if val.get("into_view").and_then(|v| v.as_bool()) == Some(true) {
+                        out["into_view"] = json!(true);
+                    }
+                    return Ok(out);
+                }
+                if val.get("not_found").and_then(|v| v.as_bool()) == Some(true) {
+                    if let Some(dl) = deadline {
+                        if tokio::time::Instant::now() < dl {
+                            tokio::time::sleep(Duration::from_millis(SELECTOR_AUTOWAIT_POLL_MS))
+                                .await;
+                            continue;
+                        }
+                    }
+                }
+                let msg = val
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("scroll failed");
+                return Err(ctx.err("scroll", anyhow!("{msg}")));
+            }
+            return Err(ctx.err("scroll", anyhow!("scroll returned empty result")));
+        }
     }
 
     async fn step_wait_ms(&self, step: &Value) -> Result<Value> {
@@ -707,7 +748,7 @@ impl BrowserEngine {
         let mut matched_url = String::new();
         while tokio::time::Instant::now() < deadline {
             if let Ok(r) = self.eval_in_ctx(ctx, sess, &check_js).await {
-                if r.get("dialog_opened").is_some() {
+                if r.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
                     saw_dialog = true;
                     break;
                 }
@@ -771,126 +812,86 @@ impl BrowserEngine {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Debug, Clone)]
+pub(super) struct ScrollSpec {
+    pub(super) dx: f64,
+    pub(super) dy: f64,
+    pub(super) to: Option<String>,
+    pub(super) has_target: bool,
+}
 
-    #[test]
-    fn mutating_action_and_steps_classification() {
-        for action in [
-            "click",
-            "double_click",
-            "right_click",
-            "fill",
-            "type",
-            "press_key",
-            "select",
-            "submit",
-            "drag",
-            "upload",
-            "navigate",
-            "dialog",
-        ] {
-            assert!(is_mutating_action(action), "expected mutating: {action}");
+fn parse_optional_finite_num(step: &Value, keys: &[&str]) -> Result<Option<f64>> {
+    let mut found = None;
+    for key in keys {
+        if let Some(v) = step.get(*key).filter(|v| !v.is_null()) {
+            let n = v
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| anyhow!("scroll '{key}' must be a finite number"))?;
+            found.get_or_insert(n);
         }
-        for action in [
-            "hover",
-            "scroll",
-            "wait_ms",
-            "wait_for",
-            "emulate",
-            "block_urls",
-        ] {
-            assert!(
-                !is_mutating_action(action),
-                "expected non-mutating: {action}"
+    }
+    Ok(found)
+}
+
+fn parse_optional_trimmed_str(step: &Value, key: &str) -> Result<Option<String>> {
+    let Some(v) = step.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let raw = v
+        .as_str()
+        .ok_or_else(|| anyhow!("scroll '{key}' must be a string"))?
+        .trim();
+    Ok((!raw.is_empty()).then(|| raw.to_ascii_lowercase()))
+}
+
+pub(super) fn parse_scroll_spec(step: &Value) -> Result<ScrollSpec> {
+    let has_ref = match step.get("ref").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) if v.as_u64().is_some() || v.as_str().is_some_and(|s| !s.trim().is_empty()) => true,
+        Some(_) => anyhow::bail!("scroll 'ref' must be a non-negative integer or non-empty string"),
+    };
+    let has_target = has_ref || parse_optional_trimmed_str(step, "selector")?.is_some();
+
+    let to = parse_optional_trimmed_str(step, "to")?;
+    match to.as_deref() {
+        None | Some("top") | Some("bottom") => {}
+        Some("into_view") if has_target => {}
+        Some("into_view") => anyhow::bail!("scroll to='into_view' requires 'ref' or 'selector'"),
+        Some(raw) => anyhow::bail!(
+            "invalid scroll 'to' value '{raw}'; expected 'top', 'bottom', or 'into_view'"
+        ),
+    }
+
+    let amount = parse_optional_finite_num(step, &["amount"])?.unwrap_or(500.0);
+    let mut dx = parse_optional_finite_num(step, &["delta_x", "dx"])?.unwrap_or(0.0);
+    let mut dy = parse_optional_finite_num(step, &["delta_y", "dy"])?.unwrap_or(0.0);
+    let dir = parse_optional_trimmed_str(step, "direction")?;
+    if let Some(d) = dir.as_deref() {
+        if !matches!(d, "up" | "down" | "left" | "right") {
+            anyhow::bail!(
+                "invalid scroll 'direction' value '{d}'; expected 'up', 'down', 'left', or 'right'"
             );
         }
-
-        assert!(steps_are_mutating(&[
-            json!({"action": "scroll", "delta_y": 200}),
-            json!({"action": "click", "ref": 1}),
-        ]));
-        assert!(!steps_are_mutating(&[
-            json!({"action": "scroll", "delta_y": 200}),
-            json!({"action": "wait_ms", "ms": 50}),
-        ]));
     }
-
-    #[test]
-    fn compute_micro_delta_reports_no_change_compactly() {
-        let state = MicroState {
-            url: "https://example.com/form".to_string(),
-            title: "Form".to_string(),
-            dom_len: Some(420),
-        };
-        let delta = compute_micro_delta(&state, &state, None);
-        assert_eq!(delta["changed"], false);
-        assert_eq!(delta["summary"], "no_change");
-        assert!(delta.get("url_changed").is_none());
-        assert!(delta.get("title_changed").is_none());
-        assert!(delta.get("dom_changed").is_none());
-        assert!(delta.get("dialog").is_none());
+    if dx == 0.0 && dy == 0.0 {
+        match dir.as_deref() {
+            Some("up") => dy = -amount,
+            Some("down") => dy = amount,
+            Some("left") => dx = -amount,
+            Some("right") => dx = amount,
+            None if to.is_none() => dy = amount,
+            _ => {}
+        }
     }
-
-    #[test]
-    fn compute_micro_delta_reports_url_title_dom_and_dialog_changes() {
-        let before = MicroState {
-            url: "https://example.com/step1".to_string(),
-            title: "Step 1".to_string(),
-            dom_len: Some(500),
-        };
-        let after = MicroState {
-            url: "https://example.com/step2".to_string(),
-            title: "Step 2".to_string(),
-            dom_len: Some(642),
-        };
-        let dlg = json!({"type": "confirm", "message": "Submit order?"});
-        let delta = compute_micro_delta(&before, &after, Some(&dlg));
-        assert_eq!(delta["changed"], true);
-        assert_eq!(delta["url_changed"], true);
-        assert_eq!(delta["new_url"], "https://example.com/step2");
-        assert_eq!(delta["title_changed"], true);
-        assert_eq!(delta["new_title"], "Step 2");
-        assert_eq!(delta["dom_changed"], true);
-        assert_eq!(delta["dom_delta"], 142);
-        assert_eq!(delta["dialog"]["type"], "confirm");
-        assert_eq!(delta["dialog"]["message"], "Submit order?");
-        assert_eq!(
-            delta["summary"],
-            "url->https://example.com/step2; title changed; dom +142; dialog(confirm): Submit order?"
-        );
-    }
-
-    #[test]
-    fn parse_cdp_frame_ref_and_target_js_route_scoped_and_plain_refs() {
-        assert_eq!(parse_cdp_frame_ref("12"), (None, "12".to_string()));
-        assert_eq!(parse_cdp_frame_ref("[12]"), (None, "12".to_string()));
-        assert_eq!(parse_cdp_frame_ref("f1:7"), (Some(1), "7".to_string()));
-        assert_eq!(parse_cdp_frame_ref("[f2:14]"), (Some(2), "14".to_string()));
-        assert_eq!(parse_cdp_frame_ref(" [F8:3] "), (Some(8), "3".to_string()));
-        assert_eq!(parse_cdp_frame_ref("f0:5"), (None, "5".to_string()));
-        assert_eq!(parse_cdp_frame_ref("f1:"), (None, "f1:".to_string()));
-
-        let (fidx, js) =
-            resolve_step_target_js(&json!({"action": "click", "ref": "f2:9"})).unwrap();
-        assert_eq!(fidx, Some(2));
-        assert!(js.contains("__mcpRefMap[9]"));
-    }
-
-    #[test]
-    fn is_retryable_actionability_block_covers_disabled_and_occluded() {
-        assert!(is_retryable_actionability_block(
-            &json!({"action": "click", "ok": false, "disabled": true})
-        ));
-        assert!(is_retryable_actionability_block(
-            &json!({"action": "click", "ok": false, "occluded": true})
-        ));
-        assert!(!is_retryable_actionability_block(
-            &json!({"action": "click", "ok": false, "error": "other"})
-        ));
-        assert!(!is_retryable_actionability_block(
-            &json!({"action": "click", "ok": true})
-        ));
-    }
+    Ok(ScrollSpec {
+        dx,
+        dy,
+        to,
+        has_target,
+    })
 }
+
+#[cfg(test)]
+#[path = "act_steps_tests.rs"]
+mod tests;

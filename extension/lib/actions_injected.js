@@ -526,9 +526,12 @@ function injectedExecuteSteps(steps) {
 
     try {
       if (action === "scroll") {
+        if (step.selector !== undefined && step.selector !== null && typeof step.selector !== "string") {
+          throw new Error("scroll 'selector' must be a string");
+        }
         const hasExplicitTarget =
           (step.ref !== undefined && step.ref !== null) ||
-          (typeof step.selector === "string" && step.selector.length > 0) ||
+          (typeof step.selector === "string" && step.selector.trim().length > 0) ||
           (typeof step.x === "number" && typeof step.y === "number");
         const target = hasExplicitTarget ? resolveTarget(step) : { el: null, reason: null, re_resolved: false };
         if (hasExplicitTarget && !target.el) {
@@ -540,35 +543,101 @@ function injectedExecuteSteps(steps) {
           throw new Error(`scroll failed: ${target.reason}`);
         }
         const el = target.el;
-        const rawAmount = Number(step.amount ?? 500);
-        const amount = Number.isFinite(rawAmount) ? rawAmount : 500;
-        const dir = String(step.direction || "").toLowerCase();
-        const rawDx = Number(step.delta_x ?? step.dx ?? 0);
-        const rawDy = Number(step.delta_y ?? step.dy ?? 0);
-        let dx = Number.isFinite(rawDx) ? rawDx : 0;
-        let dy = Number.isFinite(rawDy) ? rawDy : 0;
+        const parseScrollNum = (val, fallback, name) => {
+          if (val === undefined || val === null) return fallback;
+          if (typeof val === "number") {
+            if (Number.isFinite(val)) return val;
+            throw new Error(`scroll '${name}' must be a finite number`);
+          }
+          if (typeof val === "string") {
+            const t = val.trim();
+            if (!t) return fallback;
+            const n = Number(t);
+            if (Number.isFinite(n)) return n;
+          }
+          throw new Error(`scroll '${name}' must be a finite number`);
+        };
+        const findScrollableAncestor = (start) => {
+          const seen = new Set();
+          let cur = start;
+          while (cur && !seen.has(cur)) {
+            seen.add(cur);
+            if (cur.nodeType === 1 && cur !== document.documentElement && cur !== document.body) {
+              const win = (cur.ownerDocument && cur.ownerDocument.defaultView) || window;
+              const cs = typeof win.getComputedStyle === "function" ? win.getComputedStyle(cur) : null;
+              const oy = cs ? (cs.overflowY || cs.overflow || "") : "";
+              const ox = cs ? (cs.overflowX || cs.overflow || "") : "";
+              const canY = cur.scrollHeight > cur.clientHeight + 1 && /^(auto|scroll|overlay)$/i.test(oy);
+              const canX = cur.scrollWidth > cur.clientWidth + 1 && /^(auto|scroll|overlay)$/i.test(ox);
+              if (canY || canX) return cur;
+            }
+            let next = cur.assignedSlot || cur.parentElement;
+            if (!next && typeof cur.getRootNode === "function") {
+              const r = cur.getRootNode();
+              if (r && r !== cur && r.nodeType === 11 && r.host) next = r.host;
+            }
+            cur = next || null;
+          }
+          return null;
+        };
+        let to = "";
+        if (step.to !== undefined && step.to !== null) {
+          if (typeof step.to !== "string") throw new Error("scroll 'to' must be a string");
+          to = step.to.trim().toLowerCase();
+          if (to && to !== "top" && to !== "bottom" && to !== "into_view") {
+            throw new Error(`invalid scroll 'to' value '${step.to}'`);
+          }
+        }
+        let dir = "";
+        if (step.direction !== undefined && step.direction !== null) {
+          if (typeof step.direction !== "string") throw new Error("scroll 'direction' must be a string");
+          dir = step.direction.trim().toLowerCase();
+          if (dir && dir !== "up" && dir !== "down" && dir !== "left" && dir !== "right") {
+            throw new Error(`invalid scroll 'direction' value '${step.direction}'`);
+          }
+        }
+        const amount = parseScrollNum(step.amount, 500, "amount");
+        const dxPrimary = parseScrollNum(step.delta_x, null, "delta_x");
+        const dxAlias = parseScrollNum(step.dx, null, "dx");
+        const dyPrimary = parseScrollNum(step.delta_y, null, "delta_y");
+        const dyAlias = parseScrollNum(step.dy, null, "dy");
+        let dx = dxPrimary !== null ? dxPrimary : (dxAlias !== null ? dxAlias : 0);
+        let dy = dyPrimary !== null ? dyPrimary : (dyAlias !== null ? dyAlias : 0);
         if (dx === 0 && dy === 0) {
           if (dir === "up") dy = -amount;
           else if (dir === "left") dx = -amount;
           else if (dir === "right") dx = amount;
-          else if (dir === "down" || !step.to) dy = amount;
+          else if (dir === "down" || !to) dy = amount;
         }
-        if (step.to === "top") {
-          (el || window).scrollTo({ top: 0, behavior: "instant" });
-        } else if (step.to === "bottom") {
-          const maxH = el ? el.scrollHeight : document.documentElement.scrollHeight;
-          (el || window).scrollTo({ top: maxH, behavior: "instant" });
-        } else if (el) {
-          el.scrollBy({ left: dx, top: dy, behavior: "instant" });
+        let scroller = null;
+        let intoView = false;
+        if (to === "into_view") {
+          if (!el) throw new Error('scroll to="into_view" requires a target element');
+          if (typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+          }
+          intoView = true;
         } else {
-          window.scrollBy({ left: dx, top: dy, behavior: "instant" });
+          scroller = el ? findScrollableAncestor(el) : null;
+          if (to === "top") {
+            (scroller || window).scrollTo({ top: 0, behavior: "instant" });
+          } else if (to === "bottom") {
+            const maxH = scroller ? scroller.scrollHeight : (document.scrollingElement || document.documentElement).scrollHeight;
+            (scroller || window).scrollTo({ top: maxH, behavior: "instant" });
+          } else if (scroller) {
+            scroller.scrollBy({ left: dx, top: dy, behavior: "instant" });
+          } else {
+            window.scrollBy({ left: dx, top: dy, behavior: "instant" });
+          }
         }
         const scrollRes = {
           index: i,
           action,
           ok: true,
-          scrollX: Math.round(el ? el.scrollLeft : window.scrollX),
-          scrollY: Math.round(el ? el.scrollTop : window.scrollY),
+          ...(scroller ? { scrolled_container: true } : {}),
+          ...(intoView ? { into_view: true } : {}),
+          scrollX: Math.round(scroller ? (scroller.scrollLeft || 0) : (window.scrollX || 0)),
+          scrollY: Math.round(scroller ? (scroller.scrollTop || 0) : (window.scrollY || 0)),
         };
         if (target.re_resolved) scrollRes.re_resolved = true;
         results.push(scrollRes);

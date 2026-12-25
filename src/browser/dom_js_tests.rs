@@ -378,3 +378,36 @@ fn upload_check_js_enforces_file_input_and_shadow_disabled_checks() {
     let js_forced = upload_check_js(&target, true);
     assert!(js_forced.contains("if (!true &&"));
 }
+
+#[test]
+fn scroll_js_supports_viewport_target_ancestor_walk_and_into_view() {
+    let vp = scroll_js(None, 0.0, 400.0, None).unwrap();
+    assert!(vp.contains("window.scrollBy"));
+    assert!(vp.contains("scrollX"));
+    assert!(vp.contains("scrollY"));
+
+    let targeted = scroll_js(
+        Some("({el: document.querySelector('#list')})"),
+        0.0,
+        250.0,
+        None,
+    )
+    .unwrap();
+    assert!(targeted.contains("findScrollableAncestor"));
+    assert!(targeted.contains("auto|scroll|overlay"));
+    assert!(targeted.contains("assignedSlot"));
+    assert!(targeted.contains("getRootNode"));
+    assert!(targeted.contains("not_found: true"));
+
+    let into_view = scroll_js(
+        Some("({el: document.querySelector('#footer')})"),
+        0.0,
+        0.0,
+        Some("into_view"),
+    )
+    .unwrap();
+    assert!(into_view.contains("scrollIntoView"));
+
+    assert!(scroll_js(None, f64::NAN, 0.0, None).is_err());
+    assert!(scroll_js(None, 0.0, f64::INFINITY, None).is_err());
+}

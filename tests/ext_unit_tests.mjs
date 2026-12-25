@@ -2688,6 +2688,94 @@ await testAsync("actions_probe + actions_cdp: wait_for probe split, upload file-
   }
 });
 
+test("actions_injected.js: scroll supports to='into_view', strict validation, and shadow-piercing scrollable ancestor", () => {
+  const src = readFileSync(new URL("../extension/lib/actions_injected.js", import.meta.url), "utf8");
+  assert.ok(src.includes("findScrollableAncestor"), "actions_injected.js scroll must walk to nearest scrollable ancestor");
+  assert.ok(src.includes('to === "into_view"'), "actions_injected.js scroll must support normalized to='into_view'");
+  assert.ok(src.includes("auto|scroll|overlay"), "actions_injected.js scroll must check auto|scroll|overlay overflow");
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+  try {
+    let scrolledBy = null;
+    let visibleScrolled = false;
+    let intoViewCalled = false;
+    let winScrolledBy = null;
+    const scrollBox = {
+      nodeType: 1, tagName: "DIV", isConnected: true,
+      scrollHeight: 800, clientHeight: 200, scrollWidth: 300, clientWidth: 300,
+      scrollLeft: 0, scrollTop: 120, parentElement: null, assignedSlot: null,
+      scrollBy: (opts) => { scrolledBy = opts; scrollBox.scrollTop += opts.top || 0; },
+      scrollTo: (opts) => { scrollBox.scrollTop = opts.top || 0; },
+    };
+    const shadowRoot = { nodeType: 11, host: scrollBox };
+    const visibleWrapper = {
+      nodeType: 1, tagName: "DIV", isConnected: true,
+      scrollHeight: 600, clientHeight: 200, scrollWidth: 300, clientWidth: 300,
+      scrollLeft: 0, scrollTop: 0, parentElement: null, assignedSlot: null,
+      getRootNode: () => shadowRoot,
+      scrollBy: () => { visibleScrolled = true; },
+      scrollTo: () => { visibleScrolled = true; },
+    };
+    const leaf = {
+      nodeType: 1, tagName: "SPAN", isConnected: true,
+      scrollHeight: 20, clientHeight: 20, scrollWidth: 100, clientWidth: 100,
+      parentElement: visibleWrapper, assignedSlot: null, getRootNode: () => shadowRoot,
+      scrollIntoView: () => { intoViewCalled = true; },
+    };
+    globalThis.location = { href: "https://example.com/scroll" };
+    globalThis.document = {
+      documentElement: { scrollHeight: 2000 },
+      scrollingElement: { scrollHeight: 2000 },
+      body: { innerText: "" },
+      querySelector: (s) => (s === "#leaf" ? leaf : null),
+      querySelectorAll: () => [],
+      getElementsByTagName: () => [],
+    };
+    globalThis.window = {
+      scrollX: 0, scrollY: 0,
+      getComputedStyle: (el) =>
+        el === scrollBox
+          ? { overflowY: "auto", overflowX: "visible" }
+          : { overflowY: "visible", overflowX: "visible" },
+      scrollBy: (opts) => { winScrolledBy = opts; globalThis.window.scrollY += opts.top || 0; },
+      scrollTo: (opts) => { globalThis.window.scrollY = opts.top || 0; },
+    };
+
+    const r1 = injectedExecuteSteps([
+      { action: "scroll", selector: "#leaf", direction: "down", amount: "" },
+      { action: "scroll", selector: "#leaf", to: "INTO_VIEW" },
+      { action: "scroll", direction: "up", amount: 200 },
+    ]);
+    assert.equal(r1.ok, true);
+    assert.equal(r1.steps[0].ok, true);
+    assert.equal(r1.steps[0].scrolled_container, true, "must scroll nearest scrollable shadow ancestor");
+    assert.equal(visibleScrolled, false, "overflow:visible wrapper must not be misclassified as scrollable");
+    assert.equal(scrolledBy.top, 500, "empty amount string must default to 500, not 0");
+    assert.equal(r1.steps[1].ok, true);
+    assert.equal(r1.steps[1].into_view, true);
+    assert.equal(intoViewCalled, true);
+    assert.equal(r1.steps[2].ok, true);
+    assert.equal(winScrolledBy.top, -200);
+
+    for (const badStep of [
+      { action: "scroll", to: "into_view" },
+      { action: "scroll", to: "sideways" },
+      { action: "scroll", direction: "diagonal", dy: 100 },
+      { action: "scroll", amount: "abc" },
+      { action: "scroll", delta_x: 10, dx: "bad" },
+    ]) {
+      const badRes = injectedExecuteSteps([badStep]);
+      assert.equal(badRes.ok, false, `expected failure for invalid scroll step: ${JSON.stringify(badStep)}`);
+    }
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.location = prevLoc;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
