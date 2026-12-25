@@ -11,7 +11,8 @@ import {
   SPA_AUTO_WAIT_POLL_MS,
   executeScriptNavSafe,
   isNavigationContextError,
-  isTargetNotFoundError,
+  isRetryableActionabilityFailure,
+  shouldStopOnError,
   resolveAutoWaitMs,
   stepMayNavigate,
 } from "./actions_nav.js";
@@ -154,9 +155,7 @@ async function rpcAct(params = {}) {
     let currentStepRes = initialStepRes;
     const deadline = Date.now() + autoWaitMs;
     while (
-      currentStepRes &&
-      currentStepRes.ok === false &&
-      isTargetNotFoundError(currentStepRes.error) &&
+      isRetryableActionabilityFailure(currentStepRes) &&
       Date.now() < deadline
     ) {
       const remaining = deadline - Date.now();
@@ -334,7 +333,7 @@ async function rpcAct(params = {}) {
       if (!url) {
         allStepResults.push({ index: i, action: "navigate", ok: false, error: "navigate step requires 'url'" });
         failed = true;
-        if (s.stop_on_error !== false) break;
+        if (shouldStopOnError(s, params)) break;
         continue;
       }
       const waitForLoad = s.wait_for_load !== false;
@@ -365,7 +364,7 @@ async function rpcAct(params = {}) {
       if (special.resetsPostState) postState = null;
       if (special.result.ok === false) {
         failed = true;
-        if (s.stop_on_error !== false) break;
+        if (shouldStopOnError(s, params)) break;
       }
       continue;
     }
@@ -386,7 +385,7 @@ async function rpcAct(params = {}) {
       allStepResults.push(waitRes);
       if (waitRes.ok === false) {
         failed = true;
-        if (s.stop_on_error !== false) break;
+        if (shouldStopOnError(s, params)) break;
       }
       continue;
     }
@@ -416,7 +415,11 @@ async function rpcAct(params = {}) {
         j++;
       }
 
-      const batchSteps = batch.map((b) => b.step);
+      const batchSteps = batch.map((b) =>
+        typeof b.step.stop_on_error !== "boolean" && typeof params.stop_on_error === "boolean"
+          ? { ...b.step, stop_on_error: params.stop_on_error }
+          : b.step
+      );
       let execRes = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [batchSteps], {
         prevUrl: prevStepUrl,
         timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
@@ -438,7 +441,7 @@ async function rpcAct(params = {}) {
             error: `${batch[0].action} interrupted by page navigation`,
           });
           failed = true;
-          if (batch[0].step.stop_on_error !== false) break;
+          if (shouldStopOnError(batch[0].step, params)) break;
           i = batch[0].index;
           continue;
         }
@@ -469,14 +472,14 @@ async function rpcAct(params = {}) {
           batchRecordedCount += 1;
           failed = true;
           lastProcessedIndex = item.index;
-          if (item.step.stop_on_error !== false) {
+          if (shouldStopOnError(item.step, params)) {
             stopOuter = true;
             break;
           }
           continue;
         }
 
-        if (stepRes.ok === false && isTargetNotFoundError(stepRes.error)) {
+        if (isRetryableActionabilityFailure(stepRes) && batchResults.length <= k + 1) {
           const autoWaitMs = resolveAutoWaitMs(item.step, params);
           if (autoWaitMs > 0) {
             batchUsedAutoWait = true;
@@ -503,7 +506,7 @@ async function rpcAct(params = {}) {
 
         if (recorded.ok === false) {
           failed = true;
-          if (item.step.stop_on_error !== false) {
+          if (shouldStopOnError(item.step, params)) {
             stopOuter = true;
             break;
           }
@@ -519,7 +522,11 @@ async function rpcAct(params = {}) {
       continue;
     }
 
-    const { frameId: singleFrameId, step: singleStep } = resolveStepFrame(s);
+    const { frameId: singleFrameId, step: rawSingleStep } = resolveStepFrame(s);
+    const singleStep =
+      typeof rawSingleStep.stop_on_error !== "boolean" && typeof params.stop_on_error === "boolean"
+        ? { ...rawSingleStep, stop_on_error: params.stop_on_error }
+        : rawSingleStep;
     let execRes = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [[singleStep]], {
       prevUrl: prevStepUrl,
       timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
@@ -539,11 +546,11 @@ async function rpcAct(params = {}) {
     if (!stepRes) {
       allStepResults.push({ index: i, action, ok: false, error: `${action} returned no result` });
       failed = true;
-      if (s.stop_on_error !== false) break;
+      if (shouldStopOnError(s, params)) break;
       continue;
     }
 
-    if (stepRes.ok === false && isTargetNotFoundError(stepRes.error)) {
+    if (isRetryableActionabilityFailure(stepRes)) {
       const autoWaitMs = resolveAutoWaitMs(s, params);
       if (autoWaitMs > 0) {
         const polled = await pollSingleStepAutoWait(s, action, true, stepRes, autoWaitMs);
@@ -566,7 +573,7 @@ async function rpcAct(params = {}) {
 
     if (recorded.ok === false) {
       failed = true;
-      if (s.stop_on_error !== false) break;
+      if (shouldStopOnError(s, params)) break;
       continue;
     }
 
