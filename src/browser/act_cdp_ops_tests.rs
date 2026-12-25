@@ -758,3 +758,47 @@ fn parse_pointer_coords_validates_pairs_and_rejects_invalid_coords() {
         );
     }
 }
+
+#[test]
+fn resolve_drag_step_spec_rejects_non_string_selectors_and_negative_coords() {
+    for (bad, needle) in [
+        (
+            json!({"from_selector": 123, "from_x": 10, "from_y": 20, "to_x": 30, "to_y": 40}),
+            "drag 'from_selector' must be a non-empty string",
+        ),
+        (
+            json!({"from_x": 10, "from_y": 20, "to_selector": true, "to_x": 30, "to_y": 40}),
+            "drag 'to_selector' must be a non-empty string",
+        ),
+        (
+            json!({"from_selector": "   ", "to_x": 30, "to_y": 40}),
+            "drag 'from_selector' must be a non-empty string",
+        ),
+        (
+            json!({"from_x": -1, "from_y": 20, "to_x": 30, "to_y": 40}),
+            "drag 'from_x' must be a non-negative finite number",
+        ),
+        (
+            json!({"from_x": 10, "from_y": -0.5, "to_x": 30, "to_y": 40}),
+            "drag 'from_y' must be a non-negative finite number",
+        ),
+        (
+            json!({"from_x": 10, "from_y": 20, "to_x": -10, "to_y": 40}),
+            "drag 'to_x' must be a non-negative finite number",
+        ),
+        (
+            json!({"from_x": 10, "from_y": 20, "to_x": 30, "to_y": -2}),
+            "drag 'to_y' must be a non-negative finite number",
+        ),
+        (
+            json!({"from_x": "10", "from_y": 20, "to_x": 30, "to_y": 40}),
+            "drag 'from_x' must be a non-negative finite number",
+        ),
+    ] {
+        let err = resolve_drag_step_spec(&bad).unwrap_err().to_string();
+        assert!(
+            err.contains(needle),
+            "expected '{needle}' in '{err}' for {bad}"
+        );
+    }
+}

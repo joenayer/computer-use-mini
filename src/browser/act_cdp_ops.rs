@@ -507,6 +507,12 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
         let files = parse_upload_files(ctx.step).map_err(|e| ctx.err("upload", e))?;
+        if ctx.target_entry_js == "null" {
+            return Err(ctx.err(
+                "upload",
+                anyhow!("upload requires 'ref' or 'selector' targeting an <input type=\"file\">"),
+            ));
+        }
         let force = ctx
             .step
             .get("force")

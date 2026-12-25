@@ -443,8 +443,11 @@ function parseWaitMsStrict(opts = {}, step = {}) {
 
 function dragEndpointSelector(step, refKey, selKey) {
   if (step[refKey] !== undefined && step[refKey] !== null) {
-    if (typeof step[refKey] !== "number" && typeof step[refKey] !== "string") {
-      return { selector: "", error: `drag ${refKey} must be a ref number or non-empty string` };
+    if (
+      (typeof step[refKey] !== "number" && typeof step[refKey] !== "string") ||
+      (typeof step[refKey] === "number" && (!Number.isInteger(step[refKey]) || step[refKey] < 0))
+    ) {
+      return { selector: "", error: `drag ${refKey} must be a non-negative integer or non-empty ref string` };
     }
     const parsed = parseFrameRef(step[refKey]);
     if (parsed.frameId !== null) {
@@ -488,12 +491,19 @@ async function resolveDragEndpointExt(tabId, step, refKey, selKey, xKey, yKey, d
       return { ok: false, disabled: Boolean(r?.disabled), error: r?.error || `drag target not found (${sel})` };
     }
   }
-  const x = parseFiniteNumberStrict(step[xKey]);
-  const y = parseFiniteNumberStrict(step[yKey]);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) {
-    return { ok: false, error: `drag requires finite numeric ${xKey}, ${yKey} (or ${refKey}/${selKey})` };
+  const rawX = step[xKey];
+  const rawY = step[yKey];
+  if (
+    typeof rawX !== "number" ||
+    !Number.isFinite(rawX) ||
+    rawX < 0 ||
+    typeof rawY !== "number" ||
+    !Number.isFinite(rawY) ||
+    rawY < 0
+  ) {
+    return { ok: false, error: `drag requires non-negative finite numeric ${xKey}, ${yKey} (or ${refKey}/${selKey})` };
   }
-  return { ok: true, x, y };
+  return { ok: true, x: rawX, y: rawY };
 }
 
 async function handleDragStep(tabId, step, index, opts = {}) {
@@ -608,9 +618,12 @@ async function handleUploadStep(tabId, step, index, opts = {}) {
   }
   let sel = "";
   if (step.ref !== undefined && step.ref !== null) {
-    if (typeof step.ref !== "number" && typeof step.ref !== "string") {
+    if (
+      (typeof step.ref !== "number" && typeof step.ref !== "string") ||
+      (typeof step.ref === "number" && (!Number.isInteger(step.ref) || step.ref < 0))
+    ) {
       return {
-        result: { index, action: "upload", ok: false, error: "upload 'ref' must be a ref number or non-empty string" },
+        result: { index, action: "upload", ok: false, error: "upload 'ref' must be a non-negative integer or non-empty ref string" },
         resetsPostState: false,
       };
     }
@@ -628,7 +641,13 @@ async function handleUploadStep(tabId, step, index, opts = {}) {
       };
     }
     sel = `[data-mcp-ref="${parsed.localRef.replace(/"/g, '\\"')}"]`;
-  } else if (typeof step.selector === "string" && step.selector.trim()) {
+  } else if (step.selector !== undefined && step.selector !== null) {
+    if (typeof step.selector !== "string" || !step.selector.trim()) {
+      return {
+        result: { index, action: "upload", ok: false, error: "upload 'selector' must be a non-empty string" },
+        resetsPostState: false,
+      };
+    }
     sel = step.selector.trim();
   }
   if (!sel) {
