@@ -3070,9 +3070,50 @@ else
   fail "60/60: CDP/MV3 fill/type/select strict string payload validation parity check failed"
 fi
 
+if ACT12_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+steps = (root / "src/browser/act_steps.rs").read_text()
+dom = (root / "src/browser/dom_js.rs").read_text()
+inj = (root / "extension/lib/actions_injected.js").read_text()
+scroll = (root / "extension/lib/actions_scroll.js").read_text()
+
+errors = []
+if "pub(super) fn parse_pointer_coords(" not in classify:
+    errors.append("src/browser/act_cdp_classify.rs missing `parse_pointer_coords`")
+if "parse_pointer_coords(ctx.step, action)" not in steps:
+    errors.append("src/browser/act_steps.rs missing `parse_pointer_coords(ctx.step, action)`")
+if "step 'selector' must be a string" not in dom:
+    errors.append("src/browser/dom_js.rs missing non-string selector rejection")
+for label, src in (("actions_injected.js", inj), ("actions_scroll.js", scroll)):
+    for needle in (
+        "requires both 'x' and 'y' coordinates",
+        "'x' must be a non-negative finite number",
+        "'y' must be a non-negative finite number",
+    ):
+        if needle not in src:
+            errors.append(f"extension/lib/{label} missing `{needle}`")
+if "'selector' must be a string" not in inj:
+    errors.append("extension/lib/actions_injected.js missing non-string selector rejection")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 pointer/scroll x/y coordinate & selector strict validation parity verified")
+PY
+)"; then
+  pass "61/61: CDP/MV3 pointer/scroll x/y coordinate & selector strict validation parity ($ACT12_OUT)"
+else
+  fail "61/61: CDP/MV3 pointer/scroll x/y coordinate & selector strict validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 60 guardrails PASSED."
+echo "All 61 guardrails PASSED."
 

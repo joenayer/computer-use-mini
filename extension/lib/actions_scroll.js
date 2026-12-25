@@ -127,10 +127,21 @@ function injectedExecuteScroll(step = {}) {
     if (step.selector !== undefined && step.selector !== null && typeof step.selector !== "string") {
       throw new Error("scroll 'selector' must be a string");
     }
+    const hasX = step.x !== undefined && step.x !== null;
+    const hasY = step.y !== undefined && step.y !== null;
+    if (hasX || hasY) {
+      if (!hasX || !hasY) throw new Error("scroll requires both 'x' and 'y' coordinates");
+      if (typeof step.x !== "number" || !Number.isFinite(step.x) || step.x < 0) {
+        throw new Error("scroll 'x' must be a non-negative finite number");
+      }
+      if (typeof step.y !== "number" || !Number.isFinite(step.y) || step.y < 0) {
+        throw new Error("scroll 'y' must be a non-negative finite number");
+      }
+    }
     const hasExplicitTarget =
       (step.ref !== undefined && step.ref !== null) ||
       (typeof step.selector === "string" && step.selector.trim().length > 0) ||
-      (typeof step.x === "number" && typeof step.y === "number");
+      (hasX && hasY);
     const target = hasExplicitTarget ? resolveScrollTarget(step) : { el: null, stale_ref: false, reason: null };
     if (hasExplicitTarget && !target.el) {
       if (target.stale_ref) {
