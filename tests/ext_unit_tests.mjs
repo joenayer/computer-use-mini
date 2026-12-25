@@ -2307,6 +2307,105 @@ await testAsync("snapshot: missing target frame maps to root_ref_not_found, non-
   });
 });
 
+await testAsync("actions_injected: strict numeric ref parsing, disabled type fail-fast, and non-empty fingerprint healing", async () => {
+  const { injectedExecuteSteps } = await import("../extension/lib/actions_injected.js");
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const makeEl = ({ tagName = "INPUT", disabled = false, text = "" } = {}) => ({
+    nodeType: 1,
+    tagName,
+    disabled,
+    value: "",
+    textContent: text,
+    innerText: text,
+    isConnected: true,
+    isContentEditable: false,
+    ownerDocument: null,
+    getAttribute() { return null; },
+    hasAttribute() { return false; },
+    setAttribute() {},
+    closest() { return null; },
+    matches(sel) { return sel === ":disabled" ? Boolean(this.disabled) : true; },
+    getBoundingClientRect() { return { left: 10, top: 10, width: 100, height: 30, right: 110, bottom: 40 }; },
+    scrollIntoView() {},
+    focus() {},
+    click() {},
+    dispatchEvent() { return true; },
+  });
+  try {
+    const el0 = makeEl({ tagName: "BUTTON", text: "Zero" });
+    const elDup = makeEl({ tagName: "BUTTON", text: "Zero" });
+    const disabledInput = makeEl({ tagName: "INPUT", disabled: true });
+    const doc = {
+      title: "Test",
+      body: { textContent: "Zero" },
+      activeElement: null,
+      defaultView: null,
+      elementFromPoint() { return el0; },
+      querySelector() { return null; },
+      querySelectorAll() { return [el0, elDup, disabledInput]; },
+      getElementsByTagName() { return [el0, elDup, disabledInput]; },
+    };
+    const win = {
+      location: { href: "https://example.com" },
+      innerWidth: 1280,
+      innerHeight: 800,
+      __mcpRefMap: new Map([["0", el0], ["5", disabledInput]]),
+      __mcpRefMeta: new Map([["99", {}], ["98", { name: "   " }], ["97", { tag: "button", name: "zero" }]]),
+      getComputedStyle() { return { display: "block", visibility: "visible", opacity: "1" }; },
+      Event: class { constructor(t) { this.type = t; } },
+      InputEvent: class { constructor(t) { this.type = t; } },
+      KeyboardEvent: class { constructor(t) { this.type = t; } },
+      PointerEvent: class { constructor(t) { this.type = t; } },
+      MouseEvent: class { constructor(t) { this.type = t; } },
+      HTMLInputElement: { prototype: {} },
+      HTMLTextAreaElement: { prototype: {} },
+      HTMLSelectElement: { prototype: {} },
+    };
+    doc.defaultView = win;
+    el0.ownerDocument = doc;
+    elDup.ownerDocument = doc;
+    disabledInput.ownerDocument = doc;
+    globalThis.window = win;
+    globalThis.document = doc;
+    globalThis.location = win.location;
+
+    for (const badRef of ["", " ", "+0", "-1", "1e1", "1.5", "[0", "0]", Number.MAX_SAFE_INTEGER + 1]) {
+      const r = injectedExecuteSteps([{ action: "click", ref: badRef }]);
+      assert.equal(r.ok, false, `bad ref ${JSON.stringify(badRef)} must fail`);
+      assert.match(r.steps[0].error || "", /Invalid ref/, `bad ref ${JSON.stringify(badRef)} must report Invalid ref`);
+    }
+
+    for (const goodRef of [0, "[0]"]) {
+      const r = injectedExecuteSteps([{ action: "click", ref: goodRef }]);
+      assert.equal(r.ok, true, `valid ref ${JSON.stringify(goodRef)} must resolve`);
+    }
+
+    const typeDisabled = injectedExecuteSteps([{ action: "type", ref: 5, text: "hi" }]);
+    assert.equal(typeDisabled.ok, false, "type on disabled input must fail fast");
+    assert.equal(typeDisabled.steps[0].disabled, true, "type on disabled input must set disabled: true");
+
+    const typeForced = injectedExecuteSteps([{ action: "type", ref: 5, text: "hi", force: true }]);
+    assert.equal(typeForced.ok, true, "type with force: true must bypass disabled guard");
+
+    for (const badFpRef of [99, 98]) {
+      const emptyFp = injectedExecuteSteps([{ action: "click", ref: badFpRef }]);
+      assert.equal(emptyFp.ok, false, `empty/whitespace fingerprint ref ${badFpRef} must not heal`);
+      assert.equal(emptyFp.steps[0].stale_ref, true, `empty/whitespace fingerprint ref ${badFpRef} must report stale_ref: true`);
+    }
+
+    const ambigFp = injectedExecuteSteps([{ action: "click", ref: 97 }]);
+    assert.equal(ambigFp.ok, false, "ambiguous >=2 fingerprint matches must not heal");
+    assert.equal(ambigFp.steps[0].stale_ref, true, "ambiguous fingerprint must report stale_ref: true");
+    assert.equal(ambigFp.steps[0].candidate_count, 2, "ambiguous fingerprint must short-circuit at candidate_count 2");
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

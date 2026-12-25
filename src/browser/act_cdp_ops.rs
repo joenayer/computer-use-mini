@@ -505,6 +505,143 @@ impl BrowserEngine {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum LocateOutcome {
+    Point(f64, f64),
+    Blocked(Value),
+}
+
+pub(super) fn classify_locate_result(
+    action: &str,
+    pt: &Value,
+    frame_offset: (f64, f64),
+) -> Result<LocateOutcome> {
+    if pt.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(LocateOutcome::Blocked(json!({
+            "action": action,
+            "ok": false,
+            "disabled": true,
+            "hint": pt.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": pt.get("error").and_then(|v| v.as_str()).unwrap_or("Target element is disabled"),
+        })));
+    }
+    if pt.get("occluded").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(LocateOutcome::Blocked(json!({
+            "action": action,
+            "ok": false,
+            "occluded": true,
+            "occluded_by": pt.get("occluded_by").cloned().unwrap_or(Value::Null),
+            "hint": pt.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": pt.get("error").and_then(|v| v.as_str()).unwrap_or("Target is occluded"),
+        })));
+    }
+    if pt.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        let msg = pt
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("locate returned ok=false");
+        return Err(anyhow!("{msg}"));
+    }
+    let (Some(x), Some(y)) = (
+        pt.get("x")
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite()),
+        pt.get("y")
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite()),
+    ) else {
+        return Err(anyhow!("locate returned missing or non-finite coordinates"));
+    };
+    let (px, py) = (x + frame_offset.0, y + frame_offset.1);
+    if !px.is_finite() || !py.is_finite() {
+        return Err(anyhow!(
+            "locate returned non-finite frame-adjusted coordinates"
+        ));
+    }
+    Ok(LocateOutcome::Point(px, py))
+}
+
+#[derive(Debug)]
+pub(super) enum TextFocusOutcome {
+    Ready {
+        handled_in_js: bool,
+        checkbox_meta: Option<Value>,
+    },
+    Blocked(Value),
+    NotFound,
+}
+
+pub(super) fn classify_text_focus_result(action: &str, val: &Value) -> TextFocusOutcome {
+    if val.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return TextFocusOutcome::Blocked(json!({
+            "action": action,
+            "ok": false,
+            "disabled": true,
+            "hint": val.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": val.get("error").and_then(|v| v.as_str()).unwrap_or("Target element is disabled"),
+        }));
+    }
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let handled_in_js = val
+            .get("handled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let checkbox_meta = val.get("checked").filter(|v| !v.is_null()).map(|checked| {
+            json!({
+                "verified": val.get("verified").and_then(|v| v.as_bool()).unwrap_or(false),
+                "checked": checked,
+                "toggled": val.get("toggled").and_then(|v| v.as_bool()).unwrap_or(false),
+            })
+        });
+        return TextFocusOutcome::Ready {
+            handled_in_js,
+            checkbox_meta,
+        };
+    }
+    TextFocusOutcome::NotFound
+}
+
+#[derive(Debug)]
+pub(super) enum SelectOutcome {
+    Selected(Value),
+    Blocked(Value),
+    NotFound,
+    Failed(String),
+}
+
+pub(super) fn classify_select_result(out_v: &Value) -> SelectOutcome {
+    if out_v.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return SelectOutcome::Blocked(json!({
+            "action": "select",
+            "ok": false,
+            "disabled": true,
+            "hint": out_v.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": out_v.get("error").and_then(|v| v.as_str()).unwrap_or("Target element is disabled"),
+        }));
+    }
+    if out_v.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let mut payload = json!({
+            "action": "select",
+            "value": out_v["value"],
+            "selected": out_v.get("selected").cloned().unwrap_or_else(|| out_v["value"].clone()),
+            "ok": true
+        });
+        if out_v.get("custom_select").and_then(|v| v.as_bool()) == Some(true) {
+            payload["custom_select"] = json!(true);
+        }
+        return SelectOutcome::Selected(payload);
+    }
+    let reason = out_v
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    if reason == "element not found" {
+        SelectOutcome::NotFound
+    } else {
+        SelectOutcome::Failed(reason.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +682,144 @@ mod tests {
         assert!(combined.contains("&&"));
         assert!(combined.contains("/challenge"));
         assert!(combined.contains("turnstile"));
+    }
+
+    #[test]
+    fn classify_locate_result_blocks_disabled_occluded_and_missing_coords() {
+        let disabled = json!({
+            "ok": false,
+            "disabled": true,
+            "error": "Target element is disabled",
+            "hint": "Wait for it to become enabled, fill required fields first, or pass force:true"
+        });
+        match classify_locate_result("click", &disabled, (10.0, 20.0)).unwrap() {
+            LocateOutcome::Blocked(v) => {
+                assert_eq!(v["ok"], false);
+                assert_eq!(v["disabled"], true);
+                assert_eq!(v["action"], "click");
+            }
+            LocateOutcome::Point(x, y) => {
+                panic!("disabled element must not resolve to point ({x}, {y})")
+            }
+        }
+
+        let occluded = json!({
+            "occluded": true,
+            "occluded_by": {"tag": "div", "text": "Modal"},
+            "hint": "Dismiss overlapping <div> or pass force:true",
+            "error": "Target is occluded"
+        });
+        match classify_locate_result("click", &occluded, (0.0, 0.0)).unwrap() {
+            LocateOutcome::Blocked(v) => {
+                assert_eq!(v["ok"], false);
+                assert_eq!(v["occluded"], true);
+                assert_eq!(v["occluded_by"]["tag"], "div");
+                assert_eq!(v["error"], "Target is occluded");
+            }
+            LocateOutcome::Point(x, y) => panic!("occluded must not resolve to ({x}, {y})"),
+        }
+
+        let detached = json!({"ok": false, "error": "detached"});
+        assert!(classify_locate_result("click", &detached, (0.0, 0.0)).is_err());
+
+        let missing_xy = json!({});
+        assert!(
+            classify_locate_result("click", &missing_xy, (0.0, 0.0)).is_err(),
+            "missing x/y must return Err instead of clicking (0, 0)"
+        );
+
+        let ok_pt = json!({"x": 40.0, "y": 50.0});
+        assert!(
+            classify_locate_result("click", &ok_pt, (f64::INFINITY, 0.0)).is_err(),
+            "non-finite frame_offset must return Err"
+        );
+        match classify_locate_result("click", &ok_pt, (10.0, 20.0)).unwrap() {
+            LocateOutcome::Point(x, y) => {
+                assert_eq!((x, y), (50.0, 70.0));
+            }
+            LocateOutcome::Blocked(v) => panic!("expected point, got blocked: {v}"),
+        }
+    }
+
+    #[test]
+    fn classify_text_focus_and_select_results_handle_disabled_and_checkbox_meta() {
+        let disabled = json!({
+            "ok": false,
+            "disabled": true,
+            "error": "Target element is disabled",
+            "hint": "Wait for it to become enabled, fill required fields first, or pass force:true"
+        });
+        match classify_text_focus_result("fill", &disabled) {
+            TextFocusOutcome::Blocked(v) => {
+                assert_eq!(v["ok"], false);
+                assert_eq!(v["disabled"], true);
+                assert_eq!(v["action"], "fill");
+            }
+            other => panic!("expected Blocked for disabled fill, got {other:?}"),
+        }
+
+        let checked = json!({
+            "ok": true,
+            "handled": true,
+            "verified": true,
+            "checked": true,
+            "toggled": true
+        });
+        match classify_text_focus_result("fill", &checked) {
+            TextFocusOutcome::Ready {
+                handled_in_js,
+                checkbox_meta,
+            } => {
+                assert!(handled_in_js);
+                let meta = checkbox_meta.expect("checkbox_meta must be preserved");
+                assert_eq!(meta["checked"], true);
+                assert_eq!(meta["toggled"], true);
+                assert_eq!(meta["verified"], true);
+            }
+            other => panic!("expected Ready with checkbox_meta, got {other:?}"),
+        }
+
+        let plain_ok = json!({"ok": true, "handled": false, "checked": null});
+        match classify_text_focus_result("fill", &plain_ok) {
+            TextFocusOutcome::Ready {
+                handled_in_js,
+                checkbox_meta,
+            } => {
+                assert!(!handled_in_js);
+                assert!(checkbox_meta.is_none());
+            }
+            other => panic!("expected Ready without checkbox_meta, got {other:?}"),
+        }
+
+        assert!(matches!(
+            classify_text_focus_result("fill", &json!({"ok": false})),
+            TextFocusOutcome::NotFound
+        ));
+
+        match classify_select_result(&disabled) {
+            SelectOutcome::Blocked(v) => {
+                assert_eq!(v["ok"], false);
+                assert_eq!(v["disabled"], true);
+                assert_eq!(v["action"], "select");
+            }
+            other => panic!("expected Blocked for disabled select, got {other:?}"),
+        }
+
+        match classify_select_result(&json!({"ok": true, "value": "us", "custom_select": true})) {
+            SelectOutcome::Selected(v) => {
+                assert_eq!(v["ok"], true);
+                assert_eq!(v["selected"], "us");
+                assert_eq!(v["custom_select"], true);
+            }
+            other => panic!("expected Selected for custom_select, got {other:?}"),
+        }
+        assert!(matches!(
+            classify_select_result(&json!({"ok": false, "reason": "element not found"})),
+            SelectOutcome::NotFound
+        ));
+        assert!(matches!(
+            classify_select_result(&json!({"ok": false, "reason": "option not found"})),
+            SelectOutcome::Failed(ref r) if r == "option not found"
+        ));
     }
 }

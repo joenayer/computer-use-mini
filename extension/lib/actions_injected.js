@@ -155,12 +155,16 @@ function injectedExecuteSteps(steps) {
   }
 
   function findFingerprintMatches(meta) {
+    const hasField = (v) => typeof v === "string" && v.trim().length > 0;
+    if (!(meta && (hasField(meta.tag) || hasField(meta.role) || hasField(meta.id) || hasField(meta.testId) || hasField(meta.attrName) || hasField(meta.type) || hasField(meta.name)))) {
+      return [];
+    }
     const matches = [];
     const visited = new Set();
     function walk(root, depth) {
-      if (!root || depth > 15 || matches.length >= 50) return;
+      if (!root || depth > 15 || matches.length >= 2) return;
       for (const el of (root.querySelectorAll ? root.querySelectorAll("*") : [])) {
-        if (matches.length >= 50) return;
+        if (matches.length >= 2) return;
         if (visited.has(el)) continue;
         visited.add(el);
         const upper = (el.tagName || "").toUpperCase();
@@ -179,9 +183,16 @@ function injectedExecuteSteps(steps) {
 
   function resolveTarget(step) {
     if (step.ref !== undefined && step.ref !== null) {
-      const cleanedRef = typeof step.ref === "string" ? step.ref.trim().replace(/^\[|\]$/g, "") : step.ref;
-      const refKey = Number(cleanedRef);
-      if (!Number.isFinite(refKey)) {
+      let refKey = NaN;
+      if (typeof step.ref === "number") {
+        if (Number.isSafeInteger(step.ref) && step.ref >= 0) refKey = step.ref;
+      } else if (typeof step.ref === "string") {
+        const trimmedRef = step.ref.trim();
+        const bracketMatch = /^\[(.*)\]$/.exec(trimmedRef);
+        const cleanedRef = (bracketMatch ? bracketMatch[1] : trimmedRef).trim();
+        if (/^\d+$/.test(cleanedRef)) refKey = Number(cleanedRef);
+      }
+      if (!Number.isSafeInteger(refKey)) {
         return { el: null, reason: `Invalid ref "${step.ref}". Pass a numeric [ref] from browser_snapshot.`, re_resolved: false };
       }
       const refStr = String(refKey);
@@ -636,8 +647,8 @@ function injectedExecuteSteps(steps) {
       }
       const el = target.el;
       const withMeta = (res) => (target.re_resolved ? { ...res, re_resolved: true } : res);
-      const isDisabled = el.disabled === true || (el.getAttribute && el.getAttribute("aria-disabled") === "true");
-      if (isDisabled && step.force !== true && (action === "click" || action === "double_click" || action === "right_click" || action === "fill" || action === "select")) {
+      const isDisabled = el.disabled === true || (el.matches && el.matches(":disabled")) || (el.getAttribute && el.getAttribute("aria-disabled") === "true") || Boolean(el.closest && el.closest('[aria-disabled="true"]'));
+      if (isDisabled && step.force !== true && (action === "click" || action === "double_click" || action === "right_click" || action === "fill" || action === "type" || action === "select")) {
         results.push(withMeta({
           index: i, action, ok: false, disabled: true,
           error: "Target element is disabled",

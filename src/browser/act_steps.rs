@@ -1,4 +1,8 @@
-use super::act_cdp_ops::{build_wait_for_probe_js, BLOCKER_CLEAR_POLL_MS};
+use super::act_cdp_ops::{
+    build_wait_for_probe_js, classify_locate_result, classify_select_result,
+    classify_text_focus_result, LocateOutcome, SelectOutcome, TextFocusOutcome,
+    BLOCKER_CLEAR_POLL_MS,
+};
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::cdp::{ActiveProfile, TabSession};
 use super::snapshot::extract_cross_origin_cdp_frames;
@@ -386,20 +390,23 @@ impl BrowserEngine {
                     return Err(ctx.err(action, anyhow!("locate failed: {exc}")));
                 }
                 if let Some(pt) = res.pointer("/result/value").filter(|v| !v.is_null()) {
-                    if pt.get("occluded").and_then(|v| v.as_bool()) == Some(true) {
-                        return Ok(json!({
-                            "action": action,
-                            "ok": false,
-                            "occluded": true,
-                            "occluded_by": pt.get("occluded_by").cloned().unwrap_or(Value::Null),
-                            "hint": pt.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
-                            "error": pt.get("error").and_then(|v| v.as_str()).unwrap_or("Target is occluded"),
-                        }));
+                    match classify_locate_result(action, pt, ctx.frame_offset)
+                        .map_err(|e| ctx.err(action, e))?
+                    {
+                        LocateOutcome::Blocked(blocked) => {
+                            if blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+                                && deadline.is_some_and(|dl| tokio::time::Instant::now() < dl)
+                            {
+                                tokio::time::sleep(Duration::from_millis(
+                                    SELECTOR_AUTOWAIT_POLL_MS,
+                                ))
+                                .await;
+                                continue;
+                            }
+                            return Ok(blocked);
+                        }
+                        LocateOutcome::Point(x, y) => break Some((x, y)),
                     }
-                    break Some((
-                        pt["x"].as_f64().unwrap_or(0.0) + ctx.frame_offset.0,
-                        pt["y"].as_f64().unwrap_or(0.0) + ctx.frame_offset.1,
-                    ));
                 }
                 match deadline {
                     Some(dl) if tokio::time::Instant::now() < dl => {
@@ -458,12 +465,22 @@ impl BrowserEngine {
             .get("submit")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let force = ctx
+            .step
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let mut blocked_before_insert = false;
         let mut handled_in_js = false;
+        let mut checkbox_meta: Option<Value> = None;
         if ctx.target_entry_js != "null" {
             let fill_val = if action == "fill" { Some(text) } else { None };
-            let focus_js =
-                dom_js::focus_and_clear_js(&ctx.target_entry_js, action == "fill", fill_val)?;
+            let focus_js = dom_js::focus_and_clear_js(
+                &ctx.target_entry_js,
+                action == "fill",
+                fill_val,
+                force,
+            )?;
             let deadline = ctx.autowait_deadline();
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
@@ -475,12 +492,28 @@ impl BrowserEngine {
                     return Err(ctx.err(action, anyhow!("focus failed for {action}: {exc}")));
                 }
                 if let Some(val) = res.pointer("/result/value") {
-                    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                        handled_in_js = val
-                            .get("handled")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        break;
+                    match classify_text_focus_result(action, val) {
+                        TextFocusOutcome::Blocked(blocked) => {
+                            if blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+                                && deadline.is_some_and(|dl| tokio::time::Instant::now() < dl)
+                            {
+                                tokio::time::sleep(Duration::from_millis(
+                                    SELECTOR_AUTOWAIT_POLL_MS,
+                                ))
+                                .await;
+                                continue;
+                            }
+                            return Ok(blocked);
+                        }
+                        TextFocusOutcome::Ready {
+                            handled_in_js: handled,
+                            checkbox_meta: meta,
+                        } => {
+                            handled_in_js = handled;
+                            checkbox_meta = meta;
+                            break;
+                        }
+                        TextFocusOutcome::NotFound => {}
                     }
                 }
                 match deadline {
@@ -520,7 +553,13 @@ impl BrowserEngine {
                 .await?;
             }
         }
-        Ok(json!({"action": action, "ok": true, "chars": text.len(), "submit": submit}))
+        let mut out = json!({"action": action, "ok": true, "chars": text.len(), "submit": submit});
+        if let Some(meta) = checkbox_meta {
+            out["verified"] = meta["verified"].clone();
+            out["checked"] = meta["checked"].clone();
+            out["toggled"] = meta["toggled"].clone();
+        }
+        Ok(out)
     }
 
     async fn step_select(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
@@ -531,7 +570,12 @@ impl BrowserEngine {
             .or_else(|| ctx.step.get("label"))
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("missing 'value' for select"))?;
-        let sel_js = dom_js::select_option_js(&ctx.target_entry_js, value)?;
+        let force = ctx
+            .step
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let sel_js = dom_js::select_option_js(&ctx.target_entry_js, value, force)?;
         let deadline = ctx.autowait_deadline();
         loop {
             let res = self.eval_in_ctx(ctx, sess, &sel_js).await?;
@@ -545,31 +589,31 @@ impl BrowserEngine {
                 .pointer("/result/value")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            if out_v.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                let mut payload = json!({
-                    "action": "select",
-                    "value": out_v["value"],
-                    "selected": out_v.get("selected").cloned().unwrap_or_else(|| out_v["value"].clone()),
-                    "ok": true
-                });
-                if out_v.get("custom_select").and_then(|v| v.as_bool()) == Some(true) {
-                    payload["custom_select"] = json!(true);
-                }
-                return Ok(payload);
-            }
-            let reason = out_v
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            if reason == "element not found" {
-                if let Some(dl) = deadline {
-                    if tokio::time::Instant::now() < dl {
+            match classify_select_result(&out_v) {
+                SelectOutcome::Selected(payload) => return Ok(payload),
+                SelectOutcome::Blocked(blocked) => {
+                    if blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+                        && deadline.is_some_and(|dl| tokio::time::Instant::now() < dl)
+                    {
                         tokio::time::sleep(Duration::from_millis(SELECTOR_AUTOWAIT_POLL_MS)).await;
                         continue;
                     }
+                    return Ok(blocked);
+                }
+                SelectOutcome::NotFound => {
+                    if let Some(dl) = deadline {
+                        if tokio::time::Instant::now() < dl {
+                            tokio::time::sleep(Duration::from_millis(SELECTOR_AUTOWAIT_POLL_MS))
+                                .await;
+                            continue;
+                        }
+                    }
+                    return Err(ctx.err("select", anyhow!("select failed: element not found")));
+                }
+                SelectOutcome::Failed(reason) => {
+                    return Err(ctx.err("select", anyhow!("select failed: {reason}")));
                 }
             }
-            return Err(ctx.err("select", anyhow!("select failed: {reason}")));
         }
     }
 
