@@ -3152,9 +3152,48 @@ else
   fail "62/62: CDP/MV3 press_key strict modifiers/flags/code & Shift+letter parity check failed"
 fi
 
+if ACT14_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+ops = (root / "src/browser/act_cdp_ops.rs").read_text()
+cdp_js = (root / "extension/lib/actions_cdp.js").read_text()
+
+errors = []
+for needle in (
+    "drag '{sel_key}' must be a non-empty string",
+    "drag '{x_key}' must be a non-negative finite number",
+    "drag '{y_key}' must be a non-negative finite number",
+):
+    if needle not in classify:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{needle}`")
+if 'upload requires \'ref\' or \'selector\' targeting an <input type=\\"file\\">' not in ops:
+    errors.append("src/browser/act_cdp_ops.rs step_upload missing fail-fast missing-target check")
+for needle in (
+    "must be a non-negative integer or non-empty ref string",
+    "drag requires non-negative finite numeric",
+    "upload 'selector' must be a non-empty string",
+):
+    if needle not in cdp_js:
+        errors.append(f"extension/lib/actions_cdp.js missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 drag & upload strict ref/selector/coord validation parity verified")
+PY
+)"; then
+  pass "63/63: CDP/MV3 drag & upload strict ref/selector/coord validation parity ($ACT14_OUT)"
+else
+  fail "63/63: CDP/MV3 drag & upload strict ref/selector/coord validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 62 guardrails PASSED."
+echo "All 63 guardrails PASSED."
 

@@ -3660,6 +3660,45 @@ test("actions_injected.js: press_key strictly validates modifiers, boolean short
   }
 });
 
+await testAsync("actions_cdp.js: drag and upload strictly validate numeric refs, selectors, and non-negative finite coords", async () => {
+  const { dragEndpointSelector, handleDragStep, handleUploadStep } = await import("../extension/lib/actions_cdp.js");
+
+  // 1. dragEndpointSelector rejects negative, fractional, NaN, Infinity numeric refs
+  for (const badRef of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const r = dragEndpointSelector({ from_ref: badRef }, "from_ref", "from_selector");
+    assert.ok(r.error, `dragEndpointSelector must reject from_ref=${String(badRef)}`);
+    assert.match(r.error, /non-negative integer/i);
+  }
+  assert.equal(dragEndpointSelector({ from_ref: 0 }, "from_ref", "from_selector").error, null);
+
+  // 2. handleDragStep rejects negative, string, NaN, Infinity coords without touching chrome.scripting
+  for (const badStep of [
+    { action: "drag", from_x: -1, from_y: 20, to_x: 30, to_y: 40 },
+    { action: "drag", from_x: 10, from_y: -0.5, to_x: 30, to_y: 40 },
+    { action: "drag", from_x: 10, from_y: 20, to_x: -5, to_y: 40 },
+    { action: "drag", from_x: 10, from_y: 20, to_x: 30, to_y: -1 },
+    { action: "drag", from_x: "10", from_y: 20, to_x: 30, to_y: 40 },
+    { action: "drag", from_x: 10, from_y: 20, to_x: Number.NaN, to_y: 40 },
+    { action: "drag", from_x: 10, from_y: 20, to_x: 30, to_y: Number.POSITIVE_INFINITY },
+  ]) {
+    const { result } = await handleDragStep(1, badStep, 0);
+    assert.equal(result.ok, false, `handleDragStep must reject ${JSON.stringify(badStep)}`);
+    assert.match(result.error || "", /non-negative finite numeric/i);
+  }
+
+  // 3. handleUploadStep rejects negative/fractional/NaN numeric ref and non-string/blank selector
+  for (const badRef of [-1, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const { result } = await handleUploadStep(1, { files: ["/tmp/a.txt"], ref: badRef }, 0);
+    assert.equal(result.ok, false, `handleUploadStep must reject ref=${String(badRef)}`);
+    assert.match(result.error || "", /non-negative integer/i);
+  }
+  for (const badSel of [123, true, "", "   "]) {
+    const { result } = await handleUploadStep(1, { files: ["/tmp/a.txt"], selector: badSel }, 0);
+    assert.equal(result.ok, false, `handleUploadStep must reject selector=${JSON.stringify(badSel)}`);
+    assert.match(result.error || "", /upload 'selector' must be a non-empty string/i);
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

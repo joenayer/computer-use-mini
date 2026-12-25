@@ -196,23 +196,30 @@ fn parse_drag_endpoint(
             "drag '{ref_key}' must be a non-negative integer or non-empty ref string"
         ));
     }
-    if let Some(sel) = step.get(sel_key).and_then(|v| v.as_str()) {
-        let trimmed = sel.trim();
-        if trimmed.is_empty() {
-            return Err(anyhow!("drag '{sel_key}' must be non-empty"));
-        }
+    if let Some(raw_sel) = step.get(sel_key).filter(|v| !v.is_null()) {
+        let Some(trimmed) = raw_sel.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(anyhow!("drag '{sel_key}' must be a non-empty string"));
+        };
         return Ok(DragEndpoint::Target(json!({"selector": trimmed})));
     }
     let x = step
         .get(x_key)
         .and_then(|v| v.as_f64())
-        .filter(|n| n.is_finite())
-        .ok_or_else(|| anyhow!("missing finite '{x_key}' (or '{ref_key}'/'{sel_key}')"))?;
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .ok_or_else(|| {
+            anyhow!(
+                "drag '{x_key}' must be a non-negative finite number (or provide '{ref_key}'/'{sel_key}')"
+            )
+        })?;
     let y = step
         .get(y_key)
         .and_then(|v| v.as_f64())
-        .filter(|n| n.is_finite())
-        .ok_or_else(|| anyhow!("missing finite '{y_key}' (or '{ref_key}'/'{sel_key}')"))?;
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .ok_or_else(|| {
+            anyhow!(
+                "drag '{y_key}' must be a non-negative finite number (or provide '{ref_key}'/'{sel_key}')"
+            )
+        })?;
     Ok(DragEndpoint::Coords(x, y))
 }
 
