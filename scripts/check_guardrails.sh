@@ -2658,8 +2658,56 @@ else
   fail "51/51: CDP + MV3 autowait on disabled/occluded, top-level stop_on_error & shadow/inert parity check failed"
 fi
 
+# 52. Beta 7: step_upload / step_drag actionability & shadow-DOM parity + modular split
+if ACT3_OUT="$(python3 - <<'PY'
+from pathlib import Path
+import re, sys
+
+errors = []
+dom_js = Path("src/browser/dom_js.rs").read_text()
+act_ops = Path("src/browser/act_cdp_ops.rs").read_text()
+autowait = Path("src/browser/autowait.rs").read_text()
+actions_js = Path("extension/lib/actions.js").read_text()
+actions_cdp = Path("extension/lib/actions_cdp.js").read_text()
+actions_probe = Path("extension/lib/actions_probe.js")
+actions_inj = Path("extension/lib/actions_injected.js").read_text()
+
+if not actions_probe.is_file():
+    errors.append("extension/lib/actions_probe.js missing (wait_for probe split)")
+else:
+    probe_txt = actions_probe.read_text()
+    if "function injectedWaitForProbe(" not in probe_txt:
+        errors.append("extension/lib/actions_probe.js must define injectedWaitForProbe")
+if "__wait_for_probe" in actions_inj:
+    errors.append("extension/lib/actions_injected.js must not retain __wait_for_probe after split to actions_probe.js")
+if "injectedWaitForProbe" not in actions_js:
+    errors.append("extension/lib/actions.js must invoke injectedWaitForProbe from actions_probe.js")
+if "pub(super) fn upload_check_js(" not in dom_js:
+    errors.append("src/browser/dom_js.rs must define upload_check_js")
+if "upload_check_js(" not in act_ops or "resolve_drag_step_spec(" not in act_ops or "DRAG_MOVE_STEPS" not in act_ops:
+    errors.append("src/browser/act_cdp_ops.rs must wire upload_check_js, resolve_drag_step_spec, and interpolated DRAG_MOVE_STEPS")
+if '"drag"' not in autowait or "from_selector" not in autowait:
+    errors.append("src/browser/autowait.rs selector_autowait_timeout_ms must cover drag from_selector/to_selector")
+for fn_name in ("function buildUploadCheckExpr(", "function injectedResolveDragTarget(", "function injectedDispatchDrag(", "function deepElementFromPoint("):
+    if fn_name not in actions_cdp:
+        errors.append(f"extension/lib/actions_cdp.js missing `{fn_name}`")
+if not re.search(r"shadowRoot\s*&&\s*typeof\s+hit\.shadowRoot\.elementFromPoint", actions_cdp):
+    errors.append("extension/lib/actions_cdp.js injectedDispatchDrag must pierce shadowRoot.elementFromPoint")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP + MV3 upload/drag actionability, shadow-DOM parity & modular split verified")
+PY
+)"; then
+  pass "52/52: CDP + MV3 upload/drag actionability, shadow-DOM parity & modular split ($ACT3_OUT)"
+else
+  fail "52/52: CDP + MV3 upload/drag actionability, shadow-DOM parity & modular split check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 51 guardrails PASSED."
+echo "All 52 guardrails PASSED."

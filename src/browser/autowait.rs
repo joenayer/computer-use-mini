@@ -18,19 +18,42 @@ pub(super) fn selector_autowait_timeout_ms(
 ) -> Option<u64> {
     if !matches!(
         action,
-        "click" | "double_click" | "right_click" | "fill" | "type" | "select" | "hover" | "upload"
+        "click"
+            | "double_click"
+            | "right_click"
+            | "fill"
+            | "type"
+            | "select"
+            | "hover"
+            | "upload"
+            | "drag"
     ) {
         return None;
     }
-    if step.get("ref").and_then(|v| v.as_u64()).is_some() {
-        return None;
-    }
-    let has_selector = step
-        .get("selector")
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| !s.is_empty());
-    if !has_selector {
-        return None;
+    if action == "drag" {
+        let has_drag_target = ["from_selector", "to_selector"].iter().any(|k| {
+            step.get(*k)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+        }) || ["from_ref", "to_ref"].iter().any(|k| {
+            step.get(*k).is_some_and(|v| {
+                v.as_u64().is_some() || v.as_str().is_some_and(|s| !s.trim().is_empty())
+            })
+        });
+        if !has_drag_target {
+            return None;
+        }
+    } else {
+        if step.get("ref").and_then(|v| v.as_u64()).is_some() {
+            return None;
+        }
+        let has_selector = step
+            .get("selector")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty());
+        if !has_selector {
+            return None;
+        }
     }
     let ms = step
         .get("timeout_ms")
@@ -540,5 +563,35 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("element not found"));
         assert!(calls.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn selector_autowait_timeout_covers_drag_selectors_and_skips_raw_coords() {
+        let from_sel = json!({"action": "drag", "from_selector": "#card", "to_x": 10, "to_y": 20});
+        assert_eq!(
+            selector_autowait_timeout_ms("drag", &from_sel, &json!({})),
+            Some(SELECTOR_AUTOWAIT_DEFAULT_MS)
+        );
+        let to_sel = json!({"action": "drag", "from_x": 10, "from_y": 20, "to_selector": ".bin", "timeout_ms": 2500});
+        assert_eq!(
+            selector_autowait_timeout_ms("drag", &to_sel, &json!({})),
+            Some(2500)
+        );
+        let raw_coords =
+            json!({"action": "drag", "from_x": 10, "from_y": 20, "to_x": 30, "to_y": 40});
+        assert_eq!(
+            selector_autowait_timeout_ms("drag", &raw_coords, &json!({})),
+            None
+        );
+        let from_ref = json!({"action": "drag", "from_ref": 5, "to_x": 30, "to_y": 40});
+        assert_eq!(
+            selector_autowait_timeout_ms("drag", &from_ref, &json!({})),
+            Some(SELECTOR_AUTOWAIT_DEFAULT_MS)
+        );
+        let to_ref = json!({"action": "drag", "from_x": 10, "from_y": 20, "to_ref": "7", "timeout_ms": 2200});
+        assert_eq!(
+            selector_autowait_timeout_ms("drag", &to_ref, &json!({})),
+            Some(2200)
+        );
     }
 }

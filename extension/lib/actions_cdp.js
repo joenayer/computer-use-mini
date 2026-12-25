@@ -1,8 +1,9 @@
 // CDP-backed special step handlers (emulate, block_urls, drag, dialog, upload),
 // fill CDP Input.insertText fallback, and DOM micro-delta / blocker-clear probes for rpcAct.
 
-import { activeDialogs, logIgnored } from "./state.js";
+import { activeDialogs, logIgnored, sleepMs } from "./state.js";
 import { ensureDebuggerAttached, withDebugger } from "./debugger.js";
+import { parseFrameRef } from "./frame_routing.js";
 
 const CDP_SPECIAL_ACTIONS = new Set(["emulate", "block_urls", "drag", "dialog", "upload"]);
 
@@ -271,9 +272,50 @@ async function handleBlockUrlsStep(tabId, step, index) {
   };
 }
 
-function injectedDispatchDrag(fx, fy, tx, ty) {
-  const startEl = document.elementFromPoint(fx, fy) || document.body || document.documentElement;
-  const endEl = document.elementFromPoint(tx, ty) || document.body || document.documentElement;
+function injectedResolveDragTarget(opts = {}) {
+  const sel = opts.selector || "";
+  if (!sel) return { ok: false, not_found: true, error: "drag target selector missing" };
+  function findDeep(root) {
+    try { const m = root.querySelector(sel); if (m) return m; } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.findDeep.querySelector", err); }
+    for (const n of (root.querySelectorAll ? root.querySelectorAll("*") : [])) {
+      if (n.shadowRoot) { const hit = findDeep(n.shadowRoot); if (hit) return hit; }
+    }
+    return null;
+  }
+  const el = findDeep(document);
+  if (!el) return { ok: false, not_found: true, error: `drag target not found (${sel})` };
+  const isDisabled = el.disabled === true || (el.matches && el.matches(":disabled")) || (function isAncDisabled(n) { const seen = new Set(); let c = n; while (c && !seen.has(c)) { seen.add(c); if (c.nodeType === 1 && (c.inert === true || (c.hasAttribute && c.hasAttribute("inert")) || (c.getAttribute && c.getAttribute("aria-disabled") === "true"))) return true; let next = c.assignedSlot || c.parentElement; if (!next && c.getRootNode) { const r = c.getRootNode(); if (r && r !== c && r.nodeType === 11 && r.host) next = r.host; } c = next || null; } return false; })(el);
+  if (!opts.force && isDisabled) {
+    return { ok: false, disabled: true, error: "Drag target element is disabled" };
+  }
+  if (typeof el.scrollIntoView === "function") {
+    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.dragTarget.scrollIntoView", err); }
+  }
+  const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+  if (!rect || rect.width <= 0 || rect.height <= 0) {
+    return { ok: false, not_found: true, error: `drag target has zero size (${sel})` };
+  }
+  return { ok: true, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+function injectedDispatchDrag(fx, fy, tx, ty, force = false) {
+  function deepElementFromPoint(x, y) {
+    let hit = document.elementFromPoint ? document.elementFromPoint(x, y) : null;
+    const seen = new Set();
+    while (hit && !seen.has(hit) && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === "function") {
+      seen.add(hit);
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit || document.body || document.documentElement;
+  }
+  const startEl = deepElementFromPoint(fx, fy);
+  const endEl = deepElementFromPoint(tx, ty);
+  const isDisabled = startEl && (startEl.disabled === true || (startEl.matches && startEl.matches(":disabled")) || (function isAncDisabled(n) { const seen = new Set(); let c = n; while (c && !seen.has(c)) { seen.add(c); if (c.nodeType === 1 && (c.inert === true || (c.hasAttribute && c.hasAttribute("inert")) || (c.getAttribute && c.getAttribute("aria-disabled") === "true"))) return true; let next = c.assignedSlot || c.parentElement; if (!next && c.getRootNode) { const r = c.getRootNode(); if (r && r !== c && r.nodeType === 11 && r.host) next = r.host; } c = next || null; } return false; })(startEl));
+  if (!force && isDisabled) {
+    return { ok: false, disabled: true, error: "Drag source element is disabled" };
+  }
   const mk = (x, y, buttons) => ({
     bubbles: true, cancelable: true, composed: true, view: window,
     clientX: x, clientY: y, button: 0, buttons,
@@ -286,7 +328,7 @@ function injectedDispatchDrag(fx, fy, tx, ty) {
   for (let k = 1; k <= steps; k++) {
     const cx = fx + ((tx - fx) * k) / steps;
     const cy = fy + ((ty - fy) * k) / steps;
-    const curEl = document.elementFromPoint(cx, cy) || startEl;
+    const curEl = deepElementFromPoint(cx, cy) || startEl;
     curEl.dispatchEvent(new PointerEvent("pointermove", mk(cx, cy, 1)));
     curEl.dispatchEvent(new MouseEvent("mousemove", mk(cx, cy, 1)));
   }
@@ -300,25 +342,113 @@ function injectedDispatchDrag(fx, fy, tx, ty) {
   }
   endEl.dispatchEvent(new PointerEvent("pointerup", mk(tx, ty, 0)));
   endEl.dispatchEvent(new MouseEvent("mouseup", mk(tx, ty, 0)));
+  return { ok: true };
 }
 
-async function handleDragStep(tabId, step, index) {
-  const fromX = Number(step.from_x);
-  const fromY = Number(step.from_y);
-  const toX = Number(step.to_x);
-  const toY = Number(step.to_y);
-  if (![fromX, fromY, toX, toY].every(Number.isFinite)) {
-    return {
-      result: { index, action: "drag", ok: false, error: "drag requires finite numeric from_x, from_y, to_x, to_y" },
-      resetsPostState: false,
-    };
+function parseFiniteNumberStrict(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return NaN;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : NaN;
   }
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    func: injectedDispatchDrag,
-    args: [fromX, fromY, toX, toY],
-  });
-  return { result: { index, action: "drag", ok: true }, resetsPostState: true };
+  return NaN;
+}
+
+function parseWaitMsStrict(opts = {}, step = {}) {
+  const raw = opts.waitForSelectorMs !== undefined && opts.waitForSelectorMs !== null
+    ? opts.waitForSelectorMs
+    : step.wait_for_selector_ms;
+  if (raw === undefined || raw === null) return 1500;
+  const n = parseFiniteNumberStrict(raw);
+  if (!Number.isFinite(n)) return 1500;
+  return Math.max(0, Math.min(n, 15_000));
+}
+
+function dragEndpointSelector(step, refKey, selKey) {
+  if (step[refKey] !== undefined && step[refKey] !== null) {
+    if (typeof step[refKey] !== "number" && typeof step[refKey] !== "string") {
+      return { selector: "", error: `drag ${refKey} must be a ref number or non-empty string` };
+    }
+    const parsed = parseFrameRef(step[refKey]);
+    if (parsed.frameId !== null) {
+      return { selector: "", error: `drag ${refKey} subframe ref (f${parsed.frameId}:${parsed.localRef}) is not supported in extension drag; pass coordinates or use CDP` };
+    }
+    if (!parsed.localRef) {
+      return { selector: "", error: `drag ${refKey} must be non-empty` };
+    }
+    return { selector: `[data-mcp-ref="${parsed.localRef.replace(/"/g, '\\"')}"]`, error: null };
+  }
+  if (step[selKey] !== undefined && step[selKey] !== null) {
+    if (typeof step[selKey] !== "string" || !step[selKey].trim()) {
+      return { selector: "", error: `drag ${selKey} must be a non-empty string` };
+    }
+    return { selector: step[selKey].trim(), error: null };
+  }
+  return { selector: "", error: null };
+}
+
+async function resolveDragEndpointExt(tabId, step, refKey, selKey, xKey, yKey, deadline, force) {
+  const resolvedSel = dragEndpointSelector(step, refKey, selKey);
+  if (resolvedSel.error) {
+    return { ok: false, error: resolvedSel.error };
+  }
+  const sel = resolvedSel.selector;
+  if (sel) {
+    while (true) {
+      const exec = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: injectedResolveDragTarget,
+        args: [{ selector: sel, force }],
+      });
+      const r = exec?.[0]?.result;
+      if (r?.ok && Number.isFinite(r.x) && Number.isFinite(r.y)) {
+        return { ok: true, x: r.x, y: r.y };
+      }
+      if ((r?.not_found || r?.disabled) && Date.now() < deadline) {
+        await sleepMs(100);
+        continue;
+      }
+      return { ok: false, disabled: Boolean(r?.disabled), error: r?.error || `drag target not found (${sel})` };
+    }
+  }
+  const x = parseFiniteNumberStrict(step[xKey]);
+  const y = parseFiniteNumberStrict(step[yKey]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return { ok: false, error: `drag requires finite numeric ${xKey}, ${yKey} (or ${refKey}/${selKey})` };
+  }
+  return { ok: true, x, y };
+}
+
+async function handleDragStep(tabId, step, index, opts = {}) {
+  const force = step.force === true;
+  const waitMs = parseWaitMsStrict(opts, step);
+  const deadline = Date.now() + waitMs;
+  const from = await resolveDragEndpointExt(tabId, step, "from_ref", "from_selector", "from_x", "from_y", deadline, force);
+  if (!from.ok) {
+    return { result: { index, action: "drag", ok: false, ...(from.disabled ? { disabled: true } : {}), error: from.error }, resetsPostState: false };
+  }
+  const to = await resolveDragEndpointExt(tabId, step, "to_ref", "to_selector", "to_x", "to_y", deadline, force);
+  if (!to.ok) {
+    return { result: { index, action: "drag", ok: false, ...(to.disabled ? { disabled: true } : {}), error: to.error }, resetsPostState: false };
+  }
+  while (true) {
+    const exec = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: injectedDispatchDrag,
+      args: [from.x, from.y, to.x, to.y, force],
+    });
+    const r = exec?.[0]?.result;
+    if (r?.ok === false) {
+      if (r.disabled && Date.now() < deadline) {
+        await sleepMs(100);
+        continue;
+      }
+      return { result: { index, action: "drag", ok: false, ...(r.disabled ? { disabled: true } : {}), error: r.error || "drag failed" }, resetsPostState: false };
+    }
+    return { result: { index, action: "drag", ok: true }, resetsPostState: true };
+  }
 }
 
 async function handleDialogStep(tabId, step, index) {
@@ -340,27 +470,102 @@ async function handleDialogStep(tabId, step, index) {
   return { result: { index, action: "dialog", accept, ok: true }, resetsPostState: true };
 }
 
-async function handleUploadStep(tabId, step, index) {
-  const files = Array.isArray(step.files) ? step.files.map(String).filter(Boolean) : [];
-  if (files.length === 0) {
+function buildUploadCheckExpr(sel, force = false) {
+  return `(() => {
+    const sel = ${JSON.stringify(sel)};
+    function findDeep(root) {
+      try { const m = root.querySelector(sel); if (m) return m; } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.findDeep.querySelector", err); }
+      for (const n of (root.querySelectorAll ? root.querySelectorAll("*") : [])) {
+        if (n.shadowRoot) { const hit = findDeep(n.shadowRoot); if (hit) return hit; }
+      }
+      return null;
+    }
+    const el = findDeep(document);
+    if (!el) return { ok: false, not_found: true, error: "file input element not found for upload (" + sel + ")" };
+    const tag = (el.tagName || "").toUpperCase();
+    const type = String(el.type || "").toLowerCase();
+    if (tag !== "INPUT" || type !== "file") {
+      return { ok: false, wrong_type: true, error: 'Target element is <' + tag.toLowerCase() + '>, expected <input type="file">' };
+    }
+    const isDisabled = el.disabled === true || (el.matches && el.matches(":disabled")) || (function isAncDisabled(n) { const seen = new Set(); let c = n; while (c && !seen.has(c)) { seen.add(c); if (c.nodeType === 1 && (c.inert === true || (c.hasAttribute && c.hasAttribute("inert")) || (c.getAttribute && c.getAttribute("aria-disabled") === "true"))) return true; let next = c.assignedSlot || c.parentElement; if (!next && c.getRootNode) { const r = c.getRootNode(); if (r && r !== c && r.nodeType === 11 && r.host) next = r.host; } c = next || null; } return false; })(el);
+    if (!${force ? "true" : "false"} && isDisabled) {
+      return { ok: false, disabled: true, error: "Target file input is disabled" };
+    }
+    return { ok: true };
+  })()`;
+}
+
+async function handleUploadStep(tabId, step, index, opts = {}) {
+  if (!Array.isArray(step.files) || step.files.length === 0) {
     return {
       result: { index, action: "upload", ok: false, error: "upload requires a non-empty 'files' array" },
       resetsPostState: false,
     };
   }
-  const sel =
-    step.ref !== undefined && step.ref !== null
-      ? `[data-mcp-ref="${String(step.ref).replace(/"/g, '\\"')}"]`
-      : typeof step.selector === "string" && step.selector
-        ? step.selector
-        : "";
+  const files = [];
+  for (let i = 0; i < step.files.length; i++) {
+    const raw = step.files[i];
+    if (typeof raw !== "string" || !raw.trim()) {
+      return {
+        result: { index, action: "upload", ok: false, error: `upload 'files[${i}]' must be a non-empty string` },
+        resetsPostState: false,
+      };
+    }
+    files.push(raw.trim());
+  }
+  let sel = "";
+  if (step.ref !== undefined && step.ref !== null) {
+    if (typeof step.ref !== "number" && typeof step.ref !== "string") {
+      return {
+        result: { index, action: "upload", ok: false, error: "upload 'ref' must be a ref number or non-empty string" },
+        resetsPostState: false,
+      };
+    }
+    const parsed = parseFrameRef(step.ref);
+    if (parsed.frameId !== null) {
+      return {
+        result: { index, action: "upload", ok: false, error: `upload subframe ref (f${parsed.frameId}:${parsed.localRef}) is not supported in extension upload; use CDP fallback` },
+        resetsPostState: false,
+      };
+    }
+    if (!parsed.localRef) {
+      return {
+        result: { index, action: "upload", ok: false, error: "upload 'ref' must be non-empty" },
+        resetsPostState: false,
+      };
+    }
+    sel = `[data-mcp-ref="${parsed.localRef.replace(/"/g, '\\"')}"]`;
+  } else if (typeof step.selector === "string" && step.selector.trim()) {
+    sel = step.selector.trim();
+  }
   if (!sel) {
     return {
       result: { index, action: "upload", ok: false, error: 'upload requires \'ref\' or \'selector\' targeting an <input type="file">' },
       resetsPostState: false,
     };
   }
+  const force = step.force === true;
+  const waitMs = parseWaitMsStrict(opts, step);
+  const deadline = Date.now() + waitMs;
   const uploadRes = await withDebugger(tabId, async (target) => {
+    const checkExpr = buildUploadCheckExpr(sel, force);
+    while (true) {
+      const chkResp = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+        expression: checkExpr,
+        returnByValue: true,
+      });
+      const chk = chkResp?.result?.value;
+      if (chk?.ok === true) break;
+      if ((chk?.not_found || chk?.disabled) && Date.now() < deadline) {
+        await sleepMs(100);
+        continue;
+      }
+      return {
+        ok: false,
+        disabled: Boolean(chk?.disabled),
+        error: chk?.error || `file input element not found for upload (${sel})`,
+      };
+    }
     const evalExpr = `(() => {
       const sel = ${JSON.stringify(sel)};
       function findDeep(root) {
@@ -383,18 +588,21 @@ async function handleUploadStep(tabId, step, index) {
     return { ok: true };
   });
   if (!uploadRes.ok) {
-    return { result: { index, action: "upload", ok: false, error: uploadRes.error }, resetsPostState: false };
+    return {
+      result: { index, action: "upload", ok: false, ...(uploadRes.disabled ? { disabled: true } : {}), error: uploadRes.error },
+      resetsPostState: false,
+    };
   }
   return { result: { index, action: "upload", files: files.length, ok: true }, resetsPostState: true };
 }
 
-async function executeCdpSpecialStep(tabId, action, step, index) {
+async function executeCdpSpecialStep(tabId, action, step, index, opts = {}) {
   switch (action) {
     case "emulate": return handleEmulateStep(tabId, step, index);
     case "block_urls": return handleBlockUrlsStep(tabId, step, index);
-    case "drag": return handleDragStep(tabId, step, index);
+    case "drag": return handleDragStep(tabId, step, index, opts);
     case "dialog": return handleDialogStep(tabId, step, index);
-    case "upload": return handleUploadStep(tabId, step, index);
+    case "upload": return handleUploadStep(tabId, step, index, opts);
     default: return null;
   }
 }
@@ -407,7 +615,13 @@ export {
   handleDialogStep,
   handleDragStep,
   handleEmulateStep,
+  buildUploadCheckExpr,
+  dragEndpointSelector,
   handleUploadStep,
+  parseFiniteNumberStrict,
+  parseWaitMsStrict,
+  injectedDispatchDrag,
+  injectedResolveDragTarget,
   injectedProbeBlockersCleared,
   isCdpSpecialAction,
   tryCdpFillFallback,

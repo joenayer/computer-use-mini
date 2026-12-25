@@ -5,6 +5,7 @@ import { applyVisualIndicator, waitIfTabPaused } from "./visuals.js";
 import { resolveTab, waitForTabComplete } from "./tabs.js";
 import { rpcSnapshot } from "./snapshot.js";
 import { injectedExecuteSteps } from "./actions_injected.js";
+import { injectedWaitForProbe } from "./actions_probe.js";
 import { parseFrameRef } from "./frame_routing.js";
 import {
   ACT_NAV_WAIT_TIMEOUT_MS,
@@ -251,8 +252,8 @@ async function rpcAct(params = {}) {
         if (wantSel || wantText) {
           const probe = await executeScriptNavSafe(
             tab.id,
-            injectedExecuteSteps,
-            [[{ action: "__wait_for_probe", selector: wantSel, text: wantText, url_contains: wantUrl }]],
+            injectedWaitForProbe,
+            [{ selector: wantSel, text: wantText, url_contains: wantUrl }],
             { prevUrl: lastUrl, timeoutMs: Math.min(3_000, Math.max(500, remaining)) }
           );
           if (probe.contextDestroyed || probe.navigated) {
@@ -261,9 +262,8 @@ async function rpcAct(params = {}) {
           }
           if (probe.result?.url) lastUrl = probe.result.url;
           if (probe.result?.title !== undefined) lastTitle = probe.result.title;
-          const step0 = probe.result?.steps?.[0];
-          if (step0?.ready_state) lastReadyState = step0.ready_state;
-          domOk = Boolean(step0?.matched);
+          if (probe.result?.ready_state) lastReadyState = probe.result.ready_state;
+          domOk = Boolean(probe.result?.matched);
         }
 
         if (domOk && wantBlockerCleared) {
@@ -359,7 +359,7 @@ async function rpcAct(params = {}) {
       action === "dialog" ||
       action === "upload"
     ) {
-      const special = await executeCdpSpecialStep(tab.id, action, s, i);
+      const special = await executeCdpSpecialStep(tab.id, action, s, i, { waitForSelectorMs: s.wait_for_selector_ms ?? s.timeout_ms ?? params.wait_for_selector_ms ?? params.timeout_ms });
       allStepResults.push(special.result);
       if (special.resetsPostState) postState = null;
       if (special.result.ok === false) {
