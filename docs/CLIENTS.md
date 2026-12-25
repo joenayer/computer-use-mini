@@ -2,7 +2,7 @@
 
 `computer-use-mini` (`mini-mcpd`) speaks standard **Streamable HTTP MCP (`2025-06-18`)** over a **single constant-time high-entropy capability URL** (registered in the Official MCP Registry as `io.github.joenayer/computer-use-mini`). There is no OAuth callback wizard, no custom header configuration, and no local `stdio` bridge required.
 
-For all 10 local CLI/IDE clients (`claude`, `claude-code`, `cursor`, `vscode`, `gemini`, `codex`, `opencode`, `windsurf`, `zed`, `cline`), `mini-mcpd connect <client>` (or `mini-mcpd --mcp-config --client <name> --write`) merges the exact native schema atomically into your client config (creating a `.bak` backup and preserving existing servers). Run `mini-mcpd connect --list` (or `--status --json`) to audit registration status across all 10 clients without touching disk or printing capability secrets. Pass `--dry-run` to preview, `--rollback` to restore `.bak`, `mini-mcpd disconnect <client>` to remove the entry, `--output <path>` to target a custom path, or `--server-name <name>` to customize the server key.
+For all 11 local CLI/IDE clients (`claude`, `claude-code`, `cursor`, `vscode`, `gemini`, `codex`, `antigravity`, `opencode`, `windsurf`, `zed`, `cline`), `mini-mcpd connect <client>` (or `mini-mcpd --mcp-config --client <name> --write`) merges the exact native schema atomically into your client config (creating a `.bak` backup and preserving existing servers). Use `mini-mcpd --export-mcp-json <path>` to write a standalone `mcpServers` JSON file for scoped CLI helpers. Run `mini-mcpd connect --list` (or `--status --json`) to audit registration status across all 11 clients without touching disk or printing capability secrets. Pass `--dry-run` to preview, `--rollback` to restore `.bak`, `mini-mcpd disconnect <client>` to remove the entry, `--output <path>` to target a custom path, or `--server-name <name>` to customize the server key.
 
 ---
 
@@ -82,13 +82,22 @@ Pass `--output .vscode/mcp.json` to write a workspace-scoped config instead of U
 
 ## 6. OpenAI Codex CLI
 
-Codex CLI reads Streamable HTTP MCP servers from `~/.codex/mcp.json` (`"type": "http"`):
+Codex CLI reads Streamable HTTP MCP servers from `~/.codex/config.toml` under `[mcp_servers.computer-use-mini]`:
 
 ```bash
-mini-mcpd --mcp-config --client codex --write
+mini-mcpd connect codex
+# or: mini-mcpd --mcp-config --client codex --write
 ```
 
 (The `codex-cli` alias is also supported.)
+
+### Antigravity
+
+Antigravity reads `~/.gemini/antigravity/mcp_config.json` (`{"mcpServers":{"computer-use-mini":{"url":"..."}}}`):
+
+```bash
+mini-mcpd connect antigravity
+```
 
 ---
 

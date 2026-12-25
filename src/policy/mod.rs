@@ -119,35 +119,43 @@ impl PermissionSet {
     pub fn from_preset(preset: &str) -> Self {
         let mut tools = BTreeMap::new();
         for &t in ALL_TOOLS {
-            let lvl = match preset {
-                "screen" => match t {
-                    "desktop_observe" => ToolLevel::ReadOnly,
-                    _ => ToolLevel::Off,
-                },
-                "readonly" => match t {
-                    "about_this_machine" | "system_info" | "fs_read" | "fs_search" | "fs_list"
-                    | "browser_snapshot" | "browser_inspect" | "desktop_observe" => {
-                        ToolLevel::ReadOnly
-                    }
-                    "browser_tabs" | "pty_manage" | "batch" => ToolLevel::ReadOnly,
-                    _ => ToolLevel::Off,
-                },
-                "browser" => match t {
-                    "about_this_machine" | "system_info" => ToolLevel::ReadOnly,
-                    "browser_tabs" | "browser_snapshot" | "browser_act" | "browser_eval"
-                    | "browser_inspect" | "batch" => ToolLevel::Full,
-                    _ => ToolLevel::Off,
-                },
-                "coder" => match t {
-                    "desktop_observe" | "desktop_act" | "desktop_clipboard"
-                    | "desktop_advanced" => ToolLevel::Off,
-                    "browser_act" | "browser_eval" => ToolLevel::Off,
-                    "shell_exec" | "pty_start" | "pty_io" | "pty_manage" | "fs_write"
-                    | "fs_edit" => ToolLevel::Scoped,
+            let lvl =
+                match preset {
+                    "screen" => match t {
+                        "desktop_observe" => ToolLevel::ReadOnly,
+                        _ => ToolLevel::Off,
+                    },
+                    "readonly" => match t {
+                        "about_this_machine" | "system_info" | "fs_read" | "fs_search"
+                        | "fs_list" | "browser_snapshot" | "browser_inspect"
+                        | "desktop_observe" => ToolLevel::ReadOnly,
+                        "browser_tabs" | "pty_manage" | "batch" => ToolLevel::ReadOnly,
+                        _ => ToolLevel::Off,
+                    },
+                    "browser" => match t {
+                        "about_this_machine" | "system_info" => ToolLevel::ReadOnly,
+                        "browser_tabs" | "browser_snapshot" | "browser_act" | "browser_eval"
+                        | "browser_inspect" | "batch" => ToolLevel::Full,
+                        _ => ToolLevel::Off,
+                    },
+                    "browser-desktop" => match t {
+                        "about_this_machine" | "system_info" | "fs_read" | "fs_search"
+                        | "fs_list" => ToolLevel::ReadOnly,
+                        "browser_tabs" | "browser_snapshot" | "browser_act" | "browser_eval"
+                        | "browser_inspect" | "desktop_observe" | "desktop_act"
+                        | "desktop_clipboard" | "desktop_advanced" | "batch" => ToolLevel::Full,
+                        _ => ToolLevel::Off,
+                    },
+                    "coder" => match t {
+                        "desktop_observe" | "desktop_act" | "desktop_clipboard"
+                        | "desktop_advanced" => ToolLevel::Off,
+                        "browser_act" | "browser_eval" => ToolLevel::Off,
+                        "shell_exec" | "pty_start" | "pty_io" | "pty_manage" | "fs_write"
+                        | "fs_edit" => ToolLevel::Scoped,
+                        _ => ToolLevel::Full,
+                    },
                     _ => ToolLevel::Full,
-                },
-                _ => ToolLevel::Full,
-            };
+                };
             tools.insert(t.to_string(), lvl);
         }
         Self {
@@ -357,6 +365,8 @@ pub struct PolicyConfig {
     pub primary_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_secret_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
     #[serde(default)]
     pub public_base_url: Option<String>,
     #[serde(default)]
@@ -379,6 +389,7 @@ impl Default for PolicyConfig {
             version: 1,
             primary_enabled: true,
             primary_secret_path: None,
+            listen_port: None,
             public_base_url: None,
             visual_indicators: VisualIndicatorConfig::default(),
             auto_update: AutoUpdateConfig::default(),
@@ -405,6 +416,9 @@ impl PolicyConfig {
             } else {
                 *sp = trimmed.to_string();
             }
+        }
+        if self.listen_port == Some(0) {
+            self.listen_port = None;
         }
         if let Some(ref mut u) = self.public_base_url {
             let trimmed = u.trim().trim_end_matches('/').to_string();
@@ -437,6 +451,17 @@ pub fn policy_file_path() -> PathBuf {
         .join(".config")
         .join("computer-use-mini")
         .join("policy.json")
+}
+
+pub fn read_persisted_listen_port() -> Option<u16> {
+    let path = policy_file_path();
+    match io::read_policy_file_strict(&path) {
+        Ok(io::PolicyFileState::Loaded(mut cfg)) => {
+            cfg.normalize();
+            cfg.listen_port.filter(|&p| p > 0)
+        }
+        _ => None,
+    }
 }
 
 pub fn generate_secret_path() -> String {

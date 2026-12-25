@@ -144,6 +144,21 @@ try {
         Write-Host "Extracted Chrome extension to $ExtDest"
     }
 
+    $CustomPort = $null
+    if (-not [string]::IsNullOrWhiteSpace($env:MINI_MCP_PORT)) {
+        $ParsedPort = 0
+        if ([int]::TryParse($env:MINI_MCP_PORT.Trim(), [ref]$ParsedPort) -and $ParsedPort -ge 1 -and $ParsedPort -le 65535) {
+            $CustomPort = [string]$ParsedPort
+        } else {
+            throw "Invalid MINI_MCP_PORT '$($env:MINI_MCP_PORT)': expected integer 1..65535."
+        }
+    }
+    $VbsPortLine = if ($CustomPort) {
+        "sh.Environment(`"Process`")(`"MINI_MCP_PORT`") = `"$CustomPort`"`r`n"
+    } else {
+        ""
+    }
+
     if ($env:MINI_MCP_INSTALL_SERVICE -eq '1') {
         $VbsPath = Join-Path $InstallRoot 'launch-headless.vbs'
         $EscapedRoot = $InstallRoot.Replace('"', '""')
@@ -161,7 +176,7 @@ If (Not fso.FileExists("$EscapedDest")) And fso.FileExists("$EscapedBak") Then
     fso.CopyFile "$EscapedBak", "$EscapedDest", True
 End If
 Set sh = CreateObject("WScript.Shell")
-sh.CurrentDirectory = "$EscapedRoot"
+${VbsPortLine}sh.CurrentDirectory = "$EscapedRoot"
 sh.Run """$EscapedDest""", 0, False
 "@
         Set-Content -Path $VbsPath -Value $VbsBody -Encoding Unicode
@@ -182,14 +197,14 @@ sh.Run """$EscapedDest""", 0, False
     try {
         $StartMenu = [Environment]::GetFolderPath('Programs')
         $ShortcutPath = Join-Path $StartMenu 'computer-use-mini.lnk'
+        $LaunchPath = Join-Path $InstallRoot 'open-control-center.vbs'
+        $EscapedDest = $DestPath.Replace('"', '""')
+        $GuiLauncher = @"
+Set sh = CreateObject("WScript.Shell")
+${VbsPortLine}sh.Run """$EscapedDest"" --gui", 0, False
+"@
         if (-not (Get-Item -LiteralPath $ShortcutPath -Force -ErrorAction SilentlyContinue)) {
             $Shell = New-Object -ComObject WScript.Shell
-            $LaunchPath = Join-Path $InstallRoot 'open-control-center.vbs'
-            $EscapedDest = $DestPath.Replace('"', '""')
-            $GuiLauncher = @"
-Set sh = CreateObject("WScript.Shell")
-sh.Run """$EscapedDest"" --gui", 0, False
-"@
             Set-Content -LiteralPath $LaunchPath -Value $GuiLauncher -Encoding Unicode
             $Shortcut = $Shell.CreateShortcut($ShortcutPath)
             $Shortcut.TargetPath = Join-Path ([Environment]::SystemDirectory) 'wscript.exe'
@@ -212,6 +227,8 @@ sh.Run """$EscapedDest"" --gui", 0, False
             } catch {
                 Write-Warning 'The previous Start menu shortcut could not be removed.'
             }
+        } elseif ($CustomPort -or (Test-Path -LiteralPath $LaunchPath)) {
+            Set-Content -LiteralPath $LaunchPath -Value $GuiLauncher -Encoding Unicode
         }
         Write-Host 'Open computer-use-mini from the Start menu to set up your first agent.'
     } catch {

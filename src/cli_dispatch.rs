@@ -173,7 +173,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
         "--help" | "-h" => {
             cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&format!(
-                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n                           Print or safely merge JSON config into an MCP client's config file (atomic write + .bak backup)\n  connect <claude|claude-code|cursor|vscode|gemini|codex|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--server-name <name>] [--json]\n                           One-command atomic registration into an AI client's native MCP config (.bak backup & rollback)\n      --init [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|claude-code|cursor|vscode|codex|opencode|windsurf|zed|cline>] [--name <agent>] [--url <https://...>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|claude-code|cursor|vscode|gemini|codex|antigravity|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n                           Print or safely merge config into an MCP client's config file (atomic write + .bak backup)\n      --export-mcp-json <path> [--agent <id>] [--local] [--port <port>] [--server-name <name>] [--dry-run] [--json]\n                           Export a standalone mcpServers JSON file for scoped CLI helpers\n  connect <claude|claude-code|cursor|vscode|gemini|codex|antigravity|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--export-mcp-json <path>] [--server-name <name>] [--json]\n                           One-command atomic registration into an AI client's native MCP config (.bak backup & rollback)\n      --init [--preset <gemini-safe|browser-desktop|claude-dev|readonly|full>] [--client <gemini|claude|claude-code|cursor|vscode|codex|antigravity|opencode|windsurf|zed|cline>] [--name <agent>] [--url <https://...>] [--port <port>] [--deny-path <dir>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                 env!("CARGO_PKG_VERSION")
             ))?;
             Ok(true)
@@ -240,7 +240,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             let opts = cli_init::parse_init_args(rest)?;
             if opts.help {
                 write_stdout_line(
-                    "USAGE:\n  mini-mcpd --init [--name <agent>] [--preset <gemini-safe|claude-dev|readonly|full>] [--client <gemini|claude|cursor|vscode|codex|opencode|windsurf|zed|cline>] [--url <https://...>] [--non-interactive]\n\n30-second guided setup wizard.",
+                    "USAGE:\n  mini-mcpd --init [--name <agent>] [--preset <gemini-safe|browser-desktop|claude-dev|readonly|full>] [--client <gemini|claude|claude-code|cursor|vscode|codex|antigravity|opencode|windsurf|zed|cline>] [--url <https://...>] [--port <port>] [--deny-path <dir>] [--non-interactive]\n\n30-second guided setup wizard.",
                 )?;
                 return Ok(true);
             }
@@ -267,6 +267,65 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
         "--print-url" => {
             cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&crate::resolve_capability_url())?;
+            Ok(true)
+        }
+        "--export-mcp-json" => {
+            let mut synthetic = Vec::with_capacity(rest.len() + 1);
+            synthetic.push("--export-mcp-json".to_string());
+            synthetic.extend(rest.iter().cloned());
+            let opts = cli::parse_connect_args(&synthetic, cli::ConnectAction::Connect)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd --export-mcp-json <path> [--agent <id>] [--local] [--port <port>] [--server-name <name>] [--client <client>] [--dry-run] [--json]\n\nAtomically write or merge a standalone mcpServers JSON file for scoped CLI helpers.",
+                )?;
+                return Ok(true);
+            }
+            let target = opts
+                .export_mcp_json
+                .ok_or_else(|| anyhow::anyhow!("--export-mcp-json requires a target file path"))?;
+            let server_name = opts
+                .server_name
+                .as_deref()
+                .unwrap_or(cli::DEFAULT_MCP_SERVER_NAME);
+            let cfg_policy = policy::PolicyStore::load_default().snapshot();
+            let base_url = if opts.local || opts.port.is_some() {
+                cli::local_bind_url_for_port(opts.port).0
+            } else {
+                crate::resolve_base_url()
+            };
+            let url = cli::resolve_mcp_config_url(
+                &base_url,
+                &crate::read_secret_path(),
+                &cfg_policy,
+                opts.agent.as_deref(),
+                opts.local,
+            )?;
+            let report =
+                cli::export_mcp_json_write(&target, opts.client, server_name, &url, opts.dry_run)?;
+            if opts.json {
+                write_stdout_line(&serde_json::to_string(&json!({
+                    "ok": true,
+                    "action": "export_mcp_json",
+                    "server_name": server_name,
+                    "path": report.path.display().to_string(),
+                    "backup_path": report.backup_path.as_ref().map(|p| p.display().to_string()),
+                    "changed": report.changed,
+                    "created": report.created,
+                    "dry_run": opts.dry_run,
+                }))?)?;
+            } else if opts.dry_run {
+                write_stdout_line(&format!(
+                    "[dry-run] {}:\n{}",
+                    report.path.display(),
+                    report.rendered.trim_end()
+                ))?;
+            } else {
+                write_stdout_line(&format!(
+                    "Exported MCP JSON config to {} (server '{}')",
+                    report.path.display(),
+                    server_name
+                ))?;
+            }
             Ok(true)
         }
         "connect" | "--connect" | "disconnect" | "--disconnect" => {
@@ -393,7 +452,6 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
                     }
                 }
                 cli::ConnectAction::Connect => {
-                    let (client, target) = resolve_target(opts.client, opts.output)?;
                     let cfg_policy = policy::PolicyStore::load_default().snapshot();
                     let base_url = if opts.local || opts.port.is_some() {
                         cli::local_bind_url_for_port(opts.port).0
@@ -407,6 +465,37 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
                         opts.agent.as_deref(),
                         opts.local,
                     )?;
+                    if let Some(export_path) = opts.export_mcp_json.as_deref() {
+                        let report = cli::export_mcp_json_write(
+                            export_path,
+                            opts.client,
+                            server_name,
+                            &url,
+                            opts.dry_run,
+                        )?;
+                        if opts.json && opts.client.is_none() {
+                            write_stdout_line(&serde_json::to_string(&json!({
+                                "ok": true,
+                                "action": "export_mcp_json",
+                                "server_name": server_name,
+                                "path": report.path.display().to_string(),
+                                "backup_path": report.backup_path.as_ref().map(|p| p.display().to_string()),
+                                "changed": report.changed,
+                                "created": report.created,
+                                "dry_run": opts.dry_run,
+                            }))?)?;
+                        } else if !opts.json {
+                            write_stdout_line(&format!(
+                                "Exported MCP JSON config to {} (server '{}')",
+                                report.path.display(),
+                                server_name
+                            ))?;
+                        }
+                        if opts.client.is_none() {
+                            return Ok(true);
+                        }
+                    }
+                    let (client, target) = resolve_target(opts.client, opts.output)?;
                     let report = cli::apply_mcp_config_write(
                         &target,
                         client,

@@ -18,8 +18,11 @@ include = [
   "LICENSE-APACHE",
   "README.md",
   "server.json",
+  "build.rs",
   "src/**",
   "docs/assets/icon.png",
+  "docs/assets/icon.ico",
+  "win/mini-mcpd.exe.manifest",
   "extension/manifest.json",
   "extension/background.js",
   "extension/popup.html",
@@ -70,6 +73,9 @@ strip-ansi-escapes = "0.2"
 subtle = "2"
 percent-encoding = "2"
 crossterm = "0.28"
+
+[build-dependencies]
+winresource = "0.1"
 
 [lints.rust]
 unsafe_code = "forbid"

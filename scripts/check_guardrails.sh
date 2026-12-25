@@ -11,16 +11,18 @@ pass() { printf '[PASS] %s\n' "$1"; }
 fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 
 # -----------------------------------------------------------------------------
-# 1. Woodpecker CI only (no .github/workflows/)
+# 1. Woodpecker CI for PR/Linux; only release-windows.yml allowed in .github/workflows/
 # -----------------------------------------------------------------------------
+EXTRA_GHA=""
 if [ -d .github/workflows ]; then
-  fail "1/45: .github/workflows/ directory must not exist (Woodpecker CI only)"
-elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && [ -n "$(git ls-files .github/workflows)" ]; then
-  fail "1/45: tracked files found under .github/workflows/"
+  EXTRA_GHA="$(find .github/workflows -maxdepth 2 -type f ! -name 'release-windows.yml' | sort)"
+fi
+if [ -n "$EXTRA_GHA" ]; then
+  fail "1/45: unexpected workflow(s) under .github/workflows/ (only release-windows.yml is permitted for Windows Authenticode signing): $EXTRA_GHA"
 elif [ ! -f .woodpecker/ci.yml ]; then
   fail "1/45: .woodpecker/ci.yml is missing"
 else
-  pass "1/45: Woodpecker CI (.woodpecker/ci.yml) present and zero .github/workflows/"
+  pass "1/45: Woodpecker CI (.woodpecker/ci.yml) present and .github/workflows/ limited to release-windows.yml"
 fi
 
 # -----------------------------------------------------------------------------
@@ -1845,10 +1847,8 @@ for doc_name, txt in (("llms.txt", llms_txt), ("llms-install.md", llms_inst), ("
         if f not in txt:
             errors.append(f"{doc_name} missing --mcp-config flag: {f}")
 
-if "config.toml" in clients_md or "TOML" in clients_md:
-    errors.append("docs/CLIENTS.md still contains stale Codex TOML / config.toml instruction (must be ~/.codex/mcp.json)")
-if "mcp.json" not in clients_md:
-    errors.append("docs/CLIENTS.md missing ~/.codex/mcp.json reference")
+if "config.toml" not in clients_md or "[mcp_servers.computer-use-mini]" not in clients_md:
+    errors.append("docs/CLIENTS.md missing ~/.codex/config.toml [mcp_servers.computer-use-mini] reference")
 
 for comp in ("Gemini Computer Use", "OpenAI Skydive", "browser-use", "Playwriter", "@playwright/mcp"):
     if comp not in llms_txt:

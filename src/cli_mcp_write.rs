@@ -1,6 +1,9 @@
 //! Safe, idempotent, zero-clobber `--mcp-config --write` / `connect` installer
 //! and read-only status auditor for all 10 supported AI clients.
 
+use super::cli_mcp_toml::{
+    inspect_toml_config, is_toml_target, merge_codex_toml, remove_codex_toml, validate_toml_basic,
+};
 use super::{build_mcp_config_entry, McpClient};
 use anyhow::{bail, Context, Result};
 use serde_json::{Map, Value};
@@ -98,7 +101,11 @@ fn default_client_config_path_with_env(
         McpClient::Cursor => home.join(".cursor").join("mcp.json"),
         McpClient::Vscode => app_support.join("Code").join("User").join("mcp.json"),
         McpClient::Gemini => home.join(".gemini").join("settings.json"),
-        McpClient::Codex => home.join(".codex").join("mcp.json"),
+        McpClient::Codex => home.join(".codex").join("config.toml"),
+        McpClient::Antigravity => home
+            .join(".gemini")
+            .join("antigravity")
+            .join("mcp_config.json"),
         McpClient::Opencode => xdg_base.join("opencode").join("opencode.json"),
         McpClient::Windsurf => home
             .join(".codeium")
@@ -444,7 +451,7 @@ fn write_file_atomic_restricted(target: &Path, content: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Applies (or previews when `dry_run` is true) a safe JSON merge into `target`.
+/// Applies (or previews when `dry_run` is true) a safe JSON or TOML merge into `target`.
 pub(crate) fn apply_mcp_config_write(
     target: &Path,
     client: McpClient,
@@ -460,23 +467,33 @@ pub(crate) fn apply_mcp_config_write(
     let existing_raw = read_regular_file_if_exists(target, "config path")?;
     let existed = existing_raw.is_some();
 
-    let existing_val = match existing_raw.as_deref() {
-        None => None,
-        Some(raw) if raw.trim().is_empty() => None,
-        Some(raw) => {
-            let parsed: Value = serde_json::from_str(raw).with_context(|| {
-                format!(
-                    "refusing to overwrite {}: existing file is not valid JSON",
-                    target.display()
-                )
-            })?;
-            Some(parsed)
-        }
-    };
+    let (rendered, changed) = if is_toml_target(client, target) {
+        merge_codex_toml(existing_raw.as_deref(), server_name, url).with_context(|| {
+            format!(
+                "refusing to overwrite {}: existing file is not valid TOML",
+                target.display()
+            )
+        })?
+    } else {
+        let existing_val = match existing_raw.as_deref() {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => {
+                let parsed: Value = serde_json::from_str(raw).with_context(|| {
+                    format!(
+                        "refusing to overwrite {}: existing file is not valid JSON",
+                        target.display()
+                    )
+                })?;
+                Some(parsed)
+            }
+        };
 
-    let (merged, changed) = merge_mcp_config_value(existing_val, client, server_name, url)?;
-    let mut rendered = serde_json::to_string_pretty(&merged)?;
-    rendered.push('\n');
+        let (merged, changed) = merge_mcp_config_value(existing_val, client, server_name, url)?;
+        let mut rendered = serde_json::to_string_pretty(&merged)?;
+        rendered.push('\n');
+        (rendered, changed)
+    };
 
     let bak = backup_path_for(target);
     let bak_exists = if existed && changed {
@@ -526,6 +543,21 @@ pub(crate) fn apply_mcp_config_write(
     })
 }
 
+/// Exports a standalone `mcpServers` JSON file for scoped CLI helpers (`--export-mcp-json <path>`).
+pub(crate) fn export_mcp_json_write(
+    target: &Path,
+    client: Option<McpClient>,
+    server_name: &str,
+    url: &str,
+    dry_run: bool,
+) -> Result<WriteReport> {
+    let effective_client = match client {
+        Some(c) if !c.is_toml_config() => c,
+        _ => McpClient::Antigravity,
+    };
+    apply_mcp_config_write(target, effective_client, server_name, url, dry_run)
+}
+
 /// Safely removes `server_name` from `target` without clobbering sibling servers or env vars.
 pub(crate) fn remove_mcp_config_entry(
     target: &Path,
@@ -547,20 +579,30 @@ pub(crate) fn remove_mcp_config_entry(
             rendered: String::new(),
         });
     };
-    let existing_val = if existing_raw.trim().is_empty() {
-        None
-    } else {
-        let parsed: Value = serde_json::from_str(&existing_raw).with_context(|| {
+    let (rendered, changed) = if is_toml_target(client, target) {
+        remove_codex_toml(Some(&existing_raw), server_name).with_context(|| {
             format!(
-                "refusing to modify {}: existing file is not valid JSON",
+                "refusing to modify {}: existing file is not valid TOML",
                 target.display()
             )
-        })?;
-        Some(parsed)
+        })?
+    } else {
+        let existing_val = if existing_raw.trim().is_empty() {
+            None
+        } else {
+            let parsed: Value = serde_json::from_str(&existing_raw).with_context(|| {
+                format!(
+                    "refusing to modify {}: existing file is not valid JSON",
+                    target.display()
+                )
+            })?;
+            Some(parsed)
+        };
+        let (updated, changed) = remove_mcp_config_value(existing_val, client, server_name)?;
+        let mut rendered = serde_json::to_string_pretty(&updated)?;
+        rendered.push('\n');
+        (rendered, changed)
     };
-    let (updated, changed) = remove_mcp_config_value(existing_val, client, server_name)?;
-    let mut rendered = serde_json::to_string_pretty(&updated)?;
-    rendered.push('\n');
 
     let bak = backup_path_for(target);
     let bak_exists = if changed {
@@ -618,17 +660,30 @@ pub(crate) fn rollback_mcp_config_write(target: &Path, dry_run: bool) -> Result<
         );
     };
     if !raw.trim().is_empty() {
-        let parsed: Value = serde_json::from_str(&raw).with_context(|| {
-            format!(
-                "refusing to restore {}: backup file is not valid JSON",
-                bak.display()
-            )
-        })?;
-        if !parsed.is_object() {
-            bail!(
-                "refusing to restore {}: backup root must be a JSON object",
-                bak.display()
-            );
+        let is_toml = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
+        if is_toml {
+            validate_toml_basic(&raw).with_context(|| {
+                format!(
+                    "refusing to restore {}: backup file is not valid TOML",
+                    bak.display()
+                )
+            })?;
+        } else {
+            let parsed: Value = serde_json::from_str(&raw).with_context(|| {
+                format!(
+                    "refusing to restore {}: backup file is not valid JSON",
+                    bak.display()
+                )
+            })?;
+            if !parsed.is_object() {
+                bail!(
+                    "refusing to restore {}: backup root must be a JSON object",
+                    bak.display()
+                );
+            }
         }
     }
     if dry_run {
@@ -764,6 +819,29 @@ pub(crate) fn inspect_client_config(
             status: ClientStatus::Configured,
             has_backup,
             detail: None,
+        };
+    }
+
+    if is_toml_target(client, path) {
+        return match inspect_toml_config(&raw, server_name) {
+            Ok(connected) => ClientInspection {
+                client,
+                path: path.to_path_buf(),
+                status: if connected {
+                    ClientStatus::Connected
+                } else {
+                    ClientStatus::Configured
+                },
+                has_backup,
+                detail: None,
+            },
+            Err(_) => ClientInspection {
+                client,
+                path: path.to_path_buf(),
+                status: ClientStatus::Error,
+                has_backup,
+                detail: Some("invalid TOML config".to_string()),
+            },
         };
     }
 

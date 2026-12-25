@@ -2004,12 +2004,26 @@ async function withMockChrome(fn) {
   }
 }
 
-await testAsync("tabs.js: isAgentWindow + open defaults to isolated unfocused window unless current_window: true", async () => {
+await testAsync("tabs.js: isAgentWindow + open defaults to zero-flash background tab and supports explicit isolated_window: true", async () => {
   await withMockChrome(async ({ calls }) => {
     assert.equal(isAgentWindow(900), false);
     assert.equal(isAgentWindow(null), false);
 
-    const res1 = await rpcTabs({ action: "open", url: "https://example.com", wait_for_load: false });
+    // Default open creates an inactive background tab in the existing window (ZERO new OS window flash)
+    const resDefault = await rpcTabs({ action: "open", url: "https://example.com", wait_for_load: false });
+    assert.equal(calls.windowsCreate.length, 0);
+    assert.equal(calls.tabsCreate.length, 1);
+    assert.equal(calls.tabsCreate[0].active, false);
+    assert.equal(resDefault.agent_id, null);
+    assert.equal(resDefault.visibility, "background");
+
+    // Explicit isolated_window: true creates a dedicated minimized agent window
+    const res1 = await rpcTabs({
+      action: "open",
+      url: "https://example.com",
+      isolated_window: true,
+      wait_for_load: false,
+    });
     assert.equal(calls.windowsCreate.length, 1);
     assert.equal(calls.windowsCreate[0].focused, false);
     assert.equal(calls.windowsCreate[0].state, "minimized");
@@ -2018,12 +2032,18 @@ await testAsync("tabs.js: isAgentWindow + open defaults to isolated unfocused wi
     assert.equal(res1.visibility, "background");
     assert.equal(isAgentWindow(res1.window_id), true);
 
-    // Subsequent open reuses the same unfocused agent window
-    const res2 = await rpcTabs({ action: "open", url: "https://example.org", wait_for_load: false });
+    // Subsequent isolated open reuses the same unfocused agent window without activating/flashing taskbar
+    const res2 = await rpcTabs({
+      action: "open",
+      url: "https://example.org",
+      isolated_window: true,
+      wait_for_load: false,
+    });
     assert.equal(calls.windowsCreate.length, 1);
     assert.equal(res2.window_id, res1.window_id);
-    assert.equal(calls.tabsCreate.length, 1);
-    assert.equal(calls.tabsCreate[0].windowId, res1.window_id);
+    assert.equal(calls.tabsCreate.length, 2);
+    assert.equal(calls.tabsCreate[1].windowId, res1.window_id);
+    assert.equal(calls.tabsCreate[1].active, false);
 
     // Explicit current_window: true bypasses isolated window and opens in background
     const res3 = await rpcTabs({
@@ -2033,8 +2053,8 @@ await testAsync("tabs.js: isAgentWindow + open defaults to isolated unfocused wi
       wait_for_load: false,
     });
     assert.equal(res3.agent_id, null);
-    assert.equal(calls.tabsCreate.length, 2);
-    assert.equal(calls.tabsCreate[1].active, false);
+    assert.equal(calls.tabsCreate.length, 3);
+    assert.equal(calls.tabsCreate[2].active, false);
     assert.equal(calls.windowsUpdate.length, 0);
 
     // Explicit visibility: "visible" opens active tab directly in the user's current window (zero new-window flash)
@@ -2047,8 +2067,8 @@ await testAsync("tabs.js: isAgentWindow + open defaults to isolated unfocused wi
     assert.equal(res4.agent_id, null);
     assert.equal(res4.visibility, "visible");
     assert.equal(calls.windowsCreate.length, 1);
-    assert.equal(calls.tabsCreate.length, 3);
-    assert.equal(calls.tabsCreate[2].active, true);
+    assert.equal(calls.tabsCreate.length, 4);
+    assert.equal(calls.tabsCreate[3].active, true);
   });
 });
 
@@ -2067,6 +2087,7 @@ await testAsync("tabs.js: ensureAgentWindow falls back cleanly if state: minimiz
       action: "open",
       url: "https://fallback.example",
       visibility: "background",
+      isolated_window: true,
       wait_for_load: false,
     });
     assert.equal(attempt, 2);

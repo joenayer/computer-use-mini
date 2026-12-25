@@ -331,12 +331,13 @@ async function rpcTabs(params = {}) {
       const waitMs = params.wait_ms || 10_000;
       const visibility =
         typeof params.visibility === "string" ? params.visibility.trim().toLowerCase() : "";
+      // Default to opening an inactive background tab in the existing Chrome window
+      // so Windows/Linux/macOS never flash a brand-new OS window frame.
+      // Only spawn a dedicated minimized agent window when isolated_window: true is explicitly requested.
       const useIsolated =
         visibility === "visible"
           ? false
-          : visibility === "background" || visibility === "headless"
-            ? true
-            : params.current_window !== true && params.isolated_window !== false;
+          : params.isolated_window === true && params.current_window !== true;
       const isolatedKey = useIsolated ? (agentId || "__isolated__") : null;
       const openActive =
         visibility === "visible" ? params.active !== false : params.active === true;
@@ -347,15 +348,19 @@ async function rpcTabs(params = {}) {
         if (created && initialTab) {
           tab = initialTab;
         } else {
-          // Open inside the dedicated minimized agent window without stealing user focus
-          tab = await chrome.tabs.create({ windowId, url, active: true });
+          // Open inside the dedicated minimized agent window without activating/flashing taskbar
+          tab = await chrome.tabs.create({ windowId, url, active: openActive });
         }
       } else {
         try {
           tab = await chrome.tabs.create({ url, active: openActive });
         } catch (_) {
-          const win = await chrome.windows.create({ url, focused: openActive, width: 1280, height: 840 });
-          tab = win.tabs[0];
+          const { initialTab } = await ensureAgentWindow(agentId || "__isolated__", url);
+          tab = initialTab;
+          if (!tab) {
+            const win = await chrome.windows.create({ url, focused: openActive, width: 1280, height: 840 });
+            tab = win.tabs[0];
+          }
         }
       }
 
@@ -371,7 +376,7 @@ async function rpcTabs(params = {}) {
       return {
         action: "open",
         agent_id: isolatedKey,
-        visibility: useIsolated ? "background" : "visible",
+        visibility: visibility === "visible" ? "visible" : "background",
         ...serializeTab(tab),
       };
     }

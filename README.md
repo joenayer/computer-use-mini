@@ -284,6 +284,15 @@ make test-hostile-dom              # tests/hostile_dom_e2e.mjs (headless Chrome 
 
 See **[SECURITY.md](SECURITY.md)**, **[ARCHITECTURE.md](ARCHITECTURE.md)**, **[docs/BRAND.md](docs/BRAND.md)**, and **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
+## Code Signing Policy
+
+Free code signing for Windows release binaries is provided by **[SignPath.io](https://signpath.io/)**, using a certificate by the **[SignPath Foundation](https://signpath.org/)**.
+
+- **Committers and reviewers:** [`joenayer`](https://github.com/joenayer)
+- **Approvers:** [`joenayer`](https://github.com/joenayer)
+- **Build provenance:** Signed Windows binaries are built exclusively from tagged releases in this public repository via automated GitHub Actions workflows (`.github/workflows/release-windows.yml`).
+- **Privacy:** `computer-use-mini` runs strictly locally on loopback (`127.0.0.1`) and does not collect telemetry, analytics, or transmit user data to any external server unless explicitly configured or invoked by the user.
+
 ## License
 
 Dual-licensed under **[MIT](LICENSE)** or **[Apache-2.0](LICENSE-APACHE)**. See [CITATION.cff](CITATION.cff) and [`llms.txt`](llms.txt).
