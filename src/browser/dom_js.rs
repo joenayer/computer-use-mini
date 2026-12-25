@@ -143,7 +143,7 @@ pub(super) fn locate_element_center_js(target_entry: &str, force: bool) -> Strin
             const entry = {target_entry};
             if (!entry || !entry.el) return null;
             const el = entry.el;
-            if (!{force_js} && (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true'))) {{
+            if (!{force_js} && (el.disabled === true || (el.matches && el.matches(':disabled')) || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('[aria-disabled="true"]')))) {{
                 return {{
                     ok: false,
                     disabled: true,
@@ -271,17 +271,19 @@ pub(super) fn focus_and_clear_js(
     target_entry: &str,
     clear: bool,
     fill_value: Option<&str>,
+    force: bool,
 ) -> Result<String> {
     let fill_json = match fill_value {
         Some(v) => serde_json::to_string(v)?,
         None => "null".to_string(),
     };
+    let force_js = if force { "true" } else { "false" };
     Ok(format!(
         r#"(() => {{
             const entry = {target_entry};
             if (!entry || !entry.el) return {{ok: false, handled: false}};
             const el = entry.el;
-            if (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) {{
+            if (!{force_js} && (el.disabled === true || (el.matches && el.matches(':disabled')) || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('[aria-disabled="true"]')))) {{
                 return {{
                     ok: false,
                     disabled: true,
@@ -382,13 +384,14 @@ pub(super) fn focus_and_clear_js(
     ))
 }
 
-pub(super) fn select_option_js(target_entry: &str, value: &str) -> Result<String> {
+pub(super) fn select_option_js(target_entry: &str, value: &str, force: bool) -> Result<String> {
+    let force_js = if force { "true" } else { "false" };
     Ok(format!(
         r#"(() => {{
             const entry = {target_entry};
             if (!entry || !entry.el) return {{ok: false, reason: 'element not found'}};
             const el = entry.el;
-            if (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) {{
+            if (!{force_js} && (el.disabled === true || (el.matches && el.matches(':disabled')) || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('[aria-disabled="true"]')))) {{
                 return {{
                     ok: false,
                     disabled: true,
@@ -853,7 +856,7 @@ mod tests {
 
     #[test]
     fn focus_and_clear_js_handles_contenteditable_exec_command_and_fallback() {
-        let js = focus_and_clear_js("window.__mcpRefMap[2]", true, Some("Hello")).unwrap();
+        let js = focus_and_clear_js("window.__mcpRefMap[2]", true, Some("Hello"), false).unwrap();
         for tok in [
             "el.isContentEditable",
             "createRange",
@@ -868,7 +871,7 @@ mod tests {
 
     #[test]
     fn select_option_js_supports_three_tier_matching_and_aria_dropdowns() {
-        let js = select_option_js("window.__mcpRefMap[3]", "Priority").unwrap();
+        let js = select_option_js("window.__mcpRefMap[3]", "Priority", false).unwrap();
         for tok in [
             "matchTier",
             "Available options:",
@@ -902,8 +905,10 @@ mod tests {
             );
         }
 
-        let fill_js = focus_and_clear_js("window.__mcpRefMap[5]", true, Some("true")).unwrap();
+        let fill_js =
+            focus_and_clear_js("window.__mcpRefMap[5]", true, Some("true"), false).unwrap();
         for tok in [
+            "!false && (el.disabled === true",
             "disabled: true",
             "aria-disabled",
             "inpType === 'checkbox'",
@@ -915,6 +920,17 @@ mod tests {
         ] {
             assert!(fill_js.contains(tok), "focus_and_clear_js missing: {tok}");
         }
+        let forced_fill =
+            focus_and_clear_js("window.__mcpRefMap[5]", true, Some("hi"), true).unwrap();
+        assert!(
+            forced_fill.contains("!true && (el.disabled === true"),
+            "focus_and_clear_js must respect force:true"
+        );
+        let forced_select = select_option_js("window.__mcpRefMap[5]", "Opt", true).unwrap();
+        assert!(
+            forced_select.contains("!true && (el.disabled === true"),
+            "select_option_js must respect force:true"
+        );
     }
 
     #[test]

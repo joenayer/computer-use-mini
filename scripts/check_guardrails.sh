@@ -2556,13 +2556,56 @@ if errors:
 print("CDP ref auto-healing, string refs, frame-error mapping & late-reject guard verified")
 PY
 )"; then
-  pass "49/49: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard ($HEAL_OUT)"
+  pass "49/50: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard ($HEAL_OUT)"
 else
-  fail "49/49: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard check failed"
+  fail "49/50: CDP ref auto-healing parity, missing-frame root_ref_not_found & late-reject guard check failed"
+fi
+
+if ACT_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+act_rs = Path("src/browser/act.rs").read_text()
+act_steps = Path("src/browser/act_steps.rs").read_text()
+act_cdp = Path("src/browser/act_cdp_ops.rs").read_text()
+dom_js = Path("src/browser/dom_js.rs").read_text()
+injected = Path("extension/lib/actions_injected.js").read_text()
+
+errors = []
+if "fn step_should_halt_batch(" not in act_rs or "if halt_on_fail {" not in act_rs:
+    errors.append("src/browser/act.rs must halt multi-step batches on ok:false via step_should_halt_batch")
+for fn_name in ("fn classify_locate_result(", "fn classify_text_focus_result(", "fn classify_select_result("):
+    if fn_name not in act_cdp:
+        errors.append(f"src/browser/act_cdp_ops.rs missing `{fn_name}`")
+    call_name = fn_name.replace("fn ", "")
+    if call_name not in act_steps:
+        errors.append(f"src/browser/act_steps.rs must call `{call_name}`")
+if 'pt["x"].as_f64().unwrap_or(0.0)' in act_steps:
+    errors.append("src/browser/act_steps.rs must not default missing locate coordinates to (0.0, 0.0)")
+if not re.search(r"fn focus_and_clear_js\([^)]*force:\s*bool", dom_js, re.S):
+    errors.append("src/browser/dom_js.rs focus_and_clear_js must accept force: bool")
+if not re.search(r"fn select_option_js\([^)]*force:\s*bool", dom_js, re.S):
+    errors.append("src/browser/dom_js.rs select_option_js must accept force: bool")
+if not re.search(r'if\s*\(isDisabled\s*&&[^\n]*action\s*===\s*"type"', injected):
+    errors.append('extension/lib/actions_injected.js isDisabled guard must include action === "type"')
+for tok in (r'/^\d+$/', "Number.isSafeInteger(", "hasField(meta.tag)", "matches.length >= 2"):
+    if tok not in injected:
+        errors.append(f"extension/lib/actions_injected.js missing `{tok}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP + MV3 actionability, disabled/force parity & strict ref parsing verified")
+PY
+)"; then
+  pass "50/50: CDP + MV3 actionability, disabled/force parity & strict ref parsing ($ACT_OUT)"
+else
+  fail "50/50: CDP + MV3 actionability, disabled/force parity & strict ref parsing check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 49 guardrails PASSED."
+echo "All 50 guardrails PASSED."
