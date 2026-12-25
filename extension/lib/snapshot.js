@@ -315,6 +315,15 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
 
   const shouldCache = !query && !viewportOnly;
   const cacheKey = String(tab.id);
+  const rememberSnapshot = (key, value) => {
+    lastSnapshots.delete(key);
+    lastSnapshots.set(key, value);
+    while (lastSnapshots.size > 64) {
+      const oldest = lastSnapshots.keys().next().value;
+      if (oldest === undefined) break;
+      lastSnapshots.delete(oldest);
+    }
+  };
   let renderedTree;
   let outRows;
 
@@ -322,12 +331,12 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
     const prev = lastSnapshots.get(cacheKey) || [];
     renderedTree = diffSnapshotRows(prev, rows);
     if (shouldCache) {
-      lastSnapshots.set(cacheKey, rows);
+      rememberSnapshot(cacheKey, rows);
     }
     outRows = renderedTree === "no change" ? [] : renderedTree.split("\n");
   } else {
     if (shouldCache) {
-      lastSnapshots.set(cacheKey, rows);
+      rememberSnapshot(cacheKey, rows);
     }
     renderedTree = rows.join("\n");
     outRows = rows;

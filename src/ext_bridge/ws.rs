@@ -1,10 +1,15 @@
 use super::{ActiveConn, ExtensionBridge, MAX_INBOUND_FRAME_BYTES, MAX_OUTBOUND_QUEUE};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
+
+/// Extension sends a keepalive ping every 25s; if no frame arrives for 90s,
+/// treat the TCP connection as half-open/dead and drop it cleanly.
+const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 impl ExtensionBridge {
     pub(super) async fn register_connection(
@@ -141,12 +146,23 @@ impl ExtensionBridge {
                     }
                     break;
                 }
-                frame = ws_rx.next() => {
+                frame = tokio::time::timeout(WS_IDLE_TIMEOUT, ws_rx.next()) => {
                     match frame {
-                        Some(Ok(Message::Text(text))) => {
+                        Err(_) => {
+                            let (browser, version) = bridge.conn_meta();
+                            warn!(
+                                conn_id,
+                                browser = ?browser,
+                                version = ?version,
+                                idle_secs = WS_IDLE_TIMEOUT.as_secs(),
+                                "Browser extension WebSocket idle timeout (half-open peer); closing"
+                            );
+                            break;
+                        }
+                        Ok(Some(Ok(Message::Text(text)))) => {
                             bridge.handle_inbound(conn_id, &text, &tx);
                         }
-                        Some(Ok(Message::Close(close_frame))) => {
+                        Ok(Some(Ok(Message::Close(close_frame)))) => {
                             let (browser, version) = bridge.conn_meta();
                             let close_code = close_frame.as_ref().map(|f| f.code);
                             let close_reason = close_frame.as_ref().map(|f| f.reason.as_str());
@@ -160,9 +176,9 @@ impl ExtensionBridge {
                             );
                             break;
                         }
-                        None => break,
-                        Some(Ok(_)) => {}
-                        Some(Err(e)) => {
+                        Ok(None) => break,
+                        Ok(Some(Ok(_))) => {}
+                        Ok(Some(Err(e))) => {
                             let (browser, version) = bridge.conn_meta();
                             warn!(
                                 conn_id,
@@ -237,7 +253,7 @@ impl ExtensionBridge {
                     return;
                 }
                 "ping" => {
-                    let _ = tx.try_send(json!({"type": "pong"}).to_string());
+                    let _ = tx.try_send(r#"{"type":"pong"}"#.to_string());
                     return;
                 }
                 "handoff_resolve" => {

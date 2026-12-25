@@ -459,7 +459,15 @@ pub async fn fs_read(args: &Value, _http_client: &reqwest::Client) -> Result<Val
     }
 
     if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
-        let no_redirect_client = build_ssrf_safe_client(std::time::Duration::from_secs(20))?;
+        static SSRF_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let no_redirect_client = match SSRF_CLIENT.get() {
+            Some(c) => c.clone(),
+            None => {
+                let built = build_ssrf_safe_client(std::time::Duration::from_secs(20))?;
+                let _ = SSRF_CLIENT.set(built.clone());
+                built
+            }
+        };
 
         let mut current_url = validate_public_url(url).await?;
         let mut final_resp = None;

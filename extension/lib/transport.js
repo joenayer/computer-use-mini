@@ -27,6 +27,8 @@ let nextRetryAt = null;
 let lastError = null;
 let lastConnectedAt = null;
 let lastPongAt = null;
+let missedPongs = 0;
+const MAX_MISSED_PONGS = 2;
 
 let onMessageHandler = async () => {};
 let onDisconnectHandler = () => {};
@@ -48,6 +50,7 @@ export function setHandshakeTimeoutMs(ms) {
 
 export function markPong() {
   lastPongAt = Date.now();
+  missedPongs = 0;
 }
 
 function clearHandshakeTimer() {
@@ -113,6 +116,13 @@ function stopKeepaliveTimer() {
 
 function ensureConnectionAlive() {
   if (ws && ws.readyState === WebSocket.OPEN) {
+    if (missedPongs >= MAX_MISSED_PONGS) {
+      missedPongs = 0;
+      lastError = `WebSocket heartbeat timed out (${MAX_MISSED_PONGS} missed pongs); reconnecting`;
+      connect(true);
+      return;
+    }
+    missedPongs += 1;
     sendJson({ type: "ping" });
     return;
   }
@@ -259,6 +269,7 @@ async function connect(force = false) {
       connectingSince = null;
       reconnectAttempts = 0;
       handshakeTimeouts = 0;
+      missedPongs = 0;
       nextRetryAt = null;
       lastError = null;
       lastConnectedAt = Date.now();
@@ -275,6 +286,7 @@ async function connect(force = false) {
 
     socket.onmessage = (event) => {
       if (ws !== socket) return;
+      missedPongs = 0;
       onMessageHandler(event.data).catch((err) => {
         console.warn("[mini-mcp] handleSocketMessage error:", err);
       });
