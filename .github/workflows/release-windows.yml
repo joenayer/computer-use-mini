@@ -66,6 +66,10 @@ jobs:
         id: sign_cfg
         shell: pwsh
         env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -75,13 +79,37 @@ jobs:
           PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_B64 }}
           PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
-          if ($env:AZURE_TENANT_ID -and $env:AZURE_CLIENT_ID -and $env:AZURE_ENDPOINT -and $env:AZURE_ACCOUNT -and $env:AZURE_PROFILE) {
+          if ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORG_ID) {
+            "mode=signpath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } elseif ($env:AZURE_TENANT_ID -and $env:AZURE_CLIENT_ID -and $env:AZURE_ENDPOINT -and $env:AZURE_ACCOUNT -and $env:AZURE_PROFILE) {
             "mode=trusted-signing" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           } elseif ($env:PFX_B64 -and $env:PFX_PASS) {
             "mode=pfx" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           } else {
             "mode=none" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           }
+
+      - name: Upload unsigned binary artifact for SignPath
+        id: signpath_unsigned
+        if: steps.sign_cfg.outputs.mode == 'signpath'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mini-mcpd-unsigned-windows-x86_64
+          path: target/x86_64-pc-windows-msvc/release/mini-mcpd.exe
+          retention-days: 1
+
+      - name: Authenticode sign via SignPath Foundation (free OSS)
+        if: steps.sign_cfg.outputs.mode == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'computer-use-mini' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.signpath_unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: target/x86_64-pc-windows-msvc/release
 
       - name: Authenticode sign via Microsoft Trusted Signing (Azure Artifact Signing)
         if: steps.sign_cfg.outputs.mode == 'trusted-signing'
@@ -133,9 +161,9 @@ jobs:
               throw "Expected Get-AuthenticodeSignature Status = Valid, got $($sig.Status): $($sig.StatusMessage)"
             }
           } elseif ($env:REQUIRE_SIGNING -eq 'true') {
-            throw "REQUIRE_WINDOWS_SIGNING is true, but no Azure Trusted Signing or PFX secrets are configured."
+            throw "REQUIRE_WINDOWS_SIGNING is true, but no SignPath, Azure Trusted Signing, or PFX secrets are configured."
           } else {
-            Write-Warning "No Windows signing secrets configured yet (Status = $($sig.Status)). Configure Azure Trusted Signing (AZURE_TENANT_ID/AZURE_CLIENT_ID/AZURE_CLIENT_SECRET + AZURE_TRUSTED_SIGNING_* vars) or WINDOWS_SIGN_PFX_B64 + WINDOWS_SIGN_PFX_PASSWORD."
+            Write-Warning "No Windows signing secrets configured yet (Status = $($sig.Status)). Configure SignPath (SIGNPATH_API_TOKEN + SIGNPATH_ORGANIZATION_ID), Azure Trusted Signing, or PFX secrets."
           }
 
           New-Item -ItemType Directory -Path dist -Force | Out-Null
