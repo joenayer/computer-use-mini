@@ -241,16 +241,6 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom, ro
         const inViewport = r.bottom >= 0 && r.top <= window.innerHeight && r.right >= 0 && r.left <= window.innerWidth;
         if (upperTag === 'INPUT' && (node.type || '').toLowerCase() === 'password') hasVisiblePassword = true;
         if (!vpOnly || inViewport) {
-          let id = refWeakMap.get(node);
-          if (!id) {
-            id = nextId++;
-            refWeakMap.set(node, id);
-          }
-          totalInteractive++;
-          refMap[id] = { el: node, ox, oy };
-          taggedSet.add(node);
-          toTag.push([node, String(id)]);
-
           const tag = node.tagName.toLowerCase();
           const sensitive = isSensitiveField(node, style);
           const role =
@@ -272,53 +262,63 @@ function injectedSnapshotPass(queryStr, maxElements, viewportOnly, renderSom, ro
             ''
           ).replace(/\s+/g, ' ').trim().slice(0, 80);
 
-          const fpName = (
-            ariaLabel ||
-            (!sensitive && !node.isContentEditable && tag !== 'input' && tag !== 'textarea' && tag !== 'select' ? rawText : '') ||
-            node.placeholder ||
-            node.title ||
-            (tag === 'input' && /^(button|submit|reset)$/i.test(node.type || '') ? (node.getAttribute('value') || '') : '') ||
-            ''
-          ).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80);
-          refMeta.set(String(id), {
-            tag,
-            role: String(role || '').trim().toLowerCase().slice(0, 40),
-            name: fpName,
-            id: (node.id || '').trim().toLowerCase().slice(0, 80),
-            testId: (
-              node.getAttribute('data-testid') ||
-              node.getAttribute('data-test-id') ||
-              node.getAttribute('data-cy') ||
-              ''
-            ).trim().toLowerCase().slice(0, 80),
-            attrName: (node.getAttribute('name') || '').trim().toLowerCase().slice(0, 80),
-            type: (tag === 'input' || tag === 'button' ? (node.getAttribute('type') || node.type || '') : '')
-              .trim().toLowerCase().slice(0, 40),
-          });
-
-          const isFormVal = tag === 'input' || tag === 'textarea' || tag === 'select';
-          const rawVal = isFormVal ? String(node.value || '') : node.isContentEditable ? String(node.textContent || '') : '';
-          const valLimit = compactInteractive ? 32 : 60;
-          const val = sensitive ? (rawVal ? '[value redacted]' : '') : isFormVal ? rawVal.slice(0, valLimit) : '';
-          const href = !compactInteractive && tag === 'a' ? (node.getAttribute('href') || '').slice(0, 80) : '';
-
-          const hints = [];
-          const isDisabled = node.disabled === true || node.getAttribute('aria-disabled') === 'true';
-          const hasSetter = hasValueSetter(view, tag);
-          const isEditable = !isDisabled && !node.readOnly && Boolean(node.isContentEditable || (hasSetter && !NON_TEXT_INPUT.test(node.type || '')));
-          if (isEditable) hints.push('[editable]');
-          if (isDisabled) hints.push('[disabled]');
-          if (node.checked === true || node.getAttribute('aria-checked') === 'true') hints.push('[checked]');
-          const ariaExp = node.getAttribute('aria-expanded');
-          if (ariaExp === 'true') hints.push('[expanded]');
-          else if (ariaExp === 'false') hints.push('[collapsed]');
-          if (node.selected === true || node.getAttribute('aria-selected') === 'true') hints.push('[selected]');
-          const hintStr = hints.length ? ' ' + hints.join(' ') : '';
-
           const displayLabel = compactInteractive ? label.slice(0, 50) : label;
           if (compactInteractive && !displayLabel && !INTERACTIVE_TAGS.has(upperTag) && !node.getAttribute('role')) {
-            // Skip unlabeled generic onclick wrappers in interactive_only mode
+            // Skip unlabeled generic onclick wrappers in interactive_only mode before allocating refs
           } else {
+            let id = refWeakMap.get(node);
+            if (!id) {
+              id = nextId++;
+              refWeakMap.set(node, id);
+            }
+            totalInteractive++;
+            refMap[id] = { el: node, ox, oy };
+            taggedSet.add(node);
+            toTag.push([node, String(id)]);
+
+            const fpName = (
+              ariaLabel ||
+              (!sensitive && !node.isContentEditable && tag !== 'input' && tag !== 'textarea' && tag !== 'select' ? rawText : '') ||
+              node.placeholder ||
+              node.title ||
+              (tag === 'input' && /^(button|submit|reset)$/i.test(node.type || '') ? (node.getAttribute('value') || '') : '') ||
+              ''
+            ).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80);
+            refMeta.set(String(id), {
+              tag,
+              role: String(role || '').trim().toLowerCase().slice(0, 40),
+              name: fpName,
+              id: (node.id || '').trim().toLowerCase().slice(0, 80),
+              testId: (
+                node.getAttribute('data-testid') ||
+                node.getAttribute('data-test-id') ||
+                node.getAttribute('data-cy') ||
+                ''
+              ).trim().toLowerCase().slice(0, 80),
+              attrName: (node.getAttribute('name') || '').trim().toLowerCase().slice(0, 80),
+              type: (tag === 'input' || tag === 'button' ? (node.getAttribute('type') || node.type || '') : '')
+                .trim().toLowerCase().slice(0, 40),
+            });
+
+            const isFormVal = tag === 'input' || tag === 'textarea' || tag === 'select';
+            const rawVal = isFormVal ? String(node.value || '') : node.isContentEditable ? String(node.textContent || '') : '';
+            const valLimit = compactInteractive ? 32 : 60;
+            const val = sensitive ? (rawVal ? '[value redacted]' : '') : isFormVal ? rawVal.slice(0, valLimit) : '';
+            const href = !compactInteractive && tag === 'a' ? (node.getAttribute('href') || '').slice(0, 80) : '';
+
+            const hints = [];
+            const isDisabled = node.disabled === true || node.getAttribute('aria-disabled') === 'true';
+            const hasSetter = hasValueSetter(view, tag);
+            const isEditable = !isDisabled && !node.readOnly && Boolean(node.isContentEditable || (hasSetter && !NON_TEXT_INPUT.test(node.type || '')));
+            if (isEditable) hints.push('[editable]');
+            if (isDisabled) hints.push('[disabled]');
+            if (node.checked === true || node.getAttribute('aria-checked') === 'true') hints.push('[checked]');
+            const ariaExp = node.getAttribute('aria-expanded');
+            if (ariaExp === 'true') hints.push('[expanded]');
+            else if (ariaExp === 'false') hints.push('[collapsed]');
+            if (node.selected === true || node.getAttribute('aria-selected') === 'true') hints.push('[selected]');
+            const hintStr = hints.length ? ' ' + hints.join(' ') : '';
+
             const line = `[${id}]${prefix} ${role} "${displayLabel}"${hintStr}${val ? ' val="' + val + '"' : ''}${href ? ' href="' + href + '"' : ''}`;
             if (!q || line.toLowerCase().includes(q)) {
               if (rows.length < maxEl) {

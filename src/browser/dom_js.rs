@@ -100,10 +100,31 @@ pub(super) fn snapshot_walk_js_scoped(
     ))
 }
 
+fn parse_step_ref(step: &Value) -> Option<u64> {
+    let v = step.get("ref")?;
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    v.as_str().and_then(|s| {
+        let trimmed = s.trim();
+        let inner = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(trimmed)
+            .trim();
+        if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        inner.parse::<u64>().ok()
+    })
+}
+
+const CDP_REF_HEAL_JS: &str = r#"if(!(meta.tag||meta.role||meta.id||meta.testId||meta.attrName||meta.type||meta.name))return null;const ISEL='a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="tab"],[role="menuitem"],[role="combobox"],[role="listbox"],[role="option"],[role="switch"],[role="slider"],[role="spinbutton"],[contenteditable="true"],[onclick]';const SKIP=new Set(['HEAD','SCRIPT','STYLE','NOSCRIPT','TEMPLATE']);function cText(n,seen){if(!n)return '';if(n.nodeType===3)return n.nodeValue||'';if(n.nodeType!==1&&n.nodeType!==11)return '';if(n.nodeType===1){if(seen.has(n)||SKIP.has(n.tagName))return '';seen.add(n);}let l=n.shadowRoot?n.shadowRoot.childNodes:n.childNodes;if(!n.shadowRoot&&n.tagName==='SLOT'&&typeof n.assignedNodes==='function'){const a=n.assignedNodes({flatten:true});if(a.length>0)l=a;}const p=[];for(const c of l){const t=cText(c,seen);if(t)p.push(t);}return p.join(' ');}function isVis(n){const rect=n.getBoundingClientRect();if(rect.width<=0||rect.height<=0)return false;const v=(n.ownerDocument&&n.ownerDocument.defaultView)||window;const st=v.getComputedStyle(n);return st.display!=='none'&&st.visibility!=='hidden'&&st.opacity!=='0';}function matchFp(n,meta){const tag=(n.tagName||'').toLowerCase();if(meta.tag&&tag!==meta.tag)return false;const rr=(n.getAttribute&&n.getAttribute('role'))||(tag==='a'?'link':tag==='button'?'button':tag==='input'?n.type||'input':tag);if(meta.role&&String(rr||'').trim().toLowerCase().slice(0,40)!==meta.role)return false;if(meta.id&&(n.id||'').trim().toLowerCase().slice(0,80)!==meta.id)return false;if(meta.testId){const tid=((n.getAttribute&&(n.getAttribute('data-testid')||n.getAttribute('data-test-id')||n.getAttribute('data-cy')))||'').trim().toLowerCase().slice(0,80);if(tid!==meta.testId)return false;}if(meta.attrName&&((n.getAttribute&&n.getAttribute('name'))||'').trim().toLowerCase().slice(0,80)!==meta.attrName)return false;if(meta.type){const tp=(tag==='input'||tag==='button'?((n.getAttribute&&n.getAttribute('type'))||n.type||''):'').trim().toLowerCase().slice(0,40);if(tp!==meta.type)return false;}if(meta.name){const al=n.getAttribute&&n.getAttribute('aria-label');const rt=al?'':n.shadowRoot?cText(n,new Set()):n.innerText||cText(n,new Set());const fn=(al||(!n.isContentEditable&&tag!=='input'&&tag!=='textarea'&&tag!=='select'?rt:'')||n.placeholder||n.title||(tag==='input'&&/^(button|submit|reset)$/i.test(n.type||'')?((n.getAttribute&&n.getAttribute('value'))||''):'')||'').replace(/\s+/g,' ').trim().toLowerCase().slice(0,80);if(fn!==meta.name)return false;}return true;}const matches=[];const vis=new Set();function walk(root,d,ox,oy){if(!root||d>15||matches.length>=2)return;for(const n of(root.querySelectorAll?root.querySelectorAll('*'):[])){if(matches.length>=2)return;if(vis.has(n))continue;vis.add(n);const up=(n.tagName||'').toUpperCase();if(SKIP.has(up)||n.id==='__mcp_som_overlay__'||n.id==='__mini_mcp_ind__'||(n.hasAttribute&&n.hasAttribute('data-mcp-som')))continue;if(n.matches&&n.matches(ISEL)&&isVis(n)&&matchFp(n,meta))matches.push({el:n,ox,oy});if(n.shadowRoot)walk(n.shadowRoot,d+1,ox,oy);if(up==='IFRAME'){try{if(n.contentDocument){const fr=n.getBoundingClientRect();walk(n.contentDocument,d+1,ox+fr.left,oy+fr.top);}}catch(_){}}}}walk(document,0,0,0);"#;
+
 pub(super) fn target_entry_js(step: &Value) -> Result<String> {
-    if let Some(r) = step.get("ref").and_then(|v| v.as_u64()) {
+    if let Some(r) = parse_step_ref(step) {
         Ok(format!(
-            "(window.__mcpRefMap && window.__mcpRefMap[{r}]) || (() => {{ const s = '[data-mcp-ref=\"{r}\"]'; const direct = document.querySelector(s); if (direct) return {{el: direct, ox:0, oy:0}}; function findShadow(root) {{ for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{ if (n.shadowRoot) {{ const hit = n.shadowRoot.querySelector(s); if (hit) return hit; const deep = findShadow(n.shadowRoot); if (deep) return deep; }} }} return null; }} const el = findShadow(document); return el ? {{el, ox:0, oy:0}} : null; }})()"
+            "(() => {{ const cached = window.__mcpRefMap && window.__mcpRefMap[{r}]; if (cached && cached.el && cached.el.isConnected) return cached; const s = '[data-mcp-ref=\"{r}\"]'; const direct = document.querySelector(s); if (direct && direct.isConnected) return {{el: direct, ox:0, oy:0}}; function findShadow(root) {{ for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{ if (n.shadowRoot) {{ const hit = n.shadowRoot.querySelector(s); if (hit && hit.isConnected) return hit; const deep = findShadow(n.shadowRoot); if (deep) return deep; }} }} return null; }} const el = findShadow(document); if (el) return {{el, ox:0, oy:0}}; const refMeta = window.__mcpRefMeta; const meta = refMeta ? (typeof refMeta.get === 'function' ? (refMeta.get('{r}') || refMeta.get({r})) : (refMeta['{r}'] || refMeta[{r}])) : null; if (!meta) return null; {CDP_REF_HEAL_JS} if (matches.length === 1) {{ const hit = matches[0]; if (!window.__mcpRefMap) window.__mcpRefMap = {{}}; window.__mcpRefMap[{r}] = hit; if (typeof hit.el.setAttribute === 'function') hit.el.setAttribute('data-mcp-ref', '{r}'); return hit; }} return null; }})()"
         ))
     } else if let Some(sel) = step.get("selector").and_then(|v| v.as_str()) {
         Ok(format!(
@@ -894,5 +915,38 @@ mod tests {
         ] {
             assert!(fill_js.contains(tok), "focus_and_clear_js missing: {tok}");
         }
+    }
+
+    #[test]
+    fn target_entry_js_accepts_string_refs_checks_connected_and_heals_via_ref_meta() {
+        for step in [
+            serde_json::json!({"ref": 12}),
+            serde_json::json!({"ref": "12"}),
+            serde_json::json!({"ref": "[12]"}),
+        ] {
+            let js = target_entry_js(&step).unwrap();
+            assert_ne!(js, "null", "string/numeric ref must not resolve to null");
+            assert!(
+                js.contains(".isConnected"),
+                "target_entry_js must verify isConnected before returning cached ref"
+            );
+            assert!(
+                js.contains("window.__mcpRefMeta"),
+                "target_entry_js must auto-heal stale refs via window.__mcpRefMeta"
+            );
+            assert!(
+                js.contains("matches.length === 1"),
+                "target_entry_js must require unique fingerprint match before healing"
+            );
+            assert!(
+                js.contains("ox+fr.left") && js.contains("matches.length>=2"),
+                "target_entry_js must accumulate iframe offsets and short-circuit on ambiguous match"
+            );
+        }
+        assert_eq!(
+            target_entry_js(&serde_json::json!({"ref": "+12"})).unwrap(),
+            "null",
+            "parse_step_ref must reject signed numeric strings"
+        );
     }
 }

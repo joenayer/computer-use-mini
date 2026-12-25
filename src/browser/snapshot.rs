@@ -103,6 +103,19 @@ fn parse_root_frame_ref(raw: &str) -> (Option<usize>, String) {
     (None, trimmed.to_string())
 }
 
+fn is_missing_frame_cdp_error(err: &anyhow::Error) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    [
+        "no frame",
+        "frame not found",
+        "frame was detached",
+        "invalid frame",
+        "cannot find context",
+    ]
+    .iter()
+    .any(|pat| msg.contains(pat))
+}
+
 fn build_root_ref_not_found_payload(mut meta: Value, root_ref: &str) -> Value {
     if let Some(obj) = meta.as_object_mut() {
         obj.insert("ok".to_string(), Value::Bool(false));
@@ -430,7 +443,7 @@ impl BrowserEngine {
                     root_ref.as_deref().unwrap_or(""),
                 ));
             };
-            let world = self
+            let world = match self
                 .call_tab_cdp(
                     profile,
                     tab_id,
@@ -438,7 +451,17 @@ impl BrowserEngine {
                     "Page.createIsolatedWorld",
                     json!({"frameId": cdp_frame_id, "worldName": "mini_mcp_snap"}),
                 )
-                .await?;
+                .await
+            {
+                Ok(w) => w,
+                Err(e) if is_missing_frame_cdp_error(&e) => {
+                    return Ok(build_root_ref_not_found_payload(
+                        base_meta(),
+                        root_ref.as_deref().unwrap_or(""),
+                    ));
+                }
+                Err(e) => return Err(e),
+            };
             let Some(context_id) = world.get("executionContextId").and_then(|v| v.as_i64()) else {
                 return Ok(build_root_ref_not_found_payload(
                     base_meta(),
@@ -949,6 +972,12 @@ mod tests {
             format_frame_header_url("https://pay.stripe.com/embed?k=1#x"),
             "https://pay.stripe.com/embed"
         );
+        for ok in ["No frame for given id found", "Frame was detached"] {
+            assert!(is_missing_frame_cdp_error(&anyhow::anyhow!("{ok}")));
+        }
+        for bad in ["WebSocket closed", "CDP call timed out"] {
+            assert!(!is_missing_frame_cdp_error(&anyhow::anyhow!("{bad}")));
+        }
     }
 
     #[test]

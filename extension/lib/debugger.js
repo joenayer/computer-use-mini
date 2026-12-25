@@ -104,13 +104,15 @@ async function executeScriptWithDialogGuard(
 ) {
   let timerId = null;
   try {
+    const scriptPromise = chrome.scripting.executeScript({ target: { tabId }, ...injection });
     const raceResult = await Promise.race([
-      chrome.scripting.executeScript({ target: { tabId }, ...injection }),
+      scriptPromise,
       new Promise((resolve) => {
         timerId = setTimeout(() => resolve(SCRIPT_TIMEOUT_SENTINEL), timeoutMs);
       }),
     ]);
     if (raceResult === SCRIPT_TIMEOUT_SENTINEL) {
+      scriptPromise.catch((err) => logIgnored("debugger.executeScript.lateReject", err));
       const dlg = activeDialogs.get(tabId) || (await probeDialogViaDebugger(tabId, 600));
       return { blocked: Boolean(dlg), dialog: dlg, timedOut: !dlg };
     }
