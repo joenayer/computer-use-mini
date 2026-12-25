@@ -462,30 +462,71 @@ function injectedExecuteSteps(steps) {
     return { ok: true, x: Math.round(clientX), y: Math.round(clientY) };
   }
 
-  function dispatchKey(el, key, step) {
-    const target = el || document.activeElement || document.body;
-    const win = (target.ownerDocument && target.ownerDocument.defaultView) || window;
+  function parseKeyChord(rawKey, step) {
+    const raw = rawKey === undefined || rawKey === null ? "Enter" : String(rawKey);
+    const trimmed = raw === " " ? " " : raw.trim();
+    if (!trimmed) throw new Error("press_key 'key' must not be empty");
     const modSet = new Set(
       Array.isArray(step.modifiers)
         ? step.modifiers.map((m) => String(m || "").toLowerCase())
         : []
     );
-    const ctrlKey = Boolean(step.ctrl || step.ctrlKey || modSet.has("ctrl") || modSet.has("control"));
-    const altKey = Boolean(step.alt || step.altKey || modSet.has("alt"));
-    const shiftKey = Boolean(step.shift || step.shiftKey || modSet.has("shift"));
-    const metaKey = Boolean(
-      step.meta || step.metaKey || modSet.has("meta") || modSet.has("cmd") || modSet.has("command")
-    );
+    let ctrlKey = Boolean(step.ctrl || step.ctrlKey || modSet.has("ctrl") || modSet.has("control"));
+    let altKey = Boolean(step.alt || step.altKey || modSet.has("alt"));
+    let shiftKey = Boolean(step.shift || step.shiftKey || modSet.has("shift"));
+    let metaKey = Boolean(step.meta || step.metaKey || modSet.has("meta") || modSet.has("cmd") || modSet.has("command"));
+    const applyMod = (tok) => {
+      const m = tok.toLowerCase();
+      if (m === "ctrl" || m === "control") { ctrlKey = true; return true; }
+      if (m === "alt" || m === "option") { altKey = true; return true; }
+      if (m === "shift") { shiftKey = true; return true; }
+      if (m === "meta" || m === "cmd" || m === "command") { metaKey = true; return true; }
+      return false;
+    };
+    const canon = (k) => {
+      const map = { esc: "Escape", escape: "Escape", enter: "Enter", return: "Enter", tab: "Tab", backspace: "Backspace", del: "Delete", delete: "Delete", space: " ", spacebar: " ", up: "ArrowUp", arrowup: "ArrowUp", down: "ArrowDown", arrowdown: "ArrowDown", left: "ArrowLeft", arrowleft: "ArrowLeft", right: "ArrowRight", arrowright: "ArrowRight", home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown" };
+      return map[k.toLowerCase()] || k;
+    };
+    let finalKey = trimmed;
+    if (trimmed !== "+" && trimmed !== " ") {
+      if (trimmed.endsWith("++")) {
+        const prefix = trimmed.slice(0, -2);
+        const parts = prefix.split("+").map((t) => t.trim());
+        if (!prefix.trim() || parts.some((p) => !p)) {
+          throw new Error(`malformed key chord '${raw}'`);
+        }
+        for (const tok of parts) {
+          if (!applyMod(tok)) throw new Error(`unknown modifier '${tok}' in key chord '${raw}'`);
+        }
+        finalKey = "+";
+      } else if (trimmed.includes("+")) {
+        const parts = trimmed.split("+").map((t) => t.trim());
+        if (parts.some((p) => !p)) throw new Error(`malformed key chord '${raw}'`);
+        for (let idx = 0; idx < parts.length - 1; idx++) {
+          if (!applyMod(parts[idx])) throw new Error(`unknown modifier '${parts[idx]}' in key chord '${raw}'`);
+        }
+        finalKey = canon(parts[parts.length - 1]);
+      } else {
+        finalKey = canon(trimmed);
+      }
+    }
+    return { key: finalKey, code: step.code || (finalKey === " " ? "Space" : finalKey), ctrlKey, altKey, shiftKey, metaKey };
+  }
+
+  function dispatchKey(el, key, step) {
+    const target = el || document.activeElement || document.body;
+    const win = (target.ownerDocument && target.ownerDocument.defaultView) || window;
+    const parsed = parseKeyChord(key, step);
     const opts = {
-      key: String(key || "Enter"),
-      code: step.code || String(key || "Enter"),
+      key: parsed.key,
+      code: parsed.code,
       bubbles: true,
       cancelable: true,
       composed: true,
-      ctrlKey,
-      altKey,
-      shiftKey,
-      metaKey,
+      ctrlKey: parsed.ctrlKey,
+      altKey: parsed.altKey,
+      shiftKey: parsed.shiftKey,
+      metaKey: parsed.metaKey,
     };
     const kdNotCancelled = target.dispatchEvent(new win.KeyboardEvent("keydown", opts));
     const kpNotCancelled = target.dispatchEvent(new win.KeyboardEvent("keypress", opts));
@@ -495,15 +536,21 @@ function injectedExecuteSteps(steps) {
       kdNotCancelled &&
       kpNotCancelled &&
       target.tagName !== "TEXTAREA" &&
-      !ctrlKey &&
-      !altKey &&
-      !shiftKey &&
-      !metaKey &&
+      !parsed.ctrlKey &&
+      !parsed.altKey &&
+      !parsed.shiftKey &&
+      !parsed.metaKey &&
       target.form &&
       typeof target.form.requestSubmit === "function"
     ) {
       target.form.requestSubmit();
     }
+    return parsed.key;
+  }
+
+  function isElementDisabled(el) {
+    function isAncDisabled(n) { const seen = new Set(); let c = n; while (c && !seen.has(c)) { seen.add(c); if (c.nodeType === 1 && (c.inert === true || (c.hasAttribute && c.hasAttribute("inert")) || (c.getAttribute && c.getAttribute("aria-disabled") === "true"))) return true; let next = c.assignedSlot || c.parentElement; if (!next && c.getRootNode) { const r = c.getRootNode(); if (r && r !== c && r.nodeType === 11 && r.host) next = r.host; } c = next || null; } return false; }
+    return Boolean(el && (el.disabled === true || (el.matches && el.matches(":disabled")) || isAncDisabled(el)));
   }
 
   function captureDomState() {
@@ -525,137 +572,32 @@ function injectedExecuteSteps(steps) {
     const action = String(step.action || "").toLowerCase();
 
     try {
-      if (action === "scroll") {
+      if (action === "press_key") {
         if (step.selector !== undefined && step.selector !== null && typeof step.selector !== "string") {
-          throw new Error("scroll 'selector' must be a string");
+          throw new Error("press_key 'selector' must be a string");
         }
-        const hasExplicitTarget =
+        const hasTarget =
           (step.ref !== undefined && step.ref !== null) ||
-          (typeof step.selector === "string" && step.selector.trim().length > 0) ||
-          (typeof step.x === "number" && typeof step.y === "number");
-        const target = hasExplicitTarget ? resolveTarget(step) : { el: null, reason: null, re_resolved: false };
-        if (hasExplicitTarget && !target.el) {
+          (typeof step.selector === "string" && step.selector.trim().length > 0);
+        const target = hasTarget ? resolveTarget(step) : { el: null, stale_ref: false, reason: null, re_resolved: false };
+        if (hasTarget && !target.el) {
           if (target.stale_ref) {
             pushStaleRef(i, action, target);
             if (step.stop_on_error !== false) break;
             continue;
           }
-          throw new Error(`scroll failed: ${target.reason}`);
+          throw new Error(`press_key failed: ${target.reason}`);
         }
         const el = target.el;
-        const parseScrollNum = (val, fallback, name) => {
-          if (val === undefined || val === null) return fallback;
-          if (typeof val === "number") {
-            if (Number.isFinite(val)) return val;
-            throw new Error(`scroll '${name}' must be a finite number`);
-          }
-          if (typeof val === "string") {
-            const t = val.trim();
-            if (!t) return fallback;
-            const n = Number(t);
-            if (Number.isFinite(n)) return n;
-          }
-          throw new Error(`scroll '${name}' must be a finite number`);
-        };
-        const findScrollableAncestor = (start) => {
-          const seen = new Set();
-          let cur = start;
-          while (cur && !seen.has(cur)) {
-            seen.add(cur);
-            if (cur.nodeType === 1 && cur !== document.documentElement && cur !== document.body) {
-              const win = (cur.ownerDocument && cur.ownerDocument.defaultView) || window;
-              const cs = typeof win.getComputedStyle === "function" ? win.getComputedStyle(cur) : null;
-              const oy = cs ? (cs.overflowY || cs.overflow || "") : "";
-              const ox = cs ? (cs.overflowX || cs.overflow || "") : "";
-              const canY = cur.scrollHeight > cur.clientHeight + 1 && /^(auto|scroll|overlay)$/i.test(oy);
-              const canX = cur.scrollWidth > cur.clientWidth + 1 && /^(auto|scroll|overlay)$/i.test(ox);
-              if (canY || canX) return cur;
-            }
-            let next = cur.assignedSlot || cur.parentElement;
-            if (!next && typeof cur.getRootNode === "function") {
-              const r = cur.getRootNode();
-              if (r && r !== cur && r.nodeType === 11 && r.host) next = r.host;
-            }
-            cur = next || null;
-          }
-          return null;
-        };
-        let to = "";
-        if (step.to !== undefined && step.to !== null) {
-          if (typeof step.to !== "string") throw new Error("scroll 'to' must be a string");
-          to = step.to.trim().toLowerCase();
-          if (to && to !== "top" && to !== "bottom" && to !== "into_view") {
-            throw new Error(`invalid scroll 'to' value '${step.to}'`);
-          }
-        }
-        let dir = "";
-        if (step.direction !== undefined && step.direction !== null) {
-          if (typeof step.direction !== "string") throw new Error("scroll 'direction' must be a string");
-          dir = step.direction.trim().toLowerCase();
-          if (dir && dir !== "up" && dir !== "down" && dir !== "left" && dir !== "right") {
-            throw new Error(`invalid scroll 'direction' value '${step.direction}'`);
-          }
-        }
-        const amount = parseScrollNum(step.amount, 500, "amount");
-        const dxPrimary = parseScrollNum(step.delta_x, null, "delta_x");
-        const dxAlias = parseScrollNum(step.dx, null, "dx");
-        const dyPrimary = parseScrollNum(step.delta_y, null, "delta_y");
-        const dyAlias = parseScrollNum(step.dy, null, "dy");
-        let dx = dxPrimary !== null ? dxPrimary : (dxAlias !== null ? dxAlias : 0);
-        let dy = dyPrimary !== null ? dyPrimary : (dyAlias !== null ? dyAlias : 0);
-        if (dx === 0 && dy === 0) {
-          if (dir === "up") dy = -amount;
-          else if (dir === "left") dx = -amount;
-          else if (dir === "right") dx = amount;
-          else if (dir === "down" || !to) dy = amount;
-        }
-        let scroller = null;
-        let intoView = false;
-        if (to === "into_view") {
-          if (!el) throw new Error('scroll to="into_view" requires a target element');
-          if (typeof el.scrollIntoView === "function") {
-            el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-          }
-          intoView = true;
-        } else {
-          scroller = el ? findScrollableAncestor(el) : null;
-          if (to === "top") {
-            (scroller || window).scrollTo({ top: 0, behavior: "instant" });
-          } else if (to === "bottom") {
-            const maxH = scroller ? scroller.scrollHeight : (document.scrollingElement || document.documentElement).scrollHeight;
-            (scroller || window).scrollTo({ top: maxH, behavior: "instant" });
-          } else if (scroller) {
-            scroller.scrollBy({ left: dx, top: dy, behavior: "instant" });
-          } else {
-            window.scrollBy({ left: dx, top: dy, behavior: "instant" });
-          }
-        }
-        const scrollRes = {
-          index: i,
-          action,
-          ok: true,
-          ...(scroller ? { scrolled_container: true } : {}),
-          ...(intoView ? { into_view: true } : {}),
-          scrollX: Math.round(scroller ? (scroller.scrollLeft || 0) : (window.scrollX || 0)),
-          scrollY: Math.round(scroller ? (scroller.scrollTop || 0) : (window.scrollY || 0)),
-        };
-        if (target.re_resolved) scrollRes.re_resolved = true;
-        results.push(scrollRes);
-        continue;
-      }
-
-      if (action === "press_key") {
-        const hasTarget = step.ref !== undefined && step.ref !== null;
-        const target = resolveTarget(step);
-        if (hasTarget && !target.el && target.stale_ref) {
-          pushStaleRef(i, action, target);
+        if (el && !step.force && isElementDisabled(el)) {
+          results.push({ index: i, action, ok: false, disabled: true, hint: "Wait for it to become enabled, fill required fields first, or pass force:true", error: "Target element is disabled" });
           if (step.stop_on_error !== false) break;
           continue;
         }
-        const el = target.el;
         if (el && typeof el.focus === "function") el.focus();
-        dispatchKey(el, step.key || "Enter", step);
-        const keyRes = { index: i, action, ok: true, key: step.key || "Enter" };
+        const keyArg = step.key === undefined || step.key === null ? "Enter" : step.key;
+        const dispatchedKey = dispatchKey(el, keyArg, step);
+        const keyRes = { index: i, action, ok: true, key: dispatchedKey };
         if (target.re_resolved) keyRes.re_resolved = true;
         results.push(keyRes);
         continue;
@@ -672,7 +614,7 @@ function injectedExecuteSteps(steps) {
       }
       const el = target.el;
       const withMeta = (res) => (target.re_resolved ? { ...res, re_resolved: true } : res);
-      const isDisabled = el.disabled === true || (el.matches && el.matches(":disabled")) || (function isAncDisabled(n) { const seen = new Set(); let c = n; while (c && !seen.has(c)) { seen.add(c); if (c.nodeType === 1 && (c.inert === true || (c.hasAttribute && c.hasAttribute("inert")) || (c.getAttribute && c.getAttribute("aria-disabled") === "true"))) return true; let next = c.assignedSlot || c.parentElement; if (!next && c.getRootNode) { const r = c.getRootNode(); if (r && r !== c && r.nodeType === 11 && r.host) next = r.host; } c = next || null; } return false; })(el);
+      const isDisabled = isElementDisabled(el);
       if (isDisabled && step.force !== true && (action === "click" || action === "double_click" || action === "right_click" || action === "fill" || action === "type" || action === "select")) {
         results.push(withMeta({
           index: i, action, ok: false, disabled: true,

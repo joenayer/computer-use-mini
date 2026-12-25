@@ -61,7 +61,7 @@ pub(super) enum KeyModifier {
 impl KeyModifier {
     pub(super) fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "alt" => Some(Self::Alt),
+            "alt" | "option" => Some(Self::Alt),
             "ctrl" | "control" => Some(Self::Ctrl),
             "meta" | "cmd" | "command" => Some(Self::Meta),
             "shift" => Some(Self::Shift),
@@ -130,6 +130,98 @@ pub(super) fn modifier_mask(step: &Value) -> i64 {
     parse_modifiers(step)
         .into_iter()
         .fold(0i64, |acc, m| acc | m.cdp_bit())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParsedKeyChord {
+    pub(super) key: String,
+    pub(super) modifiers: i64,
+    pub(super) text: Option<String>,
+}
+
+fn canonicalize_key_name(raw: &str) -> String {
+    match raw.to_ascii_lowercase().as_str() {
+        "esc" | "escape" => "Escape".to_string(),
+        "enter" | "return" => "Enter".to_string(),
+        "tab" => "Tab".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "del" | "delete" => "Delete".to_string(),
+        "space" | "spacebar" => " ".to_string(),
+        "up" | "arrowup" => "ArrowUp".to_string(),
+        "down" | "arrowdown" => "ArrowDown".to_string(),
+        "left" | "arrowleft" => "ArrowLeft".to_string(),
+        "right" | "arrowright" => "ArrowRight".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "pageup" => "PageUp".to_string(),
+        "pagedown" => "PageDown".to_string(),
+        _ => raw.to_string(),
+    }
+}
+
+/// Parses a Playwright/CDP key or chord string (e.g. `"Ctrl+Shift+Enter"`, `"Control++"`, `"Esc"`)
+/// merged with explicit `step` modifier flags/arrays.
+pub(super) fn parse_key_chord(raw_key: &str, step: &Value) -> anyhow::Result<ParsedKeyChord> {
+    if raw_key.is_empty() {
+        anyhow::bail!("press_key 'key' must not be empty");
+    }
+    let trimmed = if raw_key == " " { " " } else { raw_key.trim() };
+    if trimmed.is_empty() {
+        anyhow::bail!("press_key 'key' must not be blank");
+    }
+    let mut mods = modifier_mask(step);
+    let final_key = if trimmed == "+" || trimmed == " " {
+        trimmed.to_string()
+    } else if let Some(prefix) = trimmed.strip_suffix("++") {
+        let parts: Vec<&str> = prefix.split('+').map(str::trim).collect();
+        if prefix.trim().is_empty() || parts.iter().any(|p| p.is_empty()) {
+            anyhow::bail!("malformed key chord '{raw_key}'");
+        }
+        for tok in parts {
+            let Some(m) = KeyModifier::parse(tok) else {
+                anyhow::bail!("unknown modifier '{tok}' in key chord '{raw_key}'");
+            };
+            mods |= m.cdp_bit();
+        }
+        "+".to_string()
+    } else if trimmed.contains('+') {
+        let parts: Vec<&str> = trimmed.split('+').map(str::trim).collect();
+        if parts.iter().any(|p| p.is_empty()) {
+            anyhow::bail!("malformed key chord '{raw_key}'");
+        }
+        let Some((last, head)) = parts.split_last() else {
+            anyhow::bail!("malformed key chord '{raw_key}'");
+        };
+        for tok in head {
+            let Some(m) = KeyModifier::parse(tok) else {
+                anyhow::bail!("unknown modifier '{tok}' in key chord '{raw_key}'");
+            };
+            mods |= m.cdp_bit();
+        }
+        canonicalize_key_name(last)
+    } else {
+        canonicalize_key_name(trimmed)
+    };
+
+    // Alt=1, Ctrl=2, Meta=4 suppress printable text insertion; Shift=8 keeps printable text.
+    let non_shift_mods = mods & (1 | 2 | 4);
+    let text = if non_shift_mods != 0 {
+        None
+    } else if final_key == "Enter" {
+        Some("\r".to_string())
+    } else if final_key.chars().count() == 1
+        && final_key.chars().next().is_some_and(|c| !c.is_control())
+    {
+        Some(final_key.clone())
+    } else {
+        None
+    };
+
+    Ok(ParsedKeyChord {
+        key: final_key,
+        modifiers: mods,
+        text,
+    })
 }
 
 /// Normalizes `quality` / `screenshot_quality` into the `[20, 95]` range (default `55`).
@@ -734,5 +826,64 @@ mod tests {
             wrapped.get("rows").is_none(),
             "wrap_extension_response must strip duplicate rows when tree is present"
         );
+    }
+
+    #[test]
+    fn parse_key_chord_handles_chords_aliases_plus_and_text_suppression() {
+        let c1 = parse_key_chord("Ctrl+Shift+Enter", &json!({})).unwrap();
+        assert_eq!(c1.key, "Enter");
+        assert_eq!(c1.modifiers, 2 | 8);
+        assert_eq!(c1.text, None);
+
+        let c2 = parse_key_chord("Return", &json!({})).unwrap();
+        assert_eq!(c2.key, "Enter");
+        assert_eq!(c2.modifiers, 0);
+        assert_eq!(c2.text.as_deref(), Some("\r"));
+
+        let c3 = parse_key_chord("Control++", &json!({})).unwrap();
+        assert_eq!(c3.key, "+");
+        assert_eq!(c3.modifiers, 2);
+        assert_eq!(c3.text, None);
+
+        let c4 = parse_key_chord("+", &json!({})).unwrap();
+        assert_eq!(c4.key, "+");
+        assert_eq!(c4.modifiers, 0);
+        assert_eq!(c4.text.as_deref(), Some("+"));
+
+        let c5 = parse_key_chord("Esc", &json!({"alt": true})).unwrap();
+        assert_eq!(c5.key, "Escape");
+        assert_eq!(c5.modifiers, 1);
+        assert_eq!(c5.text, None);
+
+        let c6 = parse_key_chord("Space", &json!({})).unwrap();
+        assert_eq!(c6.key, " ");
+        assert_eq!(c6.text.as_deref(), Some(" "));
+
+        let c7 = parse_key_chord("Shift+A", &json!({})).unwrap();
+        assert_eq!(c7.key, "A");
+        assert_eq!(c7.modifiers, 8);
+        assert_eq!(c7.text.as_deref(), Some("A"));
+
+        let c8 = parse_key_chord("Option+a", &json!({})).unwrap();
+        assert_eq!(c8.key, "a");
+        assert_eq!(c8.modifiers, 1);
+        assert_eq!(c8.text, None);
+
+        for bad in [
+            "",
+            "   ",
+            "Control+",
+            "+a",
+            "Bogus+a",
+            "++",
+            "+++",
+            "+Control++",
+            "Control+++",
+        ] {
+            assert!(
+                parse_key_chord(bad, &json!({})).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
     }
 }

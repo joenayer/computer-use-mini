@@ -2740,9 +2740,10 @@ for needle in ("pub(super) fn parse_scroll_spec(", "dom_js::scroll_js("):
         errors.append(f"src/browser/act_steps.rs missing `{needle}`")
 if '"scroll"' not in autowait:
     errors.append("src/browser/autowait.rs selector_autowait_timeout_ms must cover scroll selector")
+actions_scroll = (root / "extension/lib/actions_scroll.js").read_text()
 for needle in ("findScrollableAncestor", "parseScrollNum", 'to === "into_view"', "auto|scroll|overlay"):
-    if needle not in actions_inj:
-        errors.append(f"extension/lib/actions_injected.js missing `{needle}`")
+    if needle not in actions_scroll:
+        errors.append(f"extension/lib/actions_scroll.js missing `{needle}`")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
@@ -2756,9 +2757,56 @@ else
   fail "53/53: CDP + MV3 scroll parity & snapshot/act_steps modular split check failed"
 fi
 
+if ACT5_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+actions_inj = (root / "extension/lib/actions_injected.js").read_text()
+actions_scroll = root / "extension/lib/actions_scroll.js"
+actions_js = (root / "extension/lib/actions.js").read_text()
+transport = (root / "src/browser/transport.rs").read_text()
+act_cdp_ops = (root / "src/browser/act_cdp_ops.rs").read_text()
+autowait = (root / "src/browser/autowait.rs").read_text()
+
+errors = []
+if not actions_scroll.is_file():
+    errors.append("extension/lib/actions_scroll.js must exist after actions_injected.js modular split")
+else:
+    scroll_lines = len(actions_scroll.read_text().splitlines())
+    if scroll_lines > 250:
+        errors.append(f"extension/lib/actions_scroll.js must be <= 250 LOC (got {scroll_lines})")
+inj_lines = len(actions_inj.splitlines())
+if inj_lines > 800:
+    errors.append(f"extension/lib/actions_injected.js must be <= 800 LOC after split (got {inj_lines})")
+if "injectedExecuteScroll" not in actions_js:
+    errors.append("extension/lib/actions.js must wire injectedExecuteScroll")
+if "pub(super) fn parse_key_chord(" not in transport:
+    errors.append("src/browser/transport.rs missing parse_key_chord")
+for needle in ("parse_key_chord(", "focus_and_clear_js(", '"dialog_opened"'):
+    if needle not in act_cdp_ops:
+        errors.append(f"src/browser/act_cdp_ops.rs missing `{needle}` in step_press_key")
+if '"press_key"' not in autowait:
+    errors.append("src/browser/autowait.rs selector_autowait_timeout_ms must cover press_key")
+for needle in ("function parseKeyChord(", "isElementDisabled(el)"):
+    if needle not in actions_inj:
+        errors.append(f"extension/lib/actions_injected.js missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP + MV3 press_key chord/target/disabled/dialog parity & actions_injected.js split verified")
+PY
+)"; then
+  pass "54/54: CDP + MV3 press_key parity & actions_injected.js modular split ($ACT5_OUT)"
+else
+  fail "54/54: CDP + MV3 press_key parity & actions_injected.js modular split check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 53 guardrails PASSED."
+echo "All 54 guardrails PASSED."
 

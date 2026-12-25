@@ -3,7 +3,7 @@ use super::autowait::{
     SettleConfig, SELECTOR_AUTOWAIT_POLL_MS, SPA_SETTLE_POLL_MS, SPA_SETTLE_QUIET_MS,
 };
 use super::cdp::TabSession;
-use super::transport::modifier_mask;
+use super::transport::parse_key_chord;
 use super::{dom_js, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -412,33 +412,87 @@ impl BrowserEngine {
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        let key = ctx
+        let raw_key = ctx
             .step
             .get("key")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("missing 'key'"))?;
-        let (vk, code) = Self::key_info(key);
-        let mods = modifier_mask(ctx.step);
+            .ok_or_else(|| ctx.err("press_key", anyhow!("missing 'key'")))?;
+        let chord = parse_key_chord(raw_key, ctx.step).map_err(|e| ctx.err("press_key", e))?;
+        let force = ctx
+            .step
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if ctx.target_entry_js != "null" {
+            let focus_js = dom_js::focus_and_clear_js(&ctx.target_entry_js, false, None, force)?;
+            let deadline = ctx.autowait_deadline();
+            loop {
+                let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
+                if res.get("dialog_opened").is_some() {
+                    return Ok(
+                        json!({"action": "press_key", "ok": false, "blocked_by_dialog": true}),
+                    );
+                }
+                if let Some(exc) = res.get("exceptionDetails") {
+                    return Err(ctx.err("press_key", anyhow!("focus failed for press_key: {exc}")));
+                }
+                if let Some(val) = res.pointer("/result/value") {
+                    match classify_text_focus_result("press_key", val) {
+                        TextFocusOutcome::Blocked(blocked) => {
+                            if blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+                                && deadline.is_some_and(|dl| tokio::time::Instant::now() < dl)
+                            {
+                                tokio::time::sleep(Duration::from_millis(
+                                    SELECTOR_AUTOWAIT_POLL_MS,
+                                ))
+                                .await;
+                                continue;
+                            }
+                            return Ok(blocked);
+                        }
+                        TextFocusOutcome::Ready { .. } => break,
+                        TextFocusOutcome::NotFound => {}
+                    }
+                }
+                if deadline.is_some_and(|dl| tokio::time::Instant::now() < dl) {
+                    tokio::time::sleep(Duration::from_millis(SELECTOR_AUTOWAIT_POLL_MS)).await;
+                    continue;
+                }
+                return Err(ctx.err("press_key", anyhow!("press_key failed: element not found")));
+            }
+        }
+        let (vk, code) = Self::key_info(&chord.key);
         for event_type in ["keyDown", "keyUp"] {
             let mut payload = json!({
                 "type": event_type,
-                "key": key,
+                "key": chord.key,
                 "windowsVirtualKeyCode": vk,
-                "modifiers": mods
+                "modifiers": chord.modifiers
             });
             if !code.is_empty() {
                 payload["code"] = json!(code);
             }
-            self.call_tab_cdp_dialog_aware(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Input.dispatchKeyEvent",
-                payload,
-            )
-            .await?;
+            if event_type == "keyDown" {
+                if let Some(ref txt) = chord.text {
+                    payload["text"] = json!(txt);
+                }
+            }
+            let res = self
+                .call_tab_cdp_dialog_aware(
+                    ctx.profile,
+                    ctx.tab_id,
+                    sess,
+                    "Input.dispatchKeyEvent",
+                    payload,
+                )
+                .await?;
+            if res.get("dialog_opened").is_some() {
+                return Ok(json!({"action": "press_key", "ok": false, "blocked_by_dialog": true}));
+            }
         }
-        Ok(json!({"action": "press_key", "key": key, "modifiers": mods, "ok": true}))
+        Ok(
+            json!({"action": "press_key", "key": chord.key, "modifiers": chord.modifiers, "ok": true}),
+        )
     }
 
     pub(super) async fn step_upload(

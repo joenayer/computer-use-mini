@@ -7,6 +7,8 @@ import {
   mergeChildFrameSnapshots,
 } from "../extension/lib/frame_routing.js";
 import { injectedExecuteSteps } from "../extension/lib/actions_injected.js";
+import { injectedExecuteScroll } from "../extension/lib/actions_scroll.js";
+import { rpcAct } from "../extension/lib/actions.js";
 import * as actionsNav from "../extension/lib/actions_nav.js";
 import { injectedProbeBlockersCleared } from "../extension/lib/actions_cdp.js";
 import {
@@ -2688,11 +2690,11 @@ await testAsync("actions_probe + actions_cdp: wait_for probe split, upload file-
   }
 });
 
-test("actions_injected.js: scroll supports to='into_view', strict validation, and shadow-piercing scrollable ancestor", () => {
-  const src = readFileSync(new URL("../extension/lib/actions_injected.js", import.meta.url), "utf8");
-  assert.ok(src.includes("findScrollableAncestor"), "actions_injected.js scroll must walk to nearest scrollable ancestor");
-  assert.ok(src.includes('to === "into_view"'), "actions_injected.js scroll must support normalized to='into_view'");
-  assert.ok(src.includes("auto|scroll|overlay"), "actions_injected.js scroll must check auto|scroll|overlay overflow");
+test("actions_scroll.js: scroll supports to='into_view', strict validation, and shadow-piercing scrollable ancestor", () => {
+  const src = readFileSync(new URL("../extension/lib/actions_scroll.js", import.meta.url), "utf8");
+  assert.ok(src.includes("findScrollableAncestor"), "actions_scroll.js scroll must walk to nearest scrollable ancestor");
+  assert.ok(src.includes('to === "into_view"'), "actions_scroll.js scroll must support normalized to='into_view'");
+  assert.ok(src.includes("auto|scroll|overlay"), "actions_scroll.js scroll must check auto|scroll|overlay overflow");
 
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -2743,20 +2745,19 @@ test("actions_injected.js: scroll supports to='into_view', strict validation, an
       scrollTo: (opts) => { globalThis.window.scrollY = opts.top || 0; },
     };
 
-    const r1 = injectedExecuteSteps([
-      { action: "scroll", selector: "#leaf", direction: "down", amount: "" },
-      { action: "scroll", selector: "#leaf", to: "INTO_VIEW" },
-      { action: "scroll", direction: "up", amount: 200 },
-    ]);
+    const r1 = injectedExecuteScroll({ action: "scroll", selector: "#leaf", direction: "down", amount: "" });
     assert.equal(r1.ok, true);
-    assert.equal(r1.steps[0].ok, true);
     assert.equal(r1.steps[0].scrolled_container, true, "must scroll nearest scrollable shadow ancestor");
     assert.equal(visibleScrolled, false, "overflow:visible wrapper must not be misclassified as scrollable");
     assert.equal(scrolledBy.top, 500, "empty amount string must default to 500, not 0");
-    assert.equal(r1.steps[1].ok, true);
-    assert.equal(r1.steps[1].into_view, true);
+
+    const r2 = injectedExecuteScroll({ action: "scroll", selector: "#leaf", to: "INTO_VIEW" });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.steps[0].into_view, true);
     assert.equal(intoViewCalled, true);
-    assert.equal(r1.steps[2].ok, true);
+
+    const r3 = injectedExecuteScroll({ action: "scroll", direction: "up", amount: 200 });
+    assert.equal(r3.ok, true);
     assert.equal(winScrolledBy.top, -200);
 
     for (const badStep of [
@@ -2766,13 +2767,119 @@ test("actions_injected.js: scroll supports to='into_view', strict validation, an
       { action: "scroll", amount: "abc" },
       { action: "scroll", delta_x: 10, dx: "bad" },
     ]) {
-      const badRes = injectedExecuteSteps([badStep]);
+      const badRes = injectedExecuteScroll(badStep);
       assert.equal(badRes.ok, false, `expected failure for invalid scroll step: ${JSON.stringify(badStep)}`);
     }
   } finally {
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
     globalThis.location = prevLoc;
+  }
+});
+
+test("actions_injected.js: press_key parses chords, enforces explicit selector errors, and fails fast on disabled targets", () => {
+  withMockDom(({ win, doc }) => {
+    let lastEvent = null;
+    const input = makeMockEl(doc, {
+      tagName: "INPUT",
+      type: "text",
+      dispatchEvent: (ev) => {
+        if (ev.type === "keydown") lastEvent = ev;
+        return true;
+      },
+    });
+    const disabledInput = makeMockEl(doc, {
+      tagName: "INPUT",
+      type: "text",
+      disabled: true,
+    });
+    win.__mcpRefMap.set("31", input);
+    win.__mcpRefMap.set("32", disabledInput);
+
+    // Chord parsing: Ctrl+Shift+Enter -> key="Enter", ctrlKey=true, shiftKey=true
+    const chordRes = injectedExecuteSteps([{ action: "press_key", ref: 31, key: "Ctrl+Shift+Enter" }]);
+    assert.equal(chordRes.ok, true);
+    assert.equal(chordRes.steps[0].key, "Enter");
+    assert.equal(lastEvent.key, "Enter");
+    assert.equal(lastEvent.ctrlKey, true);
+    assert.equal(lastEvent.shiftKey, true);
+    assert.equal(lastEvent.altKey, false);
+    assert.equal(lastEvent.metaKey, false);
+
+    // Literal "+" chord: Control++ -> key="+", ctrlKey=true
+    const plusRes = injectedExecuteSteps([{ action: "press_key", ref: 31, key: "Control++" }]);
+    assert.equal(plusRes.ok, true);
+    assert.equal(plusRes.steps[0].key, "+");
+    assert.equal(lastEvent.key, "+");
+    assert.equal(lastEvent.ctrlKey, true);
+
+    // Missing explicit selector must fail (not silently press on document.body)
+    const missingSel = injectedExecuteSteps([{ action: "press_key", selector: "#does-not-exist", key: "Enter" }]);
+    assert.equal(missingSel.ok, false, "press_key with missing selector must fail so autowait can retry");
+
+    // Disabled target must fail fast unless force:true
+    const disRes = injectedExecuteSteps([{ action: "press_key", ref: 32, key: "Enter" }]);
+    assert.equal(disRes.ok, false);
+    assert.equal(disRes.steps[0].disabled, true);
+
+    const forcedRes = injectedExecuteSteps([{ action: "press_key", ref: 32, key: "Enter", force: true }]);
+    assert.equal(forcedRes.ok, true);
+
+    // Option modifier parity + empty key / malformed ++ chords / non-string selector rejection
+    const optRes = injectedExecuteSteps([{ action: "press_key", ref: 31, key: "Option+a" }]);
+    assert.equal(optRes.ok, true);
+    assert.equal(lastEvent.key, "a");
+    assert.equal(lastEvent.altKey, true);
+
+    for (const badStep of [
+      { action: "press_key", ref: 31, key: "" },
+      { action: "press_key", ref: 31, key: "   " },
+      { action: "press_key", ref: 31, key: "++" },
+      { action: "press_key", ref: 31, key: "+++" },
+      { action: "press_key", ref: 31, key: "+Control++" },
+      { action: "press_key", ref: 31, key: "Control+++" },
+      { action: "press_key", selector: 123, key: "Enter" },
+    ]) {
+      const r = injectedExecuteSteps([badStep]);
+      assert.equal(r.ok, false, `expected failure for ${JSON.stringify(badStep)}`);
+    }
+  });
+});
+
+await testAsync("actions.js: rpcAct dispatches scroll via injectedExecuteScroll without auto-wait ReferenceError", async () => {
+  const prevChrome = globalThis.chrome;
+  try {
+    let executedFn = null;
+    const fakeTab = { id: 707, url: "https://example.com/scroll-rpc", title: "Scroll", status: "complete" };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+      },
+      scripting: {
+        executeScript: async ({ func, args }) => {
+          executedFn = func;
+          if (func === injectedExecuteScroll) {
+            return [{
+              result: {
+                ok: true,
+                steps: [{ index: 0, action: "scroll", ok: true, y: 500, x: 0 }],
+                preState: { url: fakeTab.url, title: fakeTab.title, dom_len: 10 },
+                postState: { url: fakeTab.url, title: fakeTab.title, dom_len: 10 },
+              },
+            }];
+          }
+          return [{ result: { url: fakeTab.url, title: fakeTab.title, dom_len: 10 } }];
+        },
+      },
+    };
+    const res = await rpcAct({ tab_id: 707, steps: [{ action: "scroll", direction: "down", amount: 500 }] });
+    assert.equal(res.ok, true, `rpcAct scroll failed: ${JSON.stringify(res)}`);
+    assert.equal(executedFn, injectedExecuteScroll);
+    assert.equal(res.steps[0].action, "scroll");
+    assert.equal(res.steps[0].ok, true);
+  } finally {
+    globalThis.chrome = prevChrome;
   }
 });
 
