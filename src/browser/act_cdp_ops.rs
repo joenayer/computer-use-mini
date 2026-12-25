@@ -416,11 +416,12 @@ impl BrowserEngine {
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        let raw_key = ctx
-            .step
-            .get("key")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| ctx.err("press_key", anyhow!("missing 'key'")))?;
+        let raw_key = match ctx.step.get("key") {
+            None | Some(Value::Null) => return Err(ctx.err("press_key", anyhow!("missing 'key'"))),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| ctx.err("press_key", anyhow!("press_key 'key' must be a string")))?,
+        };
         let chord = parse_key_chord(raw_key, ctx.step).map_err(|e| ctx.err("press_key", e))?;
         let force = ctx
             .step
@@ -465,7 +466,8 @@ impl BrowserEngine {
                 return Err(ctx.err("press_key", anyhow!("press_key failed: element not found")));
             }
         }
-        let (vk, code) = Self::key_info(&chord.key);
+        let (vk, default_code) = Self::key_info(&chord.key);
+        let effective_code = chord.code.as_deref().unwrap_or(default_code);
         for event_type in ["keyDown", "keyUp"] {
             let mut payload = json!({
                 "type": event_type,
@@ -473,8 +475,8 @@ impl BrowserEngine {
                 "windowsVirtualKeyCode": vk,
                 "modifiers": chord.modifiers
             });
-            if !code.is_empty() {
-                payload["code"] = json!(code);
+            if !effective_code.is_empty() {
+                payload["code"] = json!(effective_code);
             }
             if event_type == "keyDown" {
                 if let Some(ref txt) = chord.text {

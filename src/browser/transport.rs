@@ -88,46 +88,56 @@ impl KeyModifier {
     }
 }
 
-/// Extracts and deduplicates canonical keyboard modifiers from `modifiers` array
+/// Strictly extracts and deduplicates canonical keyboard modifiers from `modifiers` array
 /// and/or boolean shorthands (`ctrl`/`ctrlKey`, `alt`/`altKey`, `shift`/`shiftKey`, `meta`/`metaKey`).
-pub(super) fn parse_modifiers(step: &Value) -> Vec<KeyModifier> {
+pub(super) fn parse_modifiers_strict(step: &Value) -> anyhow::Result<Vec<KeyModifier>> {
     let mut mods = Vec::new();
     let mut push_unique = |m: KeyModifier| {
         if !mods.contains(&m) {
             mods.push(m);
         }
     };
-    if let Some(arr) = step.get("modifiers").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(raw) = item.as_str() {
-                if let Some(m) = KeyModifier::parse(raw) {
-                    push_unique(m);
-                }
+    if let Some(raw_mods) = step.get("modifiers").filter(|v| !v.is_null()) {
+        let Some(arr) = raw_mods.as_array() else {
+            anyhow::bail!("press_key 'modifiers' must be an array of modifier strings");
+        };
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(raw) = item.as_str() else {
+                anyhow::bail!("press_key 'modifiers[{idx}]' must be a modifier string");
+            };
+            let Some(m) = KeyModifier::parse(raw) else {
+                anyhow::bail!("unknown modifier '{raw}' in press_key 'modifiers'");
+            };
+            push_unique(m);
+        }
+    }
+    for (k, m) in [
+        ("alt", KeyModifier::Alt),
+        ("altKey", KeyModifier::Alt),
+        ("ctrl", KeyModifier::Ctrl),
+        ("ctrlKey", KeyModifier::Ctrl),
+        ("meta", KeyModifier::Meta),
+        ("metaKey", KeyModifier::Meta),
+        ("shift", KeyModifier::Shift),
+        ("shiftKey", KeyModifier::Shift),
+    ] {
+        if let Some(val) = step.get(k).filter(|v| !v.is_null()) {
+            let Some(flag) = val.as_bool() else {
+                anyhow::bail!("press_key '{k}' must be a boolean");
+            };
+            if flag {
+                push_unique(m);
             }
         }
     }
-    let bool_flag = |k1: &str, k2: &str| {
-        step.get(k1).and_then(|v| v.as_bool()).unwrap_or(false)
-            || step.get(k2).and_then(|v| v.as_bool()).unwrap_or(false)
-    };
-    if bool_flag("alt", "altKey") {
-        push_unique(KeyModifier::Alt);
-    }
-    if bool_flag("ctrl", "ctrlKey") {
-        push_unique(KeyModifier::Ctrl);
-    }
-    if bool_flag("meta", "metaKey") {
-        push_unique(KeyModifier::Meta);
-    }
-    if bool_flag("shift", "shiftKey") {
-        push_unique(KeyModifier::Shift);
-    }
-    mods
+    Ok(mods)
 }
 
-/// Computes the CDP `Input.dispatchKeyEvent` bitmask for a `press_key` step.
-pub(super) fn modifier_mask(step: &Value) -> i64 {
-    parse_modifiers(step)
+/// Computes the CDP `Input.dispatchKeyEvent` bitmask for a `press_key` step (test helper).
+#[cfg(test)]
+fn modifier_mask(step: &Value) -> i64 {
+    parse_modifiers_strict(step)
+        .unwrap_or_default()
         .into_iter()
         .fold(0i64, |acc, m| acc | m.cdp_bit())
 }
@@ -137,6 +147,7 @@ pub(super) struct ParsedKeyChord {
     pub(super) key: String,
     pub(super) modifiers: i64,
     pub(super) text: Option<String>,
+    pub(super) code: Option<String>,
 }
 
 fn canonicalize_key_name(raw: &str) -> String {
@@ -169,7 +180,19 @@ pub(super) fn parse_key_chord(raw_key: &str, step: &Value) -> anyhow::Result<Par
     if trimmed.is_empty() {
         anyhow::bail!("press_key 'key' must not be blank");
     }
-    let mut mods = modifier_mask(step);
+    let mut mods = parse_modifiers_strict(step)?
+        .into_iter()
+        .fold(0i64, |acc, m| acc | m.cdp_bit());
+    let code = match step.get("code").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => {
+            let trimmed = v.as_str().map(str::trim).unwrap_or("");
+            if trimmed.is_empty() {
+                anyhow::bail!("press_key 'code' must be a non-empty string");
+            }
+            Some(trimmed.to_string())
+        }
+    };
     let final_key = if trimmed == "+" || trimmed == " " {
         trimmed.to_string()
     } else if let Some(prefix) = trimmed.strip_suffix("++") {
@@ -231,6 +254,7 @@ pub(super) fn parse_key_chord(raw_key: &str, step: &Value) -> anyhow::Result<Par
         key: final_key,
         modifiers: mods,
         text,
+        code,
     })
 }
 
@@ -312,12 +336,14 @@ fn normalize_press_key_step(step: &mut Value) {
     if !has_any_mod_field {
         return;
     }
-    let normalized: Vec<Value> = parse_modifiers(step)
-        .into_iter()
-        .map(|m| Value::String(m.as_wire_str().to_string()))
-        .collect();
-    if let Some(obj) = step.as_object_mut() {
-        obj.insert("modifiers".to_string(), Value::Array(normalized));
+    if let Ok(mods) = parse_modifiers_strict(step) {
+        let normalized: Vec<Value> = mods
+            .into_iter()
+            .map(|m| Value::String(m.as_wire_str().to_string()))
+            .collect();
+        if let Some(obj) = step.as_object_mut() {
+            obj.insert("modifiers".to_string(), Value::Array(normalized));
+        }
     }
 }
 
@@ -683,11 +709,11 @@ mod tests {
 
     #[test]
     fn act_command_normalizes_press_key_modifiers_top_level_and_steps() {
-        // Top-level press_key with mixed-case / alias modifiers
+        // Top-level press_key with mixed-case / alias / duplicate modifiers
         let cmd = ExtensionCommand::act(ActExtensionRequest::from_args(&json!({
             "action": "press_key",
             "key": "a",
-            "modifiers": ["Control", "SHIFT", "cmd", "ctrl", "unknown"]
+            "modifiers": ["Control", "SHIFT", "cmd", "ctrl"]
         })));
         assert_eq!(cmd.method(), "act");
         let (method, wire) = cmd.into_wire();
@@ -900,5 +926,61 @@ mod tests {
                 "expected error for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_key_chord_and_normalize_enforce_strict_modifiers_flags_and_code() {
+        // Non-array modifiers, non-string element, unknown/blank modifier, non-boolean shorthands, invalid code must error
+        for bad_step in [
+            json!({"modifiers": "Control"}),
+            json!({"modifiers": 123}),
+            json!({"modifiers": ["Control", 42]}),
+            json!({"modifiers": [null]}),
+            json!({"modifiers": ["Cntrl"]}),
+            json!({"modifiers": [""]}),
+            json!({"ctrl": "false"}),
+            json!({"ctrlKey": 1}),
+            json!({"alt": "true"}),
+            json!({"shift": 0}),
+            json!({"metaKey": []}),
+            json!({"code": 123}),
+            json!({"code": ""}),
+            json!({"code": "   "}),
+        ] {
+            assert!(
+                parse_key_chord("a", &bad_step).is_err(),
+                "parse_key_chord must reject {bad_step}"
+            );
+        }
+
+        // Valid modifiers (with whitespace/aliases) + explicit code override succeed
+        let ok = parse_key_chord(
+            "a",
+            &json!({"modifiers": [" Option ", "Shift"], "ctrl": false, "code": " KeyA "}),
+        )
+        .unwrap();
+        assert_eq!(ok.key, "a");
+        assert_eq!(ok.modifiers, 1 | 8);
+        assert_eq!(ok.code.as_deref(), Some("KeyA"));
+
+        // Extension transport normalization must NOT silently wipe invalid modifiers to []
+        let bad_wire = ActExtensionRequest::from_args(&json!({
+            "action": "press_key",
+            "key": "a",
+            "modifiers": ["Cntrl"]
+        }))
+        .into_value();
+        assert_eq!(
+            bad_wire["modifiers"],
+            json!(["Cntrl"]),
+            "invalid modifiers must be preserved so extension rejects instead of silently dropping"
+        );
+        let non_arr_wire = ActExtensionRequest::from_args(&json!({
+            "action": "press_key",
+            "key": "a",
+            "modifiers": "Control"
+        }))
+        .into_value();
+        assert_eq!(non_arr_wire["modifiers"], json!("Control"));
     }
 }

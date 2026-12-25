@@ -3588,6 +3588,78 @@ test("actions_injected.js & actions_scroll.js: strict pointer/scroll x/y coordin
   }
 });
 
+test("actions_injected.js: press_key strictly validates modifiers, boolean shorthands, code, Option alias, and Shift+letter parity", () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  try {
+    const events = [];
+    class FakeKeyboardEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        Object.assign(this, init);
+      }
+    }
+    const fakeWin = {
+      KeyboardEvent: FakeKeyboardEvent,
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", pointerEvents: "auto" }),
+    };
+    const fakeInput = {
+      nodeType: 1,
+      tagName: "INPUT",
+      ownerDocument: { defaultView: fakeWin },
+      focus() {},
+      dispatchEvent(ev) { events.push(ev); return true; },
+    };
+    globalThis.window = fakeWin;
+    globalThis.document = {
+      activeElement: fakeInput,
+      body: fakeInput,
+      querySelector: () => fakeInput,
+      querySelectorAll: () => [fakeInput],
+      getElementsByTagName: () => [fakeInput],
+    };
+    globalThis.location = { href: "https://example.test/keys" };
+
+    for (const [badStep, re] of [
+      [{ action: "press_key", key: "a", modifiers: "Control" }, /'modifiers' must be an array/i],
+      [{ action: "press_key", key: "a", modifiers: 123 }, /'modifiers' must be an array/i],
+      [{ action: "press_key", key: "a", modifiers: ["Control", 42] }, /'modifiers\[1\]' must be a modifier string/i],
+      [{ action: "press_key", key: "a", modifiers: ["Cntrl"] }, /unknown modifier 'Cntrl'/i],
+      [{ action: "press_key", key: "a", modifiers: [""] }, /unknown modifier ''/i],
+      [{ action: "press_key", key: "a", ctrl: "false" }, /'ctrl' must be a boolean/i],
+      [{ action: "press_key", key: "a", shiftKey: 1 }, /'shiftKey' must be a boolean/i],
+      [{ action: "press_key", key: "a", alt: "true" }, /'alt' must be a boolean/i],
+      [{ action: "press_key", key: "a", metaKey: {} }, /'metaKey' must be a boolean/i],
+      [{ action: "press_key", key: "a", code: 123 }, /'code' must be a non-empty string/i],
+      [{ action: "press_key", key: "a", code: "   " }, /'code' must be a non-empty string/i],
+    ]) {
+      const res = injectedExecuteSteps([badStep]);
+      assert.equal(res.ok, false, `press_key must reject ${JSON.stringify(badStep)}`);
+      assert.match(res.steps[0].error || "", re, `error mismatch for ${JSON.stringify(badStep)}`);
+    }
+    assert.equal(events.length, 0, "invalid press_key modifiers/flags/code must not dispatch KeyboardEvents");
+
+    // Option alias + whitespace trimming in modifiers[] + trimmed code override
+    const optRes = injectedExecuteSteps([{ action: "press_key", key: "a", modifiers: [" Option "], code: " KeyA " }]);
+    assert.equal(optRes.ok, true);
+    assert.equal(events[0].altKey, true);
+    assert.equal(events[0].code, "KeyA");
+    assert.equal(events[0].key, "a");
+
+    // Shift+letter uppercases single ASCII letter when no Ctrl/Alt/Meta is held (CDP parity)
+    events.length = 0;
+    const shiftRes = injectedExecuteSteps([{ action: "press_key", key: "a", shift: true }]);
+    assert.equal(shiftRes.ok, true);
+    assert.equal(events[0].key, "A");
+    assert.equal(events[0].shiftKey, true);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
