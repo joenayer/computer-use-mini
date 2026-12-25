@@ -248,31 +248,31 @@ pub(super) fn parse_wait_ms(step: &Value) -> u64 {
         .min(15_000)
 }
 
+fn parse_optional_non_empty_str(step: &Value, action: &str, key: &str) -> Result<Option<String>> {
+    let Some(val) = step.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let s = val
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow!("{action} '{key}' must be a non-empty string"))?;
+    Ok(Some(s.to_string()))
+}
+
+fn parse_optional_bool(step: &Value, action: &str, key: &str, default: bool) -> Result<bool> {
+    let Some(val) = step.get(key).filter(|v| !v.is_null()) else {
+        return Ok(default);
+    };
+    val.as_bool()
+        .ok_or_else(|| anyhow!("{action} '{key}' must be a boolean"))
+}
+
 pub(super) fn parse_wait_for_spec(step: &Value) -> Result<WaitForSpec> {
-    let selector = step
-        .get("selector")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
-    let text = step
-        .get("text")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
-    let url_contains = step
-        .get("url_contains")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
-    let url_not_contains = step
-        .get("url_not_contains")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
-    let blocker_cleared = step
-        .get("blocker_cleared")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let selector = parse_optional_non_empty_str(step, "wait_for", "selector")?;
+    let text = parse_optional_non_empty_str(step, "wait_for", "text")?;
+    let url_contains = parse_optional_non_empty_str(step, "wait_for", "url_contains")?;
+    let url_not_contains = parse_optional_non_empty_str(step, "wait_for", "url_not_contains")?;
+    let blocker_cleared = parse_optional_bool(step, "wait_for", "blocker_cleared", false)?;
 
     if selector.is_none()
         && text.is_none()
@@ -340,10 +340,7 @@ pub(super) fn parse_navigate_spec(step: &Value) -> Result<NavigateSpec> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("navigate step requires 'url'"))?
         .to_string();
-    let wait_for_load = step
-        .get("wait_for_load")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let wait_for_load = parse_optional_bool(step, "navigate", "wait_for_load", true)?;
     let wait_ms = step
         .get("timeout_ms")
         .and_then(|v| v.as_u64())

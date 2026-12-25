@@ -3191,9 +3191,49 @@ else
   fail "63/63: CDP/MV3 drag & upload strict ref/selector/coord validation parity check failed"
 fi
 
+if ACT15_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+actions_js = (root / "extension/lib/actions.js").read_text()
+
+errors = []
+for needle in (
+    "fn parse_optional_non_empty_str(",
+    "fn parse_optional_bool(",
+    "{action} '{key}' must be a non-empty string",
+    "{action} '{key}' must be a boolean",
+    'parse_optional_bool(step, "navigate", "wait_for_load", true)',
+):
+    if needle not in classify:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{needle}`")
+for needle in (
+    "parseOptionalNonEmptyStr",
+    "parseOptionalBool",
+    "${action} '${key}' must be a non-empty string",
+    "${action} '${key}' must be a boolean",
+    'parseOptionalBool(s, "navigate", "wait_for_load", true)',
+):
+    if needle not in actions_js:
+        errors.append(f"extension/lib/actions.js missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 wait_for & navigate strict condition/boolean validation parity verified")
+PY
+)"; then
+  pass "64/64: CDP/MV3 wait_for & navigate strict condition/boolean validation parity ($ACT15_OUT)"
+else
+  fail "64/64: CDP/MV3 wait_for & navigate strict condition/boolean validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 63 guardrails PASSED."
+echo "All 64 guardrails PASSED."
 
