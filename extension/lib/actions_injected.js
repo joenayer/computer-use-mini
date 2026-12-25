@@ -74,26 +74,6 @@ function injectedExecuteSteps(steps) {
     return el;
   }
 
-  function deepContainsText(root, needleLower) {
-    if (!root) return false;
-    if (root === document && document.body && (document.body.innerText || "").toLowerCase().includes(needleLower)) {
-      return true;
-    }
-    if (root !== document && (root.textContent || "").toLowerCase().includes(needleLower)) {
-      return true;
-    }
-    const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
-    for (const el of all) {
-      if (el.shadowRoot && deepContainsText(el.shadowRoot, needleLower)) return true;
-      if (el.tagName && el.tagName.toUpperCase() === "IFRAME") {
-        try {
-          if (el.contentDocument && deepContainsText(el.contentDocument, needleLower)) return true;
-        } catch (err) { if (typeof logIgnored === "function") logIgnored("injected.deepContainsText.iframe", err); }
-      }
-    }
-    return false;
-  }
-
   function isVisibleForRef(el) {
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
@@ -545,30 +525,6 @@ function injectedExecuteSteps(steps) {
     const action = String(step.action || "").toLowerCase();
 
     try {
-      if (action === "__wait_for_probe") {
-        const wantSel = step.selector || null;
-        const wantText = step.text ? String(step.text).toLowerCase() : null;
-        const wantUrl = step.url_contains ? String(step.url_contains) : null;
-        let ok = true;
-        if (wantSel) {
-          const matchedEl = deepQuerySelector(document, wantSel);
-          if (!matchedEl || !matchedEl.isConnected) {
-            ok = false;
-          } else {
-            const r = matchedEl.getBoundingClientRect();
-            if (!(r.width > 0 && r.height > 0)) ok = false;
-          }
-        }
-        if (ok && wantText && !deepContainsText(document, wantText)) {
-          ok = false;
-        }
-        if (ok && wantUrl && !String(location.href || "").includes(wantUrl)) {
-          ok = false;
-        }
-        results.push({ index: i, action, ok: true, matched: ok, ready_state: document.readyState });
-        continue;
-      }
-
       if (action === "scroll") {
         const hasExplicitTarget =
           (step.ref !== undefined && step.ref !== null) ||

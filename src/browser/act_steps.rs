@@ -150,7 +150,7 @@ pub(super) fn parse_cdp_frame_ref(raw_ref: &str) -> (Option<usize>, String) {
     (None, inner.to_string())
 }
 
-fn resolve_step_target_js(step: &Value) -> Result<(Option<usize>, String)> {
+pub(super) fn resolve_step_target_js(step: &Value) -> Result<(Option<usize>, String)> {
     if let Some(raw_ref) = step.get("ref").and_then(|v| v.as_str()) {
         let (frame_idx, local_ref) = parse_cdp_frame_ref(raw_ref);
         if let Ok(num) = local_ref.parse::<u64>() {
@@ -223,7 +223,7 @@ impl BrowserEngine {
         })
     }
 
-    async fn resolve_cdp_frame_context(
+    pub(super) async fn resolve_cdp_frame_context(
         &self,
         profile: &ActiveProfile,
         tab_id: &str,
@@ -295,7 +295,7 @@ impl BrowserEngine {
         Some((q.first()?.as_f64()?, q.get(1)?.as_f64()?))
     }
 
-    async fn eval_in_ctx(
+    pub(super) async fn eval_in_ctx(
         &self,
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,

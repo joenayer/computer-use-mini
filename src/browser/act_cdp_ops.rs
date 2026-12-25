@@ -1,4 +1,4 @@
-use super::act_steps::StepCtx;
+use super::act_steps::{is_retryable_actionability_block, resolve_step_target_js, StepCtx};
 use super::autowait::{
     SettleConfig, SELECTOR_AUTOWAIT_POLL_MS, SPA_SETTLE_POLL_MS, SPA_SETTLE_QUIET_MS,
 };
@@ -162,12 +162,12 @@ impl BrowserEngine {
             .await
     }
 
-    pub(super) async fn dispatch_mouse(
+    pub(super) async fn dispatch_mouse_dialog_aware(
         &self,
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
         params: Value,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         self.call_tab_cdp_dialog_aware(
             ctx.profile,
             ctx.tab_id,
@@ -175,7 +175,16 @@ impl BrowserEngine {
             "Input.dispatchMouseEvent",
             params,
         )
-        .await?;
+        .await
+    }
+
+    pub(super) async fn dispatch_mouse(
+        &self,
+        ctx: &StepCtx<'_>,
+        sess: &mut Arc<TabSession>,
+        params: Value,
+    ) -> Result<()> {
+        self.dispatch_mouse_dialog_aware(ctx, sess, params).await?;
         Ok(())
     }
 
@@ -202,47 +211,199 @@ impl BrowserEngine {
         .await
     }
 
+    async fn resolve_drag_endpoint_xy(
+        &self,
+        ctx: &StepCtx<'_>,
+        sess: &mut Arc<TabSession>,
+        endpoint: &DragEndpoint,
+        label: &str,
+        force: bool,
+    ) -> Result<Option<(f64, f64)>> {
+        match endpoint {
+            DragEndpoint::Coords(x, y) => Ok(Some((*x, *y))),
+            DragEndpoint::Target(target_step) => {
+                let (frame_idx, target_js) = resolve_step_target_js(target_step)?;
+                let (frame_cid, (fox, foy)) = if let Some(fidx) = frame_idx {
+                    let (cid, off) = self
+                        .resolve_cdp_frame_context(ctx.profile, ctx.tab_id, sess, fidx)
+                        .await
+                        .map_err(|e| ctx.err("drag", e))?;
+                    (Some(cid), off)
+                } else {
+                    (None, (0.0, 0.0))
+                };
+                let locate_js = dom_js::locate_element_center_js(&target_js, force);
+                let deadline = ctx.autowait_deadline();
+                loop {
+                    let loc = if let Some(cid) = frame_cid {
+                        let p = json!({"expression": locate_js, "contextId": cid, "returnByValue": true});
+                        self.call_tab_cdp_dialog_aware(
+                            ctx.profile,
+                            ctx.tab_id,
+                            sess,
+                            "Runtime.evaluate",
+                            p,
+                        )
+                        .await?
+                    } else {
+                        self.eval_dialog_aware(ctx, sess, &locate_js, true).await?
+                    };
+                    if loc.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                        return Ok(None);
+                    }
+                    if let Some(exc) = loc.get("exceptionDetails") {
+                        return Err(ctx.err("drag", anyhow!("drag {label} locate failed: {exc}")));
+                    }
+                    let val = loc.pointer("/result/value");
+                    if let Some(v) = val {
+                        if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
+                            let retryable = is_retryable_actionability_block(v);
+                            if retryable {
+                                if let Some(dl) = deadline {
+                                    if tokio::time::Instant::now() < dl {
+                                        tokio::time::sleep(Duration::from_millis(
+                                            SELECTOR_AUTOWAIT_POLL_MS,
+                                        ))
+                                        .await;
+                                        continue;
+                                    }
+                                }
+                            }
+                            let msg = v
+                                .get("error")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("drag target is not actionable");
+                            return Err(ctx.err("drag", anyhow!("drag {label}: {msg}")));
+                        }
+                        if let (Some(x), Some(y)) = (
+                            v.get("x").and_then(|n| n.as_f64()),
+                            v.get("y").and_then(|n| n.as_f64()),
+                        ) {
+                            if x.is_finite() && y.is_finite() {
+                                return Ok(Some((x + fox, y + foy)));
+                            }
+                        }
+                    }
+                    match deadline {
+                        Some(dl) if tokio::time::Instant::now() < dl => {
+                            tokio::time::sleep(Duration::from_millis(SELECTOR_AUTOWAIT_POLL_MS))
+                                .await;
+                        }
+                        _ => {
+                            return Err(ctx.err(
+                                "drag",
+                                anyhow!("drag {label} element not found or not visible"),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) async fn step_drag(
         &self,
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        let coord = |k: &str| {
-            ctx.step
-                .get(k)
-                .and_then(|v| v.as_f64())
-                .ok_or_else(|| anyhow!("missing '{k}'"))
+        let spec = resolve_drag_step_spec(ctx.step).map_err(|e| ctx.err("drag", e))?;
+        let force = ctx
+            .step
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let Some((from_x, from_y)) = self
+            .resolve_drag_endpoint_xy(ctx, sess, &spec.from, "source", force)
+            .await?
+        else {
+            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
         };
-        let (from_x, from_y, to_x, to_y) = (
-            coord("from_x")?,
-            coord("from_y")?,
-            coord("to_x")?,
-            coord("to_y")?,
-        );
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mouseMoved", "x": from_x, "y": from_y}),
-        )
-        .await?;
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1}),
-        )
-        .await?;
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mouseMoved", "x": to_x, "y": to_y, "buttons": 1}),
-        )
-        .await?;
-        self.dispatch_mouse(
-            ctx,
-            sess,
-            json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1}),
-        )
-        .await?;
+        let Some((to_x, to_y)) = self
+            .resolve_drag_endpoint_xy(ctx, sess, &spec.to, "target", force)
+            .await?
+        else {
+            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+        };
+        let mv0 = self
+            .dispatch_mouse_dialog_aware(
+                ctx,
+                sess,
+                json!({"type": "mouseMoved", "x": from_x, "y": from_y}),
+            )
+            .await?;
+        if mv0.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+        }
+        let press = self
+            .dispatch_mouse_dialog_aware(
+                ctx,
+                sess,
+                json!({"type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "clickCount": 1}),
+            )
+            .await?;
+        if press.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+            let _ = self
+                .dispatch_mouse(
+                    ctx,
+                    sess,
+                    json!({"type": "mouseReleased", "x": from_x, "y": from_y, "button": "left", "clickCount": 1}),
+                )
+                .await;
+            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+        }
+        const DRAG_MOVE_STEPS: usize = 5;
+        let mut last_x = from_x;
+        let mut last_y = from_y;
+        for k in 1..=DRAG_MOVE_STEPS {
+            let frac = (k as f64) / (DRAG_MOVE_STEPS as f64);
+            let cx = from_x + (to_x - from_x) * frac;
+            let cy = from_y + (to_y - from_y) * frac;
+            match self
+                .dispatch_mouse_dialog_aware(
+                    ctx,
+                    sess,
+                    json!({"type": "mouseMoved", "x": cx, "y": cy, "buttons": 1}),
+                )
+                .await
+            {
+                Ok(mv) => {
+                    last_x = cx;
+                    last_y = cy;
+                    if mv.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                        let _ = self
+                            .dispatch_mouse(
+                                ctx,
+                                sess,
+                                json!({"type": "mouseReleased", "x": last_x, "y": last_y, "button": "left", "clickCount": 1}),
+                            )
+                            .await;
+                        return Ok(
+                            json!({"action": "drag", "ok": false, "blocked_by_dialog": true}),
+                        );
+                    }
+                }
+                Err(e) => {
+                    let _ = self
+                        .dispatch_mouse(
+                            ctx,
+                            sess,
+                            json!({"type": "mouseReleased", "x": last_x, "y": last_y, "button": "left", "clickCount": 1}),
+                        )
+                        .await;
+                    return Err(e);
+                }
+            }
+        }
+        let rel = self
+            .dispatch_mouse_dialog_aware(
+                ctx,
+                sess,
+                json!({"type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1}),
+            )
+            .await?;
+        if rel.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+        }
         Ok(json!({"action": "drag", "ok": true}))
     }
 
@@ -285,33 +446,74 @@ impl BrowserEngine {
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        let files: Vec<String> = ctx
+        let files = parse_upload_files(ctx.step).map_err(|e| ctx.err("upload", e))?;
+        let force = ctx
             .step
-            .get("files")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .ok_or_else(|| anyhow!("missing 'files' array for upload"))?;
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let check_js = dom_js::upload_check_js(&ctx.target_entry_js, force);
         let resolve_js = dom_js::resolve_element_js(&ctx.target_entry_js);
         let deadline = ctx.autowait_deadline();
         let resolved_obj_id: Option<String> = loop {
-            let eval_obj = self
-                .eval_dialog_aware(ctx, sess, &resolve_js, false)
-                .await?;
-            if eval_obj.get("dialog_opened").is_some() {
+            let chk = self.eval_in_ctx(ctx, sess, &check_js).await?;
+            if chk.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
                 break None;
             }
-            if let Some(exc) = eval_obj.get("exceptionDetails") {
-                return Err(ctx.err("upload", anyhow!("upload locate failed: {exc}")));
+            if let Some(exc) = chk.get("exceptionDetails") {
+                return Err(ctx.err("upload", anyhow!("upload check failed: {exc}")));
             }
-            if let Some(oid) = eval_obj
-                .pointer("/result/objectId")
-                .and_then(|v| v.as_str())
-            {
-                break Some(oid.to_string());
+            if let Some(v) = chk.pointer("/result/value") {
+                if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
+                    if is_retryable_actionability_block(v) {
+                        if let Some(dl) = deadline {
+                            if tokio::time::Instant::now() < dl {
+                                tokio::time::sleep(Duration::from_millis(
+                                    SELECTOR_AUTOWAIT_POLL_MS,
+                                ))
+                                .await;
+                                continue;
+                            }
+                        }
+                    }
+                    let msg = v
+                        .get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("file input is not actionable");
+                    return Err(ctx.err("upload", anyhow!("{msg}")));
+                }
+                if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                    let eval_obj = if let Some(cid) = ctx.frame_context_id {
+                        let p = json!({
+                            "expression": resolve_js,
+                            "contextId": cid,
+                            "returnByValue": false
+                        });
+                        self.call_tab_cdp_dialog_aware(
+                            ctx.profile,
+                            ctx.tab_id,
+                            sess,
+                            "Runtime.evaluate",
+                            p,
+                        )
+                        .await?
+                    } else {
+                        self.eval_dialog_aware(ctx, sess, &resolve_js, false)
+                            .await?
+                    };
+                    if eval_obj.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                        break None;
+                    }
+                    if let Some(exc) = eval_obj.get("exceptionDetails") {
+                        return Err(ctx.err("upload", anyhow!("upload locate failed: {exc}")));
+                    }
+                    if let Some(oid) = eval_obj
+                        .pointer("/result/objectId")
+                        .and_then(|v| v.as_str())
+                    {
+                        break Some(oid.to_string());
+                    }
+                }
             }
             match deadline {
                 Some(dl) if tokio::time::Instant::now() < dl => {
@@ -642,184 +844,82 @@ pub(super) fn classify_select_result(out_v: &Value) -> SelectOutcome {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_wait_for_probe_rejects_empty_conditions() {
-        let err = build_wait_for_probe_js(None, None, None, None, false).unwrap_err();
-        assert!(err.to_string().contains("url_not_contains"));
-        assert!(err.to_string().contains("blocker_cleared"));
-    }
-
-    #[test]
-    fn build_wait_for_probe_supports_url_not_contains_and_blocker_cleared() {
-        let url_not_js = build_wait_for_probe_js(None, None, None, Some("/login"), false).unwrap();
-        assert!(url_not_js.contains("!String(location.href || '').includes(\"/login\")"));
-        assert!(url_not_js.contains("url: String(location.href || '')"));
-
-        let blocker_js = build_wait_for_probe_js(None, None, None, None, true).unwrap();
-        for tok in [
-            "recaptcha",
-            "hcaptcha",
-            "turnstile",
-            "arkose",
-            "password",
-            "aria-modal",
-        ] {
-            assert!(blocker_js.contains(tok), "missing blocker token: {tok}");
-        }
-
-        let combined = build_wait_for_probe_js(
-            Some("#app"),
-            None,
-            Some("/dashboard"),
-            Some("/challenge"),
-            true,
-        )
-        .unwrap();
-        assert!(combined.contains("&&"));
-        assert!(combined.contains("/challenge"));
-        assert!(combined.contains("turnstile"));
-    }
-
-    #[test]
-    fn classify_locate_result_blocks_disabled_occluded_and_missing_coords() {
-        let disabled = json!({
-            "ok": false,
-            "disabled": true,
-            "error": "Target element is disabled",
-            "hint": "Wait for it to become enabled, fill required fields first, or pass force:true"
-        });
-        match classify_locate_result("click", &disabled, (10.0, 20.0)).unwrap() {
-            LocateOutcome::Blocked(v) => {
-                assert_eq!(v["ok"], false);
-                assert_eq!(v["disabled"], true);
-                assert_eq!(v["action"], "click");
-            }
-            LocateOutcome::Point(x, y) => {
-                panic!("disabled element must not resolve to point ({x}, {y})")
-            }
-        }
-
-        let occluded = json!({
-            "occluded": true,
-            "occluded_by": {"tag": "div", "text": "Modal"},
-            "hint": "Dismiss overlapping <div> or pass force:true",
-            "error": "Target is occluded"
-        });
-        match classify_locate_result("click", &occluded, (0.0, 0.0)).unwrap() {
-            LocateOutcome::Blocked(v) => {
-                assert_eq!(v["ok"], false);
-                assert_eq!(v["occluded"], true);
-                assert_eq!(v["occluded_by"]["tag"], "div");
-                assert_eq!(v["error"], "Target is occluded");
-            }
-            LocateOutcome::Point(x, y) => panic!("occluded must not resolve to ({x}, {y})"),
-        }
-
-        let detached = json!({"ok": false, "error": "detached"});
-        assert!(classify_locate_result("click", &detached, (0.0, 0.0)).is_err());
-
-        let missing_xy = json!({});
-        assert!(
-            classify_locate_result("click", &missing_xy, (0.0, 0.0)).is_err(),
-            "missing x/y must return Err instead of clicking (0, 0)"
-        );
-
-        let ok_pt = json!({"x": 40.0, "y": 50.0});
-        assert!(
-            classify_locate_result("click", &ok_pt, (f64::INFINITY, 0.0)).is_err(),
-            "non-finite frame_offset must return Err"
-        );
-        match classify_locate_result("click", &ok_pt, (10.0, 20.0)).unwrap() {
-            LocateOutcome::Point(x, y) => {
-                assert_eq!((x, y), (50.0, 70.0));
-            }
-            LocateOutcome::Blocked(v) => panic!("expected point, got blocked: {v}"),
-        }
-    }
-
-    #[test]
-    fn classify_text_focus_and_select_results_handle_disabled_and_checkbox_meta() {
-        let disabled = json!({
-            "ok": false,
-            "disabled": true,
-            "error": "Target element is disabled",
-            "hint": "Wait for it to become enabled, fill required fields first, or pass force:true"
-        });
-        match classify_text_focus_result("fill", &disabled) {
-            TextFocusOutcome::Blocked(v) => {
-                assert_eq!(v["ok"], false);
-                assert_eq!(v["disabled"], true);
-                assert_eq!(v["action"], "fill");
-            }
-            other => panic!("expected Blocked for disabled fill, got {other:?}"),
-        }
-
-        let checked = json!({
-            "ok": true,
-            "handled": true,
-            "verified": true,
-            "checked": true,
-            "toggled": true
-        });
-        match classify_text_focus_result("fill", &checked) {
-            TextFocusOutcome::Ready {
-                handled_in_js,
-                checkbox_meta,
-            } => {
-                assert!(handled_in_js);
-                let meta = checkbox_meta.expect("checkbox_meta must be preserved");
-                assert_eq!(meta["checked"], true);
-                assert_eq!(meta["toggled"], true);
-                assert_eq!(meta["verified"], true);
-            }
-            other => panic!("expected Ready with checkbox_meta, got {other:?}"),
-        }
-
-        let plain_ok = json!({"ok": true, "handled": false, "checked": null});
-        match classify_text_focus_result("fill", &plain_ok) {
-            TextFocusOutcome::Ready {
-                handled_in_js,
-                checkbox_meta,
-            } => {
-                assert!(!handled_in_js);
-                assert!(checkbox_meta.is_none());
-            }
-            other => panic!("expected Ready without checkbox_meta, got {other:?}"),
-        }
-
-        assert!(matches!(
-            classify_text_focus_result("fill", &json!({"ok": false})),
-            TextFocusOutcome::NotFound
-        ));
-
-        match classify_select_result(&disabled) {
-            SelectOutcome::Blocked(v) => {
-                assert_eq!(v["ok"], false);
-                assert_eq!(v["disabled"], true);
-                assert_eq!(v["action"], "select");
-            }
-            other => panic!("expected Blocked for disabled select, got {other:?}"),
-        }
-
-        match classify_select_result(&json!({"ok": true, "value": "us", "custom_select": true})) {
-            SelectOutcome::Selected(v) => {
-                assert_eq!(v["ok"], true);
-                assert_eq!(v["selected"], "us");
-                assert_eq!(v["custom_select"], true);
-            }
-            other => panic!("expected Selected for custom_select, got {other:?}"),
-        }
-        assert!(matches!(
-            classify_select_result(&json!({"ok": false, "reason": "element not found"})),
-            SelectOutcome::NotFound
-        ));
-        assert!(matches!(
-            classify_select_result(&json!({"ok": false, "reason": "option not found"})),
-            SelectOutcome::Failed(ref r) if r == "option not found"
-        ));
-    }
+#[derive(Debug, Clone)]
+pub(super) enum DragEndpoint {
+    Coords(f64, f64),
+    Target(Value),
 }
+
+#[derive(Debug, Clone)]
+pub(super) struct DragSpec {
+    pub(super) from: DragEndpoint,
+    pub(super) to: DragEndpoint,
+}
+
+pub(super) fn parse_upload_files(step: &Value) -> Result<Vec<String>> {
+    let arr = step
+        .get("files")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("missing 'files' array for upload"))?;
+    if arr.is_empty() {
+        return Err(anyhow!("upload requires a non-empty 'files' array"));
+    }
+    let mut files = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let s = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("upload 'files[{idx}]' must be a non-empty string"))?;
+        files.push(s.to_string());
+    }
+    Ok(files)
+}
+
+fn parse_drag_endpoint(
+    step: &Value,
+    ref_key: &str,
+    sel_key: &str,
+    x_key: &str,
+    y_key: &str,
+) -> Result<DragEndpoint> {
+    if let Some(r) = step.get(ref_key).filter(|v| !v.is_null()) {
+        if let Some(n) = r.as_u64() {
+            return Ok(DragEndpoint::Target(json!({"ref": n})));
+        }
+        if let Some(s) = r.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(DragEndpoint::Target(json!({"ref": s})));
+        }
+        return Err(anyhow!(
+            "drag '{ref_key}' must be a non-negative integer or non-empty ref string"
+        ));
+    }
+    if let Some(sel) = step.get(sel_key).and_then(|v| v.as_str()) {
+        let trimmed = sel.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("drag '{sel_key}' must be non-empty"));
+        }
+        return Ok(DragEndpoint::Target(json!({"selector": trimmed})));
+    }
+    let x = step
+        .get(x_key)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| anyhow!("missing finite '{x_key}' (or '{ref_key}'/'{sel_key}')"))?;
+    let y = step
+        .get(y_key)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| anyhow!("missing finite '{y_key}' (or '{ref_key}'/'{sel_key}')"))?;
+    Ok(DragEndpoint::Coords(x, y))
+}
+
+pub(super) fn resolve_drag_step_spec(step: &Value) -> Result<DragSpec> {
+    let from = parse_drag_endpoint(step, "from_ref", "from_selector", "from_x", "from_y")?;
+    let to = parse_drag_endpoint(step, "to_ref", "to_selector", "to_x", "to_y")?;
+    Ok(DragSpec { from, to })
+}
+
+#[cfg(test)]
+#[path = "act_cdp_ops_tests.rs"]
+mod tests;

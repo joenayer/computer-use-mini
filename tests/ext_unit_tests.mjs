@@ -2544,6 +2544,150 @@ test("actions_nav + actions_injected: retryable actionability, top-level stop_on
   }
 });
 
+await testAsync("actions_probe + actions_cdp: wait_for probe split, upload file-type/shadow-inert check, and shadow-piercing drag", async () => {
+  const { injectedWaitForProbe } = await import("../extension/lib/actions_probe.js");
+  const { buildUploadCheckExpr, dragEndpointSelector, handleUploadStep, injectedDispatchDrag, injectedResolveDragTarget, parseFiniteNumberStrict, parseWaitMsStrict } = await import("../extension/lib/actions_cdp.js");
+  assert.equal(typeof injectedWaitForProbe, "function", "injectedWaitForProbe must be exported from actions_probe.js");
+  assert.equal(typeof buildUploadCheckExpr, "function", "buildUploadCheckExpr must be exported from actions_cdp.js");
+  assert.equal(typeof injectedDispatchDrag, "function", "injectedDispatchDrag must be exported from actions_cdp.js");
+  assert.equal(typeof injectedResolveDragTarget, "function", "injectedResolveDragTarget must be exported from actions_cdp.js");
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+  const prevPE = globalThis.PointerEvent;
+  const prevME = globalThis.MouseEvent;
+  try {
+    const events = [];
+    class FakeEvt {
+      constructor(type, init = {}) { this.type = type; Object.assign(this, init); }
+    }
+    globalThis.PointerEvent = FakeEvt;
+    globalThis.MouseEvent = FakeEvt;
+
+    // 1. injectedWaitForProbe tests selector + shadow text + url_contains
+    const shadowChild = { nodeType: 1, tagName: "SPAN", innerText: "Upload Ready", textContent: "Upload Ready", querySelector: () => null, querySelectorAll: () => [] };
+    const shadowRoot = { nodeType: 11, querySelector: (s) => (s === ".ready" ? shadowChild : null), querySelectorAll: () => [shadowChild], textContent: "Upload Ready" };
+    const hostEl = { nodeType: 1, tagName: "DIV", shadowRoot, querySelector: () => null, querySelectorAll: () => [] };
+    globalThis.location = { href: "https://example.com/upload" };
+    globalThis.document = {
+      readyState: "complete",
+      title: "Upload",
+      body: { innerText: "" },
+      querySelector: () => null,
+      querySelectorAll: () => [hostEl],
+    };
+    globalThis.window = { location: globalThis.location };
+    const probeOk = injectedWaitForProbe({ selector: ".ready", text: "upload ready", url_contains: "/upload" });
+    assert.equal(probeOk.matched, true, "injectedWaitForProbe must match shadow selector, text, and url_contains");
+    const probeMiss = injectedWaitForProbe({ selector: ".missing", text: "upload ready", url_contains: "/upload" });
+    assert.equal(probeMiss.matched, false, "injectedWaitForProbe must return matched: false when selector missing");
+
+    // 2. buildUploadCheckExpr: wrong element type vs inert shadow host vs force:true
+    const divEl = { nodeType: 1, tagName: "DIV", type: "", disabled: false, matches: () => false, hasAttribute: () => false, getAttribute: () => null };
+    globalThis.document.querySelector = (s) => (s === "#not-file" ? divEl : null);
+    const wrongRes = eval(buildUploadCheckExpr("#not-file", false));
+    assert.equal(wrongRes.ok, false, "non-file input must fail upload check");
+    assert.equal(wrongRes.wrong_type, true, "non-file input must report wrong_type: true");
+
+    const inertHost = { nodeType: 1, tagName: "SECTION", inert: true, hasAttribute: (a) => a === "inert", getAttribute: () => null, parentElement: null };
+    const inertShadowRoot = { nodeType: 11, host: inertHost };
+    const fileInput = {
+      nodeType: 1, tagName: "INPUT", type: "file", disabled: false,
+      matches: () => false, hasAttribute: () => false, getAttribute: () => null,
+      parentElement: null, assignedSlot: null, getRootNode: () => inertShadowRoot,
+    };
+    globalThis.document.querySelector = (s) => (s === "#file-in" ? fileInput : null);
+    const blockedUpload = eval(buildUploadCheckExpr("#file-in", false));
+    assert.equal(blockedUpload.ok, false, "file input inside inert shadow host must be blocked");
+    assert.equal(blockedUpload.disabled, true, "file input inside inert shadow host must report disabled: true");
+    const forcedUpload = eval(buildUploadCheckExpr("#file-in", true));
+    assert.equal(forcedUpload.ok, true, "file input inside inert shadow host with force: true must succeed");
+
+    // 3. injectedDispatchDrag: shadow-DOM piercing + disabled/inert guard
+    const dragChild = {
+      nodeType: 1, tagName: "DIV", draggable: false, disabled: false,
+      matches: () => false, hasAttribute: () => false, getAttribute: () => null,
+      parentElement: null, assignedSlot: null, getRootNode: () => dragShadowRoot,
+      dispatchEvent: (e) => { events.push({ target: "dragChild", type: e.type }); return true; },
+    };
+    const dragHost = {
+      nodeType: 1, tagName: "X-CARD", inert: false, disabled: false,
+      matches: () => false, hasAttribute: () => false, getAttribute: () => null,
+      parentElement: null, assignedSlot: null,
+      shadowRoot: null,
+      dispatchEvent: (e) => { events.push({ target: "dragHost", type: e.type }); return true; },
+    };
+    const dragShadowRoot = { nodeType: 11, host: dragHost, elementFromPoint: () => dragChild };
+    dragHost.shadowRoot = dragShadowRoot;
+    globalThis.document.elementFromPoint = () => dragHost;
+    const dragOk = injectedDispatchDrag(10, 10, 80, 80, false);
+    assert.equal(dragOk.ok, true, "shadow-piercing drag on enabled element must succeed");
+    assert.ok(events.some((e) => e.target === "dragChild" && e.type === "pointerdown"), "drag must pierce shadowRoot to dispatch pointerdown on inner child");
+
+    dragHost.inert = true;
+    const dragBlocked = injectedDispatchDrag(10, 10, 80, 80, false);
+    assert.equal(dragBlocked.ok, false, "drag from inert shadow host must be blocked without force");
+    assert.equal(dragBlocked.disabled, true, "drag from inert shadow host must report disabled: true");
+    const dragForced = injectedDispatchDrag(10, 10, 80, 80, true);
+    assert.equal(dragForced.ok, true, "drag from inert shadow host with force: true must succeed");
+
+    // 4. injectedResolveDragTarget: resolves center + checks disabled/inert
+    const targetBox = {
+      nodeType: 1, tagName: "DIV", disabled: false,
+      matches: () => false, hasAttribute: () => false, getAttribute: () => null,
+      parentElement: dragHost, assignedSlot: null,
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => ({ left: 40, top: 60, width: 20, height: 10 }),
+    };
+    globalThis.document.querySelector = (s) => (s === "#drag-src" ? targetBox : null);
+    const resBlocked = injectedResolveDragTarget({ selector: "#drag-src", force: false });
+    assert.equal(resBlocked.ok, false, "injectedResolveDragTarget must block inert ancestor");
+    assert.equal(resBlocked.disabled, true, "injectedResolveDragTarget must report disabled: true");
+    dragHost.inert = false;
+    const resOk = injectedResolveDragTarget({ selector: "#drag-src", force: false });
+    assert.equal(resOk.ok, true, "injectedResolveDragTarget must succeed when enabled");
+    assert.equal(resOk.x, 50);
+    assert.equal(resOk.y, 65);
+
+    // 5. Strict numeric / waitMs parsing + subframe ref rejection + strict upload files
+    assert.ok(Number.isNaN(parseFiniteNumberStrict(null)), "null must not coerce to 0");
+    assert.ok(Number.isNaN(parseFiniteNumberStrict("")), "empty string must not coerce to 0");
+    assert.ok(Number.isNaN(parseFiniteNumberStrict("   ")), "whitespace string must not coerce to 0");
+    assert.ok(Number.isNaN(parseFiniteNumberStrict(false)), "boolean must not coerce to 0");
+    assert.equal(parseFiniteNumberStrict(0), 0);
+    assert.equal(parseFiniteNumberStrict("42.5"), 42.5);
+
+    assert.equal(parseWaitMsStrict({ waitForSelectorMs: null }, {}), 1500, "null waitForSelectorMs must default to 1500");
+    assert.equal(parseWaitMsStrict({ waitForSelectorMs: "" }, {}), 1500, "empty waitForSelectorMs must default to 1500");
+    assert.equal(parseWaitMsStrict({ waitForSelectorMs: 0 }, {}), 0, "explicit 0 waitForSelectorMs must be honored");
+    assert.equal(parseWaitMsStrict({}, { wait_for_selector_ms: 2500 }), 2500);
+    assert.equal(parseWaitMsStrict({ waitForSelectorMs: 99999 }, {}), 15000);
+
+    const subDrag = dragEndpointSelector({ from_ref: "f2:5" }, "from_ref", "from_selector");
+    assert.ok(subDrag.error && subDrag.error.includes("subframe ref"), "subframe drag ref must return explicit error");
+    const okDragRef = dragEndpointSelector({ from_ref: 7 }, "from_ref", "from_selector");
+    assert.equal(okDragRef.error, null);
+    assert.equal(okDragRef.selector, '[data-mcp-ref="7"]');
+
+    const subUp = await handleUploadStep(1, { files: ["/tmp/a.pdf"], ref: "f2:5" }, 0);
+    assert.equal(subUp.result.ok, false);
+    assert.ok(subUp.result.error.includes("subframe ref"), "subframe upload ref must fail explicitly");
+    const blankUp = await handleUploadStep(1, { files: ["/tmp/a.pdf", "   "], ref: 5 }, 0);
+    assert.equal(blankUp.result.ok, false);
+    assert.ok(blankUp.result.error.includes("files[1]"), "blank file entry must fail explicitly");
+    const badTypeUp = await handleUploadStep(1, { files: [123], ref: 5 }, 0);
+    assert.equal(badTypeUp.result.ok, false);
+    assert.ok(badTypeUp.result.error.includes("files[0]"), "non-string file entry must fail explicitly");
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.location = prevLoc;
+    globalThis.PointerEvent = prevPE;
+    globalThis.MouseEvent = prevME;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
