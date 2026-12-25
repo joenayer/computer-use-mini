@@ -206,12 +206,42 @@ async function rpcAct(params = {}) {
     return Number.isFinite(rawNum) ? Math.max(min, Math.min(Math.trunc(rawNum), max)) : fallback;
   };
 
+  const parseOptionalNonEmptyStr = (step, action, key) => {
+    const raw = step?.[key];
+    if (raw === undefined || raw === null) return { ok: true, value: null };
+    if (typeof raw !== "string" || raw.trim() === "") {
+      return { ok: false, error: `${action} '${key}' must be a non-empty string` };
+    }
+    return { ok: true, value: raw };
+  };
+
+  const parseOptionalBool = (step, action, key, defaultVal) => {
+    const raw = step?.[key];
+    if (raw === undefined || raw === null) return { ok: true, value: defaultVal };
+    if (typeof raw !== "boolean") {
+      return { ok: false, error: `${action} '${key}' must be a boolean` };
+    }
+    return { ok: true, value: raw };
+  };
+
   const handleWaitFor = async (s, index) => {
-    const wantSel = s.selector || null;
-    const wantText = s.text ? String(s.text).toLowerCase() : null;
-    const wantUrl = s.url_contains ? String(s.url_contains) : null;
-    const wantUrlNot = s.url_not_contains ? String(s.url_not_contains) : null;
-    const wantBlockerCleared = s.blocker_cleared === true;
+    const selRes = parseOptionalNonEmptyStr(s, "wait_for", "selector");
+    if (!selRes.ok) return { index, action: "wait_for", ok: false, error: selRes.error };
+    const textRes = parseOptionalNonEmptyStr(s, "wait_for", "text");
+    if (!textRes.ok) return { index, action: "wait_for", ok: false, error: textRes.error };
+    const urlRes = parseOptionalNonEmptyStr(s, "wait_for", "url_contains");
+    if (!urlRes.ok) return { index, action: "wait_for", ok: false, error: urlRes.error };
+    const urlNotRes = parseOptionalNonEmptyStr(s, "wait_for", "url_not_contains");
+    if (!urlNotRes.ok) return { index, action: "wait_for", ok: false, error: urlNotRes.error };
+    const blkRes = parseOptionalBool(s, "wait_for", "blocker_cleared", false);
+    if (!blkRes.ok) return { index, action: "wait_for", ok: false, error: blkRes.error };
+
+    const wantSel = selRes.value;
+    const wantTextRaw = textRes.value;
+    const wantText = wantTextRaw ? wantTextRaw.toLowerCase() : null;
+    const wantUrl = urlRes.value;
+    const wantUrlNot = urlNotRes.value;
+    const wantBlockerCleared = blkRes.value;
     const maxTimeout = wantBlockerCleared || wantUrlNot ? 120_000 : 20_000;
     const timeoutMs = parseClampedMs(s.timeout_ms ?? s.ms, 5_000, 100, maxTimeout);
 
@@ -226,7 +256,7 @@ async function rpcAct(params = {}) {
 
     const awaitedParts = [];
     if (wantSel) awaitedParts.push(`selector="${wantSel}"`);
-    if (wantText) awaitedParts.push(`text="${s.text}"`);
+    if (wantTextRaw) awaitedParts.push(`text="${wantTextRaw}"`);
     if (wantUrl) awaitedParts.push(`url_contains="${wantUrl}"`);
     if (wantUrlNot) awaitedParts.push(`url_not_contains="${wantUrlNot}"`);
     if (wantBlockerCleared) awaitedParts.push("blocker_cleared=true");
@@ -369,7 +399,14 @@ async function rpcAct(params = {}) {
         if (shouldStopOnError(s, params)) break;
         continue;
       }
-      const waitForLoad = s.wait_for_load !== false;
+      const wflRes = parseOptionalBool(s, "navigate", "wait_for_load", true);
+      if (!wflRes.ok) {
+        allStepResults.push({ index: i, action: "navigate", ok: false, error: wflRes.error });
+        failed = true;
+        if (shouldStopOnError(s, params)) break;
+        continue;
+      }
+      const waitForLoad = wflRes.value;
       const waitMs = parseClampedMs(s.timeout_ms ?? s.wait_ms, 10_000, 500, 20_000);
       let updated = await chrome.tabs.update(tab.id, { url });
       if (waitForLoad && url !== "about:blank") {

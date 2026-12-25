@@ -802,3 +802,78 @@ fn resolve_drag_step_spec_rejects_non_string_selectors_and_negative_coords() {
         );
     }
 }
+
+#[test]
+fn parse_wait_for_and_navigate_reject_invalid_condition_types_and_booleans() {
+    for (bad, needle) in [
+        (
+            json!({"action": "wait_for", "selector": 123, "text": "ok"}),
+            "wait_for 'selector' must be a non-empty string",
+        ),
+        (
+            json!({"action": "wait_for", "selector": "   ", "text": "ok"}),
+            "wait_for 'selector' must be a non-empty string",
+        ),
+        (
+            json!({"action": "wait_for", "text": true}),
+            "wait_for 'text' must be a non-empty string",
+        ),
+        (
+            json!({"action": "wait_for", "text": "   ", "selector": "#ok"}),
+            "wait_for 'text' must be a non-empty string",
+        ),
+        (
+            json!({"action": "wait_for", "url_contains": 42}),
+            "wait_for 'url_contains' must be a non-empty string",
+        ),
+        (
+            json!({"action": "wait_for", "url_not_contains": ["login"]}),
+            "wait_for 'url_not_contains' must be a non-empty string",
+        ),
+        (
+            json!({"action": "wait_for", "selector": "#ready", "blocker_cleared": "true"}),
+            "wait_for 'blocker_cleared' must be a boolean",
+        ),
+        (
+            json!({"action": "wait_for", "blocker_cleared": 1}),
+            "wait_for 'blocker_cleared' must be a boolean",
+        ),
+    ] {
+        let err = parse_wait_for_spec(&bad).unwrap_err().to_string();
+        assert!(
+            err.contains(needle),
+            "expected '{needle}' in '{err}' for {bad}"
+        );
+    }
+
+    let wf_nulls = parse_wait_for_spec(&json!({
+        "action": "wait_for",
+        "selector": null,
+        "text": "Ready",
+        "url_contains": null,
+        "url_not_contains": null,
+        "blocker_cleared": null
+    }))
+    .unwrap();
+    assert_eq!(wf_nulls.text.as_deref(), Some("Ready"));
+    assert!(!wf_nulls.blocker_cleared);
+
+    for bad in [
+        json!({"action": "navigate", "url": "https://example.com", "wait_for_load": "false"}),
+        json!({"action": "navigate", "url": "https://example.com", "wait_for_load": 0}),
+    ] {
+        let err = parse_navigate_spec(&bad).unwrap_err().to_string();
+        assert!(
+            err.contains("navigate 'wait_for_load' must be a boolean"),
+            "expected boolean error in '{err}' for {bad}"
+        );
+    }
+
+    let nav_null = parse_navigate_spec(&json!({
+        "action": "navigate",
+        "url": "https://example.com",
+        "wait_for_load": null
+    }))
+    .unwrap();
+    assert!(nav_null.wait_for_load);
+}

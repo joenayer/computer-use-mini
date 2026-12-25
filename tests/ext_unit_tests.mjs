@@ -3699,6 +3699,75 @@ await testAsync("actions_cdp.js: drag and upload strictly validate numeric refs,
   }
 });
 
+await testAsync("actions.js: wait_for and navigate strictly validate condition strings and booleans", async () => {
+  const { rpcAct } = await import("../extension/lib/actions.js");
+  const prevChrome = globalThis.chrome;
+  try {
+    const fakeTab = { id: 819, url: "https://example.com/beta19", title: "Beta19", status: "complete" };
+    let execCalls = 0;
+    let updateCalls = 0;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+        update: async (_id, info) => {
+          updateCalls += 1;
+          return { ...fakeTab, url: info.url };
+        },
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          return [{ result: { matched: true, ready_state: "complete", url: fakeTab.url, title: fakeTab.title } }];
+        },
+      },
+    };
+
+    for (const [step, pattern] of [
+      [{ action: "wait_for", selector: 123, text: "ok" }, /wait_for 'selector' must be a non-empty string/],
+      [{ action: "wait_for", selector: "   ", text: "ok" }, /wait_for 'selector' must be a non-empty string/],
+      [{ action: "wait_for", text: 42 }, /wait_for 'text' must be a non-empty string/],
+      [{ action: "wait_for", text: "   " }, /wait_for 'text' must be a non-empty string/],
+      [{ action: "wait_for", url_contains: true }, /wait_for 'url_contains' must be a non-empty string/],
+      [{ action: "wait_for", url_not_contains: ["login"] }, /wait_for 'url_not_contains' must be a non-empty string/],
+      [{ action: "wait_for", selector: "#ready", blocker_cleared: "true" }, /wait_for 'blocker_cleared' must be a boolean/],
+      [{ action: "wait_for", blocker_cleared: 1 }, /wait_for 'blocker_cleared' must be a boolean/],
+    ]) {
+      const res = await rpcAct({ tab_id: 819, steps: [step] });
+      assert.equal(res.ok, false, `wait_for must reject ${JSON.stringify(step)}`);
+      assert.match(res.steps[0].error || "", pattern);
+    }
+    assert.equal(execCalls, 0, "invalid wait_for steps must fail fast before executeScript");
+
+    for (const badWfl of ["false", 0, 1, {}]) {
+      const res = await rpcAct({
+        tab_id: 819,
+        steps: [{ action: "navigate", url: "https://example.com/next", wait_for_load: badWfl }],
+      });
+      assert.equal(res.ok, false, `navigate must reject wait_for_load=${JSON.stringify(badWfl)}`);
+      assert.match(res.steps[0].error || "", /navigate 'wait_for_load' must be a boolean/);
+    }
+    assert.equal(updateCalls, 0, "invalid navigate steps must fail fast before chrome.tabs.update");
+
+    // Null optional fields remain accepted as defaults
+    const okWait = await rpcAct({
+      tab_id: 819,
+      steps: [{ action: "wait_for", selector: null, url_contains: "/beta19", blocker_cleared: null }],
+    });
+    assert.equal(okWait.ok, true, `null optionals in wait_for should pass, got ${JSON.stringify(okWait)}`);
+
+    const okNav = await rpcAct({
+      tab_id: 819,
+      steps: [{ action: "navigate", url: "about:blank", wait_for_load: null }],
+    });
+    assert.equal(okNav.ok, true, `null wait_for_load in navigate should pass, got ${JSON.stringify(okNav)}`);
+    assert.equal(updateCalls, 1);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
