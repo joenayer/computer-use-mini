@@ -316,14 +316,33 @@ async function handleEmulateStep(tabId, step, index) {
   return { result: { index, action: "emulate", ok: true }, resetsPostState: false };
 }
 
+function parseBlockUrlsSpec(step) {
+  const s = step || {};
+  if (!Array.isArray(s.patterns)) {
+    return { ok: false, error: "block_urls step requires 'patterns' array" };
+  }
+  const patterns = [];
+  for (let i = 0; i < s.patterns.length; i += 1) {
+    const raw = s.patterns[i];
+    if (typeof raw !== "string" || raw.trim() === "") {
+      return { ok: false, error: `block_urls 'patterns[${i}]' must be a non-empty string` };
+    }
+    patterns.push(raw.trim());
+  }
+  return { ok: true, patterns };
+}
+
 async function handleBlockUrlsStep(tabId, step, index) {
-  const patterns = Array.isArray(step.patterns) ? step.patterns.map(String) : [];
+  const spec = parseBlockUrlsSpec(step);
+  if (!spec.ok) {
+    return { result: { index, action: "block_urls", ok: false, error: spec.error }, resetsPostState: false };
+  }
   await ensureDebuggerAttached(tabId);
   const target = { tabId };
   await chrome.debugger.sendCommand(target, "Network.enable", {});
-  await chrome.debugger.sendCommand(target, "Network.setBlockedURLs", { urls: patterns });
+  await chrome.debugger.sendCommand(target, "Network.setBlockedURLs", { urls: spec.patterns });
   return {
-    result: { index, action: "block_urls", count: patterns.length, ok: true },
+    result: { index, action: "block_urls", count: spec.patterns.length, ok: true },
     resetsPostState: false,
   };
 }
@@ -507,10 +526,28 @@ async function handleDragStep(tabId, step, index, opts = {}) {
   }
 }
 
+function parseDialogSpec(step) {
+  const s = step || {};
+  if (s.accept !== undefined && s.accept !== null && typeof s.accept !== "boolean") {
+    return { ok: false, error: "dialog 'accept' must be a boolean" };
+  }
+  if (s.prompt_text !== undefined && s.prompt_text !== null && typeof s.prompt_text !== "string") {
+    return { ok: false, error: "dialog 'prompt_text' must be a string" };
+  }
+  return {
+    ok: true,
+    accept: typeof s.accept === "boolean" ? s.accept : true,
+    promptText: typeof s.prompt_text === "string" ? s.prompt_text : undefined,
+  };
+}
+
 async function handleDialogStep(tabId, step, index) {
-  const accept = typeof step.accept === "boolean" ? step.accept : true;
-  const dlgParams = { accept };
-  if (typeof step.prompt_text === "string") dlgParams.promptText = step.prompt_text;
+  const spec = parseDialogSpec(step);
+  if (!spec.ok) {
+    return { result: { index, action: "dialog", ok: false, error: spec.error }, resetsPostState: false };
+  }
+  const dlgParams = { accept: spec.accept };
+  if (spec.promptText !== undefined) dlgParams.promptText = spec.promptText;
   try {
     await withDebugger(tabId, async (target) => {
       await chrome.debugger.sendCommand(target, "Page.enable", {});
@@ -523,7 +560,7 @@ async function handleDialogStep(tabId, step, index) {
     }
     throw err;
   }
-  return { result: { index, action: "dialog", accept, ok: true }, resetsPostState: true };
+  return { result: { index, action: "dialog", accept: spec.accept, ok: true }, resetsPostState: true };
 }
 
 function buildUploadCheckExpr(sel, force = false) {

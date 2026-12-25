@@ -2981,9 +2981,54 @@ else
   fail "58/58: CDP/MV3 navigate & emulate validation parity + waitForTabComplete finite guard check failed"
 fi
 
+if ACT10_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+ops = (root / "src/browser/act_cdp_ops.rs").read_text()
+actions_cdp = (root / "extension/lib/actions_cdp.js").read_text()
+
+errors = []
+for needle in ("pub(super) fn parse_block_urls_spec(", "pub(super) fn parse_dialog_spec("):
+    if needle not in classify:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{needle}`")
+for needle in ("parse_block_urls_spec(ctx.step)", "parse_dialog_spec(ctx.step)"):
+    if needle not in ops:
+        errors.append(f"src/browser/act_cdp_ops.rs missing `{needle}`")
+bu_m = re.search(r"async function handleBlockUrlsStep\(.*?\n\}", actions_cdp, re.S)
+if (
+    "function parseBlockUrlsSpec(" not in actions_cdp
+    or not bu_m
+    or "parseBlockUrlsSpec(step)" not in bu_m.group(0)
+    or bu_m.group(0).index("parseBlockUrlsSpec(step)") > bu_m.group(0).index("ensureDebuggerAttached")
+):
+    errors.append("extension/lib/actions_cdp.js handleBlockUrlsStep must validate via parseBlockUrlsSpec(step) before ensureDebuggerAttached")
+dlg_m = re.search(r"async function handleDialogStep\(.*?\n\}", actions_cdp, re.S)
+if (
+    "function parseDialogSpec(" not in actions_cdp
+    or not dlg_m
+    or "parseDialogSpec(step)" not in dlg_m.group(0)
+    or dlg_m.group(0).index("parseDialogSpec(step)") > dlg_m.group(0).index("withDebugger")
+):
+    errors.append("extension/lib/actions_cdp.js handleDialogStep must validate via parseDialogSpec(step) before withDebugger")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 block_urls & dialog strict spec validation parity verified")
+PY
+)"; then
+  pass "59/59: CDP/MV3 block_urls & dialog strict spec validation parity ($ACT10_OUT)"
+else
+  fail "59/59: CDP/MV3 block_urls & dialog strict spec validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 58 guardrails PASSED."
+echo "All 59 guardrails PASSED."
 

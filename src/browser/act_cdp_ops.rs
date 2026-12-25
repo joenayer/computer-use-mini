@@ -604,13 +604,9 @@ impl BrowserEngine {
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        let accept = ctx
-            .step
-            .get("accept")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let mut p = json!({"accept": accept});
-        if let Some(pt) = ctx.step.get("prompt_text").and_then(|v| v.as_str()) {
+        let spec = parse_dialog_spec(ctx.step)?;
+        let mut p = json!({"accept": spec.accept});
+        if let Some(pt) = spec.prompt_text {
             p["promptText"] = json!(pt);
         }
         let dlg_res = self
@@ -625,7 +621,7 @@ impl BrowserEngine {
         match dlg_res {
             Ok(_) => {
                 sess.clear_pending_dialog();
-                Ok(json!({"action": "dialog", "accept": accept, "ok": true}))
+                Ok(json!({"action": "dialog", "accept": spec.accept, "ok": true}))
             }
             Err(e) => {
                 if e.to_string().contains("No dialog is showing") {
@@ -718,16 +714,7 @@ impl BrowserEngine {
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        let patterns: Vec<String> = ctx
-            .step
-            .get("patterns")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let patterns = parse_block_urls_spec(ctx.step)?;
         self.call_tab_cdp(
             ctx.profile,
             ctx.tab_id,
