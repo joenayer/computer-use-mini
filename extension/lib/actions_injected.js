@@ -579,6 +579,15 @@ function injectedExecuteSteps(steps) {
   const preState = captureDomState();
   const results = [];
   const pushStaleRef = (idx, act, target) => results.push({ index: idx, action: act, ok: false, stale_ref: true, candidate_count: target.candidate_count, error: target.reason });
+  const readStrField = (s, keys, act) => {
+    for (const k of keys) {
+      if (s[k] !== undefined && s[k] !== null) {
+        if (typeof s[k] !== "string") throw new Error(`${act} '${k}' must be a string`);
+        return s[k];
+      }
+    }
+    throw new Error(`missing ${keys.map((k) => `'${k}'`).join(" or ")} for ${act}`);
+  };
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i] || {};
@@ -648,11 +657,12 @@ function injectedExecuteSteps(steps) {
         }
         results.push(withMeta({ index: i, action, ok: true, x: pt.x, y: pt.y }));
       } else if (action === "fill") {
+        const strVal = readStrField(step, ["value", "text"], "fill");
         const tagU = (el.tagName || "").toUpperCase();
         const inpType = (el.type || "").toLowerCase();
         const elRole = ((el.getAttribute && el.getAttribute("role")) || "").toLowerCase();
         if ((tagU === "INPUT" && (inpType === "checkbox" || inpType === "radio")) || elRole === "checkbox" || elRole === "switch") {
-          const norm = String(step.value ?? step.text ?? "").trim().toLowerCase();
+          const norm = strVal.trim().toLowerCase();
           const desired = /^(true|1|yes|on|checked)$/.test(norm) ? true : /^(false|0|no|off|unchecked)$/.test(norm) ? false : null;
           if (desired !== null) {
             const curr = el.checked === true || (el.getAttribute && el.getAttribute("aria-checked") === "true");
@@ -664,7 +674,6 @@ function injectedExecuteSteps(steps) {
         }
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
-        const strVal = String(step.value ?? step.text ?? "");
         setNativeValue(el, strVal, true);
         let actual = "", verified = false;
         if (el.isContentEditable) {
@@ -685,9 +694,9 @@ function injectedExecuteSteps(steps) {
           results.push(withMeta({ index: i, action, ok: true, verified: false, fallback_needed: true, actual_len: actual.length }));
         }
       } else if (action === "type") {
+        const text = readStrField(step, ["text", "value"], "type");
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         if (typeof el.focus === "function") el.focus();
-        const text = String(step.text ?? step.value ?? "");
         let acc = step.clear ? "" : String(el.isContentEditable ? el.textContent || "" : el.value || "");
         for (const ch of text) {
           acc += ch;
@@ -699,8 +708,8 @@ function injectedExecuteSteps(steps) {
         if (step.submit) dispatchKey(el, "Enter", step);
         results.push(withMeta({ index: i, action, ok: true }));
       } else if (action === "select") {
+        const want = readStrField(step, ["value", "text", "label"], "select");
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-        const want = String(step.value ?? step.text ?? step.label ?? "");
         const wantLower = want.trim().toLowerCase();
         const matchTier = (items, getFields) => {
           for (let tier = 0; tier < 3; tier++) {

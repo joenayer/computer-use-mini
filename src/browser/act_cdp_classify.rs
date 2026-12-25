@@ -493,3 +493,30 @@ pub(super) fn parse_dialog_spec(step: &Value) -> Result<DialogSpec> {
         prompt_text,
     })
 }
+
+pub(super) fn parse_text_input_value<'a>(step: &'a Value, action: &str) -> Result<&'a str> {
+    let keys: [&str; 2] = if action == "fill" {
+        ["value", "text"]
+    } else {
+        ["text", "value"]
+    };
+    for key in keys {
+        if let Some(v) = step.get(key).filter(|v| !v.is_null()) {
+            return v
+                .as_str()
+                .ok_or_else(|| anyhow!("{action} '{key}' must be a string"));
+        }
+    }
+    Err(anyhow!("missing 'text' or 'value' for {action}"))
+}
+
+pub(super) fn parse_select_value(step: &Value) -> Result<&str> {
+    for key in ["value", "text", "label"] {
+        if let Some(v) = step.get(key).filter(|v| !v.is_null()) {
+            return v
+                .as_str()
+                .ok_or_else(|| anyhow!("select '{key}' must be a string"));
+        }
+    }
+    Err(anyhow!("missing 'value', 'text', or 'label' for select"))
+}

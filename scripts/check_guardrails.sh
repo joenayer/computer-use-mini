@@ -3026,9 +3026,53 @@ else
   fail "59/59: CDP/MV3 block_urls & dialog strict spec validation parity check failed"
 fi
 
+if ACT11_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+steps = (root / "src/browser/act_steps.rs").read_text()
+inj = (root / "extension/lib/actions_injected.js").read_text()
+
+errors = []
+for needle in ("pub(super) fn parse_text_input_value<", "pub(super) fn parse_select_value("):
+    if needle not in classify:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{needle}`")
+for needle in ("parse_text_input_value(ctx.step, action)", "parse_select_value(ctx.step)"):
+    if needle not in steps:
+        errors.append(f"src/browser/act_steps.rs missing `{needle}`")
+for needle in (
+    "const readStrField = (s, keys, act) => {",
+    'readStrField(step, ["value", "text"], "fill")',
+    'readStrField(step, ["text", "value"], "type")',
+    'readStrField(step, ["value", "text", "label"], "select")',
+):
+    if needle not in inj:
+        errors.append(f"extension/lib/actions_injected.js missing `{needle}`")
+for forbidden in (
+    'String(step.value ?? step.text ?? "")',
+    'String(step.text ?? step.value ?? "")',
+    'String(step.value ?? step.text ?? step.label ?? "")',
+):
+    if forbidden in inj:
+        errors.append(f"extension/lib/actions_injected.js must not silently coerce via `{forbidden}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 fill/type/select strict string payload validation parity verified")
+PY
+)"; then
+  pass "60/60: CDP/MV3 fill/type/select strict string payload validation parity ($ACT11_OUT)"
+else
+  fail "60/60: CDP/MV3 fill/type/select strict string payload validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 59 guardrails PASSED."
+echo "All 60 guardrails PASSED."
 

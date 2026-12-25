@@ -3359,6 +3359,132 @@ await testAsync("actions_cdp.js: block_urls and dialog reject malformed inputs w
   }
 });
 
+// 62. Beta 15: fill, type, and select strict payload validation (no silent "" or coercion)
+await test("Beta 15: fill, type, and select reject missing/null/non-string payloads without mutating DOM", () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  try {
+    const dispatched = [];
+    const makeEl = (tag, extra = {}) => ({
+      tagName: tag,
+      nodeType: 1,
+      isConnected: true,
+      disabled: false,
+      style: {},
+      value: extra.value ?? "",
+      textContent: extra.textContent ?? "",
+      scrollIntoView() {},
+      focus() {},
+      matches() { return false; },
+      getAttribute() { return null; },
+      hasAttribute() { return false; },
+      dispatchEvent(ev) { dispatched.push(ev.type); return true; },
+      ...extra,
+    });
+    const inputEl = makeEl("INPUT", { type: "text", value: "keep-me" });
+    const selectEl = makeEl("SELECT", {
+      selectedIndex: 1,
+      value: "us",
+      options: [
+        { value: "", text: "-- Select --", label: "-- Select --" },
+        { value: "us", text: "United States", label: "United States" },
+        { value: "ca", text: "Canada", label: "Canada" },
+      ],
+    });
+    const refMap = new Map([["1", inputEl], ["2", selectEl]]);
+    class FakeEvent { constructor(type, opts) { this.type = type; Object.assign(this, opts); } }
+    const fakeWin = {
+      __mcpRefMap: refMap,
+      Event: FakeEvent,
+      InputEvent: FakeEvent,
+      KeyboardEvent: FakeEvent,
+      HTMLInputElement: { prototype: {} },
+      HTMLTextAreaElement: { prototype: {} },
+      HTMLSelectElement: { prototype: {} },
+      getComputedStyle() { return { display: "block", visibility: "visible", opacity: "1" }; },
+    };
+    const fakeDoc = {
+      title: "Test",
+      body: { textContent: "" },
+      activeElement: inputEl,
+      getElementsByTagName() { return []; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+    globalThis.window = fakeWin;
+    globalThis.document = fakeDoc;
+    globalThis.location = { href: "https://example.test/form" };
+
+    // 1. fill rejects missing/null/non-string without mutating inputEl.value
+    for (const badStep of [
+      { action: "fill", ref: 1 },
+      { action: "fill", ref: 1, value: null, text: null },
+      { action: "fill", ref: 1, value: 123 },
+      { action: "fill", ref: 1, value: true },
+      { action: "fill", ref: 1, value: { a: 1 } },
+      { action: "fill", ref: 1, text: [] },
+    ]) {
+      const res = injectedExecuteSteps([badStep]);
+      assert.equal(res.ok, false, `fill must reject ${JSON.stringify(badStep)}`);
+      assert.equal(res.steps[0].ok, false);
+      assert.ok(res.steps[0].error);
+      assert.equal(inputEl.value, "keep-me", `fill must not mutate input for ${JSON.stringify(badStep)}`);
+    }
+    // fill null-shadowed alias + explicit empty string
+    const fillAlias = injectedExecuteSteps([{ action: "fill", ref: 1, value: null, text: "hello" }]);
+    assert.equal(fillAlias.ok, true);
+    assert.equal(inputEl.value, "hello");
+    const fillEmpty = injectedExecuteSteps([{ action: "fill", ref: 1, value: "" }]);
+    assert.equal(fillEmpty.ok, true);
+    assert.equal(inputEl.value, "");
+
+    // 2. type rejects missing/null/non-string without mutating inputEl.value
+    inputEl.value = "base";
+    for (const badStep of [
+      { action: "type", ref: 1 },
+      { action: "type", ref: 1, text: null, value: null },
+      { action: "type", ref: 1, text: 42 },
+      { action: "type", ref: 1, value: false },
+      { action: "type", ref: 1, text: {} },
+    ]) {
+      const res = injectedExecuteSteps([badStep]);
+      assert.equal(res.ok, false, `type must reject ${JSON.stringify(badStep)}`);
+      assert.equal(inputEl.value, "base", `type must not mutate input for ${JSON.stringify(badStep)}`);
+    }
+    const typeAlias = injectedExecuteSteps([{ action: "type", ref: 1, text: null, value: "!" }]);
+    assert.equal(typeAlias.ok, true);
+    assert.equal(inputEl.value, "base!");
+
+    // 3. select rejects missing/null/non-string even when <option value=""> exists
+    for (const badStep of [
+      { action: "select", ref: 2 },
+      { action: "select", ref: 2, value: null, text: null, label: null },
+      { action: "select", ref: 2, value: 123 },
+      { action: "select", ref: 2, text: true },
+      { action: "select", ref: 2, label: {} },
+    ]) {
+      const res = injectedExecuteSteps([badStep]);
+      assert.equal(res.ok, false, `select must reject ${JSON.stringify(badStep)}`);
+      assert.equal(selectEl.selectedIndex, 1, `select must not change selection for ${JSON.stringify(badStep)}`);
+    }
+    const selAlias = injectedExecuteSteps([{ action: "select", ref: 2, value: null, text: null, label: "Canada" }]);
+    assert.equal(selAlias.ok, true);
+    assert.equal(selectEl.selectedIndex, 2);
+    assert.equal(selectEl.value, "ca");
+    const selByText = injectedExecuteSteps([{ action: "select", ref: 2, value: null, text: "-- Select --" }]);
+    assert.equal(selByText.ok, true);
+    assert.equal(selectEl.selectedIndex, 0);
+    const selEmpty = injectedExecuteSteps([{ action: "select", ref: 2, value: "" }]);
+    assert.equal(selEmpty.ok, false);
+    assert.match(selEmpty.steps[0].error, /not found/i);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
