@@ -2876,7 +2876,7 @@ if not wait_for_m:
     errors.append("extension/lib/actions.js missing handleWaitFor block")
 else:
     wf = wait_for_m.group(0)
-    if "Number.isFinite(rawTimeout)" not in wf or "blocked_by_dialog: true" not in wf:
+    if ("Number.isFinite(rawTimeout)" not in wf and "parseClampedMs(" not in wf) or "blocked_by_dialog: true" not in wf:
         errors.append("extension/lib/actions.js handleWaitFor must guard NaN timeout_ms and short-circuit on activeDialogs")
 
 if errors:
@@ -2891,9 +2891,56 @@ else
   fail "56/56: CDP dialog_opened object helper & MV3 wait_for dialog/NaN parity check failed"
 fi
 
+if ACT8_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+steps = (root / "src/browser/act_steps.rs").read_text()
+actions_js = (root / "extension/lib/actions.js").read_text()
+
+errors = []
+for needle in ("pub(super) fn parse_wait_for_spec(", "pub(super) fn parse_wait_ms(", ".clamp(100, max_timeout)", "!s.trim().is_empty()"):
+    if needle not in classify:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{needle}`")
+for needle in ("parse_wait_for_spec(ctx.step)", "parse_wait_ms(step)"):
+    if needle not in steps:
+        errors.append(f"src/browser/act_steps.rs missing `{needle}`")
+helper_m = re.search(r"const parseClampedMs =.*?\n  \};", actions_js, re.S)
+if not helper_m:
+    errors.append("extension/lib/actions.js missing parseClampedMs helper block")
+else:
+    hb = helper_m.group(0)
+    if 'rawVal.trim() !== ""' not in hb or "Number.isFinite(rawNum)" not in hb:
+        errors.append("extension/lib/actions.js parseClampedMs must reject blank strings and check Number.isFinite(rawNum)")
+for label, pat in (
+    ("handleWaitFor", r"const handleWaitFor = async \(s, index\) => \{.*?\n  \};"),
+    ("navigate", r'if \(action === "navigate"\) \{.*?\n    \}'),
+    ("wait_ms", r'if \(action === "wait_ms"\) \{.*?\n    \}'),
+):
+    m = re.search(pat, actions_js, re.S)
+    if not m or "parseClampedMs(" not in m.group(0):
+        errors.append(f"extension/lib/actions.js `{label}` block must call parseClampedMs(")
+for forbidden in ("Number(s.timeout_ms", "Number(s.wait_ms", "Number(s.ms"):
+    if forbidden in actions_js:
+        errors.append(f"extension/lib/actions.js must not call raw `{forbidden}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP wait_for/wait_ms spec parity & MV3 parseClampedMs timeout guards verified")
+PY
+)"; then
+  pass "57/57: CDP wait_for/wait_ms spec parity & MV3 parseClampedMs timeout guards ($ACT8_OUT)"
+else
+  fail "57/57: CDP wait_for/wait_ms spec parity & MV3 parseClampedMs timeout guards check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 56 guardrails PASSED."
+echo "All 57 guardrails PASSED."
 

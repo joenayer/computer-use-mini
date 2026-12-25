@@ -3005,6 +3005,86 @@ await testAsync("actions.js: wait_for short-circuits on activeDialogs and guards
   }
 });
 
+await testAsync("actions.js: wait_ms and navigate guard NaN/empty/boolean/array timeout values", async () => {
+  const prevChrome = globalThis.chrome;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const recordedDelays = [];
+  try {
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      recordedDelays.push(delay);
+      return origSetTimeout(() => fn(...args), 0);
+    };
+    globalThis.clearTimeout = (id) => origClearTimeout(id);
+
+    const fakeTab = { id: 809, url: "https://example.com/start", title: "Start", status: "complete" };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => ({ ...fakeTab }),
+        query: async () => [{ ...fakeTab }],
+        update: async (_id, props) => {
+          fakeTab.url = props.url || fakeTab.url;
+          fakeTab.status = "loading";
+          return { ...fakeTab };
+        },
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+        onRemoved: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: async () => [{ result: { ok: true } }],
+      },
+    };
+
+    // 1. wait_ms must never produce NaN waited_ms on malformed inputs, and must clamp bounds + truncate floats
+    for (const badMs of ["bad", "", "   ", false, true, [], {}, null, undefined, Infinity, -Infinity]) {
+      recordedDelays.length = 0;
+      const res = await rpcAct({ tab_id: 809, steps: [{ action: "wait_ms", ms: badMs }] });
+      assert.equal(res.ok, true);
+      assert.equal(res.steps[0].waited_ms, 250, `expected fallback 250 for ms=${JSON.stringify(badMs)}, got ${res.steps[0].waited_ms}`);
+      assert.deepEqual(recordedDelays, [250], `setTimeout must receive finite 250 for ms=${JSON.stringify(badMs)}`);
+    }
+    const negRes = await rpcAct({ tab_id: 809, steps: [{ action: "wait_ms", ms: -50 }] });
+    assert.equal(negRes.ok, true);
+    assert.equal(negRes.steps[0].waited_ms, 0);
+
+    const capRes = await rpcAct({ tab_id: 809, steps: [{ action: "wait_ms", ms: 999_999 }] });
+    assert.equal(capRes.ok, true);
+    assert.equal(capRes.steps[0].waited_ms, 15_000);
+
+    const aliasRes = await rpcAct({ tab_id: 809, steps: [{ action: "wait_ms", wait_ms: 12.7 }] });
+    assert.equal(aliasRes.ok, true);
+    assert.equal(aliasRes.steps[0].waited_ms, 12);
+
+    // 2. navigate with malformed timeout_ms must pass finite 10_000 fallback (never NaN) to waitForTabComplete
+    recordedDelays.length = 0;
+    const navRes = await rpcAct({
+      tab_id: 809,
+      steps: [{ action: "navigate", url: "https://example.com/next", timeout_ms: "bad" }],
+    });
+    assert.equal(navRes.ok, true);
+    assert.equal(navRes.steps[0].url, "https://example.com/next");
+    assert.ok(
+      recordedDelays.includes(10_000) && recordedDelays.every((d) => Number.isFinite(d)),
+      `navigate must pass finite 10_000 timeout to waitForTabComplete, got ${JSON.stringify(recordedDelays)}`
+    );
+
+    // 3. navigate respects wait_ms alias and clamps to [500, 20_000]
+    recordedDelays.length = 0;
+    await rpcAct({
+      tab_id: 809,
+      steps: [{ action: "navigate", url: "https://example.com/alias", wait_ms: 1500 }],
+    });
+    assert.ok(
+      recordedDelays.includes(1500),
+      `navigate wait_ms alias must pass 1500, got ${JSON.stringify(recordedDelays)}`
+    );
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

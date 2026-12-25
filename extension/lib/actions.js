@@ -196,6 +196,16 @@ async function rpcAct(params = {}) {
     return { execRes: currentExecRes, stepRes: currentStepRes, contextNavHandled: false };
   };
 
+  const parseClampedMs = (rawVal, fallback, min, max) => {
+    const rawNum =
+      typeof rawVal === "number"
+        ? rawVal
+        : typeof rawVal === "string" && rawVal.trim() !== ""
+          ? Number(rawVal)
+          : Number.NaN;
+    return Number.isFinite(rawNum) ? Math.max(min, Math.min(Math.trunc(rawNum), max)) : fallback;
+  };
+
   const handleWaitFor = async (s, index) => {
     const wantSel = s.selector || null;
     const wantText = s.text ? String(s.text).toLowerCase() : null;
@@ -203,16 +213,7 @@ async function rpcAct(params = {}) {
     const wantUrlNot = s.url_not_contains ? String(s.url_not_contains) : null;
     const wantBlockerCleared = s.blocker_cleared === true;
     const maxTimeout = wantBlockerCleared || wantUrlNot ? 120_000 : 20_000;
-    const rawTimeoutVal = s.timeout_ms ?? s.ms;
-    const rawTimeout =
-      typeof rawTimeoutVal === "number"
-        ? rawTimeoutVal
-        : typeof rawTimeoutVal === "string" && rawTimeoutVal.trim() !== ""
-          ? Number(rawTimeoutVal)
-          : Number.NaN;
-    const timeoutMs = Number.isFinite(rawTimeout)
-      ? Math.max(100, Math.min(rawTimeout, maxTimeout))
-      : 5_000;
+    const timeoutMs = parseClampedMs(s.timeout_ms ?? s.ms, 5_000, 100, maxTimeout);
 
     if (!wantSel && !wantText && !wantUrl && !wantUrlNot && !wantBlockerCleared) {
       return {
@@ -369,7 +370,7 @@ async function rpcAct(params = {}) {
         continue;
       }
       const waitForLoad = s.wait_for_load !== false;
-      const waitMs = Math.max(500, Math.min(Number(s.timeout_ms ?? s.wait_ms ?? 10_000), 20_000));
+      const waitMs = parseClampedMs(s.timeout_ms ?? s.wait_ms, 10_000, 500, 20_000);
       let updated = await chrome.tabs.update(tab.id, { url });
       if (waitForLoad && url !== "about:blank") {
         const loaded = await waitForTabComplete(tab.id, waitMs);
@@ -402,7 +403,7 @@ async function rpcAct(params = {}) {
     }
 
     if (action === "wait_ms") {
-      const ms = Math.max(0, Math.min(Number(s.ms ?? s.wait_ms ?? 250), 15_000));
+      const ms = parseClampedMs(s.ms ?? s.wait_ms, 250, 0, 15_000);
       await sleepMs(ms);
       await refreshTabState();
       if (tab?.status === "loading" && (hasMoreSteps || wantObserve)) {
