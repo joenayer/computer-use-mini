@@ -1,5 +1,7 @@
 #[path = "cli_doctor.rs"]
 mod cli_doctor;
+#[path = "cli_mcp_toml.rs"]
+mod cli_mcp_toml;
 #[path = "cli_mcp_write.rs"]
 mod cli_mcp_write;
 
@@ -10,9 +12,9 @@ use std::time::Duration;
 
 pub(crate) use cli_doctor::{detect_browser_binary, parse_doctor_args, run_doctor};
 pub(crate) use cli_mcp_write::{
-    apply_mcp_config_write, default_client_config_path, format_connect_list_json,
-    format_connect_list_table, inspect_all_clients, remove_mcp_config_entry,
-    rollback_mcp_config_write, DEFAULT_MCP_SERVER_NAME,
+    apply_mcp_config_write, default_client_config_path, export_mcp_json_write,
+    format_connect_list_json, format_connect_list_table, inspect_all_clients,
+    remove_mcp_config_entry, rollback_mcp_config_write, DEFAULT_MCP_SERVER_NAME,
 };
 
 #[cfg(test)]
@@ -26,6 +28,7 @@ pub(crate) enum McpClient {
     Vscode,
     Gemini,
     Codex,
+    Antigravity,
     Opencode,
     Windsurf,
     Zed,
@@ -33,13 +36,14 @@ pub(crate) enum McpClient {
 }
 
 impl McpClient {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Claude,
         Self::ClaudeCode,
         Self::Cursor,
         Self::Vscode,
         Self::Gemini,
         Self::Codex,
+        Self::Antigravity,
         Self::Opencode,
         Self::Windsurf,
         Self::Zed,
@@ -47,7 +51,7 @@ impl McpClient {
     ];
 
     pub(crate) const SUPPORTED_LIST: &'static str =
-        "claude, claude-code, cursor, vscode, gemini, codex, opencode, windsurf, zed, cline";
+        "claude, claude-code, cursor, vscode, gemini, codex, antigravity, opencode, windsurf, zed, cline";
 
     pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -57,6 +61,7 @@ impl McpClient {
             "vscode" | "vs-code" => Ok(Self::Vscode),
             "gemini" => Ok(Self::Gemini),
             "codex" | "codex-cli" => Ok(Self::Codex),
+            "antigravity" | "anti-gravity" => Ok(Self::Antigravity),
             "opencode" | "open-code" => Ok(Self::Opencode),
             "windsurf" => Ok(Self::Windsurf),
             "zed" => Ok(Self::Zed),
@@ -76,11 +81,16 @@ impl McpClient {
             Self::Vscode => "vscode",
             Self::Gemini => "gemini",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
             Self::Opencode => "opencode",
             Self::Windsurf => "windsurf",
             Self::Zed => "zed",
             Self::Cline => "cline",
         }
+    }
+
+    pub(crate) fn is_toml_config(self) -> bool {
+        matches!(self, Self::Codex)
     }
 
     pub(crate) fn config_section_key(self) -> &'static str {
@@ -93,6 +103,7 @@ impl McpClient {
             | Self::Cursor
             | Self::Gemini
             | Self::Codex
+            | Self::Antigravity
             | Self::Windsurf
             | Self::Cline => "mcpServers",
         }
@@ -117,6 +128,7 @@ pub(crate) struct ConnectArgs {
     pub port: Option<u16>,
     pub dry_run: bool,
     pub output: Option<PathBuf>,
+    pub export_mcp_json: Option<PathBuf>,
     pub server_name: Option<String>,
     pub json: bool,
     pub help: bool,
@@ -319,6 +331,15 @@ pub(crate) fn parse_connect_args(
                 anyhow::bail!("--output requires a non-empty file path");
             }
             out.output = Some(PathBuf::from(trimmed));
+        } else if let Some(v) = take_flag_value(args, &mut i, "--export-mcp-json", "<path>")? {
+            if out.export_mcp_json.is_some() {
+                anyhow::bail!("duplicate --export-mcp-json flag");
+            }
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("--export-mcp-json requires a non-empty file path");
+            }
+            out.export_mcp_json = Some(PathBuf::from(trimmed));
         } else if let Some(v) = take_flag_value(args, &mut i, "--server-name", "<name>")? {
             if out.server_name.is_some() {
                 anyhow::bail!("duplicate --server-name flag");
@@ -366,9 +387,9 @@ pub(crate) fn parse_connect_args(
         }
         return Ok(out);
     }
-    if out.client.is_none() {
+    if out.client.is_none() && out.export_mcp_json.is_none() {
         anyhow::bail!(
-            "connect requires a client target: <{}> (or pass --list). Example: mini-mcpd connect cursor",
+            "connect requires a client target: <{}> (or pass --list or --export-mcp-json <path>). Example: mini-mcpd connect cursor",
             McpClient::SUPPORTED_LIST
         );
     }
@@ -642,7 +663,9 @@ pub(crate) fn build_mcp_config_entry(
 ) -> (&'static str, Value) {
     match client {
         Some(McpClient::Vscode) => ("servers", json!({"type": "http", "url": url})),
-        Some(McpClient::Cursor) => ("mcpServers", json!({"url": url})),
+        Some(McpClient::Cursor) | Some(McpClient::Antigravity) => {
+            ("mcpServers", json!({"url": url}))
+        }
         Some(McpClient::Gemini) => ("mcpServers", json!({"httpUrl": url})),
         Some(McpClient::Opencode) => (
             "mcp",

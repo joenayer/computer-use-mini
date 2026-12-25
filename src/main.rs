@@ -568,7 +568,9 @@ fn format_client_host(host: &str) -> String {
 pub(crate) fn configured_port() -> u16 {
     std::env::var("MINI_MCP_PORT")
         .ok()
-        .and_then(|s| s.parse().ok())
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|&p| p > 0)
+        .or_else(policy::read_persisted_listen_port)
         .unwrap_or(DEFAULT_MCP_PORT)
 }
 

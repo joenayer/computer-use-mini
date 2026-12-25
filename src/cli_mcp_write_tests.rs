@@ -170,37 +170,41 @@ fn apply_write_creates_merges_backs_up_and_is_idempotent() {
 }
 
 #[test]
-fn default_client_paths_cover_all_ten_clients() {
+fn default_client_paths_cover_all_eleven_clients() {
     let home = PathBuf::from("/tmp/fakehome");
     let xdg = Some(PathBuf::from("/tmp/fakexdg"));
-    for client in [
-        McpClient::Claude,
-        McpClient::ClaudeCode,
-        McpClient::Cursor,
-        McpClient::Vscode,
-        McpClient::Gemini,
-        McpClient::Codex,
-        McpClient::Opencode,
-        McpClient::Windsurf,
-        McpClient::Zed,
-        McpClient::Cline,
-    ] {
+    for client in McpClient::ALL {
         let p = default_client_config_path_with_env(client, &home, xdg.clone(), None);
+        let expected_ext = if client.is_toml_config() {
+            "toml"
+        } else {
+            "json"
+        };
         assert!(
-            p.extension().and_then(|e| e.to_str()) == Some("json"),
-            "expected .json path for {:?}, got {}",
+            p.extension().and_then(|e| e.to_str()) == Some(expected_ext),
+            "expected .{expected_ext} path for {:?}, got {}",
             client,
             p.display()
         );
     }
     assert_eq!(
-        default_client_config_path_with_env(McpClient::ClaudeCode, &home, xdg, None),
+        default_client_config_path_with_env(McpClient::ClaudeCode, &home, xdg.clone(), None),
         home.join(".claude.json")
+    );
+    assert_eq!(
+        default_client_config_path_with_env(McpClient::Codex, &home, xdg.clone(), None),
+        home.join(".codex").join("config.toml")
+    );
+    assert_eq!(
+        default_client_config_path_with_env(McpClient::Antigravity, &home, xdg, None),
+        home.join(".gemini")
+            .join("antigravity")
+            .join("mcp_config.json")
     );
 }
 
 #[test]
-fn connect_roundtrip_rollback_and_disconnect_across_all_ten_clients() {
+fn connect_roundtrip_rollback_and_disconnect_across_all_json_clients() {
     let tmp = std::env::temp_dir().join(format!(
         "mini-mcpd-connect-roundtrip-{}",
         std::process::id()
@@ -215,7 +219,7 @@ fn connect_roundtrip_rollback_and_disconnect_across_all_ten_clients() {
         McpClient::Cursor,
         McpClient::Vscode,
         McpClient::Gemini,
-        McpClient::Codex,
+        McpClient::Antigravity,
         McpClient::Opencode,
         McpClient::Windsurf,
         McpClient::Zed,
@@ -382,7 +386,7 @@ fn file_lock_guard_blocks_concurrent_writer_and_cleans_up_on_drop() {
 
 #[test]
 fn inspect_client_config_reports_all_states_without_leaking_secrets() {
-    assert_eq!(McpClient::ALL.len(), 10);
+    assert_eq!(McpClient::ALL.len(), 11);
 
     let tmp = std::env::temp_dir().join(format!(
         "mini-mcpd-inspect-test-{}",
@@ -439,7 +443,11 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
         "{not valid json \"url\":\"https://example.invalid/mcp-MALFORMED-SECRET-777\"",
     )
     .unwrap();
-    let broken = inspect_client_config(&invalid_cfg, McpClient::Codex, DEFAULT_MCP_SERVER_NAME);
+    let broken = inspect_client_config(
+        &invalid_cfg,
+        McpClient::Antigravity,
+        DEFAULT_MCP_SERVER_NAME,
+    );
     assert_eq!(broken.status, ClientStatus::Error);
     assert!(broken
         .detail
@@ -529,10 +537,10 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
             .contains("backup path"));
     }
 
-    // Verify all 10 McpClient::ALL entries have unique canonical names
+    // Verify all 11 McpClient::ALL entries have unique canonical names
     let unique_names: std::collections::BTreeSet<&str> =
         McpClient::ALL.iter().map(|c| c.as_str()).collect();
-    assert_eq!(unique_names.len(), 10);
+    assert_eq!(unique_names.len(), 11);
 
     // Formatters must summarize counts, render detail, and never leak capability secret URLs
     let items = vec![not_found, detected, configured, connected, broken];
@@ -564,6 +572,76 @@ fn inspect_client_config_reports_all_states_without_leaking_secrets() {
     let clean_json = format_connect_list_json(&clean_items, DEFAULT_MCP_SERVER_NAME);
     assert_eq!(clean_json["ok"], serde_json::json!(true));
     assert_eq!(clean_json["summary"]["error"], serde_json::json!(0));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn codex_config_toml_roundtrip_disconnect_rollback_and_export_mcp_json() {
+    let tmp = std::env::temp_dir().join(format!(
+        "mini-mcpd-codex-toml-test-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let codex_cfg = tmp.join("config.toml");
+    let initial = "# Codex settings\nmodel = \"o4-mini\"\n\n[mcp_servers.other]\nurl = \"http://127.0.0.1:9999/mcp\"\n";
+    std::fs::write(&codex_cfg, initial).unwrap();
+
+    let url = "http://127.0.0.1:8795/mcp-codex-secret";
+    let res = apply_mcp_config_write(
+        &codex_cfg,
+        McpClient::Codex,
+        DEFAULT_MCP_SERVER_NAME,
+        url,
+        false,
+    )
+    .unwrap();
+    assert!(res.changed);
+    assert!(res.backup_path.is_some());
+    let content = std::fs::read_to_string(&codex_cfg).unwrap();
+    assert!(content.contains("model = \"o4-mini\""));
+    assert!(content.contains("[mcp_servers.other]"));
+    assert!(content.contains("[mcp_servers.computer-use-mini]"));
+    assert!(content.contains(&format!("url = \"{url}\"")));
+
+    // Inspect reports Connected
+    let insp = inspect_client_config(&codex_cfg, McpClient::Codex, DEFAULT_MCP_SERVER_NAME);
+    assert_eq!(insp.status, ClientStatus::Connected);
+
+    // Idempotent second write
+    let idem = apply_mcp_config_write(
+        &codex_cfg,
+        McpClient::Codex,
+        DEFAULT_MCP_SERVER_NAME,
+        url,
+        false,
+    )
+    .unwrap();
+    assert!(!idem.changed);
+
+    // Disconnect removes only computer-use-mini and preserves sibling
+    let disc =
+        remove_mcp_config_entry(&codex_cfg, McpClient::Codex, DEFAULT_MCP_SERVER_NAME, false)
+            .unwrap();
+    assert!(disc.changed);
+    let after_disc = std::fs::read_to_string(&codex_cfg).unwrap();
+    assert!(!after_disc.contains("[mcp_servers.computer-use-mini]"));
+    assert!(after_disc.contains("[mcp_servers.other]"));
+
+    // Rollback restores original TOML
+    let rb = rollback_mcp_config_write(&codex_cfg, false).unwrap();
+    assert!(rb.restored);
+    assert_eq!(std::fs::read_to_string(&codex_cfg).unwrap(), initial);
+
+    // Export standalone mcpServers JSON for scoped CLI helpers
+    let export_path = tmp.join("scoped-mcp.json");
+    let exp =
+        export_mcp_json_write(&export_path, None, DEFAULT_MCP_SERVER_NAME, url, false).unwrap();
+    assert!(exp.created);
+    let parsed: Value =
+        serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+    assert_eq!(parsed["mcpServers"][DEFAULT_MCP_SERVER_NAME]["url"], url);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

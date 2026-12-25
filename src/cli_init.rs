@@ -16,6 +16,8 @@ pub struct InitOpts {
     pub preset: String,
     pub client: McpClient,
     pub public_url: Option<String>,
+    pub port: Option<u16>,
+    pub deny_paths: Vec<String>,
     pub non_interactive: bool,
     pub help: bool,
 }
@@ -27,6 +29,8 @@ impl Default for InitOpts {
             preset: "browser".to_string(),
             client: McpClient::Gemini,
             public_url: None,
+            port: None,
+            deny_paths: Vec::new(),
             non_interactive: false,
             help: false,
         }
@@ -36,11 +40,12 @@ impl Default for InitOpts {
 pub fn normalize_init_preset(raw: &str) -> Result<String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "gemini-safe" | "browser" => Ok("browser".to_string()),
+        "browser-desktop" | "browser_desktop" => Ok("browser-desktop".to_string()),
         "claude-dev" | "coder" => Ok("coder".to_string()),
         "readonly" | "read-only" | "ro" => Ok("readonly".to_string()),
         "full" => Ok("full".to_string()),
         other => bail!(
-            "unknown --preset '{other}'; expected one of: gemini-safe (browser), claude-dev (coder), readonly, full"
+            "unknown --preset '{other}'; expected one of: gemini-safe (browser), browser-desktop, claude-dev (coder), readonly, full"
         ),
     }
 }
@@ -64,7 +69,7 @@ pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
             args,
             &mut i,
             "--preset",
-            "gemini-safe, claude-dev, readonly, or full",
+            "gemini-safe, browser-desktop, claude-dev, readonly, or full",
         )? {
             opts.preset = normalize_init_preset(val)?;
         } else if let Some(val) =
@@ -73,9 +78,26 @@ pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
             opts.client = McpClient::parse(val)?;
         } else if let Some(val) = take_flag_value(args, &mut i, "--url", "<https://...>")? {
             opts.public_url = normalize_public_base_url(val).map_err(|e| anyhow::anyhow!(e))?;
+        } else if let Some(val) = take_flag_value(args, &mut i, "--port", "1..=65535")? {
+            let port: u16 = val
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid --port '{val}': expected 1..=65535"))?;
+            if port == 0 {
+                bail!("invalid --port '0': expected 1..=65535");
+            }
+            opts.port = Some(port);
+        } else if let Some(val) = take_flag_value(args, &mut i, "--deny-path", "<dir>")? {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                bail!("--deny-path requires a non-empty directory path");
+            }
+            if !opts.deny_paths.iter().any(|p| p == trimmed) {
+                opts.deny_paths.push(trimmed.to_string());
+            }
         } else {
             bail!(
-                "unknown flag '{}' for --init (supported: --name, --preset, --client, --url, --non-interactive, --help)",
+                "unknown flag '{}' for --init (supported: --name, --preset, --client, --url, --port, --deny-path, --non-interactive, --help)",
                 args[i]
             );
         }
@@ -117,11 +139,17 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
     }
 
     let store = PolicyStore::load_default();
-    if let Some(ref url) = opts.public_url {
+    if opts.public_url.is_some() || opts.port.is_some() {
         let mut cfg = store.snapshot();
-        cfg.public_base_url = Some(url.clone());
+        if let Some(ref url) = opts.public_url {
+            cfg.public_base_url = Some(url.clone());
+            println!("Saved permanent public base URL: {url}");
+        }
+        if let Some(port) = opts.port {
+            cfg.listen_port = Some(port);
+            println!("Saved persistent listen port in policy.json: {port}");
+        }
         store.save_config(cfg)?;
-        println!("Saved permanent public base URL: {url}");
     }
     let existing = store
         .snapshot()
@@ -129,7 +157,7 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
         .into_iter()
         .find(|a| a.name.eq_ignore_ascii_case(&opts.name));
 
-    let agent = if let Some(found) = existing {
+    let mut agent = if let Some(found) = existing {
         println!(
             "Reusing existing agent profile '{}' (id: {}).",
             found.name, found.id
@@ -152,6 +180,28 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
         );
         created
     };
+
+    if !opts.deny_paths.is_empty() {
+        let mut cfg = store.snapshot();
+        if let Some(profile) = cfg.agents.iter_mut().find(|a| a.id == agent.id) {
+            let mut added = 0usize;
+            for dp in &opts.deny_paths {
+                if !profile.permissions.denied_paths.iter().any(|p| p == dp) {
+                    profile.permissions.denied_paths.push(dp.clone());
+                    added += 1;
+                }
+            }
+            agent = profile.clone();
+            if added > 0 {
+                store.save_config(cfg)?;
+                println!(
+                    "Applied {added} denied path(s) to '{}': {}",
+                    agent.name,
+                    opts.deny_paths.join(", ")
+                );
+            }
+        }
+    }
 
     let (bind_url, port) = crate::resolve_local_bind_url();
     if crate::tui::notify_daemon_reload(port).is_ok() {
@@ -249,9 +299,69 @@ mod tests {
     #[test]
     fn normalize_init_preset_maps_friendly_aliases() {
         assert_eq!(normalize_init_preset("gemini-safe").unwrap(), "browser");
+        assert_eq!(
+            normalize_init_preset("browser-desktop").unwrap(),
+            "browser-desktop"
+        );
         assert_eq!(normalize_init_preset("claude-dev").unwrap(), "coder");
         assert_eq!(normalize_init_preset("read-only").unwrap(), "readonly");
         assert_eq!(normalize_init_preset("full").unwrap(), "full");
         assert!(normalize_init_preset("unknown").is_err());
+    }
+
+    #[test]
+    fn parse_init_args_supports_browser_desktop_port_and_repeatable_deny_paths() {
+        let args: Vec<String> = [
+            "--name",
+            "Scoped Win11",
+            "--preset",
+            "browser-desktop",
+            "--client",
+            "antigravity",
+            "--port",
+            "8795",
+            "--deny-path",
+            "C:\\Protected\\Secrets",
+            "--deny-path=C:\\Finance",
+            "--deny-path",
+            "C:\\Protected\\Secrets",
+            "--non-interactive",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let parsed = parse_init_args(&args).unwrap();
+        assert_eq!(parsed.preset, "browser-desktop");
+        assert_eq!(parsed.client, McpClient::Antigravity);
+        assert_eq!(parsed.port, Some(8795));
+        assert_eq!(
+            parsed.deny_paths,
+            vec!["C:\\Protected\\Secrets", "C:\\Finance"]
+        );
+
+        let perms = crate::policy::PermissionSet::from_preset("browser-desktop");
+        assert_eq!(
+            perms.level_for("browser_act"),
+            crate::policy::ToolLevel::Full
+        );
+        assert_eq!(
+            perms.level_for("desktop_act"),
+            crate::policy::ToolLevel::Full
+        );
+        assert_eq!(
+            perms.level_for("fs_read"),
+            crate::policy::ToolLevel::ReadOnly
+        );
+        assert_eq!(
+            perms.level_for("system_info"),
+            crate::policy::ToolLevel::ReadOnly
+        );
+        assert_eq!(perms.level_for("batch"), crate::policy::ToolLevel::Full);
+        assert_eq!(perms.level_for("shell_exec"), crate::policy::ToolLevel::Off);
+        assert_eq!(perms.level_for("pty_start"), crate::policy::ToolLevel::Off);
+        assert_eq!(perms.level_for("fs_write"), crate::policy::ToolLevel::Off);
+        assert_eq!(perms.level_for("fs_edit"), crate::policy::ToolLevel::Off);
+        assert!(!perms.allow_sudo);
+        assert!(!perms.allow_destructive);
     }
 }

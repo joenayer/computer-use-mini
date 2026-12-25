@@ -1,0 +1,177 @@
+name: Release Windows (Signed + PE Metadata)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag to attach signed Windows ZIP to (leave blank for artifact-only build)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-sign-windows:
+    name: Build, Verify PE Metadata & Authenticode Sign (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary (mini-mcpd.exe)
+        shell: pwsh
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          $bin = "target/x86_64-pc-windows-msvc/release/mini-mcpd.exe"
+          if (-not (Test-Path $bin)) { throw "Built binary not found at $bin" }
+
+      - name: Verify Windows PE VersionInfo metadata
+        shell: pwsh
+        run: |
+          $bin = "target/x86_64-pc-windows-msvc/release/mini-mcpd.exe"
+          $vi = (Get-Item $bin).VersionInfo
+          $vi | Format-List FileDescription, ProductName, CompanyName, FileVersion, ProductVersion, LegalCopyright, OriginalFilename, InternalName
+          $required = @{
+            FileDescription  = $vi.FileDescription
+            ProductName      = $vi.ProductName
+            CompanyName      = $vi.CompanyName
+            FileVersion      = $vi.FileVersion
+            ProductVersion   = $vi.ProductVersion
+            LegalCopyright   = $vi.LegalCopyright
+          }
+          foreach ($kv in $required.GetEnumerator()) {
+            if ([string]::IsNullOrWhiteSpace($kv.Value)) {
+              throw "PE VersionInfo field '$($kv.Key)' is blank on $bin"
+            }
+          }
+          Write-Host "All 6 PE VersionInfo fields verified non-empty."
+
+      - name: Detect signing configuration
+        id: sign_cfg
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_ACCOUNT: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_B64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          if ($env:AZURE_TENANT_ID -and $env:AZURE_CLIENT_ID -and $env:AZURE_ENDPOINT -and $env:AZURE_ACCOUNT -and $env:AZURE_PROFILE) {
+            "mode=trusted-signing" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } elseif ($env:PFX_B64 -and $env:PFX_PASS) {
+            "mode=pfx" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "mode=none" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Authenticode sign via Microsoft Trusted Signing (Azure Artifact Signing)
+        if: steps.sign_cfg.outputs.mode == 'trusted-signing'
+        uses: azure/trusted-signing-action@v0.5.9
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          files-folder: target/x86_64-pc-windows-msvc/release
+          files-folder-filter: mini-mcpd.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Authenticode sign via OV/EV PFX certificate
+        if: steps.sign_cfg.outputs.mode == 'pfx'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_B64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          $bin = "target/x86_64-pc-windows-msvc/release/mini-mcpd.exe"
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw "signtool.exe not found in Windows SDK" }
+            & $signtool sign /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /f $pfxPath /p $env:PFX_PASS $bin
+            if ($LASTEXITCODE -ne 0) { throw "signtool.exe exited with code $LASTEXITCODE" }
+          } finally {
+            if (Test-Path $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
+          }
+
+      - name: Verify Authenticode signature & package ZIP
+        shell: pwsh
+        env:
+          SIGN_MODE: ${{ steps.sign_cfg.outputs.mode }}
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_WINDOWS_SIGNING }}
+        run: |
+          $bin = "target/x86_64-pc-windows-msvc/release/mini-mcpd.exe"
+          $sig = Get-AuthenticodeSignature -FilePath $bin
+          $sig | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+          if ($env:SIGN_MODE -ne 'none') {
+            if ($sig.Status -ne 'Valid') {
+              throw "Expected Get-AuthenticodeSignature Status = Valid, got $($sig.Status): $($sig.StatusMessage)"
+            }
+          } elseif ($env:REQUIRE_SIGNING -eq 'true') {
+            throw "REQUIRE_WINDOWS_SIGNING is true, but no Azure Trusted Signing or PFX secrets are configured."
+          } else {
+            Write-Warning "No Windows signing secrets configured yet (Status = $($sig.Status)). Configure Azure Trusted Signing (AZURE_TENANT_ID/AZURE_CLIENT_ID/AZURE_CLIENT_SECRET + AZURE_TRUSTED_SIGNING_* vars) or WINDOWS_SIGN_PFX_B64 + WINDOWS_SIGN_PFX_PASSWORD."
+          }
+
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $zipPath = "dist/computer-use-mini-windows-x86_64.zip"
+          Compress-Archive -Path $bin -DestinationPath $zipPath -Force
+
+          # Re-verify extracted binary from the final ZIP
+          $verifyDir = Join-Path $env:RUNNER_TEMP "verify-zip"
+          Expand-Archive -Path $zipPath -DestinationPath $verifyDir -Force
+          $extracted = Join-Path $verifyDir "mini-mcpd.exe"
+          $vi = (Get-Item $extracted).VersionInfo
+          if ([string]::IsNullOrWhiteSpace($vi.ProductName) -or [string]::IsNullOrWhiteSpace($vi.FileDescription)) {
+            throw "Extracted ZIP binary missing PE VersionInfo metadata"
+          }
+          $zipSig = Get-AuthenticodeSignature -FilePath $extracted
+          if ($env:SIGN_MODE -ne 'none' -and $zipSig.Status -ne 'Valid') {
+            throw "Extracted ZIP binary failed Authenticode verification: $($zipSig.Status)"
+          }
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  computer-use-mini-windows-x86_64.zip" | Set-Content -Path "dist/windows-sha256.txt" -NoNewline
+          Write-Host "Packaged & verified $zipPath (SHA256: $hash, Signature: $($zipSig.Status))"
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: computer-use-mini-windows-x86_64
+          path: |
+            dist/computer-use-mini-windows-x86_64.zip
+            dist/windows-sha256.txt
+
+      - name: Upload signed Windows ZIP to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { "${{ github.ref_name }}" }
+          gh release upload $tag dist/computer-use-mini-windows-x86_64.zip --clobber

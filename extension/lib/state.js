@@ -114,6 +114,39 @@ function isLoopbackWsUrl(raw) {
   }
 }
 
+function normalizeLoopbackWsUrl(raw) {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return null;
+  const barePort = trimmed.replace(/^:/, "");
+  if (/^\d{1,5}$/.test(barePort)) {
+    const port = Number(barePort);
+    if (port >= 1 && port <= 65535) {
+      return `ws://127.0.0.1:${port}/ws/ext`;
+    }
+    return null;
+  }
+  let candidate = trimmed;
+  if (/^(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}(\/.*)?$/i.test(candidate)) {
+    candidate = `ws://${candidate}`;
+  }
+  try {
+    const u = new URL(candidate);
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+    }
+    if (u.protocol !== "ws:" && u.protocol !== "wss:") return null;
+    if (!u.pathname || u.pathname === "/" || u.pathname === "/ui") {
+      u.pathname = "/ws/ext";
+      u.search = "";
+      u.hash = "";
+    }
+    const normalized = u.toString();
+    return isLoopbackWsUrl(normalized) ? normalized : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function persistSessionControlState() {
   try {
     if (!chrome.storage || !chrome.storage.session) return;
@@ -228,6 +261,7 @@ export {
   logIgnored,
   sleepMs,
   isLoopbackWsUrl,
+  normalizeLoopbackWsUrl,
   hexToChromeGroupColor,
   persistSessionControlState,
   restoreAgentWindows,

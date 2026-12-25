@@ -7,6 +7,7 @@ import {
   disconnectedTabs,
   isLoopbackWsUrl,
   logIgnored,
+  normalizeLoopbackWsUrl,
   persistSessionControlState,
   restoreAgentWindows,
   tabVisualMeta,
@@ -276,11 +277,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
 
       case "set_ws_url": {
-        const next = typeof msg.wsUrl === "string" ? msg.wsUrl.trim() : "";
-        if (!isLoopbackWsUrl(next)) {
+        const next = normalizeLoopbackWsUrl(msg.wsUrl);
+        if (!next || !isLoopbackWsUrl(next)) {
           sendResponse({
             ok: false,
-            error: "URL must be a local loopback ws:// or wss:// address (127.0.0.1, localhost, or [::1])",
+            error: "Enter a loopback port (e.g. 8791) or ws://127.0.0.1:<port>/ws/ext address",
           });
           return;
         }
