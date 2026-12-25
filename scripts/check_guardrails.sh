@@ -2574,9 +2574,10 @@ injected = Path("extension/lib/actions_injected.js").read_text()
 errors = []
 if "fn step_should_halt_batch(" not in act_rs or "if halt_on_fail {" not in act_rs:
     errors.append("src/browser/act.rs must halt multi-step batches on ok:false via step_should_halt_batch")
+act_classify = Path("src/browser/act_cdp_classify.rs").read_text()
 for fn_name in ("fn classify_locate_result(", "fn classify_text_focus_result(", "fn classify_select_result("):
-    if fn_name not in act_cdp:
-        errors.append(f"src/browser/act_cdp_ops.rs missing `{fn_name}`")
+    if fn_name not in act_classify:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{fn_name}`")
     call_name = fn_name.replace("fn ", "")
     if call_name not in act_steps:
         errors.append(f"src/browser/act_steps.rs must call `{call_name}`")
@@ -2804,9 +2805,51 @@ else
   fail "54/54: CDP + MV3 press_key parity & actions_injected.js modular split check failed"
 fi
 
+if ACT6_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+root = Path(".")
+classify = root / "src/browser/act_cdp_classify.rs"
+ops = (root / "src/browser/act_cdp_ops.rs").read_text()
+steps = (root / "src/browser/act_steps.rs").read_text()
+dom_js = (root / "src/browser/dom_js.rs").read_text()
+actions_inj = (root / "extension/lib/actions_injected.js").read_text()
+
+errors = []
+if not classify.is_file():
+    errors.append("src/browser/act_cdp_classify.rs must exist after act_cdp_ops.rs modular split")
+ops_lines = len(ops.splitlines())
+if ops_lines > 820:
+    errors.append(f"src/browser/act_cdp_ops.rs must be <= 820 LOC after split (got {ops_lines})")
+if "fn locate_element_center_js_with_options(" not in dom_js:
+    errors.append("src/browser/dom_js.rs missing locate_element_center_js_with_options")
+if 'action == "hover"' not in steps or "locate_element_center_js_with_options(" not in steps:
+    errors.append("src/browser/act_steps.rs step_pointer must wire allow_disabled for hover")
+if (
+    not re.search(r"async fn dispatch_mouse\([^)]*\)\s*->\s*Result<bool>", ops, re.S)
+    or not re.search(r"async fn dispatch_mouse_click\([^)]*\)\s*->\s*Result<bool>", ops, re.S)
+    or "if opened_dialog {" not in steps
+):
+    errors.append("dispatch_mouse/dispatch_mouse_click and step_pointer must propagate dialog_opened")
+if 'mode === "hover"' not in actions_inj or 'typeof rawKey !== "string"' not in actions_inj:
+    errors.append("extension/lib/actions_injected.js missing hover occlusion parity or non-string key guard")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("hover occlusion/disabled parity, dialog-aware pointer dispatch & act_cdp_ops.rs split verified")
+PY
+)"; then
+  pass "55/55: CDP + MV3 hover/dialog parity & act_cdp_ops.rs modular split ($ACT6_OUT)"
+else
+  fail "55/55: CDP + MV3 hover/dialog parity & act_cdp_ops.rs modular split check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 54 guardrails PASSED."
+echo "All 55 guardrails PASSED."
 

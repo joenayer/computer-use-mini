@@ -411,3 +411,16 @@ fn scroll_js_supports_viewport_target_ancestor_walk_and_into_view() {
     assert!(scroll_js(None, f64::NAN, 0.0, None).is_err());
     assert!(scroll_js(None, 0.0, f64::INFINITY, None).is_err());
 }
+
+#[test]
+fn locate_element_center_js_with_options_allows_disabled_for_hover_while_checking_occlusion() {
+    let js = locate_element_center_js_with_options("window.__mcpRefMap[9]", false, true);
+    assert!(
+        js.contains("!true && (el.disabled === true"),
+        "allow_disabled=true must bypass disabled check for hover"
+    );
+    assert!(
+        js.contains("!false && isOcc("),
+        "allow_disabled=true with force=false must keep occlusion checks active"
+    );
+}

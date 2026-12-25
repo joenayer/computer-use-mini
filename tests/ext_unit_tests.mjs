@@ -2883,6 +2883,70 @@ await testAsync("actions.js: rpcAct dispatches scroll via injectedExecuteScroll 
   }
 });
 
+test("actions_injected.js: hover enforces occlusion/visibility parity while allowing disabled targets, and press_key rejects non-string key & respects preventDefault", () => {
+  withMockDom(({ win, doc }) => {
+    const hoverEvents = [];
+    const disabledBtn = makeMockEl(doc, {
+      tagName: "BUTTON",
+      disabled: true,
+      getBoundingClientRect: () => ({ left: 10, top: 10, width: 80, height: 30, right: 90, bottom: 40 }),
+      dispatchEvent: (ev) => {
+        hoverEvents.push({ type: ev.type, buttons: ev.buttons, bubbles: ev.bubbles });
+        return true;
+      },
+    });
+    const blocker = makeMockEl(doc, { tagName: "DIV", innerText: "Modal" });
+    const occludedBtn = makeMockEl(doc, {
+      tagName: "BUTTON",
+      getBoundingClientRect: () => ({ left: 10, top: 60, width: 80, height: 30, right: 90, bottom: 90 }),
+      dispatchEvent: () => true,
+    });
+    const keyEvents = [];
+    const input = makeMockEl(doc, {
+      tagName: "INPUT",
+      type: "text",
+      dispatchEvent: (ev) => {
+        keyEvents.push(ev.type);
+        if (ev.type === "keydown") return false; // simulate preventDefault()
+        return true;
+      },
+    });
+    doc.elementFromPoint = (x, y) => (y >= 60 ? blocker : disabledBtn);
+    win.__mcpRefMap.set("41", disabledBtn);
+    win.__mcpRefMap.set("42", occludedBtn);
+    win.__mcpRefMap.set("43", input);
+
+    // Hover on disabled button must succeed (tooltips on disabled controls) with buttons:0 and no click/down events
+    const disHover = injectedExecuteSteps([{ action: "hover", ref: 41 }]);
+    assert.equal(disHover.ok, true, "hover on disabled target must succeed");
+    assert.deepEqual(
+      hoverEvents.map((e) => e.type),
+      ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]
+    );
+    assert.ok(hoverEvents.every((e) => e.buttons === 0), "hover events must report buttons === 0");
+    assert.equal(hoverEvents.find((e) => e.type === "pointerenter")?.bubbles, false);
+    assert.equal(hoverEvents.find((e) => e.type === "mouseenter")?.bubbles, false);
+
+    // Hover on occluded target must fail with occluded:true unless force:true
+    const occHover = injectedExecuteSteps([{ action: "hover", ref: 42 }]);
+    assert.equal(occHover.ok, false, "hover on occluded target must fail");
+    assert.equal(occHover.steps[0].occluded, true);
+    const forcedHover = injectedExecuteSteps([{ action: "hover", ref: 42, force: true }]);
+    assert.equal(forcedHover.ok, true, "hover with force:true must bypass occlusion");
+
+    // press_key: bare "+" succeeds, non-string key fails, cancelled keydown suppresses keypress
+    const barePlus = injectedExecuteSteps([{ action: "press_key", ref: 43, key: "+" }]);
+    assert.equal(barePlus.ok, true);
+    assert.equal(barePlus.steps[0].key, "+");
+    assert.deepEqual(keyEvents, ["keydown", "keyup"], "preventDefault on keydown must suppress keypress");
+
+    for (const badKey of [123, true, {}, []]) {
+      const r = injectedExecuteSteps([{ action: "press_key", ref: 43, key: badKey }]);
+      assert.equal(r.ok, false, `non-string key ${JSON.stringify(badKey)} must fail`);
+    }
+  });
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

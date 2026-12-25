@@ -203,8 +203,18 @@ pub(super) fn parse_key_chord(raw_key: &str, step: &Value) -> anyhow::Result<Par
         canonicalize_key_name(trimmed)
     };
 
-    // Alt=1, Ctrl=2, Meta=4 suppress printable text insertion; Shift=8 keeps printable text.
+    // Alt=1, Ctrl=2, Meta=4 suppress printable text insertion; Shift=8 keeps printable text
+    // and uppercases single alphabetic keys so `key` and `text` stay aligned (e.g. Shift+a -> "A").
     let non_shift_mods = mods & (1 | 2 | 4);
+    let final_key = if (mods & 8) != 0
+        && non_shift_mods == 0
+        && final_key.chars().count() == 1
+        && final_key.chars().next().is_some_and(|c| c.is_alphabetic())
+    {
+        final_key.to_uppercase()
+    } else {
+        final_key
+    };
     let text = if non_shift_mods != 0 {
         None
     } else if final_key == "Enter" {
@@ -863,6 +873,11 @@ mod tests {
         assert_eq!(c7.key, "A");
         assert_eq!(c7.modifiers, 8);
         assert_eq!(c7.text.as_deref(), Some("A"));
+
+        let c7b = parse_key_chord("Shift+a", &json!({})).unwrap();
+        assert_eq!(c7b.key, "A");
+        assert_eq!(c7b.modifiers, 8);
+        assert_eq!(c7b.text.as_deref(), Some("A"));
 
         let c8 = parse_key_chord("Option+a", &json!({})).unwrap();
         assert_eq!(c8.key, "a");
