@@ -3485,6 +3485,109 @@ await test("Beta 15: fill, type, and select reject missing/null/non-string paylo
   }
 });
 
+test("actions_injected.js & actions_scroll.js: strict pointer/scroll x/y coordinate and selector validation parity", () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  let pointerCalls = 0;
+  let scrollCalls = 0;
+  try {
+    const btn = {
+      nodeType: 1,
+      tagName: "BUTTON",
+      isConnected: true,
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 90, bottom: 50, width: 80, height: 40 }),
+      getAttribute: () => null,
+      scrollIntoView: () => {},
+      focus: () => {},
+      dispatchEvent: () => { pointerCalls += 1; return true; },
+      scrollHeight: 400,
+      clientHeight: 100,
+      scrollWidth: 100,
+      clientWidth: 100,
+      scrollTop: 0,
+      scrollLeft: 0,
+      scrollBy: () => { scrollCalls += 1; },
+      scrollTo: () => { scrollCalls += 1; },
+    };
+    const fakeWin = {
+      scrollX: 0,
+      scrollY: 0,
+      scrollBy: () => { scrollCalls += 1; },
+      scrollTo: () => { scrollCalls += 1; },
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", pointerEvents: "auto", overflowY: "auto", overflowX: "hidden" }),
+      PointerEvent: class PointerEvent { constructor(t, o) { this.type = t; Object.assign(this, o); } },
+      MouseEvent: class MouseEvent { constructor(t, o) { this.type = t; Object.assign(this, o); } },
+      __mcpRefMap: new Map(),
+    };
+    btn.ownerDocument = { defaultView: fakeWin };
+    const fakeDoc = {
+      body: { textContent: "ok", scrollHeight: 1000 },
+      documentElement: { scrollHeight: 1000 },
+      scrollingElement: { scrollHeight: 1000 },
+      title: "CoordTest",
+      getElementsByTagName: () => [],
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      elementFromPoint: (x, y) => (x >= 0 && y >= 0 ? btn : null),
+    };
+    btn.ownerDocument = { ...fakeDoc, defaultView: fakeWin };
+    globalThis.window = fakeWin;
+    globalThis.document = fakeDoc;
+    globalThis.location = { href: "https://example.test/coords" };
+
+    // 1. injectedExecuteSteps rejects half-pair, non-number, NaN, Infinity, negative x/y, and non-string selector
+    for (const [badStep, re] of [
+      [{ action: "click", x: 20 }, /requires both 'x' and 'y'/i],
+      [{ action: "click", y: 20 }, /requires both 'x' and 'y'/i],
+      [{ action: "hover", x: 20, y: null }, /requires both 'x' and 'y'/i],
+      [{ action: "click", x: "20", y: 20 }, /'x' must be a non-negative finite number/i],
+      [{ action: "click", x: 20, y: "20" }, /'y' must be a non-negative finite number/i],
+      [{ action: "click", x: Number.NaN, y: 20 }, /'x' must be a non-negative finite number/i],
+      [{ action: "click", x: 20, y: Number.POSITIVE_INFINITY }, /'y' must be a non-negative finite number/i],
+      [{ action: "click", x: -1, y: 20 }, /'x' must be a non-negative finite number/i],
+      [{ action: "click", x: 20, y: -0.5 }, /'y' must be a non-negative finite number/i],
+      [{ action: "click", selector: 123 }, /'selector' must be a string/i],
+    ]) {
+      const res = injectedExecuteSteps([badStep]);
+      assert.equal(res.ok, false, `injectedExecuteSteps must reject ${JSON.stringify(badStep)}`);
+      assert.match(res.steps[0].error || "", re, `error mismatch for ${JSON.stringify(badStep)}`);
+    }
+    assert.equal(pointerCalls, 0, "invalid click/hover coords or selector must not dispatch pointer events");
+
+    const okClick = injectedExecuteSteps([{ action: "click", x: 25, y: 25 }]);
+    assert.equal(okClick.ok, true);
+    assert.ok(pointerCalls > 0);
+
+    // 2. injectedExecuteScroll rejects half-pair, non-number, NaN, Infinity, negative x/y without scrolling
+    for (const [badStep, re] of [
+      [{ action: "scroll", x: 20 }, /requires both 'x' and 'y'/i],
+      [{ action: "scroll", y: 20 }, /requires both 'x' and 'y'/i],
+      [{ action: "scroll", x: "20", y: 20 }, /'x' must be a non-negative finite number/i],
+      [{ action: "scroll", x: 20, y: true }, /'y' must be a non-negative finite number/i],
+      [{ action: "scroll", x: Number.NaN, y: 20 }, /'x' must be a non-negative finite number/i],
+      [{ action: "scroll", x: 20, y: Number.POSITIVE_INFINITY }, /'y' must be a non-negative finite number/i],
+      [{ action: "scroll", x: -5, y: 20 }, /'x' must be a non-negative finite number/i],
+      [{ action: "scroll", x: 20, y: -1 }, /'y' must be a non-negative finite number/i],
+    ]) {
+      const res = injectedExecuteScroll(badStep);
+      assert.equal(res.ok, false, `injectedExecuteScroll must reject ${JSON.stringify(badStep)}`);
+      assert.match(res.steps[0].error || "", re, `scroll error mismatch for ${JSON.stringify(badStep)}`);
+    }
+    assert.equal(scrollCalls, 0, "invalid scroll coords must not mutate scroll position");
+
+    const okScroll = injectedExecuteScroll({ action: "scroll", x: 25, y: 25, dy: 120 });
+    assert.equal(okScroll.ok, true);
+    assert.equal(scrollCalls, 1);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

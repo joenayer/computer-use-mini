@@ -693,3 +693,68 @@ fn parse_select_value_handles_null_fallthrough_and_rejects_non_strings() {
         "us"
     );
 }
+
+#[test]
+fn parse_pointer_coords_validates_pairs_and_rejects_invalid_coords() {
+    assert_eq!(
+        parse_pointer_coords(&json!({"action": "click", "ref": 1}), "click").unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_pointer_coords(&json!({"action": "click", "x": null, "y": null}), "click").unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_pointer_coords(&json!({"action": "click", "x": 0, "y": 0}), "click").unwrap(),
+        Some((0.0, 0.0))
+    );
+    assert_eq!(
+        parse_pointer_coords(&json!({"action": "hover", "x": 42.5, "y": 18.25}), "hover").unwrap(),
+        Some((42.5, 18.25))
+    );
+
+    for (bad, needle) in [
+        (
+            json!({"action": "click", "x": 100}),
+            "requires both 'x' and 'y'",
+        ),
+        (
+            json!({"action": "click", "y": 200}),
+            "requires both 'x' and 'y'",
+        ),
+        (
+            json!({"action": "click", "x": 100, "y": null}),
+            "requires both 'x' and 'y'",
+        ),
+        (
+            json!({"action": "click", "x": null, "y": 200}),
+            "requires both 'x' and 'y'",
+        ),
+        (
+            json!({"action": "click", "x": "100", "y": 200}),
+            "'x' must be a non-negative finite number",
+        ),
+        (
+            json!({"action": "click", "x": 100, "y": "200"}),
+            "'y' must be a non-negative finite number",
+        ),
+        (
+            json!({"action": "click", "x": true, "y": 200}),
+            "'x' must be a non-negative finite number",
+        ),
+        (
+            json!({"action": "click", "x": -1, "y": 200}),
+            "'x' must be a non-negative finite number",
+        ),
+        (
+            json!({"action": "click", "x": 100, "y": -0.5}),
+            "'y' must be a non-negative finite number",
+        ),
+    ] {
+        let err = parse_pointer_coords(&bad, "click").unwrap_err().to_string();
+        assert!(
+            err.contains(needle),
+            "expected '{needle}' in '{err}' for {bad}"
+        );
+    }
+}

@@ -225,29 +225,27 @@ function injectedExecuteSteps(steps) {
         re_resolved: false,
       };
     }
-    if (typeof step.selector === "string" && step.selector) {
-      const found = deepQuerySelector(document, step.selector);
-      if (found && found.isConnected) return { el: found, reason: null, re_resolved: false };
-      return {
-        el: null,
-        reason: `Selector "${step.selector}" matched no connected element. Call browser_snapshot to inspect current DOM.`,
-        re_resolved: false,
-      };
+    if (step.selector !== undefined && step.selector !== null) {
+      if (typeof step.selector !== "string") {
+        return { el: null, reason: `${step.action || "action"} 'selector' must be a string`, re_resolved: false };
+      }
+      if (step.selector.trim()) {
+        const found = deepQuerySelector(document, step.selector.trim());
+        if (found && found.isConnected) return { el: found, reason: null, re_resolved: false };
+        return { el: null, reason: `Selector "${step.selector}" matched no connected element. Call browser_snapshot to inspect current DOM.`, re_resolved: false };
+      }
     }
-    if (typeof step.x === "number" && typeof step.y === "number") {
+    const hasX = step.x !== undefined && step.x !== null, hasY = step.y !== undefined && step.y !== null;
+    if (hasX || hasY) {
+      const actName = step.action || "action";
+      if (!hasX || !hasY) return { el: null, reason: `${actName} requires both 'x' and 'y' coordinates`, re_resolved: false };
+      if (typeof step.x !== "number" || !Number.isFinite(step.x) || step.x < 0) return { el: null, reason: `${actName} 'x' must be a non-negative finite number`, re_resolved: false };
+      if (typeof step.y !== "number" || !Number.isFinite(step.y) || step.y < 0) return { el: null, reason: `${actName} 'y' must be a non-negative finite number`, re_resolved: false };
       const found = deepElementFromPoint(step.x, step.y);
       if (found && found.isConnected) return { el: found, reason: null, re_resolved: false };
-      return {
-        el: null,
-        reason: `No element found at coordinates (${step.x}, ${step.y}).`,
-        re_resolved: false,
-      };
+      return { el: null, reason: `No element found at coordinates (${step.x}, ${step.y}).`, re_resolved: false };
     }
-    return {
-      el: null,
-      reason: "No target specified (provide ref, selector, or x/y coordinates).",
-      re_resolved: false,
-    };
+    return { el: null, reason: "No target specified (provide ref, selector, or x/y coordinates).", re_resolved: false };
   }
 
   function setNativeValue(el, value, fireChange = true) {

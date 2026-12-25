@@ -520,3 +520,25 @@ pub(super) fn parse_select_value(step: &Value) -> Result<&str> {
     }
     Err(anyhow!("missing 'value', 'text', or 'label' for select"))
 }
+
+pub(super) fn parse_pointer_coords(step: &Value, action: &str) -> Result<Option<(f64, f64)>> {
+    let raw_x = step.get("x").filter(|v| !v.is_null());
+    let raw_y = step.get("y").filter(|v| !v.is_null());
+    match (raw_x, raw_y) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => {
+            Err(anyhow!("{action} requires both 'x' and 'y' coordinates"))
+        }
+        (Some(xv), Some(yv)) => {
+            let x = xv
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or_else(|| anyhow!("{action} 'x' must be a non-negative finite number"))?;
+            let y = yv
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or_else(|| anyhow!("{action} 'y' must be a non-negative finite number"))?;
+            Ok(Some((x, y)))
+        }
+    }
+}

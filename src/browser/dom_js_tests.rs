@@ -424,3 +424,27 @@ fn locate_element_center_js_with_options_allows_disabled_for_hover_while_checkin
         "allow_disabled=true with force=false must keep occlusion checks active"
     );
 }
+
+#[test]
+fn target_entry_js_rejects_non_string_selector() {
+    for bad in [
+        serde_json::json!({"selector": 123}),
+        serde_json::json!({"selector": true}),
+        serde_json::json!({"selector": ["a"]}),
+        serde_json::json!({"selector": {}}),
+    ] {
+        let err = target_entry_js(&bad).unwrap_err().to_string();
+        assert!(
+            err.contains("'selector' must be a string"),
+            "expected selector type error for {bad}, got: {err}"
+        );
+    }
+    assert_eq!(
+        target_entry_js(&serde_json::json!({"selector": null})).unwrap(),
+        "null"
+    );
+    assert_eq!(
+        target_entry_js(&serde_json::json!({"selector": "   "})).unwrap(),
+        "null"
+    );
+}
