@@ -1,6 +1,6 @@
 use super::act_cdp_ops::{
     build_wait_for_probe_js, classify_locate_result, classify_select_result,
-    classify_text_focus_result, LocateOutcome, SelectOutcome, TextFocusOutcome,
+    classify_text_focus_result, is_dialog_opened, LocateOutcome, SelectOutcome, TextFocusOutcome,
     BLOCKER_CLEAR_POLL_MS,
 };
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
@@ -212,7 +212,7 @@ impl BrowserEngine {
             )
             .await
             .ok()?;
-        if res.get("dialog_opened").is_some() {
+        if is_dialog_opened(&res) {
             return None;
         }
         let val = res.pointer("/result/value")?;
@@ -393,7 +393,7 @@ impl BrowserEngine {
             let deadline = ctx.autowait_deadline();
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &locate_js).await?;
-                if res.get("dialog_opened").is_some() {
+                if is_dialog_opened(&res) {
                     break None;
                 }
                 if let Some(exc) = res.get("exceptionDetails") {
@@ -508,7 +508,7 @@ impl BrowserEngine {
             let deadline = ctx.autowait_deadline();
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
-                if res.get("dialog_opened").is_some() {
+                if is_dialog_opened(&res) {
                     blocked_before_insert = true;
                     break;
                 }
@@ -603,8 +603,8 @@ impl BrowserEngine {
         let deadline = ctx.autowait_deadline();
         loop {
             let res = self.eval_in_ctx(ctx, sess, &sel_js).await?;
-            if res.get("dialog_opened").is_some() {
-                return Ok(json!({"action": "select", "ok": true}));
+            if is_dialog_opened(&res) {
+                return Ok(json!({"action": "select", "ok": false, "blocked_by_dialog": true}));
             }
             if let Some(exc) = res.get("exceptionDetails") {
                 return Err(ctx.err("select", anyhow!("select failed: {exc}")));
@@ -657,7 +657,7 @@ impl BrowserEngine {
         };
         loop {
             let res = self.eval_in_ctx(ctx, sess, &js).await?;
-            if res.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+            if is_dialog_opened(&res) {
                 return Ok(json!({"action": "scroll", "ok": false, "blocked_by_dialog": true}));
             }
             if let Some(exc) = res.get("exceptionDetails") {
@@ -766,7 +766,7 @@ impl BrowserEngine {
         let mut matched_url = String::new();
         while tokio::time::Instant::now() < deadline {
             if let Ok(r) = self.eval_in_ctx(ctx, sess, &check_js).await {
-                if r.get("dialog_opened").and_then(|v| v.as_bool()) == Some(true) {
+                if is_dialog_opened(&r) {
                     saw_dialog = true;
                     break;
                 }

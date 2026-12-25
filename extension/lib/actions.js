@@ -203,7 +203,16 @@ async function rpcAct(params = {}) {
     const wantUrlNot = s.url_not_contains ? String(s.url_not_contains) : null;
     const wantBlockerCleared = s.blocker_cleared === true;
     const maxTimeout = wantBlockerCleared || wantUrlNot ? 120_000 : 20_000;
-    const timeoutMs = Math.max(100, Math.min(Number(s.timeout_ms ?? s.ms ?? 5_000), maxTimeout));
+    const rawTimeoutVal = s.timeout_ms ?? s.ms;
+    const rawTimeout =
+      typeof rawTimeoutVal === "number"
+        ? rawTimeoutVal
+        : typeof rawTimeoutVal === "string" && rawTimeoutVal.trim() !== ""
+          ? Number(rawTimeoutVal)
+          : Number.NaN;
+    const timeoutMs = Number.isFinite(rawTimeout)
+      ? Math.max(100, Math.min(rawTimeout, maxTimeout))
+      : 5_000;
 
     if (!wantSel && !wantText && !wantUrl && !wantUrlNot && !wantBlockerCleared) {
       return {
@@ -228,6 +237,17 @@ async function rpcAct(params = {}) {
     let lastReadyState = null;
 
     while (Date.now() <= deadline) {
+      const openDlg = activeDialogs.get(tab.id);
+      if (openDlg) {
+        return {
+          index,
+          action: "wait_for",
+          ok: false,
+          blocked_by_dialog: true,
+          dialog: openDlg,
+          error: `wait_for blocked by active ${openDlg.type || "JavaScript"} dialog`,
+        };
+      }
       await refreshTabState();
       const remaining = Math.max(50, deadline - Date.now());
       const curUrl = String(tab?.url || lastUrl || "");
@@ -288,6 +308,17 @@ async function rpcAct(params = {}) {
           break;
         }
       } catch (err) {
+        const openDlg = activeDialogs.get(tab.id);
+        if (openDlg) {
+          return {
+            index,
+            action: "wait_for",
+            ok: false,
+            blocked_by_dialog: true,
+            dialog: openDlg,
+            error: `wait_for blocked by active ${openDlg.type || "JavaScript"} dialog`,
+          };
+        }
         if (isNavigationContextError(err)) {
           await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
           continue;
