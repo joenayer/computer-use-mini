@@ -385,7 +385,11 @@ impl BrowserEngine {
         ) {
             Some((x, y))
         } else {
-            let locate_js = dom_js::locate_element_center_js(&ctx.target_entry_js, force);
+            let locate_js = dom_js::locate_element_center_js_with_options(
+                &ctx.target_entry_js,
+                force,
+                action == "hover",
+            );
             let deadline = ctx.autowait_deadline();
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &locate_js).await?;
@@ -431,25 +435,39 @@ impl BrowserEngine {
             return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
         };
 
-        self.dispatch_mouse(ctx, sess, json!({"type": "mouseMoved", "x": cx, "y": cy}))
-            .await?;
+        if self
+            .dispatch_mouse(ctx, sess, json!({"type": "mouseMoved", "x": cx, "y": cy}))
+            .await?
+        {
+            return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
+        }
 
-        match action {
-            "hover" => {}
+        let opened_dialog = match action {
+            "hover" => false,
             "right_click" => {
                 self.dispatch_mouse_click(ctx, sess, cx, cy, "right", 1)
-                    .await?;
+                    .await?
             }
             "double_click" => {
+                let mut opened = false;
                 for count in [1, 2] {
-                    self.dispatch_mouse_click(ctx, sess, cx, cy, "left", count)
-                        .await?;
+                    if self
+                        .dispatch_mouse_click(ctx, sess, cx, cy, "left", count)
+                        .await?
+                    {
+                        opened = true;
+                        break;
+                    }
                 }
+                opened
             }
             _ => {
                 self.dispatch_mouse_click(ctx, sess, cx, cy, "left", 1)
-                    .await?;
+                    .await?
             }
+        };
+        if opened_dialog {
+            return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
         }
         Ok(json!({"action": action, "ok": true, "x": cx, "y": cy}))
     }

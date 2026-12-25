@@ -1,0 +1,215 @@
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+
+#[derive(Debug)]
+pub(super) enum LocateOutcome {
+    Point(f64, f64),
+    Blocked(Value),
+}
+
+pub(super) fn classify_locate_result(
+    action: &str,
+    pt: &Value,
+    frame_offset: (f64, f64),
+) -> Result<LocateOutcome> {
+    if pt.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(LocateOutcome::Blocked(json!({
+            "action": action,
+            "ok": false,
+            "disabled": true,
+            "hint": pt.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": pt.get("error").and_then(|v| v.as_str()).unwrap_or("Target element is disabled"),
+        })));
+    }
+    if pt.get("occluded").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(LocateOutcome::Blocked(json!({
+            "action": action,
+            "ok": false,
+            "occluded": true,
+            "occluded_by": pt.get("occluded_by").cloned().unwrap_or(Value::Null),
+            "hint": pt.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": pt.get("error").and_then(|v| v.as_str()).unwrap_or("Target is occluded"),
+        })));
+    }
+    if pt.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        let msg = pt
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("locate returned ok=false");
+        return Err(anyhow!("{msg}"));
+    }
+    let (Some(x), Some(y)) = (
+        pt.get("x")
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite()),
+        pt.get("y")
+            .and_then(|v| v.as_f64())
+            .filter(|n| n.is_finite()),
+    ) else {
+        return Err(anyhow!("locate returned missing or non-finite coordinates"));
+    };
+    let (px, py) = (x + frame_offset.0, y + frame_offset.1);
+    if !px.is_finite() || !py.is_finite() {
+        return Err(anyhow!(
+            "locate returned non-finite frame-adjusted coordinates"
+        ));
+    }
+    Ok(LocateOutcome::Point(px, py))
+}
+
+#[derive(Debug)]
+pub(super) enum TextFocusOutcome {
+    Ready {
+        handled_in_js: bool,
+        checkbox_meta: Option<Value>,
+    },
+    Blocked(Value),
+    NotFound,
+}
+
+pub(super) fn classify_text_focus_result(action: &str, val: &Value) -> TextFocusOutcome {
+    if val.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return TextFocusOutcome::Blocked(json!({
+            "action": action,
+            "ok": false,
+            "disabled": true,
+            "hint": val.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": val.get("error").and_then(|v| v.as_str()).unwrap_or("Target element is disabled"),
+        }));
+    }
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let handled_in_js = val
+            .get("handled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let checkbox_meta = val.get("checked").filter(|v| !v.is_null()).map(|checked| {
+            json!({
+                "verified": val.get("verified").and_then(|v| v.as_bool()).unwrap_or(false),
+                "checked": checked,
+                "toggled": val.get("toggled").and_then(|v| v.as_bool()).unwrap_or(false),
+            })
+        });
+        return TextFocusOutcome::Ready {
+            handled_in_js,
+            checkbox_meta,
+        };
+    }
+    TextFocusOutcome::NotFound
+}
+
+#[derive(Debug)]
+pub(super) enum SelectOutcome {
+    Selected(Value),
+    Blocked(Value),
+    NotFound,
+    Failed(String),
+}
+
+pub(super) fn classify_select_result(out_v: &Value) -> SelectOutcome {
+    if out_v.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        return SelectOutcome::Blocked(json!({
+            "action": "select",
+            "ok": false,
+            "disabled": true,
+            "hint": out_v.get("hint").and_then(|v| v.as_str()).unwrap_or(""),
+            "error": out_v.get("error").and_then(|v| v.as_str()).unwrap_or("Target element is disabled"),
+        }));
+    }
+    if out_v.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let mut payload = json!({
+            "action": "select",
+            "value": out_v["value"],
+            "selected": out_v.get("selected").cloned().unwrap_or_else(|| out_v["value"].clone()),
+            "ok": true
+        });
+        if out_v.get("custom_select").and_then(|v| v.as_bool()) == Some(true) {
+            payload["custom_select"] = json!(true);
+        }
+        return SelectOutcome::Selected(payload);
+    }
+    let reason = out_v
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    if reason == "element not found" {
+        SelectOutcome::NotFound
+    } else {
+        SelectOutcome::Failed(reason.to_string())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum DragEndpoint {
+    Coords(f64, f64),
+    Target(Value),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DragSpec {
+    pub(super) from: DragEndpoint,
+    pub(super) to: DragEndpoint,
+}
+
+pub(super) fn parse_upload_files(step: &Value) -> Result<Vec<String>> {
+    let arr = step
+        .get("files")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("missing 'files' array for upload"))?;
+    if arr.is_empty() {
+        return Err(anyhow!("upload requires a non-empty 'files' array"));
+    }
+    let mut files = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let s = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("upload 'files[{idx}]' must be a non-empty string"))?;
+        files.push(s.to_string());
+    }
+    Ok(files)
+}
+
+fn parse_drag_endpoint(
+    step: &Value,
+    ref_key: &str,
+    sel_key: &str,
+    x_key: &str,
+    y_key: &str,
+) -> Result<DragEndpoint> {
+    if let Some(r) = step.get(ref_key).filter(|v| !v.is_null()) {
+        if let Some(n) = r.as_u64() {
+            return Ok(DragEndpoint::Target(json!({"ref": n})));
+        }
+        if let Some(s) = r.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(DragEndpoint::Target(json!({"ref": s})));
+        }
+        return Err(anyhow!(
+            "drag '{ref_key}' must be a non-negative integer or non-empty ref string"
+        ));
+    }
+    if let Some(sel) = step.get(sel_key).and_then(|v| v.as_str()) {
+        let trimmed = sel.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("drag '{sel_key}' must be non-empty"));
+        }
+        return Ok(DragEndpoint::Target(json!({"selector": trimmed})));
+    }
+    let x = step
+        .get(x_key)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| anyhow!("missing finite '{x_key}' (or '{ref_key}'/'{sel_key}')"))?;
+    let y = step
+        .get(y_key)
+        .and_then(|v| v.as_f64())
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| anyhow!("missing finite '{y_key}' (or '{ref_key}'/'{sel_key}')"))?;
+    Ok(DragEndpoint::Coords(x, y))
+}
+
+pub(super) fn resolve_drag_step_spec(step: &Value) -> Result<DragSpec> {
+    let from = parse_drag_endpoint(step, "from_ref", "from_selector", "from_x", "from_y")?;
+    let to = parse_drag_endpoint(step, "to_ref", "to_selector", "to_x", "to_y")?;
+    Ok(DragSpec { from, to })
+}

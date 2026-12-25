@@ -144,13 +144,26 @@ pub(super) fn target_entry_js(step: &Value) -> Result<String> {
 const CDP_IS_DISABLED_JS: &str = r#"(el.disabled === true || (el.matches && el.matches(':disabled')) || (function(n){const seen=new Set();let c=n;while(c&&!seen.has(c)){seen.add(c);if(c.nodeType===1&&(c.inert===true||(c.hasAttribute&&c.hasAttribute('inert'))||(c.getAttribute&&c.getAttribute('aria-disabled')==='true')))return true;let next=c.assignedSlot||c.parentElement;if(!next&&c.getRootNode){const r=c.getRootNode();if(r&&r!==c&&r.nodeType===11&&r.host)next=r.host;}c=next||null;}return false;})(el))"#;
 
 pub(super) fn locate_element_center_js(target_entry: &str, force: bool) -> String {
+    locate_element_center_js_with_options(target_entry, force, false)
+}
+
+pub(super) fn locate_element_center_js_with_options(
+    target_entry: &str,
+    force: bool,
+    allow_disabled: bool,
+) -> String {
     let force_js = if force { "true" } else { "false" };
+    let skip_disabled_js = if force || allow_disabled {
+        "true"
+    } else {
+        "false"
+    };
     format!(
         r#"(() => {{
             const entry = {target_entry};
             if (!entry || !entry.el) return null;
             const el = entry.el;
-            if (!{force_js} && {CDP_IS_DISABLED_JS}) {{
+            if (!{skip_disabled_js} && {CDP_IS_DISABLED_JS}) {{
                 return {{
                     ok: false,
                     disabled: true,

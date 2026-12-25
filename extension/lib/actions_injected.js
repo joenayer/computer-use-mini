@@ -430,6 +430,7 @@ function injectedExecuteSteps(steps) {
     const clientX = coords.cx;
     const clientY = coords.cy;
     const isRight = mode === "right";
+    const isHover = mode === "hover";
     const opts = {
       bubbles: true,
       cancelable: true,
@@ -438,9 +439,16 @@ function injectedExecuteSteps(steps) {
       clientX,
       clientY,
       button: isRight ? 2 : 0,
-      buttons: isRight ? 2 : 1,
+      buttons: isHover ? 0 : (isRight ? 2 : 1),
     };
     el.dispatchEvent(new win.PointerEvent("pointerover", opts));
+    if (isHover) {
+      el.dispatchEvent(new win.PointerEvent("pointerenter", { ...opts, bubbles: false }));
+      el.dispatchEvent(new win.MouseEvent("mouseover", opts));
+      el.dispatchEvent(new win.MouseEvent("mouseenter", { ...opts, bubbles: false }));
+      el.dispatchEvent(new win.MouseEvent("mousemove", opts));
+      return { ok: true, x: Math.round(clientX), y: Math.round(clientY) };
+    }
     el.dispatchEvent(new win.MouseEvent("mouseover", opts));
     el.dispatchEvent(new win.PointerEvent("pointerdown", opts));
     el.dispatchEvent(new win.MouseEvent("mousedown", opts));
@@ -463,7 +471,10 @@ function injectedExecuteSteps(steps) {
   }
 
   function parseKeyChord(rawKey, step) {
-    const raw = rawKey === undefined || rawKey === null ? "Enter" : String(rawKey);
+    if (rawKey !== undefined && rawKey !== null && typeof rawKey !== "string") {
+      throw new Error("press_key 'key' must be a string");
+    }
+    const raw = rawKey === undefined || rawKey === null ? "Enter" : rawKey;
     const trimmed = raw === " " ? " " : raw.trim();
     if (!trimmed) throw new Error("press_key 'key' must not be empty");
     const modSet = new Set(
@@ -529,7 +540,9 @@ function injectedExecuteSteps(steps) {
       metaKey: parsed.metaKey,
     };
     const kdNotCancelled = target.dispatchEvent(new win.KeyboardEvent("keydown", opts));
-    const kpNotCancelled = target.dispatchEvent(new win.KeyboardEvent("keypress", opts));
+    const kpNotCancelled = kdNotCancelled
+      ? target.dispatchEvent(new win.KeyboardEvent("keypress", opts))
+      : false;
     target.dispatchEvent(new win.KeyboardEvent("keyup", opts));
     if (
       opts.key === "Enter" &&
@@ -625,8 +638,8 @@ function injectedExecuteSteps(steps) {
         continue;
       }
 
-      if (action === "click" || action === "double_click" || action === "right_click") {
-        const mode = action === "double_click" ? "double" : action === "right_click" ? "right" : "click";
+      if (action === "click" || action === "double_click" || action === "right_click" || action === "hover") {
+        const mode = action === "double_click" ? "double" : action === "right_click" ? "right" : action === "hover" ? "hover" : "click";
         const pt = dispatchPointerClick(el, step, mode);
         if (!pt.ok) {
           results.push(withMeta({ index: i, action, ...pt }));
@@ -634,19 +647,6 @@ function injectedExecuteSteps(steps) {
           continue;
         }
         results.push(withMeta({ index: i, action, ok: true, x: pt.x, y: pt.y }));
-      } else if (action === "hover") {
-        const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-        const rect = el.getBoundingClientRect();
-        const clientX = rect.left + rect.width / 2;
-        const clientY = rect.top + rect.height / 2;
-        const opts = { bubbles: true, cancelable: true, composed: true, view: win, clientX, clientY };
-        el.dispatchEvent(new win.PointerEvent("pointerover", opts));
-        el.dispatchEvent(new win.PointerEvent("pointerenter", { ...opts, bubbles: false }));
-        el.dispatchEvent(new win.MouseEvent("mouseover", opts));
-        el.dispatchEvent(new win.MouseEvent("mouseenter", { ...opts, bubbles: false }));
-        el.dispatchEvent(new win.MouseEvent("mousemove", opts));
-        results.push(withMeta({ index: i, action, ok: true, x: Math.round(clientX), y: Math.round(clientY) }));
       } else if (action === "fill") {
         const tagU = (el.tagName || "").toUpperCase();
         const inpType = (el.type || "").toLowerCase();
