@@ -614,3 +614,82 @@ fn parse_dialog_spec_rejects_malformed_accept_and_prompt_text() {
     assert!(prompt.accept);
     assert_eq!(prompt.prompt_text.as_deref(), Some("confirmed"));
 }
+
+#[test]
+fn parse_text_input_value_handles_null_fallthrough_and_rejects_non_strings() {
+    for action in ["fill", "type"] {
+        for bad in [
+            json!({"action": action}),
+            json!({"action": action, "text": null, "value": null}),
+            json!({"action": action, "text": 123}),
+            json!({"action": action, "value": 456}),
+            json!({"action": action, "value": true}),
+            json!({"action": action, "text": {}}),
+            json!({"action": action, "value": []}),
+        ] {
+            assert!(
+                parse_text_input_value(&bad, action).is_err(),
+                "expected error for {action} {bad}"
+            );
+        }
+        assert_eq!(
+            parse_text_input_value(
+                &json!({"action": action, "text": null, "value": "hi"}),
+                action
+            )
+            .unwrap(),
+            "hi"
+        );
+        assert_eq!(
+            parse_text_input_value(
+                &json!({"action": action, "value": null, "text": "yo"}),
+                action
+            )
+            .unwrap(),
+            "yo"
+        );
+        assert_eq!(
+            parse_text_input_value(&json!({"action": action, "value": ""}), action).unwrap(),
+            ""
+        );
+    }
+    // Priority: fill prefers value, type prefers text
+    assert_eq!(
+        parse_text_input_value(&json!({"value": "v", "text": "t"}), "fill").unwrap(),
+        "v"
+    );
+    assert_eq!(
+        parse_text_input_value(&json!({"value": "v", "text": "t"}), "type").unwrap(),
+        "t"
+    );
+}
+
+#[test]
+fn parse_select_value_handles_null_fallthrough_and_rejects_non_strings() {
+    for bad in [
+        json!({"action": "select"}),
+        json!({"action": "select", "value": null, "text": null, "label": null}),
+        json!({"action": "select", "value": 123}),
+        json!({"action": "select", "text": false}),
+        json!({"action": "select", "label": {}}),
+        json!({"action": "select", "value": null, "label": []}),
+    ] {
+        assert!(
+            parse_select_value(&bad).is_err(),
+            "expected error for {bad}"
+        );
+    }
+    assert_eq!(
+        parse_select_value(&json!({"value": null, "text": null, "label": "Canada"})).unwrap(),
+        "Canada"
+    );
+    assert_eq!(
+        parse_select_value(&json!({"value": null, "text": "United States"})).unwrap(),
+        "United States"
+    );
+    assert_eq!(parse_select_value(&json!({"value": ""})).unwrap(), "");
+    assert_eq!(
+        parse_select_value(&json!({"value": "us", "text": "US", "label": "USA"})).unwrap(),
+        "us"
+    );
+}

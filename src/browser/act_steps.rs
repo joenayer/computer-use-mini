@@ -1,7 +1,8 @@
 use super::act_cdp_ops::{
     build_wait_for_probe_js, classify_locate_result, classify_select_result,
-    classify_text_focus_result, is_dialog_opened, parse_wait_for_spec, parse_wait_ms,
-    LocateOutcome, SelectOutcome, TextFocusOutcome, BLOCKER_CLEAR_POLL_MS,
+    classify_text_focus_result, is_dialog_opened, parse_select_value, parse_text_input_value,
+    parse_wait_for_spec, parse_wait_ms, LocateOutcome, SelectOutcome, TextFocusOutcome,
+    BLOCKER_CLEAR_POLL_MS,
 };
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::cdp::{ActiveProfile, TabSession};
@@ -478,12 +479,7 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
         action: &str,
     ) -> Result<Value> {
-        let text = ctx
-            .step
-            .get("text")
-            .or_else(|| ctx.step.get("value"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("missing 'text' or 'value' for {action}"))?;
+        let text = parse_text_input_value(ctx.step, action)?;
         let submit = ctx
             .step
             .get("submit")
@@ -587,13 +583,7 @@ impl BrowserEngine {
     }
 
     async fn step_select(&self, ctx: &StepCtx<'_>, sess: &mut Arc<TabSession>) -> Result<Value> {
-        let value = ctx
-            .step
-            .get("value")
-            .or_else(|| ctx.step.get("text"))
-            .or_else(|| ctx.step.get("label"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("missing 'value' for select"))?;
+        let value = parse_select_value(ctx.step)?;
         let force = ctx
             .step
             .get("force")
