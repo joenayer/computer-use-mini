@@ -2938,9 +2938,52 @@ else
   fail "57/57: CDP wait_for/wait_ms spec parity & MV3 parseClampedMs timeout guards check failed"
 fi
 
+if ACT9_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+root = Path(".")
+classify = (root / "src/browser/act_cdp_classify.rs").read_text()
+ops = (root / "src/browser/act_cdp_ops.rs").read_text()
+actions_cdp = (root / "extension/lib/actions_cdp.js").read_text()
+tabs_js = (root / "extension/lib/tabs.js").read_text()
+
+errors = []
+for needle in ("pub(super) fn parse_navigate_spec(", "pub(super) fn parse_emulate_spec(", ".clamp(500, 20_000)", "16_384.0", "*x <= 10.0"):
+    if needle not in classify:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{needle}`")
+for needle in ("parse_navigate_spec(ctx.step)", "parse_emulate_spec(ctx.step)"):
+    if needle not in ops:
+        errors.append(f"src/browser/act_cdp_ops.rs missing `{needle}`")
+em_m = re.search(r"async function handleEmulateStep\(.*?\n\}", actions_cdp, re.S)
+if (
+    "function parseEmulateSpec(" not in actions_cdp
+    or "16_384" not in actions_cdp
+    or "s.device_scale_factor > 10" not in actions_cdp
+    or not em_m
+    or "parseEmulateSpec(step)" not in em_m.group(0)
+    or em_m.group(0).index("parseEmulateSpec(step)") > em_m.group(0).index("ensureDebuggerAttached")
+):
+    errors.append("extension/lib/actions_cdp.js handleEmulateStep must validate bounds via parseEmulateSpec(step) before ensureDebuggerAttached")
+wt_m = re.search(r"async function waitForTabComplete\(.*?\n\}", tabs_js, re.S)
+if not wt_m or "Number.isFinite(rawNum)" not in wt_m.group(0) or "Number(timeoutMs) || 10_000" in wt_m.group(0):
+    errors.append("extension/lib/tabs.js waitForTabComplete must guard non-finite timeoutMs via Number.isFinite(rawNum)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 navigate & emulate validation parity + waitForTabComplete finite guard verified")
+PY
+)"; then
+  pass "58/58: CDP/MV3 navigate & emulate validation parity + waitForTabComplete finite guard ($ACT9_OUT)"
+else
+  fail "58/58: CDP/MV3 navigate & emulate validation parity + waitForTabComplete finite guard check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 57 guardrails PASSED."
+echo "All 58 guardrails PASSED."
 

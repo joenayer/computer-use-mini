@@ -3085,6 +3085,154 @@ await testAsync("actions.js: wait_ms and navigate guard NaN/empty/boolean/array 
   }
 });
 
+await testAsync("actions_cdp.js & tabs.js: emulate validates metrics/non-empty spec and waitForTabComplete guards non-finite timeouts", async () => {
+  const { handleEmulateStep } = await import("../extension/lib/actions_cdp.js");
+  const { waitForTabComplete } = await import("../extension/lib/tabs.js");
+  const prevChrome = globalThis.chrome;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const recordedDelays = [];
+  const attachCalls = [];
+  const sendCalls = [];
+  try {
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      recordedDelays.push(delay);
+      return origSetTimeout(() => fn(...args), 0);
+    };
+    globalThis.clearTimeout = (id) => origClearTimeout(id);
+
+    const fakeTab = { id: 810, url: "https://example.com", title: "Ex", status: "loading" };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => ({ ...fakeTab }),
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+        onRemoved: { addListener: () => {}, removeListener: () => {} },
+      },
+      debugger: {
+        attach: async (target, version) => {
+          attachCalls.push({ target, version });
+        },
+        sendCommand: async (target, method, params) => {
+          sendCalls.push({ target, method, params });
+          return {};
+        },
+      },
+    };
+
+    // 1. emulate must reject invalid specs without attaching debugger or sending CDP commands
+    for (const badStep of [
+      { action: "emulate" },
+      { action: "emulate", width: 1280 },
+      { action: "emulate", height: 720 },
+      { action: "emulate", width: 0, height: 720 },
+      { action: "emulate", width: 1280, height: -10 },
+      { action: "emulate", width: 16_385, height: 720 },
+      { action: "emulate", width: 1280, height: 16_385 },
+      { action: "emulate", width: "1280", height: 720 },
+      { action: "emulate", width: Number.NaN, height: 720 },
+      { action: "emulate", width: 1280, height: 720, device_scale_factor: 0 },
+      { action: "emulate", width: 1280, height: 720, device_scale_factor: -2 },
+      { action: "emulate", width: 1280, height: 720, device_scale_factor: Infinity },
+      { action: "emulate", width: 1280, height: 720, device_scale_factor: 12 },
+      { action: "emulate", width: 1280, height: 720, mobile: "yes" },
+      { action: "emulate", dark_mode: "true" },
+      { action: "emulate", reduced_motion: 1 },
+      { action: "emulate", dark_mode: true, device_scale_factor: 2 },
+      { action: "emulate", dark_mode: true, mobile: true },
+    ]) {
+      attachCalls.length = 0;
+      sendCalls.length = 0;
+      const out = await handleEmulateStep(810, badStep, 0);
+      assert.equal(out.result.ok, false, `emulate must reject ${JSON.stringify(badStep)}`);
+      assert.ok(out.result.error, `emulate rejection must include error for ${JSON.stringify(badStep)}`);
+      assert.equal(attachCalls.length, 0, `emulate must not attach debugger for ${JSON.stringify(badStep)}`);
+      assert.equal(sendCalls.length, 0, `emulate must not send CDP commands for ${JSON.stringify(badStep)}`);
+    }
+
+    // 2. emulate happy paths: viewport-only, media-only, and combined CDP payloads
+    attachCalls.length = 0;
+    sendCalls.length = 0;
+    const vpRes = await handleEmulateStep(811, { action: "emulate", width: 390.4, height: 844.6 }, 1);
+    assert.deepEqual(vpRes, { result: { index: 1, action: "emulate", ok: true }, resetsPostState: false });
+    assert.equal(attachCalls.length, 1);
+    assert.deepEqual(sendCalls, [
+      {
+        target: { tabId: 811 },
+        method: "Emulation.setDeviceMetricsOverride",
+        params: { width: 390, height: 845, deviceScaleFactor: 1, mobile: false },
+      },
+    ]);
+
+    sendCalls.length = 0;
+    const mediaRes = await handleEmulateStep(
+      811,
+      { action: "emulate", width: null, height: null, dark_mode: false, reduced_motion: true },
+      2
+    );
+    assert.deepEqual(mediaRes, { result: { index: 2, action: "emulate", ok: true }, resetsPostState: false });
+    assert.deepEqual(sendCalls, [
+      {
+        target: { tabId: 811 },
+        method: "Emulation.setEmulatedMedia",
+        params: {
+          features: [
+            { name: "prefers-color-scheme", value: "light" },
+            { name: "prefers-reduced-motion", value: "reduce" },
+          ],
+        },
+      },
+    ]);
+
+    sendCalls.length = 0;
+    const bothRes = await handleEmulateStep(
+      811,
+      { action: "emulate", width: 1280, height: 720, device_scale_factor: 2, mobile: true, dark_mode: true },
+      3
+    );
+    assert.deepEqual(bothRes, { result: { index: 3, action: "emulate", ok: true }, resetsPostState: false });
+    assert.deepEqual(sendCalls, [
+      {
+        target: { tabId: 811 },
+        method: "Emulation.setDeviceMetricsOverride",
+        params: { width: 1280, height: 720, deviceScaleFactor: 2, mobile: true },
+      },
+      {
+        target: { tabId: 811 },
+        method: "Emulation.setEmulatedMedia",
+        params: { features: [{ name: "prefers-color-scheme", value: "dark" }] },
+      },
+    ]);
+
+    // 3. waitForTabComplete must fall back to 10_000 on non-finite/blank/null/object timeouts and clamp valid boundaries
+    for (const badTimeout of [true, false, null, undefined, Infinity, -Infinity, "", "   ", {}, []]) {
+      recordedDelays.length = 0;
+      await waitForTabComplete(810, badTimeout);
+      assert.deepEqual(
+        recordedDelays,
+        [10_000],
+        `waitForTabComplete must fall back to 10_000 for timeout=${JSON.stringify(badTimeout)}, got ${JSON.stringify(recordedDelays)}`
+      );
+    }
+    for (const [input, expected] of [
+      ["1500", 1500],
+      [100, 250],
+      [60_000, 30_000],
+    ]) {
+      recordedDelays.length = 0;
+      await waitForTabComplete(810, input);
+      assert.deepEqual(
+        recordedDelays,
+        [expected],
+        `waitForTabComplete expected ${expected} for timeout=${JSON.stringify(input)}, got ${JSON.stringify(recordedDelays)}`
+      );
+    }
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

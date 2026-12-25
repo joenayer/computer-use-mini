@@ -317,3 +317,135 @@ pub(super) fn parse_wait_for_spec(step: &Value) -> Result<WaitForSpec> {
         condition_desc: awaited_parts.join(" && "),
     })
 }
+
+#[derive(Debug, Clone)]
+pub(super) struct NavigateSpec {
+    pub(super) url: String,
+    pub(super) wait_for_load: bool,
+    pub(super) wait_ms: u64,
+}
+
+pub(super) fn parse_navigate_spec(step: &Value) -> Result<NavigateSpec> {
+    let url = step
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("navigate step requires 'url'"))?
+        .to_string();
+    let wait_for_load = step
+        .get("wait_for_load")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let wait_ms = step
+        .get("timeout_ms")
+        .and_then(|v| v.as_u64())
+        .or_else(|| step.get("wait_ms").and_then(|v| v.as_u64()))
+        .unwrap_or(8_000)
+        .clamp(500, 20_000);
+    Ok(NavigateSpec {
+        url,
+        wait_for_load,
+        wait_ms,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct EmulateMetrics {
+    pub(super) width: i64,
+    pub(super) height: i64,
+    pub(super) device_scale_factor: f64,
+    pub(super) mobile: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct EmulateSpec {
+    pub(super) metrics: Option<EmulateMetrics>,
+    pub(super) dark_mode: Option<bool>,
+    pub(super) reduced_motion: Option<bool>,
+}
+
+fn parse_emulate_dim(val: &Value, name: &str) -> Result<i64> {
+    let n = val
+        .as_f64()
+        .filter(|x| x.is_finite() && *x >= 1.0 && *x <= 16_384.0)
+        .ok_or_else(|| anyhow!("emulate '{name}' must be a finite number in 1..=16384"))?;
+    Ok(n.round() as i64)
+}
+
+pub(super) fn parse_emulate_spec(step: &Value) -> Result<EmulateSpec> {
+    let raw_w = step.get("width").filter(|v| !v.is_null());
+    let raw_h = step.get("height").filter(|v| !v.is_null());
+    let metrics = match (raw_w, raw_h) {
+        (Some(w_val), Some(h_val)) => {
+            let width = parse_emulate_dim(w_val, "width")?;
+            let height = parse_emulate_dim(h_val, "height")?;
+            let device_scale_factor = match step.get("device_scale_factor").filter(|v| !v.is_null())
+            {
+                Some(v) => v
+                    .as_f64()
+                    .filter(|x| x.is_finite() && *x > 0.0 && *x <= 10.0)
+                    .ok_or_else(|| {
+                        anyhow!("emulate 'device_scale_factor' must be a finite number in (0, 10]")
+                    })?,
+                None => 1.0,
+            };
+            let mobile = match step.get("mobile").filter(|v| !v.is_null()) {
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| anyhow!("emulate 'mobile' must be a boolean"))?,
+                None => false,
+            };
+            Some(EmulateMetrics {
+                width,
+                height,
+                device_scale_factor,
+                mobile,
+            })
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(anyhow!(
+                "emulate requires both 'width' and 'height' when setting viewport metrics"
+            ));
+        }
+        (None, None) => {
+            if step
+                .get("device_scale_factor")
+                .is_some_and(|v| !v.is_null())
+                || step.get("mobile").is_some_and(|v| !v.is_null())
+            {
+                return Err(anyhow!(
+                    "emulate 'device_scale_factor' and 'mobile' require both 'width' and 'height'"
+                ));
+            }
+            None
+        }
+    };
+
+    let dark_mode = match step.get("dark_mode").filter(|v| !v.is_null()) {
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| anyhow!("emulate 'dark_mode' must be a boolean"))?,
+        ),
+        None => None,
+    };
+    let reduced_motion = match step.get("reduced_motion").filter(|v| !v.is_null()) {
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| anyhow!("emulate 'reduced_motion' must be a boolean"))?,
+        ),
+        None => None,
+    };
+
+    if metrics.is_none() && dark_mode.is_none() && reduced_motion.is_none() {
+        return Err(anyhow!(
+            "emulate requires viewport ('width' and 'height'), 'dark_mode', or 'reduced_motion'"
+        ));
+    }
+
+    Ok(EmulateSpec {
+        metrics,
+        dark_mode,
+        reduced_motion,
+    })
+}
