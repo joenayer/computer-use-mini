@@ -44,9 +44,48 @@ function resolveAutoWaitMs(step, params) {
   return Math.min(SPA_AUTO_WAIT_MAX_MS, Math.round(raw));
 }
 
+const tabUpdateSubscribers = new Map();
+let sharedOnUpdatedInstalled = false;
+
+function dispatchSharedTabUpdate(updatedTabId, changeInfo, tab) {
+  const subs = tabUpdateSubscribers.get(updatedTabId);
+  if (!subs || subs.size === 0) return;
+  for (const cb of Array.from(subs)) {
+    try {
+      cb(updatedTabId, changeInfo, tab);
+    } catch (err) {
+      logIgnored("actions_nav.sharedOnUpdated", err);
+    }
+  }
+}
+
+function subscribeTabUpdated(tabId, cb) {
+  let subs = tabUpdateSubscribers.get(tabId);
+  if (!subs) {
+    subs = new Set();
+    tabUpdateSubscribers.set(tabId, subs);
+  }
+  subs.add(cb);
+  if (!sharedOnUpdatedInstalled && chrome?.tabs?.onUpdated?.addListener) {
+    chrome.tabs.onUpdated.addListener(dispatchSharedTabUpdate);
+    sharedOnUpdatedInstalled = true;
+  }
+  return () => {
+    const cur = tabUpdateSubscribers.get(tabId);
+    if (cur) {
+      cur.delete(cb);
+      if (cur.size === 0) tabUpdateSubscribers.delete(tabId);
+    }
+    if (tabUpdateSubscribers.size === 0 && sharedOnUpdatedInstalled && chrome?.tabs?.onUpdated?.removeListener) {
+      chrome.tabs.onUpdated.removeListener(dispatchSharedTabUpdate);
+      sharedOnUpdatedInstalled = false;
+    }
+  };
+}
+
 function stepMayNavigate(step) {
   const action = String(step?.action || "").toLowerCase();
-  if (action === "click" || action === "double_click" || action === "press_key" || action === "select") {
+  if (action === "click" || action === "double_click" || action === "press_key") {
     return true;
   }
   if ((action === "fill" || action === "type") && Boolean(step?.submit)) {
@@ -66,8 +105,10 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
     let navCompleted = false;
     let navGraceTimer = null;
 
+    let unsubscribeTabUpdated = () => {};
+
     const cleanup = () => {
-      chrome.tabs.onUpdated.removeListener(onUpdated);
+      unsubscribeTabUpdated();
       clearTimeout(hardTimer);
       if (navGraceTimer !== null) {
         clearTimeout(navGraceTimer);
@@ -122,7 +163,7 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
       }
     }, timeoutMs);
 
-    chrome.tabs.onUpdated.addListener(onUpdated);
+    unsubscribeTabUpdated = subscribeTabUpdated(tabId, onUpdated);
 
     try {
       chrome.scripting

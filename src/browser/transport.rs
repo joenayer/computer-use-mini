@@ -436,6 +436,9 @@ impl BrowserTransport {
         if let Some(obj) = val.as_object_mut() {
             obj.entry("transport".to_string())
                 .or_insert_with(|| json!("extension"));
+            if obj.contains_key("tree") {
+                obj.remove("rows");
+            }
         }
         let maybe_b64 = val
             .as_object_mut()
@@ -715,5 +718,21 @@ mod tests {
             "screenshot_jpeg_b64": "QUJD"
         }));
         assert_eq!(ok_wrapped["isError"], false);
+    }
+
+    #[test]
+    fn wrap_extension_response_strips_duplicate_rows_when_tree_present() {
+        let wrapped = BrowserTransport::wrap_extension_response(json!({
+            "tab_id": "1",
+            "mode": "semantic",
+            "tree": "[1] button \"Go\"\n[2] link \"Docs\"",
+            "rows": ["[1] button \"Go\"", "[2] link \"Docs\""]
+        }));
+        assert_eq!(wrapped["transport"], "extension");
+        assert_eq!(wrapped["tree"], "[1] button \"Go\"\n[2] link \"Docs\"");
+        assert!(
+            wrapped.get("rows").is_none(),
+            "wrap_extension_response must strip duplicate rows when tree is present"
+        );
     }
 }

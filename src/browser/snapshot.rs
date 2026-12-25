@@ -82,6 +82,46 @@ pub(super) fn extract_cross_origin_cdp_frames(
     out
 }
 
+fn parse_root_frame_ref(raw: &str) -> (Option<usize>, String) {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    if let Some(rest) = trimmed
+        .strip_prefix('f')
+        .or_else(|| trimmed.strip_prefix('F'))
+    {
+        if let Some((num_part, local_part)) = rest.split_once(':') {
+            if let Ok(idx) = num_part.parse::<usize>() {
+                if idx > 0 {
+                    return (Some(idx), local_part.trim().to_string());
+                }
+            }
+        }
+    }
+    (None, trimmed.to_string())
+}
+
+fn build_root_ref_not_found_payload(mut meta: Value, root_ref: &str) -> Value {
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("ok".to_string(), Value::Bool(false));
+        obj.insert(
+            "error".to_string(),
+            Value::String("root_ref_not_found".to_string()),
+        );
+        obj.insert("tree".to_string(), Value::String(String::new()));
+        obj.insert("total_interactive".to_string(), json!(0));
+        obj.insert(
+            "hint".to_string(),
+            Value::String(format!(
+                "root_ref '{root_ref}' was not found or is detached; take a fresh snapshot without root_ref."
+            )),
+        );
+    }
+    meta
+}
+
 pub(super) fn rewrite_frame_snapshot_rows(frame_idx: usize, rows: &[String]) -> Vec<String> {
     rows.iter()
         .map(|row| {
@@ -343,6 +383,15 @@ impl BrowserEngine {
             .get("viewport_only")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let root_ref = args.get("root_ref").and_then(|v| match v {
+            Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
+        let interactive_only = args
+            .get("interactive_only")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let include_screenshot = args
             .get("include_screenshot")
             .and_then(|v| v.as_bool())
@@ -353,29 +402,94 @@ impl BrowserEngine {
             .unwrap_or(false);
         let use_som_hybrid = mode == "hybrid" || (annotate && include_screenshot);
 
-        let js = dom_js::snapshot_walk_js(&query, max_elements, viewport_only)?;
-
-        let eval_res = match self
-            .call_tab_cdp_dialog_aware_timeout(
-                profile,
-                tab_id,
-                sess,
-                "Runtime.evaluate",
-                json!({"expression": js, "returnByValue": true}),
-                DIALOG_PROBE_TIMEOUT,
-            )
-            .await
-        {
-            Ok(v) => v,
-            Err(e) if is_cdp_timeout_error(&e) => {
-                let dlg = sess.pending_dialog_snapshot();
-                return Ok(build_dialog_blocked_payload(
-                    base_meta(),
-                    dlg.as_ref(),
-                    true,
-                ));
+        let (target_frame_idx, effective_root_ref) = match root_ref.as_deref() {
+            Some(raw) => {
+                let (fidx, local) = parse_root_frame_ref(raw);
+                (fidx, Some(local))
             }
-            Err(e) => return Err(e),
+            None => (None, None),
+        };
+
+        let js = dom_js::snapshot_walk_js_scoped(
+            &query,
+            max_elements,
+            viewport_only,
+            effective_root_ref.as_deref(),
+            interactive_only,
+        )?;
+
+        let eval_res = if let Some(frame_idx) = target_frame_idx {
+            let frame_tree = self
+                .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
+                .await
+                .unwrap_or_else(|_| json!({}));
+            let frames = extract_cross_origin_cdp_frames(&frame_tree, "");
+            let Some((cdp_frame_id, _frame_url)) = frames.get(frame_idx.saturating_sub(1)) else {
+                return Ok(build_root_ref_not_found_payload(
+                    base_meta(),
+                    root_ref.as_deref().unwrap_or(""),
+                ));
+            };
+            let world = self
+                .call_tab_cdp(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Page.createIsolatedWorld",
+                    json!({"frameId": cdp_frame_id, "worldName": "mini_mcp_snap"}),
+                )
+                .await?;
+            let Some(context_id) = world.get("executionContextId").and_then(|v| v.as_i64()) else {
+                return Ok(build_root_ref_not_found_payload(
+                    base_meta(),
+                    root_ref.as_deref().unwrap_or(""),
+                ));
+            };
+            match self
+                .call_tab_cdp_dialog_aware_timeout(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Runtime.evaluate",
+                    json!({"expression": js, "contextId": context_id, "returnByValue": true}),
+                    DIALOG_PROBE_TIMEOUT,
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) if is_cdp_timeout_error(&e) => {
+                    let dlg = sess.pending_dialog_snapshot();
+                    return Ok(build_dialog_blocked_payload(
+                        base_meta(),
+                        dlg.as_ref(),
+                        true,
+                    ));
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            match self
+                .call_tab_cdp_dialog_aware_timeout(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Runtime.evaluate",
+                    json!({"expression": js, "returnByValue": true}),
+                    DIALOG_PROBE_TIMEOUT,
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) if is_cdp_timeout_error(&e) => {
+                    let dlg = sess.pending_dialog_snapshot();
+                    return Ok(build_dialog_blocked_payload(
+                        base_meta(),
+                        dlg.as_ref(),
+                        true,
+                    ));
+                }
+                Err(e) => return Err(e),
+            }
         };
         if let Some(dlg) = eval_res.get("dialog_opened") {
             return Ok(build_dialog_blocked_payload(base_meta(), Some(dlg), true));
@@ -384,12 +498,24 @@ impl BrowserEngine {
             .pointer("/result/value")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if val.get("error").and_then(|v| v.as_str()) == Some("root_ref_not_found") {
+            return Ok(build_root_ref_not_found_payload(
+                base_meta(),
+                root_ref.as_deref().unwrap_or(""),
+            ));
+        }
 
-        let mut rows = extract_non_empty_strings(&val, "rows");
+        let raw_rows = extract_non_empty_strings(&val, "rows");
+        let mut rows = if let Some(frame_idx) = target_frame_idx {
+            rewrite_frame_snapshot_rows(frame_idx, &raw_rows)
+        } else {
+            raw_rows
+        };
         let include_frames = args
             .get("include_frames")
             .and_then(|v| v.as_bool())
-            .unwrap_or(true);
+            .unwrap_or(true)
+            && root_ref.is_none();
         let main_url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
         let mut blockers = extract_non_empty_strings(&val, "blockers");
         let mut cross_origin_frames: Vec<Value> = Vec::new();
@@ -475,7 +601,8 @@ impl BrowserEngine {
             }
         }
 
-        let should_cache = query.is_empty() && !viewport_only;
+        let should_cache =
+            query.is_empty() && !viewport_only && root_ref.is_none() && !interactive_only;
         let cache_key = format!("{}:{tab_id}", profile.kind);
         let rendered_tree = if diff_mode {
             let mut map = self

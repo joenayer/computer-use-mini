@@ -2192,6 +2192,35 @@ test("actions_injected: INTERACTIVE_SEL covers all ARIA roles and Enter respects
   assert.ok(bgSrc.includes("bootPromise = null;"), "ensureBooted must reset rejected bootPromise");
 });
 
+await testAsync("debugger: executeScriptWithDialogGuard returns timedOut=true and blocked=false when no dialog opens", async () => {
+  const { executeScriptWithDialogGuard } = await import("../extension/lib/debugger.js");
+  await withMockChrome(async () => {
+    const origExec = globalThis.chrome.scripting.executeScript;
+    globalThis.chrome.scripting.executeScript = () => new Promise(() => {});
+    try {
+      const res = await executeScriptWithDialogGuard(99, { func: () => 1 }, 15);
+      assert.equal(res.blocked, false, "timeout without dialog must not report blocked=true");
+      assert.equal(res.timedOut, true, "timeout without dialog must set timedOut=true");
+      assert.equal(res.dialog, null);
+    } finally {
+      globalThis.chrome.scripting.executeScript = origExec;
+    }
+  });
+});
+
+test("actions_nav: stepMayNavigate excludes select and uses shared onUpdated listener", () => {
+  const navSrc = readFileSync(new URL("../extension/lib/actions_nav.js", import.meta.url), "utf8");
+  assert.equal(
+    /action === "select"/.test(navSrc),
+    false,
+    "stepMayNavigate must not treat select as always-navigating"
+  );
+  assert.ok(
+    navSrc.includes("tabUpdateSubscribers"),
+    "actions_nav.js must multiplex chrome.tabs.onUpdated via a single shared subscriber map"
+  );
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

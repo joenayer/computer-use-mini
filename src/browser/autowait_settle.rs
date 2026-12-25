@@ -9,9 +9,9 @@ use std::time::Duration;
 
 pub(super) const SPA_SETTLE_QUIET_MS: u64 = 120;
 pub(super) const SPA_SETTLE_MAX_MS: u64 = 1_500;
-pub(super) const SPA_SETTLE_POLL_MS: u64 = 25;
+pub(super) const SPA_SETTLE_POLL_MS: u64 = 40;
 const SPA_SETTLE_HARD_CAP_MS: u64 = 20_000;
-const SPA_SETTLE_PROBE_JS: &str = "(() => ({ ready: document.readyState === 'complete', fp: (((document.body ? (document.body.textContent || '').length : 0) * 131) + document.getElementsByTagName('*').length) >>> 0 }))()";
+const SPA_SETTLE_PROBE_JS: &str = "(() => { if (typeof MutationObserver !== 'undefined' && !window.__mcpMutObs && document.documentElement) { window.__mcpMutSeq = (window.__mcpMutSeq || 0); window.__mcpMutObs = new MutationObserver(() => { window.__mcpMutSeq = ((window.__mcpMutSeq || 0) + 1) >>> 0; }); window.__mcpMutObs.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'hidden', 'disabled', 'aria-busy', 'style'] }); } const fp = typeof window.__mcpMutSeq === 'number' ? (((window.__mcpMutSeq * 131) + document.getElementsByTagName('*').length) >>> 0) : (document.getElementsByTagName('*').length >>> 0); return { ready: document.readyState === 'complete', fp }; })()";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SettleConfig {
@@ -396,7 +396,9 @@ mod tests {
     async fn spa_settle_default_config_uses_fast_quiet_window() {
         let cfg = SettleConfig::default();
         assert_eq!(cfg.quiet_window_ms, 120);
-        assert_eq!(cfg.poll_interval_ms, 25);
+        assert_eq!(cfg.poll_interval_ms, 40);
+        assert!(SPA_SETTLE_PROBE_JS.contains("MutationObserver"));
+        assert!(!SPA_SETTLE_PROBE_JS.contains("textContent"));
         assert_eq!(cfg.max_wait_ms, 1_500);
         let outcome = wait_for_spa_settle(cfg, || async {
             Ok(SettleSignal {

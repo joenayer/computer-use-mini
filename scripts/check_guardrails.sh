@@ -2480,13 +2480,57 @@ if errors:
 print("updater preflight & doctor secret-file stability invariants verified")
 PY
 )"; then
-  pass "47/47: Secret-path stability pre-flight gate & doctor check ($SEC_OUT)"
+  pass "47/48: Secret-path stability pre-flight gate & doctor check ($SEC_OUT)"
 else
-  fail "47/47: Secret-path stability pre-flight gate & doctor check failed"
+  fail "47/48: Secret-path stability pre-flight gate & doctor check failed"
+fi
+
+if PERF_OUT="$(python3 - <<'PY'
+import re
+import sys
+from pathlib import Path
+
+cargo_toml = Path("Cargo.toml").read_text()
+transport_rs = Path("src/browser/transport.rs").read_text()
+edit_rs = Path("src/fs_ops/edit.rs").read_text()
+pty_rs = Path("src/shell/pty.rs").read_text()
+debugger_js = Path("extension/lib/debugger.js").read_text()
+dom_walker_js = Path("extension/lib/dom_walker.js").read_text()
+settle_rs = Path("src/browser/autowait_settle.rs").read_text()
+
+errors = []
+if '"brotli"' in cargo_toml:
+    errors.append('Cargo.toml must not re-enable unused reqwest "brotli" feature')
+if 'tokio-tungstenite = "0.26"' in cargo_toml:
+    errors.append("Cargo.toml must keep tokio-tungstenite unified with axum (0.29+)")
+if 'obj.remove("rows")' not in transport_rs:
+    errors.append("src/browser/transport.rs must strip duplicate rows when tree is present")
+if "MAX_EDIT_FILE_BYTES" not in edit_rs:
+    errors.append("src/fs_ops/edit.rs must enforce MAX_EDIT_FILE_BYTES before reading")
+if "removed.release_slot()" in pty_rs:
+    errors.append("src/shell/pty.rs must not release PTY semaphore slot on reap timeout")
+if "blocked: Boolean(dlg)" not in debugger_js:
+    errors.append("extension/lib/debugger.js must not report timedOut without dialog as blocked: true")
+if "same_origin_frame" not in dom_walker_js or "rootRef" not in dom_walker_js:
+    errors.append("extension/lib/dom_walker.js must skip same-origin child walks and support rootRef")
+probe_line = next((l for l in settle_rs.splitlines() if "const SPA_SETTLE_PROBE_JS:" in l), "")
+if "MutationObserver" not in probe_line or "textContent" in probe_line:
+    errors.append("src/browser/autowait_settle.rs must use MutationObserver instead of full-body textContent polling")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("beta3 perf/lightness/reliability invariants verified")
+PY
+)"; then
+  pass "48/48: Snapshot token strip, root_ref/interactive_only, binary dedup, fs_edit cap & PTY reap slot ($PERF_OUT)"
+else
+  fail "48/48: Snapshot token strip, root_ref/interactive_only, binary dedup, fs_edit cap & PTY reap slot check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 47 guardrails PASSED."
+echo "All 48 guardrails PASSED."

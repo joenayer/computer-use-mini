@@ -21,7 +21,11 @@ import {
 import { waitIfTabPaused } from "./visuals.js";
 import { isAgentWindow, resolveTab } from "./tabs.js";
 import { injectedSnapshotPass } from "./dom_walker.js";
-import { mergeChildFrameSnapshots } from "./frame_routing.js";
+import {
+  formatFrameRef,
+  mergeChildFrameSnapshots,
+  parseFrameRef,
+} from "./frame_routing.js";
 
 // Chrome MV3 enforces MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2/sec per extension).
 // Serialize and pace captureVisibleTab calls across concurrent agents to avoid quota errors.
@@ -126,7 +130,14 @@ function stripRefPrefix(row) {
   return row;
 }
 
-async function runSnapshotPassWithFallback(tabId, args, includeFrames) {
+async function runSnapshotPassWithFallback(tabId, args, includeFrames, targetFrameId = null) {
+  if (Number.isInteger(targetFrameId) && targetFrameId > 0) {
+    return executeScriptWithDialogGuard(tabId, {
+      target: { tabId, frameIds: [targetFrameId] },
+      func: injectedSnapshotPass,
+      args,
+    });
+  }
   if (!includeFrames) {
     return executeScriptWithDialogGuard(tabId, {
       func: injectedSnapshotPass,
@@ -189,7 +200,13 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   const query = typeof params.query === "string" ? params.query : "";
   const maxElements = Number(params.max_elements) || 120;
   const viewportOnly = Boolean(params.viewport_only);
-  const includeFrames = params.include_frames !== false;
+  const rawRootRef = params.root_ref != null ? String(params.root_ref).trim() : "";
+  const rootRef = rawRootRef || null;
+  const parsedRootRef = rootRef ? parseFrameRef(rootRef) : { frameId: null, localRef: "" };
+  const targetFrameId = parsedRootRef.frameId;
+  const effectiveRootRef = rootRef ? parsedRootRef.localRef : null;
+  const interactiveOnly = Boolean(params.interactive_only);
+  const includeFrames = params.include_frames !== false && !rootRef;
   const diffMode = params.since === "latest";
   const rawQuality = Number(params.quality ?? params.screenshot_quality);
   const quality = Number.isFinite(rawQuality) && rawQuality > 0 ? Math.max(20, Math.min(95, Math.round(rawQuality))) : 55;
@@ -266,8 +283,13 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   }
 
   // Overlap tab activation with DOM walk + fused SoM overlay render when capturing a background tab
-  const scriptArgs = [query, maxElements, viewportOnly, wantSom];
-  const scriptGuardPromise = runSnapshotPassWithFallback(tab.id, scriptArgs, includeFrames);
+  const scriptArgs = [query, maxElements, viewportOnly, wantSom, effectiveRootRef, interactiveOnly];
+  const scriptGuardPromise = runSnapshotPassWithFallback(
+    tab.id,
+    scriptArgs,
+    includeFrames,
+    targetFrameId
+  );
 
   let guardRes;
   let tabIsActive = Boolean(tab.active);
@@ -290,10 +312,42 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
       rows: [],
     });
   }
+  if (guardRes.timedOut) {
+    return {
+      ok: false,
+      error: "script_timeout",
+      tab_id: String(tab.id),
+      window_id: tab.windowId,
+      mode,
+      url: tab.url || "",
+      title: tab.title || "",
+      diff: diffMode,
+      tree: "",
+      rows: [],
+      hint: "Page script timed out with no JS dialog open; retry with viewport_only=true, root_ref, or smaller max_elements.",
+    };
+  }
   const results = Array.isArray(guardRes.results) ? guardRes.results : [];
-  const mainEntry = results.find((r) => r && r.frameId === 0) || results[0];
+  const mainEntry = targetFrameId
+    ? results.find((r) => r && r.frameId === targetFrameId) || results[0]
+    : results.find((r) => r && r.frameId === 0) || results[0];
   const snap = mainEntry?.result;
   const mainUrl = snap?.url || tab.url || "";
+  if (snap?.error === "root_ref_not_found" || (targetFrameId && !snap)) {
+    return {
+      ok: false,
+      error: "root_ref_not_found",
+      tab_id: String(tab.id),
+      window_id: tab.windowId,
+      mode,
+      url: mainUrl,
+      title: snap?.title || tab.title || "",
+      diff: diffMode,
+      tree: "",
+      rows: [],
+      hint: `root_ref '${rootRef}' was not found or is detached; take a fresh snapshot without root_ref.`,
+    };
+  }
 
   let rows;
   let crossOriginFrames = [];
@@ -309,11 +363,18 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
     crossOriginFrames = merged.frames;
     blockers = merged.blockers;
   } else {
-    rows = Array.isArray(snap?.rows) ? snap.rows : [];
+    const rawRows = Array.isArray(snap?.rows) ? snap.rows : [];
+    rows = targetFrameId
+      ? rawRows.map((line) =>
+          typeof line === "string"
+            ? line.replace(/^\[(\d+)\]/, (_, localNum) => `[${formatFrameRef(targetFrameId, localNum)}]`)
+            : line
+        )
+      : rawRows;
     blockers = Array.isArray(snap?.blockers) ? snap.blockers : [];
   }
 
-  const shouldCache = !query && !viewportOnly;
+  const shouldCache = !query && !viewportOnly && rootRef == null && !interactiveOnly;
   const cacheKey = String(tab.id);
   const rememberSnapshot = (key, value) => {
     lastSnapshots.delete(key);

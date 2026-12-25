@@ -348,7 +348,11 @@ where
     let mut had_blocked = false;
     let dispatch_ref = &dispatch;
     let results: Vec<Value> = if parallel {
+        const MAX_BATCH_PARALLEL_CONCURRENCY: usize = 8;
+        let sem = tokio::sync::Semaphore::new(MAX_BATCH_PARALLEL_CONCURRENCY);
+        let sem_ref = &sem;
         let futs = calls.iter().enumerate().map(|(i, c)| async move {
+            let _permit = sem_ref.acquire().await;
             let step_t0 = std::time::Instant::now();
             let t = c.get("tool").and_then(|v| v.as_str()).unwrap_or("");
             let a = c.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -399,6 +403,9 @@ where
         }
         out
     } else {
+        let needs_ctx = calls
+            .iter()
+            .any(|c| c.get("args").is_some_and(value_contains_step_template));
         let mut out = Vec::new();
         let mut ctx: HashMap<String, Value> = HashMap::new();
         for (i, c) in calls.iter().enumerate() {
@@ -433,23 +440,27 @@ where
                     if is_blocked {
                         had_blocked = true;
                     }
-                    let ctx_val = v
-                        .get("content")
-                        .and_then(|c| c.as_array())
-                        .and_then(|arr| {
-                            arr.iter()
-                                .find(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-                        })
-                        .and_then(|b| b.get("text").and_then(|t| t.as_str()))
-                        .and_then(|txt| serde_json::from_str::<Value>(txt).ok())
-                        .filter(|parsed| parsed.is_object())
-                        .unwrap_or_else(|| v.clone());
-                    let idx_key = i.to_string();
-                    ctx.insert(idx_key.clone(), ctx_val.clone());
-                    if let Some(ref sid) = step_id {
-                        let is_other_numeric_idx = sid.parse::<usize>().is_ok() && sid != &idx_key;
-                        if !sid.is_empty() && !is_other_numeric_idx {
-                            ctx.insert(sid.clone(), ctx_val);
+                    if needs_ctx {
+                        let ctx_val = v
+                            .get("content")
+                            .and_then(|c| c.as_array())
+                            .and_then(|arr| {
+                                arr.iter().find(|b| {
+                                    b.get("type").and_then(|t| t.as_str()) == Some("text")
+                                })
+                            })
+                            .and_then(|b| b.get("text").and_then(|t| t.as_str()))
+                            .and_then(|txt| serde_json::from_str::<Value>(txt).ok())
+                            .filter(|parsed| parsed.is_object())
+                            .unwrap_or_else(|| v.clone());
+                        let idx_key = i.to_string();
+                        ctx.insert(idx_key.clone(), ctx_val.clone());
+                        if let Some(ref sid) = step_id {
+                            let is_other_numeric_idx =
+                                sid.parse::<usize>().is_ok() && sid != &idx_key;
+                            if !sid.is_empty() && !is_other_numeric_idx {
+                                ctx.insert(sid.clone(), ctx_val);
+                            }
                         }
                     }
                     let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "duration_ms": duration_ms, "result": v});
