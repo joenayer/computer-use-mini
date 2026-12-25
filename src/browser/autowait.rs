@@ -28,6 +28,7 @@ pub(super) fn selector_autowait_timeout_ms(
             | "upload"
             | "drag"
             | "scroll"
+            | "press_key"
     ) {
         return None;
     }
@@ -425,8 +426,8 @@ mod tests {
         // Non-selector actions do not auto-wait
         assert_eq!(
             selector_autowait_timeout_ms(
-                "press_key",
-                &json!({"action": "press_key", "key": "Enter", "selector": "#btn"}),
+                "wait_ms",
+                &json!({"action": "wait_ms", "ms": 100, "selector": "#btn"}),
                 &top
             ),
             None
@@ -614,6 +615,38 @@ mod tests {
         assert_eq!(
             selector_autowait_timeout_ms("scroll", &by_ref, &json!({})),
             None
+        );
+    }
+
+    #[test]
+    fn selector_autowait_timeout_covers_press_key_and_string_frame_refs() {
+        let top = json!({});
+        assert!(
+            selector_autowait_timeout_ms(
+                "press_key",
+                &json!({"action": "press_key", "selector": "#search", "key": "Enter"}),
+                &top
+            )
+            .is_some(),
+            "press_key with selector must enable autowait"
+        );
+        assert!(
+            selector_autowait_timeout_ms(
+                "press_key",
+                &json!({"action": "press_key", "ref": "f1:4", "key": "Enter"}),
+                &top
+            )
+            .is_none(),
+            "press_key with frame-scoped ref must bypass selector autowait"
+        );
+        assert!(
+            selector_autowait_timeout_ms(
+                "scroll",
+                &json!({"action": "scroll", "selector": "   "}),
+                &top
+            )
+            .is_none(),
+            "whitespace-only selector must not enable autowait"
         );
     }
 }

@@ -126,7 +126,12 @@ pub(super) fn target_entry_js(step: &Value) -> Result<String> {
         Ok(format!(
             "(() => {{ const cached = window.__mcpRefMap && window.__mcpRefMap[{r}]; if (cached && cached.el && cached.el.isConnected) return cached; const s = '[data-mcp-ref=\"{r}\"]'; const direct = document.querySelector(s); if (direct && direct.isConnected) return {{el: direct, ox:0, oy:0}}; function findShadow(root) {{ for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{ if (n.shadowRoot) {{ const hit = n.shadowRoot.querySelector(s); if (hit && hit.isConnected) return hit; const deep = findShadow(n.shadowRoot); if (deep) return deep; }} }} return null; }} const el = findShadow(document); if (el) return {{el, ox:0, oy:0}}; const refMeta = window.__mcpRefMeta; const meta = refMeta ? (typeof refMeta.get === 'function' ? (refMeta.get('{r}') || refMeta.get({r})) : (refMeta['{r}'] || refMeta[{r}])) : null; if (!meta) return null; {CDP_REF_HEAL_JS} if (matches.length === 1) {{ const hit = matches[0]; if (!window.__mcpRefMap) window.__mcpRefMap = {{}}; window.__mcpRefMap[{r}] = hit; if (typeof hit.el.setAttribute === 'function') hit.el.setAttribute('data-mcp-ref', '{r}'); return hit; }} return null; }})()"
         ))
-    } else if let Some(sel) = step.get("selector").and_then(|v| v.as_str()) {
+    } else if let Some(sel) = step
+        .get("selector")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Ok(format!(
             "(() => {{ const s = {sel_json}; const direct = document.querySelector(s); if (direct) return {{el: direct, ox:0, oy:0}}; function findShadow(root) {{ for (const n of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {{ if (n.shadowRoot) {{ const hit = n.shadowRoot.querySelector(s); if (hit) return hit; const deep = findShadow(n.shadowRoot); if (deep) return deep; }} }} return null; }} const el = findShadow(document); return el ? {{el, ox:0, oy:0}} : null; }})()",
             sel_json = serde_json::to_string(sel)?

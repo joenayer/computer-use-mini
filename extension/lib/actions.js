@@ -6,6 +6,7 @@ import { resolveTab, waitForTabComplete } from "./tabs.js";
 import { rpcSnapshot } from "./snapshot.js";
 import { injectedExecuteSteps } from "./actions_injected.js";
 import { injectedWaitForProbe } from "./actions_probe.js";
+import { injectedExecuteScroll } from "./actions_scroll.js";
 import { parseFrameRef } from "./frame_routing.js";
 import {
   ACT_NAV_WAIT_TIMEOUT_MS,
@@ -31,7 +32,7 @@ const MUTATING_ACTIONS = new Set([
 ]);
 
 const NON_INJECTED_ACTIONS = new Set([
-  "navigate", "emulate", "block_urls", "drag", "dialog", "upload", "wait_ms", "wait_for",
+  "navigate", "emulate", "block_urls", "drag", "dialog", "upload", "wait_ms", "wait_for", "scroll",
 ]);
 
 const BLOCKER_CLEAR_POLL_MS = 400;
@@ -151,7 +152,7 @@ async function rpcAct(params = {}) {
     }
   };
 
-  const pollSingleStepAutoWait = async (stepObj, stepAction, mayNavStep, initialStepRes, autoWaitMs) => {
+  const pollSingleStepAutoWait = async (stepObj, stepAction, mayNavStep, initialStepRes, autoWaitMs, injectedFn = injectedExecuteSteps, wrapArgs = (st) => [[st]]) => {
     let currentExecRes = null;
     let currentStepRes = initialStepRes;
     const deadline = Date.now() + autoWaitMs;
@@ -167,7 +168,7 @@ async function rpcAct(params = {}) {
         await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
       }
       const { frameId: retryFrameId, step: retryStep } = resolveStepFrame(stepObj);
-      const retryExec = await executeScriptNavSafe(tab.id, injectedExecuteSteps, [[retryStep]], {
+      const retryExec = await executeScriptNavSafe(tab.id, injectedFn, wrapArgs(retryStep), {
         prevUrl: lastUrl,
         timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
         frameId: retryFrameId,
@@ -384,6 +385,51 @@ async function rpcAct(params = {}) {
       const waitRes = await handleWaitFor(s, i);
       allStepResults.push(waitRes);
       if (waitRes.ok === false) {
+        failed = true;
+        if (shouldStopOnError(s, params)) break;
+      }
+      continue;
+    }
+
+    if (action === "scroll") {
+      if (tab?.status === "loading") await settleNavigation(ACT_NAV_WAIT_TIMEOUT_MS);
+      const { frameId: scrollFrameId, step: scrollStep } = resolveStepFrame(s);
+      let scrollExec = await executeScriptNavSafe(tab.id, injectedExecuteScroll, [scrollStep], {
+        prevUrl: lastUrl,
+        timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
+        frameId: scrollFrameId,
+      });
+      if (scrollExec.contextDestroyed) {
+        await settleDestroyed(scrollExec);
+        scrollExec = await executeScriptNavSafe(tab.id, injectedExecuteScroll, [scrollStep], {
+          prevUrl: lastUrl,
+          timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
+          frameId: scrollFrameId,
+        });
+      }
+      applyExecMeta(scrollExec);
+      let scrollRes = scrollExec.result?.steps?.[0] || {
+        index: i,
+        action: "scroll",
+        ok: false,
+        error: "scroll returned no result",
+      };
+      const autoWaitMs = resolveAutoWaitMs(s, params);
+      if (autoWaitMs > 0 && isRetryableActionabilityFailure(scrollRes)) {
+        const waited = await pollSingleStepAutoWait(
+          s,
+          "scroll",
+          false,
+          scrollRes,
+          autoWaitMs,
+          injectedExecuteScroll,
+          (st) => [st]
+        );
+        if (waited.execRes) applyExecMeta(waited.execRes);
+        scrollRes = waited.stepRes;
+      }
+      allStepResults.push({ ...scrollRes, index: i });
+      if (scrollRes.ok === false) {
         failed = true;
         if (shouldStopOnError(s, params)) break;
       }
