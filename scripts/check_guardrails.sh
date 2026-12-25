@@ -2706,8 +2706,59 @@ else
   fail "52/52: CDP + MV3 upload/drag actionability, shadow-DOM parity & modular split check failed"
 fi
 
+# ---------------------------------------------------------------------------
+# 53. Beta 8: CDP + MV3 scroll parity (target/ancestor/into_view) & snapshot/act_steps modular split
+# ---------------------------------------------------------------------------
+if ACT4_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+root = pathlib.Path(".")
+snap = (root / "src/browser/snapshot.rs").read_text()
+snap_tests = root / "src/browser/snapshot_tests.rs"
+act_steps = (root / "src/browser/act_steps.rs").read_text()
+act_steps_tests = root / "src/browser/act_steps_tests.rs"
+dom_js = (root / "src/browser/dom_js.rs").read_text()
+autowait = (root / "src/browser/autowait.rs").read_text()
+actions_inj = (root / "extension/lib/actions_injected.js").read_text()
+
+errors = []
+if not snap_tests.is_file() or '#[path = "snapshot_tests.rs"]' not in snap:
+    errors.append("src/browser/snapshot.rs must split tests into src/browser/snapshot_tests.rs")
+if len(snap.splitlines()) > 800:
+    errors.append(f"src/browser/snapshot.rs must be <= 800 LOC after split (got {len(snap.splitlines())})")
+if not act_steps_tests.is_file() or '#[path = "act_steps_tests.rs"]' not in act_steps:
+    errors.append("src/browser/act_steps.rs must split tests into src/browser/act_steps_tests.rs")
+if len(act_steps.splitlines()) > 920:
+    errors.append(f"src/browser/act_steps.rs must be <= 920 LOC after split (got {len(act_steps.splitlines())})")
+if len(actions_inj.splitlines()) > 850:
+    errors.append(f"extension/lib/actions_injected.js must be <= 850 LOC (got {len(actions_inj.splitlines())})")
+for needle in ("pub(super) fn scroll_js(", "findScrollableAncestor", "scrollIntoView", "auto|scroll|overlay"):
+    if needle not in dom_js:
+        errors.append(f"src/browser/dom_js.rs missing `{needle}`")
+for needle in ("pub(super) fn parse_scroll_spec(", "dom_js::scroll_js("):
+    if needle not in act_steps:
+        errors.append(f"src/browser/act_steps.rs missing `{needle}`")
+if '"scroll"' not in autowait:
+    errors.append("src/browser/autowait.rs selector_autowait_timeout_ms must cover scroll selector")
+for needle in ("findScrollableAncestor", "parseScrollNum", 'to === "into_view"', "auto|scroll|overlay"):
+    if needle not in actions_inj:
+        errors.append(f"extension/lib/actions_injected.js missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP + MV3 scroll parity & snapshot/act_steps modular split verified")
+PY
+)"; then
+  pass "53/53: CDP + MV3 scroll parity & snapshot/act_steps modular split ($ACT4_OUT)"
+else
+  fail "53/53: CDP + MV3 scroll parity & snapshot/act_steps modular split check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 52 guardrails PASSED."
+echo "All 53 guardrails PASSED."
+

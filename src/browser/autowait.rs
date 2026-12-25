@@ -27,6 +27,7 @@ pub(super) fn selector_autowait_timeout_ms(
             | "hover"
             | "upload"
             | "drag"
+            | "scroll"
     ) {
         return None;
     }
@@ -44,13 +45,15 @@ pub(super) fn selector_autowait_timeout_ms(
             return None;
         }
     } else {
-        if step.get("ref").and_then(|v| v.as_u64()).is_some() {
+        if step.get("ref").is_some_and(|v| {
+            v.as_u64().is_some() || v.as_str().is_some_and(|s| !s.trim().is_empty())
+        }) {
             return None;
         }
         let has_selector = step
             .get("selector")
             .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.is_empty());
+            .is_some_and(|s| !s.trim().is_empty());
         if !has_selector {
             return None;
         }
@@ -422,8 +425,8 @@ mod tests {
         // Non-selector actions do not auto-wait
         assert_eq!(
             selector_autowait_timeout_ms(
-                "scroll",
-                &json!({"action": "scroll", "selector": "#btn"}),
+                "press_key",
+                &json!({"action": "press_key", "key": "Enter", "selector": "#btn"}),
                 &top
             ),
             None
@@ -592,6 +595,25 @@ mod tests {
         assert_eq!(
             selector_autowait_timeout_ms("drag", &to_ref, &json!({})),
             Some(2200)
+        );
+    }
+
+    #[test]
+    fn selector_autowait_timeout_covers_scroll_selector_only() {
+        let sel = json!({"action": "scroll", "selector": ".modal-body", "direction": "down"});
+        assert_eq!(
+            selector_autowait_timeout_ms("scroll", &sel, &json!({})),
+            Some(SELECTOR_AUTOWAIT_DEFAULT_MS)
+        );
+        let vp = json!({"action": "scroll", "delta_y": 500});
+        assert_eq!(
+            selector_autowait_timeout_ms("scroll", &vp, &json!({})),
+            None
+        );
+        let by_ref = json!({"action": "scroll", "ref": 12, "direction": "down"});
+        assert_eq!(
+            selector_autowait_timeout_ms("scroll", &by_ref, &json!({})),
+            None
         );
     }
 }

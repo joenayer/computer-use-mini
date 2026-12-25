@@ -536,8 +536,87 @@ pub(super) fn resolve_element_js(target_entry: &str) -> String {
     format!("(() => {{ const e = {target_entry}; return e ? e.el : null; }})()")
 }
 
-pub(super) fn scroll_by_js(dx: i64, dy: i64) -> String {
-    format!("window.scrollBy({dx}, {dy}); Math.round(window.scrollY)")
+pub(super) fn scroll_js(
+    target_entry: Option<&str>,
+    dx: f64,
+    dy: f64,
+    to: Option<&str>,
+) -> Result<String> {
+    if !dx.is_finite() || !dy.is_finite() {
+        return Err(anyhow::anyhow!("scroll deltas must be finite numbers"));
+    }
+    let to_js = match to {
+        Some("top") => "'top'",
+        Some("bottom") => "'bottom'",
+        Some("into_view") => "'into_view'",
+        _ => "null",
+    };
+    let target_block = match target_entry {
+        Some(te) => format!(
+            r#"const __entry = {te};
+            const el = __entry ? __entry.el : null;
+            if (!el) return {{ ok: false, not_found: true, error: 'scroll target element not found' }};"#
+        ),
+        None => "const el = null;".to_string(),
+    };
+    Ok(format!(
+        r#"(() => {{
+            {target_block}
+            const toMode = {to_js};
+            if (toMode === 'into_view') {{
+                if (!el) return {{ ok: false, not_found: true, error: 'scroll to="into_view" requires a target element' }};
+                if (typeof el.scrollIntoView === 'function') {{
+                    el.scrollIntoView({{ block: 'center', inline: 'center', behavior: 'instant' }});
+                }}
+                return {{
+                    ok: true,
+                    into_view: true,
+                    scrollX: Math.round(window.scrollX || 0),
+                    scrollY: Math.round(window.scrollY || 0)
+                }};
+            }}
+            function findScrollableAncestor(start) {{
+                const seen = new Set();
+                let cur = start;
+                while (cur && !seen.has(cur)) {{
+                    seen.add(cur);
+                    if (cur.nodeType === 1 && cur !== document.documentElement && cur !== document.body) {{
+                        const view = (cur.ownerDocument && cur.ownerDocument.defaultView) || window;
+                        const cs = view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(cur) : null;
+                        const oy = cs ? (cs.overflowY || cs.overflow || '') : '';
+                        const ox = cs ? (cs.overflowX || cs.overflow || '') : '';
+                        const canY = cur.scrollHeight > cur.clientHeight + 1 && /^(auto|scroll|overlay)$/i.test(oy);
+                        const canX = cur.scrollWidth > cur.clientWidth + 1 && /^(auto|scroll|overlay)$/i.test(ox);
+                        if (canY || canX) return cur;
+                    }}
+                    let next = cur.assignedSlot || cur.parentElement;
+                    if (!next && cur.getRootNode) {{
+                        const r = cur.getRootNode();
+                        if (r && r !== cur && r.nodeType === 11 && r.host) next = r.host;
+                    }}
+                    cur = next || null;
+                }}
+                return null;
+            }}
+            const scroller = el ? findScrollableAncestor(el) : null;
+            if (toMode === 'top') {{
+                (scroller || window).scrollTo({{ top: 0, behavior: 'instant' }});
+            }} else if (toMode === 'bottom') {{
+                const maxH = scroller ? scroller.scrollHeight : (document.scrollingElement || document.documentElement).scrollHeight;
+                (scroller || window).scrollTo({{ top: maxH, behavior: 'instant' }});
+            }} else if (scroller) {{
+                scroller.scrollBy({{ left: {dx}, top: {dy}, behavior: 'instant' }});
+            }} else {{
+                window.scrollBy({{ left: {dx}, top: {dy}, behavior: 'instant' }});
+            }}
+            return {{
+                ok: true,
+                scrolled_container: Boolean(scroller),
+                scrollX: Math.round(scroller ? scroller.scrollLeft : (window.scrollX || 0)),
+                scrollY: Math.round(scroller ? scroller.scrollTop : (window.scrollY || 0))
+            }};
+        }})()"#
+    ))
 }
 
 pub(super) fn wait_for_selector_js(selector: &str) -> Result<String> {
