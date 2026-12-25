@@ -233,29 +233,85 @@ async function tryCdpFillFallback(tabId, step, stepRes) {
   }
 }
 
-async function handleEmulateStep(tabId, step, index) {
-  await ensureDebuggerAttached(tabId);
-  const target = { tabId };
-  if (typeof step.width === "number" && typeof step.height === "number") {
-    await chrome.debugger.sendCommand(target, "Emulation.setDeviceMetricsOverride", {
-      width: Math.round(step.width),
-      height: Math.round(step.height),
-      deviceScaleFactor: typeof step.device_scale_factor === "number" ? step.device_scale_factor : 1,
-      mobile: Boolean(step.mobile),
-    });
+function parseEmulateSpec(step) {
+  const s = step || {};
+  const hasW = s.width !== undefined && s.width !== null;
+  const hasH = s.height !== undefined && s.height !== null;
+  let metrics = null;
+  if (hasW !== hasH) {
+    return { ok: false, error: "emulate requires both 'width' and 'height' when setting viewport metrics" };
+  }
+  if (hasW && hasH) {
+    if (typeof s.width !== "number" || !Number.isFinite(s.width) || s.width < 1 || s.width > 16_384) {
+      return { ok: false, error: "emulate 'width' must be a finite number in 1..=16384" };
+    }
+    if (typeof s.height !== "number" || !Number.isFinite(s.height) || s.height < 1 || s.height > 16_384) {
+      return { ok: false, error: "emulate 'height' must be a finite number in 1..=16384" };
+    }
+    let dsf = 1;
+    if (s.device_scale_factor !== undefined && s.device_scale_factor !== null) {
+      if (
+        typeof s.device_scale_factor !== "number" ||
+        !Number.isFinite(s.device_scale_factor) ||
+        s.device_scale_factor <= 0 ||
+        s.device_scale_factor > 10
+      ) {
+        return { ok: false, error: "emulate 'device_scale_factor' must be a finite number in (0, 10]" };
+      }
+      dsf = s.device_scale_factor;
+    }
+    if (s.mobile !== undefined && s.mobile !== null && typeof s.mobile !== "boolean") {
+      return { ok: false, error: "emulate 'mobile' must be a boolean" };
+    }
+    metrics = {
+      width: Math.round(s.width),
+      height: Math.round(s.height),
+      deviceScaleFactor: dsf,
+      mobile: Boolean(s.mobile),
+    };
+  } else if (
+    (s.device_scale_factor !== undefined && s.device_scale_factor !== null) ||
+    (s.mobile !== undefined && s.mobile !== null)
+  ) {
+    return {
+      ok: false,
+      error: "emulate 'device_scale_factor' and 'mobile' require both 'width' and 'height'",
+    };
+  }
+  if (s.dark_mode !== undefined && s.dark_mode !== null && typeof s.dark_mode !== "boolean") {
+    return { ok: false, error: "emulate 'dark_mode' must be a boolean" };
+  }
+  if (s.reduced_motion !== undefined && s.reduced_motion !== null && typeof s.reduced_motion !== "boolean") {
+    return { ok: false, error: "emulate 'reduced_motion' must be a boolean" };
   }
   const features = [];
-  if (typeof step.dark_mode === "boolean") {
-    features.push({ name: "prefers-color-scheme", value: step.dark_mode ? "dark" : "light" });
+  if (typeof s.dark_mode === "boolean") {
+    features.push({ name: "prefers-color-scheme", value: s.dark_mode ? "dark" : "light" });
   }
-  if (typeof step.reduced_motion === "boolean") {
+  if (typeof s.reduced_motion === "boolean") {
     features.push({
       name: "prefers-reduced-motion",
-      value: step.reduced_motion ? "reduce" : "no-preference",
+      value: s.reduced_motion ? "reduce" : "no-preference",
     });
   }
-  if (features.length > 0) {
-    await chrome.debugger.sendCommand(target, "Emulation.setEmulatedMedia", { features });
+  if (!metrics && features.length === 0) {
+    return { ok: false, error: "emulate requires viewport ('width' and 'height'), 'dark_mode', or 'reduced_motion'" };
+  }
+  return { ok: true, metrics, features };
+}
+
+async function handleEmulateStep(tabId, step, index) {
+  const spec = parseEmulateSpec(step);
+  if (!spec.ok) {
+    return { result: { index, action: "emulate", ok: false, error: spec.error }, resetsPostState: false };
+  }
+  await ensureDebuggerAttached(tabId);
+  const target = { tabId };
+  if (spec.metrics) {
+    await chrome.debugger.sendCommand(target, "Emulation.setDeviceMetricsOverride", spec.metrics);
+  }
+  if (spec.features.length > 0) {
+    await chrome.debugger.sendCommand(target, "Emulation.setEmulatedMedia", { features: spec.features });
   }
   return { result: { index, action: "emulate", ok: true }, resetsPostState: false };
 }

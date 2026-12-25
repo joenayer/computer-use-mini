@@ -641,34 +641,16 @@ impl BrowserEngine {
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        let url = ctx
-            .step
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("navigate step requires 'url'"))?;
-        let wait_for_load = ctx
-            .step
-            .get("wait_for_load")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let wait_ms = ctx
-            .step
-            .get("timeout_ms")
-            .or_else(|| ctx.step.get("wait_ms"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(8_000)
-            .min(20_000);
+        let spec = parse_navigate_spec(ctx.step)?;
         self.call_tab_cdp(
             ctx.profile,
             ctx.tab_id,
             sess,
             "Page.navigate",
-            json!({"url": url}),
+            json!({"url": &spec.url}),
         )
         .await?;
-        if wait_for_load && url != "about:blank" {
+        if spec.wait_for_load && spec.url != "about:blank" {
             tokio::time::sleep(Duration::from_millis(30)).await;
             let _ = self
                 .settle_cdp_session(
@@ -677,7 +659,7 @@ impl BrowserEngine {
                     sess,
                     SettleConfig {
                         quiet_window_ms: SPA_SETTLE_QUIET_MS,
-                        max_wait_ms: wait_ms,
+                        max_wait_ms: spec.wait_ms,
                         poll_interval_ms: SPA_SETTLE_POLL_MS,
                     },
                 )
@@ -687,7 +669,7 @@ impl BrowserEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(ctx.tab_id);
-        Ok(json!({"action": "navigate", "url": url, "ok": true}))
+        Ok(json!({"action": "navigate", "url": spec.url, "ok": true}))
     }
 
     pub(super) async fn step_emulate(
@@ -695,34 +677,27 @@ impl BrowserEngine {
         ctx: &StepCtx<'_>,
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
-        if let (Some(w), Some(h)) = (
-            ctx.step.get("width").and_then(|v| v.as_i64()),
-            ctx.step.get("height").and_then(|v| v.as_i64()),
-        ) {
-            let mobile = ctx
-                .step
-                .get("mobile")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let dsf = ctx
-                .step
-                .get("device_scale_factor")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0);
+        let spec = parse_emulate_spec(ctx.step)?;
+        if let Some(m) = spec.metrics {
             self.call_tab_cdp(
                 ctx.profile,
                 ctx.tab_id,
                 sess,
                 "Emulation.setDeviceMetricsOverride",
-                json!({"width": w, "height": h, "deviceScaleFactor": dsf, "mobile": mobile}),
+                json!({
+                    "width": m.width,
+                    "height": m.height,
+                    "deviceScaleFactor": m.device_scale_factor,
+                    "mobile": m.mobile,
+                }),
             )
             .await?;
         }
         let mut features = Vec::new();
-        if let Some(dark) = ctx.step.get("dark_mode").and_then(|v| v.as_bool()) {
+        if let Some(dark) = spec.dark_mode {
             features.push(json!({"name": "prefers-color-scheme", "value": if dark { "dark" } else { "light" }}));
         }
-        if let Some(rm) = ctx.step.get("reduced_motion").and_then(|v| v.as_bool()) {
+        if let Some(rm) = spec.reduced_motion {
             features.push(json!({"name": "prefers-reduced-motion", "value": if rm { "reduce" } else { "no-preference" }}));
         }
         if !features.is_empty() {

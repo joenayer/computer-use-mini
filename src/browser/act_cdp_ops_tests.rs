@@ -405,3 +405,137 @@ fn parse_wait_ms_accepts_ms_or_wait_ms_and_clamps() {
         500
     );
 }
+
+#[test]
+fn parse_navigate_spec_validates_url_and_null_safe_timeout_clamp() {
+    assert!(parse_navigate_spec(&json!({"action": "navigate"})).is_err());
+    assert!(parse_navigate_spec(&json!({"action": "navigate", "url": "   "})).is_err());
+    assert!(parse_navigate_spec(&json!({"action": "navigate", "url": 123})).is_err());
+
+    let def = parse_navigate_spec(&json!({
+        "action": "navigate",
+        "url": " https://example.com/a "
+    }))
+    .unwrap();
+    assert_eq!(def.url, "https://example.com/a");
+    assert!(def.wait_for_load);
+    assert_eq!(def.wait_ms, 8_000);
+
+    let null_fb = parse_navigate_spec(&json!({
+        "action": "navigate",
+        "url": "https://example.com/b",
+        "timeout_ms": null,
+        "wait_ms": 1500,
+        "wait_for_load": false
+    }))
+    .unwrap();
+    assert_eq!(null_fb.wait_ms, 1500);
+    assert!(!null_fb.wait_for_load);
+
+    let neg_fb = parse_navigate_spec(&json!({
+        "action": "navigate",
+        "url": "https://example.com/neg",
+        "timeout_ms": -500,
+        "wait_ms": 2000
+    }))
+    .unwrap();
+    assert_eq!(neg_fb.wait_ms, 2000);
+
+    let floor = parse_navigate_spec(&json!({
+        "action": "navigate",
+        "url": "https://example.com/c",
+        "timeout_ms": 0
+    }))
+    .unwrap();
+    assert_eq!(floor.wait_ms, 500);
+
+    let cap = parse_navigate_spec(&json!({
+        "action": "navigate",
+        "url": "https://example.com/d",
+        "timeout_ms": 999_999
+    }))
+    .unwrap();
+    assert_eq!(cap.wait_ms, 20_000);
+}
+
+#[test]
+fn parse_emulate_spec_validates_metrics_bounds_and_non_empty() {
+    assert!(parse_emulate_spec(&json!({"action": "emulate"})).is_err());
+    assert!(parse_emulate_spec(&json!({"action": "emulate", "width": 1280})).is_err());
+    assert!(parse_emulate_spec(&json!({"action": "emulate", "height": 720})).is_err());
+    assert!(parse_emulate_spec(&json!({"action": "emulate", "width": 0, "height": 720})).is_err());
+    assert!(
+        parse_emulate_spec(&json!({"action": "emulate", "width": 1280, "height": -1})).is_err()
+    );
+    assert!(
+        parse_emulate_spec(&json!({"action": "emulate", "width": 16_385, "height": 720})).is_err()
+    );
+    assert!(
+        parse_emulate_spec(&json!({"action": "emulate", "width": 1280, "height": 16_385})).is_err()
+    );
+    assert!(parse_emulate_spec(&json!({
+        "action": "emulate",
+        "width": 1280,
+        "height": 720,
+        "device_scale_factor": 0.0
+    }))
+    .is_err());
+    assert!(parse_emulate_spec(&json!({
+        "action": "emulate",
+        "width": 1280,
+        "height": 720,
+        "device_scale_factor": 12.0
+    }))
+    .is_err());
+    assert!(parse_emulate_spec(&json!({
+        "action": "emulate",
+        "width": 1280,
+        "height": 720,
+        "mobile": "yes"
+    }))
+    .is_err());
+    assert!(parse_emulate_spec(&json!({"action": "emulate", "dark_mode": "true"})).is_err());
+    assert!(parse_emulate_spec(&json!({"action": "emulate", "reduced_motion": 1})).is_err());
+    assert!(parse_emulate_spec(&json!({
+        "action": "emulate",
+        "dark_mode": true,
+        "device_scale_factor": 2.0
+    }))
+    .is_err());
+    assert!(parse_emulate_spec(&json!({
+        "action": "emulate",
+        "dark_mode": true,
+        "mobile": true
+    }))
+    .is_err());
+
+    let vp = parse_emulate_spec(&json!({
+        "action": "emulate",
+        "width": 390.4,
+        "height": 844.6,
+        "device_scale_factor": 3.0,
+        "mobile": true,
+        "dark_mode": true
+    }))
+    .unwrap();
+    let m = vp.metrics.expect("metrics expected");
+    assert_eq!((m.width, m.height), (390, 845));
+    assert_eq!(m.device_scale_factor, 3.0);
+    assert!(m.mobile);
+    assert_eq!(vp.dark_mode, Some(true));
+    assert_eq!(vp.reduced_motion, None);
+
+    let media_only = parse_emulate_spec(&json!({
+        "action": "emulate",
+        "width": null,
+        "height": null,
+        "device_scale_factor": null,
+        "mobile": null,
+        "dark_mode": false,
+        "reduced_motion": false
+    }))
+    .unwrap();
+    assert!(media_only.metrics.is_none());
+    assert_eq!(media_only.dark_mode, Some(false));
+    assert_eq!(media_only.reduced_motion, Some(false));
+}

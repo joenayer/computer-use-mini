@@ -221,7 +221,15 @@ async function resolveTab(params = {}) {
 }
 
 async function waitForTabComplete(tabId, timeoutMs = 10_000) {
-  const clamped = Math.max(250, Math.min(Number(timeoutMs) || 10_000, 30_000));
+  const rawNum =
+    typeof timeoutMs === "number"
+      ? timeoutMs
+      : typeof timeoutMs === "string" && timeoutMs.trim() !== ""
+        ? Number(timeoutMs)
+        : Number.NaN;
+  const clamped = Number.isFinite(rawNum)
+    ? Math.max(250, Math.min(Math.trunc(rawNum), 30_000))
+    : 10_000;
 
   return await new Promise((resolve, reject) => {
     let settled = false;
