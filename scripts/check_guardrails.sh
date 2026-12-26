@@ -4595,9 +4595,48 @@ else
   fail "80/80: admin primary/global parity, state base_url & monitor bounds check failed"
 fi
 
+# ── 81. Public base URL scheme/port/query hardening & CLI --init preset/name parity (Beta 36) ─
+if URL_INIT_81_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+tunnel = pathlib.Path("src/admin_ui/tunnel.rs").read_text(encoding="utf-8")
+cli_init = pathlib.Path("src/cli_init.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "let scheme_lc = scheme.to_ascii_lowercase();",
+    "normalized.contains('?') || normalized.contains('#') || normalized.contains('\\\\')",
+    "\"%2e\" | \"%2e%2e\"",
+    "p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)",
+    "fn normalize_public_base_url_lowercases_scheme_and_rejects_bad_ports_query_fragment()",
+):
+    if needle not in tunnel:
+        errors.append(f"src/admin_ui/tunnel.rs missing `{needle}`")
+
+for needle in (
+    '"screen" => Ok("screen".to_string()),',
+    "pub fn normalize_agent_name(",
+    "trimmed.chars().count() > 128",
+    "fn parse_init_args_supports_screen_preset_and_rejects_oversized_name()",
+):
+    if needle not in cli_init:
+        errors.append(f"src/cli_init.rs missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Public base URL scheme/port/query hardening & CLI --init preset/name parity verified")
+PY
+)"; then
+  pass "81/81: public base URL hardening & CLI --init preset/name parity ($URL_INIT_81_OUT)"
+else
+  fail "81/81: public base URL hardening & CLI --init preset/name parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 80 guardrails PASSED."
+echo "All 81 guardrails PASSED."
 
