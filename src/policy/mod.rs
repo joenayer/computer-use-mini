@@ -421,6 +421,83 @@ impl PolicyConfig {
         format!("{:016x}", hash.finish())
     }
 
+    /// Validate untrusted policy updates before persisting (e.g. `PUT /api/admin/policy`),
+    /// checking agent `secret_path` collisions against `fallback_primary_path` when
+    /// `self.primary_secret_path` is unset or blank.
+    pub fn validate_for_save(&self, fallback_primary_path: Option<&str>) -> Result<(), String> {
+        let mut seen_paths = std::collections::HashSet::new();
+        let mut primary_registered = false;
+        if let Some(raw_primary) = self.primary_secret_path.as_deref() {
+            let trimmed = raw_primary.trim();
+            if !trimmed.is_empty() {
+                let norm = trimmed.trim_end_matches('/');
+                if !is_valid_secret_path(norm) {
+                    return Err(format!(
+                        "invalid primary_secret_path '{trimmed}': must start with '/', have no whitespace/query/control chars, and not target reserved admin routes"
+                    ));
+                }
+                seen_paths.insert(norm.to_string());
+                primary_registered = true;
+            }
+        }
+        if !primary_registered {
+            if let Some(fallback) = fallback_primary_path {
+                let norm = fallback.trim().trim_end_matches('/');
+                if !norm.is_empty() {
+                    seen_paths.insert(norm.to_string());
+                }
+            }
+        }
+        let mut seen_ids = std::collections::HashSet::new();
+        for agent in &self.agents {
+            let id = agent.id.trim();
+            if id.is_empty()
+                || id == "."
+                || id == ".."
+                || id.contains('/')
+                || id.contains('\\')
+                || id.contains('?')
+                || id.contains('#')
+                || id.contains('%')
+                || id.chars().any(|c| c.is_whitespace() || c.is_control())
+                || id.eq_ignore_ascii_case("primary")
+                || id.eq_ignore_ascii_case("global")
+            {
+                return Err(format!(
+                    "invalid agent id '{}': must be non-empty, contain no path/query/control chars or whitespace, and not be 'primary' or 'global'",
+                    agent.id
+                ));
+            }
+            if !seen_ids.insert(id.to_ascii_lowercase()) {
+                return Err(format!("duplicate agent id '{id}'"));
+            }
+            let name = agent.name.trim();
+            if name.is_empty() {
+                return Err(format!("agent '{id}' name cannot be empty"));
+            }
+            if name.chars().count() > 128 {
+                return Err(format!("agent '{id}' name cannot exceed 128 characters"));
+            }
+            let preset = agent.preset.trim().to_ascii_lowercase();
+            if !is_known_preset(&preset) {
+                return Err(format!(
+                    "agent '{id}' has unknown preset '{preset}'; expected one of: full, coder, browser, browser-desktop, readonly, screen"
+                ));
+            }
+            let sp = agent.secret_path.trim().trim_end_matches('/');
+            if !is_valid_secret_path(sp) {
+                return Err(format!(
+                    "agent '{id}' has invalid secret_path '{}'",
+                    agent.secret_path
+                ));
+            }
+            if !seen_paths.insert(sp.to_string()) {
+                return Err(format!("duplicate secret_path '{sp}' across policy links"));
+            }
+        }
+        Ok(())
+    }
+
     fn normalize(&mut self) {
         if let Some(ref mut sp) = self.primary_secret_path {
             let trimmed = sp.trim().trim_end_matches('/');
@@ -447,11 +524,40 @@ impl PolicyConfig {
         self.auto_update.normalize();
         self.global.normalize();
         for (idx, a) in self.agents.iter_mut().enumerate() {
+            a.id = a.id.trim().to_string();
+            a.name = a.name.trim().to_string();
+            a.preset = a.preset.trim().to_ascii_lowercase();
+            let sp = a.secret_path.trim().trim_end_matches('/');
+            if sp.len() > 1 && sp.starts_with('/') {
+                a.secret_path = sp.to_string();
+            }
             let fallback = AGENT_COLOR_PALETTE[(idx + 1) % AGENT_COLOR_PALETTE.len()];
             a.color = sanitize_hex_color(&a.color, fallback);
             a.permissions.normalize_for_preset(&a.preset);
         }
     }
+}
+
+fn is_valid_secret_path(path: &str) -> bool {
+    if path.len() <= 1
+        || !path.starts_with('/')
+        || path.contains("//")
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains('\\')
+        || path.contains('%')
+        || path.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let lc = path.to_ascii_lowercase();
+    !(lc == "/ui"
+        || lc.starts_with("/ui/")
+        || lc == "/api/admin"
+        || lc.starts_with("/api/admin/")
+        || lc == "/favicon.ico"
+        || lc == "/health")
 }
 
 pub fn policy_file_path() -> PathBuf {

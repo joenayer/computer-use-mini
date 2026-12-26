@@ -516,6 +516,19 @@ impl AdminControl {
         }
     }
 
+    fn parse_if_match_revision(headers: &HeaderMap) -> Option<String> {
+        let header = headers.get("if-match")?;
+        let Ok(raw) = header.to_str() else {
+            return Some(String::new());
+        };
+        let trimmed = raw.trim();
+        if trimmed == "*" {
+            return None;
+        }
+        let unweak = trimmed.strip_prefix("W/").unwrap_or(trimmed);
+        Some(unweak.trim_matches('"').to_owned())
+    }
+
     async fn handle_policy_put(&self, headers: &HeaderMap, body: Body) -> AdminResponse {
         let mut cfg: PolicyConfig =
             match read_json_body(headers, body, 1024 * 1024, "Invalid policy JSON").await {
@@ -528,10 +541,11 @@ impl AdminControl {
                 Err(msg) => return AdminResponse::json_err(StatusCode::BAD_REQUEST, msg),
             }
         }
+        if let Err(msg) = cfg.validate_for_save(Some(&self.state.secret_path)) {
+            return AdminResponse::json_err(StatusCode::BAD_REQUEST, msg);
+        }
         let policy = self.state.policy.clone();
-        let revision = headers
-            .get("if-match")
-            .map(|h| h.to_str().unwrap_or("").trim_matches('"').to_owned());
+        let revision = Self::parse_if_match_revision(headers);
         match tokio::task::spawn_blocking(move || policy.save_if_current(cfg, revision.as_deref()))
             .await
         {
@@ -567,7 +581,11 @@ impl AdminControl {
         .await
         {
             Ok(Ok(agent)) => {
-                let url = format!("{}{}", self.base_url, agent.secret_path);
+                let url = format!(
+                    "{}{}",
+                    self.base_url.trim_end_matches('/'),
+                    agent.secret_path
+                );
                 AdminResponse::json_status(
                     StatusCode::CREATED,
                     json!({ "agent": agent, "url": url }),

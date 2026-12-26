@@ -527,4 +527,362 @@ mod route_update_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn admin_policy_put_rejects_invalid_agents_and_reserved_secret_paths() {
+        let (state, dir) = make_test_state();
+        let put_cfg = |cfg: crate::policy::PolicyConfig| {
+            let st = state.clone();
+            async move {
+                call_admin(
+                    st,
+                    Method::PUT,
+                    "/api/admin/policy",
+                    Some(serde_json::to_value(&cfg).unwrap()),
+                )
+                .await
+            }
+        };
+
+        // 1. Reserved or malformed agent IDs ("primary", "GLOBAL", traversal, query/control chars)
+        for reserved in [
+            "primary",
+            "GLOBAL",
+            "   ",
+            "bad/id",
+            "has space",
+            ".",
+            "..",
+            "bad?id",
+            "bad#id",
+            "bad\\id",
+            "bad%2fid",
+            "bad\nid",
+        ] {
+            let mut cfg = state.policy.snapshot();
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                reserved,
+                "Bot",
+                "/mcp-valid-1",
+                true,
+            ));
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "id={reserved:?} must be rejected, got {val}"
+            );
+        }
+
+        // 2. Duplicate agent IDs (case-insensitive)
+        {
+            let mut cfg = state.policy.snapshot();
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                "bot-1",
+                "Bot One",
+                "/mcp-dup-1",
+                true,
+            ));
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                "BOT-1",
+                "Bot Two",
+                "/mcp-dup-2",
+                true,
+            ));
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "duplicate id must fail: {val}");
+        }
+
+        // 3. Blank or oversized agent name
+        for bad_name in ["   ".to_string(), "x".repeat(129)] {
+            let mut cfg = state.policy.snapshot();
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                "bot-name",
+                &bad_name,
+                "/mcp-bad-name",
+                true,
+            ));
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "bad name must fail: {val}");
+        }
+
+        // 4. Unknown preset
+        {
+            let mut cfg = state.policy.snapshot();
+            let mut a = crate::policy::AgentProfile::test_fixture(
+                "bot-preset",
+                "Bot Preset",
+                "/mcp-bad-preset",
+                true,
+            );
+            a.preset = "superuser".to_string();
+            cfg.agents.push(a);
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "unknown preset must fail: {val}"
+            );
+        }
+
+        // 5. Reserved or malformed agent secret_path
+        for bad_path in [
+            "/api/admin/state",
+            "/ui",
+            "/ui/foo",
+            "/health",
+            "/favicon.ico",
+            "no-slash",
+            "/",
+            "//double",
+            "/mcp//nested",
+            "/./dot",
+            "/mcp/./dot",
+            "/mcp\\back",
+            "/mcp%2fenc",
+            "/mcp\x07ctrl",
+        ] {
+            let mut cfg = state.policy.snapshot();
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                "bot-path", "Bot Path", bad_path, true,
+            ));
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "secret_path={bad_path:?} must fail: {val}"
+            );
+        }
+
+        // 6. Duplicate secret_path across agents
+        {
+            let mut cfg = state.policy.snapshot();
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                "bot-a",
+                "Bot A",
+                "/mcp-shared",
+                true,
+            ));
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                "bot-b",
+                "Bot B",
+                "/mcp-shared",
+                true,
+            ));
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "duplicate secret_path must fail: {val}"
+            );
+        }
+
+        // 7. Reserved or malformed primary_secret_path
+        for bad_primary in ["/api/admin/policy", "/ui", "no-leading-slash"] {
+            let mut cfg = state.policy.snapshot();
+            cfg.primary_secret_path = Some(bad_primary.to_string());
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "primary_secret_path={bad_primary:?} must fail: {val}"
+            );
+        }
+
+        // 7b. Agent secret_path colliding with fallback primary secret_path when primary_secret_path is None
+        {
+            let mut cfg = state.policy.snapshot();
+            cfg.primary_secret_path = None;
+            cfg.agents.push(crate::policy::AgentProfile::test_fixture(
+                "bot-collide-primary",
+                "Collide Primary",
+                &state.secret_path,
+                true,
+            ));
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "agent secret_path colliding with fallback primary must fail: {val}"
+            );
+        }
+
+        // 8. Valid policy with browser-desktop preset succeeds
+        {
+            let mut cfg = state.policy.snapshot();
+            let mut a = crate::policy::AgentProfile::test_fixture(
+                "bot-ok",
+                "  Browser Desktop Bot  ",
+                "/mcp-ok-1/",
+                true,
+            );
+            a.preset = " Browser-Desktop ".to_string();
+            cfg.agents.push(a);
+            let (st, val) = put_cfg(cfg).await;
+            assert_eq!(st, StatusCode::OK, "valid policy must succeed: {val}");
+            assert_eq!(val["agents"][0]["name"], json!("Browser Desktop Bot"));
+            assert_eq!(val["agents"][0]["preset"], json!("browser-desktop"));
+            assert_eq!(val["agents"][0]["secret_path"], json!("/mcp-ok-1"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn admin_policy_put_if_match_accepts_weak_etag_whitespace_and_wildcard() {
+        let (state, dir) = make_test_state();
+        let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+
+        let put_with_if_match = |if_match: &str, cfg: &crate::policy::PolicyConfig| {
+            let req = Request::builder()
+                .method(Method::PUT)
+                .uri("/api/admin/policy")
+                .header("host", "127.0.0.1:8790")
+                .header("content-type", "application/json")
+                .header("if-match", if_match)
+                .body(Body::from(serde_json::to_vec(cfg).unwrap()))
+                .unwrap();
+            handle_admin_request(
+                state.clone(),
+                peer,
+                req,
+                "https://mini.example.com".to_string(),
+                "https://mini.example.com/mcp-primary-test".to_string(),
+            )
+        };
+
+        // Weak ETag with surrounding whitespace matches current revision
+        let mut cfg = state.policy.snapshot();
+        let rev1 = cfg.revision();
+        cfg.primary_enabled = false;
+        let resp = put_with_if_match(&format!("  W/\"{rev1}\"  "), &cfg).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // RFC 9110 wildcard '*' matches unconditionally
+        let mut cfg2 = state.policy.snapshot();
+        cfg2.primary_enabled = true;
+        let resp2 = put_with_if_match(" * ", &cfg2).await;
+        assert_eq!(resp2.status(), StatusCode::OK);
+
+        // Blank, malformed weak ETag (space after W/), or stale If-Match fails closed with 412
+        let cfg3 = state.policy.snapshot();
+        let rev3 = cfg3.revision();
+        let resp_blank = put_with_if_match("   ", &cfg3).await;
+        assert_eq!(resp_blank.status(), StatusCode::PRECONDITION_FAILED);
+        let resp_bad_weak = put_with_if_match(&format!("W/ \"{rev3}\""), &cfg3).await;
+        assert_eq!(resp_bad_weak.status(), StatusCode::PRECONDITION_FAILED);
+        let resp_stale = put_with_if_match("W/\"stale-rev\"", &cfg3).await;
+        assert_eq!(resp_stale.status(), StatusCode::PRECONDITION_FAILED);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn admin_agent_urls_strip_trailing_slash_from_base_url() {
+        let (state, dir) = make_test_state();
+        let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        let base_with_slash = "https://mini.example.com/";
+        let primary_url = "https://mini.example.com/mcp-primary-test";
+
+        // 1. POST /api/admin/agents must not emit double slashes
+        let create_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/admin/agents")
+            .header("host", "127.0.0.1:8790")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"name":"SlashBot","preset":"coder"}"#))
+            .unwrap();
+        let create_resp = handle_admin_request(
+            state.clone(),
+            peer,
+            create_req,
+            base_with_slash.to_string(),
+            primary_url.to_string(),
+        )
+        .await;
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let create_val: Value = serde_json::from_slice(
+            &axum::body::to_bytes(create_resp.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let agent_id = create_val["agent"]["id"].as_str().unwrap().to_string();
+        let created_url = create_val["url"].as_str().unwrap().to_string();
+        assert!(
+            !created_url.contains("example.com//"),
+            "created url must not contain double slash: {created_url}"
+        );
+        // Must also pass is_allowed_test_link
+        assert!(
+            http::is_allowed_test_link(
+                &created_url,
+                primary_url,
+                base_with_slash,
+                crate::configured_port(),
+                &state.policy.snapshot()
+            ),
+            "created url must be accepted by is_allowed_test_link: {created_url}"
+        );
+
+        // 2. POST /api/admin/agents/:id/rotate must not emit double slashes
+        let rot_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/admin/agents/{agent_id}/rotate"))
+            .header("host", "127.0.0.1:8790")
+            .body(Body::empty())
+            .unwrap();
+        let rot_resp = handle_admin_request(
+            state.clone(),
+            peer,
+            rot_req,
+            base_with_slash.to_string(),
+            primary_url.to_string(),
+        )
+        .await;
+        assert_eq!(rot_resp.status(), StatusCode::OK);
+        let rot_val: Value = serde_json::from_slice(
+            &axum::body::to_bytes(rot_resp.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let rotated_url = rot_val["url"].as_str().unwrap();
+        assert!(
+            !rotated_url.contains("example.com//"),
+            "rotated url must not contain double slash: {rotated_url}"
+        );
+
+        // 3. GET /api/admin/mcp-config?client=claude&target=<id> must not emit double slashes
+        let cfg_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/api/admin/mcp-config?client=claude&target={agent_id}"
+            ))
+            .header("host", "127.0.0.1:8790")
+            .body(Body::empty())
+            .unwrap();
+        let cfg_resp = handle_admin_request(
+            state.clone(),
+            peer,
+            cfg_req,
+            base_with_slash.to_string(),
+            primary_url.to_string(),
+        )
+        .await;
+        assert_eq!(cfg_resp.status(), StatusCode::OK);
+        let cfg_val: Value = serde_json::from_slice(
+            &axum::body::to_bytes(cfg_resp.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let mcp_url = cfg_val["url"].as_str().unwrap();
+        assert!(
+            !mcp_url.contains("example.com//"),
+            "mcp-config url must not contain double slash: {mcp_url}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
