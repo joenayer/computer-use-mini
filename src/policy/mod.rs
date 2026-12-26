@@ -552,7 +552,7 @@ impl PolicyConfig {
     }
 }
 
-fn is_valid_secret_path(path: &str) -> bool {
+pub(crate) fn is_valid_secret_path(path: &str) -> bool {
     if path.len() <= 1
         || !path.starts_with('/')
         || path.contains("//")

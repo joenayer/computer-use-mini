@@ -37,6 +37,38 @@ fn open_regular_nofollow(path: &std::path::Path) -> std::io::Result<fs::File> {
     opts.open(path)
 }
 
+fn redact_secret_paths_in_error(err: &str, cfg: &policy::PolicyConfig) -> String {
+    let mut secrets: Vec<&str> = Vec::new();
+    if let Some(raw) = cfg.primary_secret_path.as_deref() {
+        if !raw.is_empty() {
+            secrets.push(raw);
+        }
+        let trimmed = raw.trim().trim_end_matches('/');
+        if !trimmed.is_empty() && trimmed != raw {
+            secrets.push(trimmed);
+        }
+    }
+    for agent in &cfg.agents {
+        if !agent.secret_path.is_empty() {
+            secrets.push(agent.secret_path.as_str());
+        }
+        let trimmed = agent.secret_path.trim().trim_end_matches('/');
+        if !trimmed.is_empty() && trimmed != agent.secret_path.as_str() {
+            secrets.push(trimmed);
+        }
+    }
+    // Replace longest secret strings first so shorter prefixes cannot leave suffixes behind.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.dedup();
+    let mut out = err.to_string();
+    for secret in secrets {
+        if out.contains(secret) {
+            out = out.replace(secret, "<redacted>");
+        }
+    }
+    out
+}
+
 pub(in crate::cli) fn check_policy_file(path: &std::path::Path) -> DoctorCheck {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -181,6 +213,14 @@ pub(in crate::cli) fn check_policy_file(path: &std::path::Path) -> DoctorCheck {
             );
         }
     };
+    if let Err(err) = cfg.validate_for_save(None) {
+        let safe_err = redact_secret_paths_in_error(&err, &cfg);
+        return DoctorCheck::new(
+            "policy",
+            DoctorStatus::Fail,
+            format!("{} failed policy validation: {safe_err}", path.display()),
+        );
+    }
 
     let summary = format!(
         "{} agent(s), primary {}",

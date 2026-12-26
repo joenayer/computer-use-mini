@@ -260,7 +260,7 @@ fn policy_check_reports_agent_summary_permissions_and_redacts_secrets() {
                 "name": "Alpha",
                 "secret_path": "/agent-secret-1",
                 "created_at": "2026-12-22T00:00:00Z",
-                "preset": "claude-dev",
+                "preset": "coder",
                 "enabled": true,
                 "permissions": serde_json::to_value(policy::PermissionSet::default()).unwrap()
             },
@@ -377,4 +377,90 @@ fn mcp_clients_check_reports_zero_connected_with_multiple_errors() {
         .detail
         .contains("0/3 connected; 2 config error(s) (cursor, zed)"));
     assert!(res.detail.contains("connect --list"));
+}
+
+#[test]
+fn doctor_policy_check_fails_on_semantic_policy_validation_errors() {
+    let dir = std::env::temp_dir().join(format!(
+        "mini-mcp-doctor-val-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("create tempdir");
+    let default_perms = serde_json::to_value(policy::PermissionSet::default()).unwrap();
+    let bad_cases = [
+        (
+            "zero-port.json",
+            json!({ "listen_port": 0 }).to_string(),
+            "listen_port",
+        ),
+        (
+            "bad-url.json",
+            json!({ "public_base_url": "ftp://evil.example.com" }).to_string(),
+            "public_base_url",
+        ),
+        (
+            "reserved-id.json",
+            json!({
+                "agents": [{
+                    "id": "PRIMARY",
+                    "name": "Bot",
+                    "enabled": true,
+                    "secret_path": "/mcp-bot1",
+                    "created_at": "2026-12-26T00:00:00Z",
+                    "preset": "browser",
+                    "permissions": default_perms,
+                }]
+            })
+            .to_string(),
+            "invalid agent id",
+        ),
+        (
+            "dup-secret.json",
+            json!({
+                "primary_secret_path": "/mcp-topsecret-dup",
+                "agents": [{
+                    "id": "a1",
+                    "name": "Bot",
+                    "enabled": true,
+                    "secret_path": "/mcp-topsecret-dup",
+                    "created_at": "2026-12-26T00:00:00Z",
+                    "preset": "browser",
+                    "permissions": default_perms,
+                }]
+            })
+            .to_string(),
+            "duplicate secret_path '<redacted>'",
+        ),
+        (
+            "single-quote-secret.json",
+            json!({
+                "primary_secret_path": "/mcp'leaked-tail?bad=1"
+            })
+            .to_string(),
+            "invalid primary_secret_path '<redacted>'",
+        ),
+    ];
+    for (fname, body, expected_msg) in bad_cases {
+        let path = dir.join(fname);
+        std::fs::write(&path, body).expect("write policy");
+        let check = super::check_policy_file(&path);
+        assert_eq!(
+            check.status,
+            DoctorStatus::Fail,
+            "expected doctor policy check Fail for {fname}, got {:?}: {}",
+            check.status,
+            check.detail
+        );
+        assert!(
+            check.detail.contains(expected_msg),
+            "expected detail for {fname} to mention '{expected_msg}', got: {}",
+            check.detail
+        );
+        assert!(
+            !check.detail.contains("mcp-topsecret-dup") && !check.detail.contains("leaked-tail"),
+            "doctor policy validation detail must redact secret paths, got: {}",
+            check.detail
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
