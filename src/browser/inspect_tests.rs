@@ -212,3 +212,240 @@ fn validate_eval_request_rejects_malformed_params_fetch_and_expression() {
         }
     );
 }
+
+#[test]
+fn validate_inspect_request_rejects_malformed_params_and_normalizes_valid_inputs() {
+    for (bad, needle) in [
+        (json!(null), "inspect params must be an object"),
+        (json!([]), "inspect params must be an object"),
+        (json!("text"), "inspect params must be an object"),
+        (json!(42), "inspect params must be an object"),
+        (
+            json!({"mode": ""}),
+            "inspect 'mode' must be a non-empty string",
+        ),
+        (
+            json!({"mode": "   "}),
+            "inspect 'mode' must be a non-empty string",
+        ),
+        (
+            json!({"mode": 123}),
+            "inspect 'mode' must be a non-empty string",
+        ),
+        (json!({"mode": "bogus"}), "unknown inspect mode 'bogus'"),
+        (
+            json!({"bypass_sw": "true"}),
+            "inspect 'bypass_sw' must be a boolean",
+        ),
+        (
+            json!({"bypass_sw": 1}),
+            "inspect 'bypass_sw' must be a boolean",
+        ),
+        (
+            json!({"clear": "false"}),
+            "inspect 'clear' must be a boolean",
+        ),
+        (json!({"all": 1}), "inspect 'all' must be a boolean"),
+        (
+            json!({"confirm_destructive": "yes"}),
+            "inspect 'confirm_destructive' must be a boolean",
+        ),
+        (
+            json!({"max_chars": 0}),
+            "inspect 'max_chars' must be an integer between 1 and 1000000",
+        ),
+        (
+            json!({"max_chars": -10}),
+            "inspect 'max_chars' must be an integer between 1 and 1000000",
+        ),
+        (
+            json!({"max_chars": 1_000_001}),
+            "inspect 'max_chars' must be an integer between 1 and 1000000",
+        ),
+        (
+            json!({"max_chars": 12.5}),
+            "inspect 'max_chars' must be an integer between 1 and 1000000",
+        ),
+        (
+            json!({"max_chars": "24000"}),
+            "inspect 'max_chars' must be an integer between 1 and 1000000",
+        ),
+        (
+            json!({"limit": 0}),
+            "inspect 'limit' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"limit": -1}),
+            "inspect 'limit' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"limit": 5001}),
+            "inspect 'limit' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"limit": "50"}),
+            "inspect 'limit' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"timeout_ms": -1}),
+            "inspect 'timeout_ms' must be an integer between 0 and 300000",
+        ),
+        (
+            json!({"timeout_ms": 300_001}),
+            "inspect 'timeout_ms' must be an integer between 0 and 300000",
+        ),
+        (
+            json!({"timeout_ms": "1000"}),
+            "inspect 'timeout_ms' must be an integer between 0 and 300000",
+        ),
+        (
+            json!({"since_ms": -5}),
+            "inspect 'since_ms' must be a non-negative integer",
+        ),
+        (
+            json!({"since_ms": 1.5}),
+            "inspect 'since_ms' must be a non-negative integer",
+        ),
+        (
+            json!({"since_ms": "100"}),
+            "inspect 'since_ms' must be a non-negative integer",
+        ),
+        (json!({"filter": 123}), "inspect 'filter' must be a string"),
+        (
+            json!({"domain": ["example.com"]}),
+            "inspect 'domain' must be a string",
+        ),
+        (json!({"url": 99}), "inspect 'url' must be a string"),
+        (json!({"dir": 123}), "inspect 'dir' must be a string"),
+        (
+            json!({"filename_contains": true}),
+            "inspect 'filename_contains' must be a string",
+        ),
+        (
+            json!({"mode": "fast_fetch"}),
+            "missing 'url' or 'urls' for mode='fast_fetch'",
+        ),
+        (
+            json!({"mode": "fast_fetch", "url": "   "}),
+            "inspect 'url' must be a non-empty string for mode='fast_fetch'",
+        ),
+        (
+            json!({"mode": "fast_fetch", "urls": []}),
+            "'urls' array is empty for mode='fast_fetch'",
+        ),
+        (
+            json!({"mode": "fast_fetch", "urls": "https://example.com"}),
+            "inspect 'urls' must be an array of non-empty strings",
+        ),
+        (
+            json!({"mode": "fast_fetch", "urls": ["https://example.com", 42]}),
+            "inspect 'urls' must be an array of non-empty strings",
+        ),
+        (
+            json!({"mode": "fast_fetch", "urls": ["   "]}),
+            "inspect 'urls' must be an array of non-empty strings",
+        ),
+        (
+            json!({"mode": "set_cookies"}),
+            "missing 'cookies' array for mode='set_cookies'",
+        ),
+        (
+            json!({"mode": "set_cookies", "cookies": {}}),
+            "missing 'cookies' array for mode='set_cookies'",
+        ),
+        (
+            json!({"mode": "set_cookies", "cookies": ["bad"]}),
+            "inspect 'cookies' entries must be objects",
+        ),
+        (
+            json!({"mode": "sync_cookies", "source_profile": 123}),
+            "inspect 'source_profile' must be a string",
+        ),
+        (
+            json!({"mode": "sync_cookies", "source_profile": "guest"}),
+            "unknown source_profile 'guest'; use user or agent",
+        ),
+        (
+            json!({"mode": "pdf"}),
+            "missing 'output_path' for mode='pdf'",
+        ),
+        (
+            json!({"mode": "pdf", "output_path": "   "}),
+            "inspect 'output_path' must be a non-empty string",
+        ),
+        (
+            json!({"mode": "pdf", "output_path": 123}),
+            "inspect 'output_path' must be a non-empty string",
+        ),
+    ] {
+        let err = validate_inspect_request(&bad)
+            .expect_err(&format!("expected error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "expected error containing {needle:?} for {bad}, got {err:?}"
+        );
+    }
+
+    let defaults = validate_inspect_request(&json!({
+        "mode": null,
+        "bypass_sw": null,
+        "clear": null,
+        "all": null,
+        "confirm_destructive": null,
+        "max_chars": null,
+        "limit": null,
+        "timeout_ms": null,
+        "since_ms": null,
+        "filter": null,
+        "domain": null,
+        "url": null,
+        "dir": null,
+        "filename_contains": null
+    }))
+    .expect("valid default inspect request");
+    assert_eq!(defaults.mode, "text");
+    assert!(!defaults.bypass_sw);
+    assert!(!defaults.clear);
+    assert!(!defaults.confirm_destructive);
+    assert_eq!(defaults.max_chars, 24_000);
+    assert_eq!(defaults.limit, 50);
+    assert_eq!(defaults.filter_lc, "");
+
+    let custom = validate_inspect_request(&json!({
+        "mode": "  FAST_FETCH  ",
+        "urls": [" https://a.example ", "https://b.example"],
+        "max_chars": 8_000
+    }))
+    .expect("valid fast_fetch batch request");
+    assert_eq!(custom.mode, "fast_fetch");
+    assert_eq!(custom.max_chars, 8_000);
+    assert_eq!(
+        custom.fast_fetch_urls,
+        Some(vec![
+            "https://a.example".to_string(),
+            "https://b.example".to_string()
+        ])
+    );
+
+    let pdf_req = validate_inspect_request(&json!({
+        "mode": " PDF ",
+        "output_path": " /tmp/out.pdf ",
+        "confirm_destructive": true,
+        "bypass_sw": true
+    }))
+    .expect("valid pdf request");
+    assert_eq!(pdf_req.mode, "pdf");
+    assert_eq!(pdf_req.output_path.as_deref(), Some("/tmp/out.pdf"));
+    assert!(pdf_req.confirm_destructive);
+    assert!(pdf_req.bypass_sw);
+
+    let sync_req = validate_inspect_request(&json!({
+        "mode": "sync_cookies",
+        "source_profile": " AGENT ",
+        "domain": "example.com"
+    }))
+    .expect("valid sync_cookies request");
+    assert_eq!(sync_req.source_profile, "agent");
+    assert_eq!(sync_req.domain.as_deref(), Some("example.com"));
+}

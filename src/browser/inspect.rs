@@ -1,3 +1,7 @@
+#[path = "inspect_validate.rs"]
+mod validate;
+use validate::validate_inspect_request;
+
 use super::cdp::is_cdp_timeout_error;
 use super::transport::ExtensionCommand;
 use super::{
@@ -491,24 +495,14 @@ impl BrowserEngine {
 
     /// Tool: browser_inspect
     pub async fn inspect(&self, args: &Value) -> Result<Value> {
-        let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("text");
+        let req = validate_inspect_request(args)?;
+        let mode = req.mode.as_str();
         if matches!(mode, "downloads" | "wait_download") {
             return inspect_downloads(mode, args).await;
         }
         if mode == "fast_fetch" {
-            let max_chars = args
-                .get("max_chars")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(24_000) as usize;
-            if let Some(urls_arr) = args.get("urls").and_then(|v| v.as_array()) {
-                let url_list: Vec<String> = urls_arr
-                    .iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .take(fetch::MAX_FAST_FETCH_URLS)
-                    .collect();
-                if url_list.is_empty() {
-                    return Err(anyhow!("'urls' array is empty for mode='fast_fetch'"));
-                }
+            let max_chars = req.max_chars as usize;
+            if let Some(url_list) = req.fast_fetch_urls {
                 let batch_start = Instant::now();
                 let futs = url_list.into_iter().map(|u| async move {
                     let started = Instant::now();
@@ -538,9 +532,9 @@ impl BrowserEngine {
                     "results": results
                 }));
             }
-            let url = args
-                .get("url")
-                .and_then(|v| v.as_str())
+            let url = req
+                .fast_fetch_url
+                .as_deref()
                 .ok_or_else(|| anyhow!("missing 'url' or 'urls' for mode='fast_fetch'"))?;
             let started = Instant::now();
             let mut res = fetch::fast_fetch_one(&self.fetch_http, url, max_chars).await?;
@@ -570,21 +564,13 @@ impl BrowserEngine {
         let (tab_id, mut sess) = self
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
-        let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
-        let filter_lc = args
-            .get("filter")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+        let clear = req.clear;
+        let filter_lc = req.filter_lc.as_str();
+        let limit = req.limit;
         let mut base = Self::profile_meta(&profile);
         base["tab_id"] = json!(tab_id);
 
-        if args
-            .get("bypass_sw")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
+        if req.bypass_sw {
             let _ = self
                 .call_tab_cdp(&profile, &tab_id, &mut sess, "Network.enable", json!({}))
                 .await;
@@ -604,11 +590,7 @@ impl BrowserEngine {
                 if let Some(dlg) = sess.pending_dialog_snapshot() {
                     return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
                 }
-                let max_chars = args
-                    .get("max_chars")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(24_000);
-                let expr = dom_js::extract_text_js(max_chars);
+                let expr = dom_js::extract_text_js(req.max_chars);
                 let res = match self
                     .call_tab_cdp_dialog_aware_timeout(
                         &profile,
@@ -635,7 +617,7 @@ impl BrowserEngine {
             }
             "console" => {
                 let (items, total_matched) =
-                    drain_ring_events(&sess.console_logs, &filter_lc, limit, clear);
+                    drain_ring_events(&sess.console_logs, filter_lc, limit, clear);
                 base["count"] = json!(items.len());
                 base["total_matched"] = json!(total_matched);
                 base["console"] = Value::Array(items);
@@ -643,7 +625,7 @@ impl BrowserEngine {
             }
             "network" => {
                 let (items, total_matched) =
-                    drain_ring_events(&sess.network_events, &filter_lc, limit, clear);
+                    drain_ring_events(&sess.network_events, filter_lc, limit, clear);
                 base["count"] = json!(items.len());
                 base["total_matched"] = json!(total_matched);
                 base["network"] = Value::Array(items);
@@ -659,21 +641,19 @@ impl BrowserEngine {
                         json!({}),
                     )
                     .await?;
-                let domain = args.get("domain").and_then(|v| v.as_str());
                 let cookies = res
                     .get("cookies")
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                let filtered = fetch::filter_cookies_by_domain(cookies, domain);
+                let filtered = fetch::filter_cookies_by_domain(cookies, req.domain.as_deref());
                 base["count"] = json!(filtered.len());
                 base["cookies"] = Value::Array(filtered);
                 Ok(base)
             }
             "set_cookies" => {
-                let cookies = args
-                    .get("cookies")
-                    .and_then(|v| v.as_array())
+                let cookies = req
+                    .set_cookies
                     .ok_or_else(|| anyhow!("missing 'cookies' array for mode='set_cookies'"))?;
                 let count = cookies.len();
                 self.call_tab_cdp(
@@ -688,17 +668,8 @@ impl BrowserEngine {
                 Ok(base)
             }
             "sync_cookies" => {
-                let source_req = args
-                    .get("source_profile")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("user");
-                if !matches!(source_req, "user" | "agent") {
-                    return Err(anyhow!(
-                        "unknown source_profile '{source_req}'; use user or agent"
-                    ));
-                }
                 let src_profile = self
-                    .resolve_profile(&json!({"profile": source_req}))
+                    .resolve_profile(&json!({"profile": req.source_profile}))
                     .await?;
                 let (src_tab_id, mut src_sess) = self.get_tab_session(&src_profile, None).await?;
                 let res = self
@@ -710,13 +681,12 @@ impl BrowserEngine {
                         json!({}),
                     )
                     .await?;
-                let domain = args.get("domain").and_then(|v| v.as_str());
                 let cookies = res
                     .get("cookies")
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                let filtered = fetch::filter_cookies_by_domain(cookies, domain);
+                let filtered = fetch::filter_cookies_by_domain(cookies, req.domain.as_deref());
                 let count = filtered.len();
                 if !filtered.is_empty() {
                     self.call_tab_cdp(
@@ -762,17 +732,15 @@ impl BrowserEngine {
                 Ok(base)
             }
             "pdf" => {
-                let output_path = args
-                    .get("output_path")
-                    .and_then(|v| v.as_str())
+                let output_path = req
+                    .output_path
+                    .as_deref()
                     .ok_or_else(|| anyhow!("missing 'output_path' for mode='pdf'"))?;
-                let confirm = args
-                    .get("confirm_destructive")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
                 let expanded = crate::fs_ops::expand_path(output_path);
                 let expanded_str = expanded.to_string_lossy().to_string();
-                if let Some(reason) = guard::check_path_guard(&expanded_str, confirm) {
+                if let Some(reason) =
+                    guard::check_path_guard(&expanded_str, req.confirm_destructive)
+                {
                     return Ok(json!({"blocked": true, "reason": reason}));
                 }
                 let res = self
@@ -801,20 +769,16 @@ impl BrowserEngine {
                 if let Some(dlg) = sess.pending_dialog_snapshot() {
                     return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
                 }
-                let max_chars = args
-                    .get("max_chars")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(24_000);
                 let expr = match mode {
                     "youtube_transcript" => youtube_transcript_js(
-                        max_chars,
+                        req.max_chars,
                         if filter_lc.is_empty() {
                             "en"
                         } else {
-                            &filter_lc
+                            filter_lc
                         },
                     )?,
-                    "workspace_export" => workspace_export_js(max_chars),
+                    "workspace_export" => workspace_export_js(req.max_chars),
                     _ => WEBMCP_INSPECT_JS.to_string(),
                 };
                 let res = match self
