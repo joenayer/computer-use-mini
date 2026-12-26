@@ -18,6 +18,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
             let is_this_network = octets[0] == 0;
             let is_benchmark = octets[0] == 198 && (octets[1] & 0xFE) == 18;
             let is_ietf_proto = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
+            let is_6to4_relay = octets[0] == 192 && octets[1] == 88 && octets[2] == 99;
             let is_reserved = octets[0] >= 240;
             v4.is_loopback()
                 || v4.is_private()
@@ -29,6 +30,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 || is_this_network
                 || is_benchmark
                 || is_ietf_proto
+                || is_6to4_relay
                 || is_reserved
         }
         IpAddr::V6(v6) => {
@@ -74,6 +76,9 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
             if segs[0] == 0x2001 && segs[1] == 0x0000 {
                 return true;
             }
+            // IPv6 Discard-Only (0100::/64, RFC 6666) & Benchmarking (2001:2::/48, RFC 5180)
+            let is_discard = segs[0] == 0x0100 && segs[1..4] == [0, 0, 0];
+            let is_benchmark_v6 = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0;
             let seg0 = segs[0];
             let is_ula = (seg0 & 0xfe00) == 0xfc00;
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
@@ -81,6 +86,8 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
+                || is_discard
+                || is_benchmark_v6
                 || is_ula
                 || is_link_local
                 || is_site_local
@@ -93,7 +100,20 @@ pub fn is_redirect_status(status: StatusCode) -> bool {
     matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
 }
 
-/// Validate an untrusted URL for scheme, localhost hostnames, direct IPs, and DNS resolution.
+/// True for loopback, cloud metadata, or local/internal-only hostnames that must
+/// be rejected before any DNS lookup occurs.
+pub fn is_blocked_hostname(host_clean: &str) -> bool {
+    let host_lc = host_clean.trim_end_matches('.').to_ascii_lowercase();
+    host_lc == "localhost"
+        || host_lc.ends_with(".localhost")
+        || host_lc == "metadata.google.internal"
+        || host_lc == "metadata.goog"
+        || host_lc.ends_with(".internal")
+        || host_lc.ends_with(".local")
+        || host_lc.ends_with(".localdomain")
+}
+
+/// Validate an untrusted URL for scheme, userinfo, port, blocked hostnames, direct IPs, and DNS resolution.
 pub async fn validate_public_url(url_str: &str) -> Result<Url> {
     let parsed = Url::parse(url_str).map_err(|e| anyhow!("invalid URL '{url_str}': {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -102,14 +122,21 @@ pub async fn validate_public_url(url_str: &str) -> Result<Url> {
             parsed.scheme()
         ));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(anyhow!(
+            "SSRF protection blocked URL with embedded credentials"
+        ));
+    }
+    if parsed.port() == Some(0) {
+        return Err(anyhow!("SSRF protection blocked port 0 in URL '{url_str}'"));
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| anyhow!("URL '{url_str}' is missing a host"))?;
     let host_clean = host.trim_start_matches('[').trim_end_matches(']');
-    let host_lc = host_clean.trim_end_matches('.').to_ascii_lowercase();
-    if host_lc == "localhost" || host_lc.ends_with(".localhost") {
+    if is_blocked_hostname(host_clean) {
         return Err(anyhow!(
-            "SSRF protection blocked localhost host '{host_clean}' for URL '{url_str}'"
+            "SSRF protection blocked restricted host '{host_clean}' for URL '{url_str}'"
         ));
     }
     if let Ok(ip) = host_clean.parse::<IpAddr>() {
@@ -151,11 +178,10 @@ impl Resolve for SsrfSafeResolver {
         let host = name.as_str().to_string();
         Box::pin(async move {
             let host_clean = host.trim_start_matches('[').trim_end_matches(']');
-            let host_lc = host_clean.trim_end_matches('.').to_ascii_lowercase();
-            if host_lc == "localhost" || host_lc.ends_with(".localhost") {
+            if is_blocked_hostname(host_clean) {
                 return Err(Box::new(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("SSRF protection blocked localhost host '{host_clean}'"),
+                    format!("SSRF protection blocked restricted host '{host_clean}'"),
                 ))
                     as Box<dyn std::error::Error + Send + Sync>);
             }
@@ -238,5 +264,71 @@ mod tests {
         assert!(is_redirect_status(StatusCode::PERMANENT_REDIRECT));
         assert!(!is_redirect_status(StatusCode::MULTIPLE_CHOICES));
         assert!(!is_redirect_status(StatusCode::NOT_MODIFIED));
+    }
+
+    #[tokio::test]
+    async fn blocks_userinfo_port_zero_internal_hosts_and_reserved_ranges() {
+        // Newly blocked IANA non-routable / reserved IPv4 & IPv6 ranges
+        for addr in [
+            "192.88.99.1", // 6to4 Relay Anycast (RFC 7526)
+            "100::1",      // IPv6 Discard-Only (RFC 6666)
+            "2001:2::1",   // IPv6 Benchmarking (RFC 5180)
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(is_blocked_ip(ip), "expected {addr} to be blocked");
+        }
+        // Adjacent public IPs remain allowed
+        for allowed in ["192.88.98.1", "192.88.100.1", "2001:3::1"] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(!is_blocked_ip(ip), "expected {allowed} to be allowed");
+        }
+
+        // Embedded userinfo credentials (user:pass, user@, :pass@) must be rejected
+        for cred_url in [
+            "https://user:pass@93.184.216.34/",
+            "https://user@93.184.216.34/",
+            "https://:pass@93.184.216.34/",
+        ] {
+            let err = validate_public_url(cred_url).await.unwrap_err().to_string();
+            assert!(
+                err.contains("embedded credentials"),
+                "expected credentials rejection for {cred_url}, got: {err}"
+            );
+        }
+        // Port 0 must be rejected
+        let port_err = validate_public_url("https://93.184.216.34:0/")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            port_err.contains("port 0"),
+            "expected port 0 rejection, got: {port_err}"
+        );
+        // Cloud metadata & internal/local hostnames (incl. trailing dot & uppercase) rejected pre-DNS
+        for host in [
+            "metadata.google.internal",
+            "METADATA.GOOGLE.INTERNAL.",
+            "metadata.goog",
+            "printer.local",
+            "printer.local.",
+            "service.internal",
+            "box.localdomain",
+        ] {
+            assert!(
+                is_blocked_hostname(host),
+                "expected is_blocked_hostname({host}) == true"
+            );
+            let url = format!("http://{host}/");
+            let err = validate_public_url(&url).await.unwrap_err().to_string();
+            assert!(
+                err.contains("restricted host"),
+                "expected pre-DNS restricted host rejection for {url}, got: {err}"
+            );
+        }
+        assert!(!is_blocked_hostname("example.com"));
+        // Valid direct public IP with explicit port still passes
+        assert!(validate_public_url("https://93.184.216.34:443/")
+            .await
+            .is_ok());
     }
 }

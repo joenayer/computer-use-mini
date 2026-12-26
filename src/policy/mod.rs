@@ -425,6 +425,13 @@ impl PolicyConfig {
     /// checking agent `secret_path` collisions against `fallback_primary_path` when
     /// `self.primary_secret_path` is unset or blank.
     pub fn validate_for_save(&self, fallback_primary_path: Option<&str>) -> Result<(), String> {
+        if self.listen_port == Some(0) {
+            return Err("invalid listen_port '0': expected 1..=65535".to_string());
+        }
+        if let Some(raw_url) = self.public_base_url.as_deref() {
+            crate::admin_ui::normalize_public_base_url(raw_url)
+                .map_err(|e| format!("invalid public_base_url: {e}"))?;
+        }
         let mut seen_paths = std::collections::HashSet::new();
         let mut primary_registered = false;
         if let Some(raw_primary) = self.primary_secret_path.as_deref() {
@@ -493,6 +500,13 @@ impl PolicyConfig {
             }
             if !seen_paths.insert(sp.to_string()) {
                 return Err(format!("duplicate secret_path '{sp}' across policy links"));
+            }
+            let mon_w = agent.virtual_monitor.width;
+            let mon_h = agent.virtual_monitor.height;
+            if !(320..=7680).contains(&mon_w) || !(240..=4320).contains(&mon_h) {
+                return Err(format!(
+                    "agent '{id}' has invalid monitor dimensions {mon_w}x{mon_h}; width must be 320..=7680 and height 240..=4320"
+                ));
             }
         }
         Ok(())
@@ -592,3 +606,85 @@ pub fn generate_secret_path() -> String {
 #[cfg(test)]
 #[path = "../policy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod validate_tests {
+    use super::*;
+
+    #[test]
+    fn validate_for_save_rejects_zero_port_bad_public_url_and_bad_monitor_bounds() {
+        // Default config passes
+        let base = PolicyConfig::default();
+        assert!(base.validate_for_save(None).is_ok());
+
+        // listen_port = Some(0) must be rejected
+        let zero_port = PolicyConfig {
+            listen_port: Some(0),
+            ..Default::default()
+        };
+        assert!(zero_port.validate_for_save(None).is_err());
+
+        // Valid listen_port passes
+        let ok_port = PolicyConfig {
+            listen_port: Some(8790),
+            ..Default::default()
+        };
+        assert!(ok_port.validate_for_save(None).is_ok());
+
+        // Invalid public_base_url (non-HTTP(S), port 0, query string) must fail fast
+        for bad_url in [
+            "ftp://evil.example.com",
+            "https://mcp.example.com:0",
+            "https://mcp.example.com/?x=1",
+            "https://mcp.example.com/../x",
+        ] {
+            let bad_cfg = PolicyConfig {
+                public_base_url: Some(bad_url.to_string()),
+                ..Default::default()
+            };
+            assert!(
+                bad_cfg.validate_for_save(None).is_err(),
+                "expected validate_for_save to reject public_base_url '{bad_url}'"
+            );
+        }
+
+        // Valid uppercase public_base_url passes
+        let ok_url = PolicyConfig {
+            public_base_url: Some("HTTPS://mcp.example.com/".to_string()),
+            ..Default::default()
+        };
+        assert!(ok_url.validate_for_save(None).is_ok());
+
+        // Out-of-range agent virtual_monitor dimensions must be rejected
+        for (w, h) in [
+            (0, 1080),
+            (319, 1080),
+            (7681, 1080),
+            (1920, 239),
+            (1920, 4321),
+        ] {
+            let mut bad_mon = PolicyConfig::default();
+            let mut agent = AgentProfile::test_fixture("bot-1", "Bot 1", "/mcp-bot-1", true);
+            agent.virtual_monitor.width = w;
+            agent.virtual_monitor.height = h;
+            bad_mon.agents.push(agent);
+            assert!(
+                bad_mon.validate_for_save(None).is_err(),
+                "expected validate_for_save to reject monitor {w}x{h}"
+            );
+        }
+
+        // Valid lower & upper boundary monitor dimensions pass
+        for (w, h) in [(320, 240), (7680, 4320)] {
+            let mut ok_mon = PolicyConfig::default();
+            let mut agent = AgentProfile::test_fixture("bot-1", "Bot 1", "/mcp-bot-1", true);
+            agent.virtual_monitor.width = w;
+            agent.virtual_monitor.height = h;
+            ok_mon.agents.push(agent);
+            assert!(
+                ok_mon.validate_for_save(None).is_ok(),
+                "expected validate_for_save to allow boundary monitor {w}x{h}"
+            );
+        }
+    }
+}
