@@ -26,10 +26,73 @@ function buildScriptTimeoutResponse(tab, mode) {
   };
 }
 
+const SUPPORTED_INSPECT_MODES = new Set([
+  "text",
+  "cookies",
+  "perf",
+  "youtube_transcript",
+  "workspace_export",
+  "webmcp",
+]);
+
+function validateInspectParams(params = {}) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("inspect params must be an object");
+  }
+  let mode = "text";
+  if (params.mode !== undefined && params.mode !== null) {
+    if (typeof params.mode !== "string" || params.mode.trim() === "") {
+      throw new Error("inspect 'mode' must be a non-empty string");
+    }
+    mode = params.mode.trim().toLowerCase();
+  }
+  if (!SUPPORTED_INSPECT_MODES.has(mode)) {
+    throw new Error(`Unsupported inspect mode: ${mode}`);
+  }
+
+  for (const field of ["bypass_sw", "all"]) {
+    const val = params[field];
+    if (val !== undefined && val !== null && typeof val !== "boolean") {
+      throw new Error(`inspect '${field}' must be a boolean`);
+    }
+  }
+
+  let maxChars = 24_000;
+  if (params.max_chars !== undefined && params.max_chars !== null) {
+    if (
+      typeof params.max_chars !== "number" ||
+      !Number.isInteger(params.max_chars) ||
+      params.max_chars < 1 ||
+      params.max_chars > 1_000_000
+    ) {
+      throw new Error("inspect 'max_chars' must be an integer between 1 and 1000000");
+    }
+    maxChars = params.max_chars;
+  }
+
+  for (const field of ["filter", "domain", "url"]) {
+    const val = params[field];
+    if (val !== undefined && val !== null && typeof val !== "string") {
+      throw new Error(`inspect '${field}' must be a string`);
+    }
+  }
+
+  return {
+    mode,
+    bypassSw: params.bypass_sw === true,
+    all: params.all === true,
+    maxChars,
+    filter: typeof params.filter === "string" ? params.filter.trim().toLowerCase() : "",
+    domain: typeof params.domain === "string" ? params.domain.trim() : "",
+    url: typeof params.url === "string" ? params.url.trim() : "",
+  };
+}
+
 async function rpcInspect(params = {}) {
-  const mode = String(params.mode || "text").toLowerCase();
+  const req = validateInspectParams(params);
+  const { mode } = req;
   const tab = await resolveTab(params);
-  const swBypassed = params.bypass_sw === true;
+  const swBypassed = req.bypassSw;
   if (swBypassed) {
     await applyBypassServiceWorker(tab.id, true);
   }
@@ -40,7 +103,7 @@ async function rpcInspect(params = {}) {
     if (existingDialog) {
       return buildDialogBlockedResponse(tab, existingDialog, { mode: "text" });
     }
-    const maxChars = Number(params.max_chars) || 24_000;
+    const maxChars = req.maxChars;
     const guardRes = await executeScriptWithDialogGuard(tab.id, {
       func: injectedExtractText,
       args: [{ maxChars }],
@@ -62,11 +125,11 @@ async function rpcInspect(params = {}) {
 
   if (mode === "cookies") {
     const filter = {};
-    if (typeof params.domain === "string" && params.domain.trim()) {
-      filter.domain = params.domain.trim();
-    } else if (typeof params.url === "string" && params.url.trim()) {
-      filter.url = params.url.trim();
-    } else if (!params.all && tab.url && /^https?:\/\//i.test(tab.url)) {
+    if (req.domain) {
+      filter.domain = req.domain;
+    } else if (req.url) {
+      filter.url = req.url;
+    } else if (!req.all && tab.url && /^https?:\/\//i.test(tab.url)) {
       filter.url = tab.url;
     }
     const cookies = await chrome.cookies.getAll(filter);
@@ -158,11 +221,8 @@ async function rpcInspect(params = {}) {
     if (existingDialog) {
       return buildDialogBlockedResponse(tab, existingDialog, { mode: "youtube_transcript" });
     }
-    const maxChars = Number(params.max_chars) || 24_000;
-    const preferredLang =
-      typeof params.filter === "string" && params.filter.trim()
-        ? params.filter.trim().toLowerCase()
-        : "en";
+    const maxChars = req.maxChars;
+    const preferredLang = req.filter || "en";
     const guardRes = await executeScriptWithDialogGuard(tab.id, {
       world: "MAIN",
       func: async (limit, langPref) => {
@@ -355,7 +415,7 @@ async function rpcInspect(params = {}) {
     if (existingDialog) {
       return buildDialogBlockedResponse(tab, existingDialog, { mode: "workspace_export" });
     }
-    const maxChars = Number(params.max_chars) || 24_000;
+    const maxChars = req.maxChars;
     const guardRes = await executeScriptWithDialogGuard(tab.id, {
       world: "MAIN",
       func: async (limit) => {
@@ -667,4 +727,4 @@ async function rpcEval(params = {}) {
   throw new Error(result?.error || "eval failed");
 }
 
-export { rpcInspect, rpcEval, validateEvalParams };
+export { rpcInspect, rpcEval, validateEvalParams, validateInspectParams };

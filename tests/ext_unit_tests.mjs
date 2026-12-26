@@ -4064,6 +4064,126 @@ await testAsync("snapshot.js: rpcSnapshot strictly validates params fail-fast be
   }
 });
 
+await testAsync("inspect.js: rpcInspect strictly validates params fail-fast before resolveTab", async () => {
+  const { rpcInspect, validateInspectParams } = await import("../extension/lib/inspect.js");
+  assert.equal(typeof validateInspectParams, "function");
+
+  const prevChrome = globalThis.chrome;
+  let tabGetCalls = 0;
+  let execCalls = 0;
+  let debuggerCalls = 0;
+  globalThis.chrome = {
+    tabs: {
+      get: async () => {
+        tabGetCalls += 1;
+        return { id: 1, windowId: 1, url: "https://example.com", title: "Example" };
+      },
+      query: async () => {
+        tabGetCalls += 1;
+        return [{ id: 1, windowId: 1, url: "https://example.com", title: "Example" }];
+      },
+    },
+    scripting: {
+      executeScript: async () => {
+        execCalls += 1;
+        return [{ result: { ok: true } }];
+      },
+    },
+    debugger: {
+      attach: async () => {
+        debuggerCalls += 1;
+      },
+      sendCommand: async () => {
+        debuggerCalls += 1;
+        return {};
+      },
+    },
+    cookies: {
+      getAll: async () => [],
+    },
+  };
+
+  try {
+    assert.throws(() => validateInspectParams(null), /inspect params must be an object/);
+    assert.throws(() => validateInspectParams([]), /inspect params must be an object/);
+    assert.throws(() => validateInspectParams("text"), /inspect params must be an object/);
+    assert.throws(() => validateInspectParams(42), /inspect params must be an object/);
+    await assert.rejects(() => rpcInspect(null), /inspect params must be an object/);
+    await assert.rejects(() => rpcInspect([]), /inspect params must be an object/);
+
+    for (const [badParams, pattern] of [
+      [{ mode: "" }, /inspect 'mode' must be a non-empty string/],
+      [{ mode: "   " }, /inspect 'mode' must be a non-empty string/],
+      [{ mode: 123 }, /inspect 'mode' must be a non-empty string/],
+      [{ mode: "bogus", bypass_sw: true }, /Unsupported inspect mode: bogus/],
+      [{ mode: "console", bypass_sw: true }, /Unsupported inspect mode: console/],
+      [{ bypass_sw: "true" }, /inspect 'bypass_sw' must be a boolean/],
+      [{ bypass_sw: 1 }, /inspect 'bypass_sw' must be a boolean/],
+      [{ all: "true" }, /inspect 'all' must be a boolean/],
+      [{ all: 1 }, /inspect 'all' must be a boolean/],
+      [{ max_chars: 0 }, /inspect 'max_chars' must be an integer between 1 and 1000000/],
+      [{ max_chars: -5 }, /inspect 'max_chars' must be an integer between 1 and 1000000/],
+      [{ max_chars: 1_000_001 }, /inspect 'max_chars' must be an integer between 1 and 1000000/],
+      [{ max_chars: 12.5 }, /inspect 'max_chars' must be an integer between 1 and 1000000/],
+      [{ max_chars: "24000" }, /inspect 'max_chars' must be an integer between 1 and 1000000/],
+      [{ filter: 123 }, /inspect 'filter' must be a string/],
+      [{ domain: ["example.com"] }, /inspect 'domain' must be a string/],
+      [{ url: 99 }, /inspect 'url' must be a string/],
+    ]) {
+      assert.throws(() => validateInspectParams(badParams), pattern);
+      await assert.rejects(() => rpcInspect(badParams), pattern);
+    }
+
+    assert.equal(tabGetCalls, 0, "invalid rpcInspect params must fail fast before resolveTab");
+    assert.equal(execCalls, 0, "invalid rpcInspect params must fail fast before executeScript");
+    assert.equal(debuggerCalls, 0, "invalid rpcInspect params must fail fast before applyBypassServiceWorker");
+
+    assert.deepEqual(
+      validateInspectParams({
+        mode: null,
+        bypass_sw: null,
+        all: null,
+        max_chars: null,
+        filter: null,
+        domain: null,
+        url: null,
+      }),
+      {
+        mode: "text",
+        bypassSw: false,
+        all: false,
+        maxChars: 24_000,
+        filter: "",
+        domain: "",
+        url: "",
+      }
+    );
+
+    assert.deepEqual(
+      validateInspectParams({
+        mode: "  YOUTUBE_TRANSCRIPT  ",
+        bypass_sw: true,
+        all: true,
+        max_chars: 12_000,
+        filter: "  ES  ",
+        domain: "  example.com  ",
+        url: "  https://example.com/a  ",
+      }),
+      {
+        mode: "youtube_transcript",
+        bypassSw: true,
+        all: true,
+        maxChars: 12_000,
+        filter: "es",
+        domain: "example.com",
+        url: "https://example.com/a",
+      }
+    );
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

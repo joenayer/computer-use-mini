@@ -3408,9 +3408,72 @@ else
   fail "67/67: CDP/MV3 browser_snapshot fail-fast validation parity check failed"
 fi
 
+if ACT19_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+errors = []
+inspect_rs = pathlib.Path("src/browser/inspect.rs").read_text(encoding="utf-8")
+validate_rs = pathlib.Path("src/browser/inspect_validate.rs").read_text(encoding="utf-8")
+inspect_js = pathlib.Path("extension/lib/inspect.js").read_text(encoding="utf-8")
+
+for needle in (
+    "pub(super) fn validate_inspect_request(args: &Value) -> Result<InspectRequest>",
+    "inspect params must be an object",
+    "inspect 'mode' must be a non-empty string",
+    "unknown inspect mode '{mode}'; use text, fast_fetch, downloads, wait_download, console, network, cookies, set_cookies, sync_cookies, perf, pdf, youtube_transcript, workspace_export, or webmcp",
+    "inspect '{field}' must be a boolean",
+    "inspect 'max_chars' must be an integer between 1 and {MAX_ALLOWED_CHARS}",
+    "inspect 'limit' must be an integer between 1 and {MAX_ALLOWED_LIMIT}",
+    "inspect 'timeout_ms' must be an integer between 0 and {MAX_ALLOWED_TIMEOUT_MS}",
+    "inspect 'since_ms' must be a non-negative integer",
+    "inspect '{field}' must be a string",
+    "inspect 'urls' must be an array of non-empty strings",
+    "inspect 'cookies' entries must be objects",
+    "inspect 'output_path' must be a non-empty string",
+):
+    if needle not in validate_rs:
+        errors.append(f"src/browser/inspect_validate.rs missing `{needle}`")
+
+fn_inspect_idx = inspect_rs.find("pub async fn inspect(&self, args: &Value)")
+validate_rs_idx = inspect_rs.find("let req = validate_inspect_request(args)?;", fn_inspect_idx if fn_inspect_idx >= 0 else 0)
+dl_rs_idx = inspect_rs.find("inspect_downloads(mode, args)", fn_inspect_idx if fn_inspect_idx >= 0 else 0)
+if fn_inspect_idx < 0 or validate_rs_idx < 0 or dl_rs_idx < 0 or validate_rs_idx > dl_rs_idx:
+    errors.append("src/browser/inspect.rs inspect() must call validate_inspect_request(args)? before inspect_downloads/transport")
+
+for needle in (
+    "function validateInspectParams(params = {})",
+    "inspect params must be an object",
+    "inspect 'mode' must be a non-empty string",
+    "Unsupported inspect mode: ${mode}",
+    "inspect '${field}' must be a boolean",
+    "inspect 'max_chars' must be an integer between 1 and 1000000",
+    "inspect '${field}' must be a string",
+    "const req = validateInspectParams(params);",
+):
+    if needle not in inspect_js:
+        errors.append(f"extension/lib/inspect.js missing `{needle}`")
+
+rpc_inspect_idx = inspect_js.find("async function rpcInspect(")
+validate_js_idx = inspect_js.find("const req = validateInspectParams(params);", rpc_inspect_idx if rpc_inspect_idx >= 0 else 0)
+resolve_js_idx = inspect_js.find("resolveTab(params)", rpc_inspect_idx if rpc_inspect_idx >= 0 else 0)
+if rpc_inspect_idx < 0 or validate_js_idx < 0 or resolve_js_idx < 0 or validate_js_idx > resolve_js_idx:
+    errors.append("extension/lib/inspect.js rpcInspect() must call validateInspectParams(params) before resolveTab(params)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 browser_inspect fail-fast validation parity verified")
+PY
+)"; then
+  pass "68/68: CDP/MV3 browser_inspect fail-fast validation parity ($ACT19_OUT)"
+else
+  fail "68/68: CDP/MV3 browser_inspect fail-fast validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 67 guardrails PASSED."
+echo "All 68 guardrails PASSED."
 
