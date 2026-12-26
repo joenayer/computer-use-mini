@@ -1,4 +1,4 @@
-use super::{atomic_write, expand_path, RollbackStore};
+use super::{atomic_write, expand_path, validate, RollbackStore};
 use crate::guard;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -7,64 +7,47 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+type EditOp = (PathBuf, String, String, usize, bool);
+
 pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
-    let confirm = args
-        .get("confirm_destructive")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let args_owned = args.clone();
-    let rb = rollbacks.clone();
+    let confirm = validate::opt_bool(args, "confirm_destructive", false, "fs_edit")?;
+    let rollback_id =
+        validate::opt_nonempty_str(args, "rollback_id", "fs_edit")?.map(str::to_string);
+    let dry_run = validate::opt_bool(args, "dry_run", false, "fs_edit")?;
+    let default_path = validate::opt_nonempty_str(args, "path", "fs_edit")?;
+    let default_replace_all = validate::opt_bool(args, "replace_all", false, "fs_edit")?;
+    let top_old_s = validate::opt_str(args, "old_string", "fs_edit")?;
+    let top_new_s = validate::opt_str(args, "new_string", "fs_edit")?;
+    let top_expected_u64 = validate::opt_u64(args, "expected_replacements", 1, "fs_edit")?;
+    let top_expected = usize::try_from(top_expected_u64)
+        .map_err(|_| anyhow!("fs_edit 'expected_replacements' exceeds platform limit"))?;
 
-    tokio::task::spawn_blocking(move || -> Result<Value> {
-        if let Some(rb_id) = args_owned.get("rollback_id").and_then(|v| v.as_str()) {
-            let restored = rb.restore(rb_id, confirm)?;
-            guard::log_audit(
-                "fs_rollback",
-                json!({"rollback_id": rb_id, "restored": restored}),
-            );
-            return Ok(json!({"rolled_back": true, "rollback_id": rb_id, "files": restored}));
-        }
-
-        let dry_run = args_owned
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let default_path = args_owned.get("path").and_then(|v| v.as_str());
-
-        let default_replace_all = args_owned
-            .get("replace_all")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        // Build list of (PathBuf, old_string, new_string, expected_replacements, replace_all)
-        let mut ops: Vec<(PathBuf, String, String, usize, bool)> = Vec::new();
-        if let Some(edits) = args_owned.get("edits").and_then(|v| v.as_array()) {
+    let parsed_edits: Option<Vec<EditOp>> = match args.get("edits") {
+        Some(Value::Array(edits)) => {
             if edits.is_empty() {
                 return Err(anyhow!("'edits' array is empty"));
             }
+            let mut parsed = Vec::new();
             for (idx, edit) in edits.iter().enumerate() {
-                let p_str = edit
-                    .get("path")
-                    .and_then(|v| v.as_str())
+                if !edit.is_object() {
+                    return Err(anyhow!("fs_edit 'edits[{idx}]' must be an object"));
+                }
+                let ctx = format!("fs_edit edit[{idx}]");
+                let p_str = validate::opt_nonempty_str(edit, "path", &ctx)?
                     .or(default_path)
-                    .ok_or_else(|| anyhow!("edit[{idx}] missing 'path' (and no top-level 'path')"))?;
-                let old_s = edit
-                    .get("old_string")
-                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        anyhow!("edit[{idx}] missing 'path' (and no top-level 'path')")
+                    })?;
+                let old_s = validate::opt_str(edit, "old_string", &ctx)?
                     .ok_or_else(|| anyhow!("edit[{idx}] missing 'old_string'"))?;
-                let new_s = edit
-                    .get("new_string")
-                    .and_then(|v| v.as_str())
+                let new_s = validate::opt_str(edit, "new_string", &ctx)?
                     .ok_or_else(|| anyhow!("edit[{idx}] missing 'new_string'"))?;
-                let expected = edit
-                    .get("expected_replacements")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(1) as usize;
-                let replace_all = edit
-                    .get("replace_all")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(default_replace_all);
-                ops.push((
+                let expected_u64 = validate::opt_u64(edit, "expected_replacements", 1, &ctx)?;
+                let expected = usize::try_from(expected_u64)
+                    .map_err(|_| anyhow!("{ctx} 'expected_replacements' exceeds platform limit"))?;
+                let replace_all =
+                    validate::opt_bool(edit, "replace_all", default_replace_all, &ctx)?;
+                parsed.push((
                     expand_path(p_str),
                     old_s.to_string(),
                     new_s.to_string(),
@@ -72,37 +55,55 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
                     replace_all,
                 ));
             }
-        } else {
-            let p_str = default_path.ok_or_else(|| anyhow!("missing 'path' (or 'rollback_id')"))?;
-            let old_s = args_owned
-                .get("old_string")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("provide 'old_string'+'new_string' or 'edits' array"))?;
-            let new_s = args_owned
-                .get("new_string")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("missing 'new_string'"))?;
-            let expected = args_owned
-                .get("expected_replacements")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1) as usize;
-            ops.push((
-                expand_path(p_str),
-                old_s.to_string(),
-                new_s.to_string(),
-                expected,
-                default_replace_all,
-            ));
+            Some(parsed)
         }
+        None | Some(Value::Null) => None,
+        Some(_) => return Err(anyhow!("fs_edit 'edits' must be an array")),
+    };
+
+    let ops: Vec<EditOp> = if rollback_id.is_some() {
+        Vec::new()
+    } else {
+        let parsed = match parsed_edits {
+            Some(parsed) => parsed,
+            None => {
+                let p_str =
+                    default_path.ok_or_else(|| anyhow!("missing 'path' (or 'rollback_id')"))?;
+                let old_s = top_old_s
+                    .ok_or_else(|| anyhow!("provide 'old_string'+'new_string' or 'edits' array"))?;
+                let new_s = top_new_s.ok_or_else(|| anyhow!("missing 'new_string'"))?;
+                vec![(
+                    expand_path(p_str),
+                    old_s.to_string(),
+                    new_s.to_string(),
+                    top_expected,
+                    default_replace_all,
+                )]
+            }
+        };
 
         // Validate non-empty old_string and expected_replacements >= 1
-        for (idx, (_, old_s, _, expected, replace_all)) in ops.iter().enumerate() {
+        for (idx, (_, old_s, _, expected, replace_all)) in parsed.iter().enumerate() {
             if old_s.is_empty() {
                 return Err(anyhow!("edit[{idx}] 'old_string' must not be empty"));
             }
             if !*replace_all && *expected == 0 {
                 return Err(anyhow!("edit[{idx}] 'expected_replacements' must be >= 1"));
             }
+        }
+        parsed
+    };
+
+    let rb = rollbacks.clone();
+
+    tokio::task::spawn_blocking(move || -> Result<Value> {
+        if let Some(rb_id) = rollback_id {
+            let restored = rb.restore(&rb_id, confirm)?;
+            guard::log_audit(
+                "fs_rollback",
+                json!({"rollback_id": rb_id, "restored": restored}),
+            );
+            return Ok(json!({"rolled_back": true, "rollback_id": rb_id, "files": restored}));
         }
 
         // Guard-check all target paths before reading or modifying anything
@@ -686,6 +687,163 @@ mod tests {
                 || msg.contains("exceeds"),
             "expected size-cap error without reading huge file, got: {msg}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_edit_rejects_invalid_parameter_types_without_mutating_file() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_ed_val_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("doc.txt");
+        fs::write(&file, "alpha beta\n").unwrap();
+        let store = RollbackStore::new();
+
+        for (case, args, expect) in [
+            (
+                "string dry_run must not mutate",
+                json!({"path": file.to_string_lossy(), "old_string": "alpha", "new_string": "gamma", "dry_run": "true"}),
+                "'dry_run' must be a boolean",
+            ),
+            (
+                "string confirm_destructive",
+                json!({"path": file.to_string_lossy(), "old_string": "alpha", "new_string": "gamma", "confirm_destructive": "true"}),
+                "'confirm_destructive' must be a boolean",
+            ),
+            (
+                "string replace_all",
+                json!({"path": file.to_string_lossy(), "old_string": "alpha", "new_string": "gamma", "replace_all": "true"}),
+                "'replace_all' must be a boolean",
+            ),
+            (
+                "non-string rollback_id",
+                json!({"rollback_id": 123}),
+                "'rollback_id' must be a string",
+            ),
+            (
+                "blank rollback_id",
+                json!({"rollback_id": "   "}),
+                "'rollback_id' must be a non-empty string",
+            ),
+            (
+                "non-array edits",
+                json!({"path": file.to_string_lossy(), "edits": "bad"}),
+                "'edits' must be an array",
+            ),
+            (
+                "non-object edits element",
+                json!({"path": file.to_string_lossy(), "edits": [42]}),
+                "'edits[0]' must be an object",
+            ),
+            (
+                "negative expected_replacements",
+                json!({"path": file.to_string_lossy(), "old_string": "alpha", "new_string": "gamma", "expected_replacements": -1}),
+                "'expected_replacements' must be a non-negative integer",
+            ),
+            (
+                "blank path",
+                json!({"path": "  ", "old_string": "alpha", "new_string": "gamma"}),
+                "'path' must be a non-empty string",
+            ),
+            (
+                "batch nested non-string path",
+                json!({"edits": [{"path": 123, "old_string": "alpha", "new_string": "gamma"}]}),
+                "'path' must be a string",
+            ),
+            (
+                "batch nested non-string old_string",
+                json!({"path": file.to_string_lossy(), "edits": [{"old_string": 123, "new_string": "gamma"}]}),
+                "'old_string' must be a string",
+            ),
+            (
+                "batch nested non-string new_string",
+                json!({"path": file.to_string_lossy(), "edits": [{"old_string": "alpha", "new_string": 123}]}),
+                "'new_string' must be a string",
+            ),
+            (
+                "batch nested negative expected_replacements",
+                json!({"path": file.to_string_lossy(), "edits": [{"old_string": "alpha", "new_string": "gamma", "expected_replacements": -1}]}),
+                "'expected_replacements' must be a non-negative integer",
+            ),
+            (
+                "batch nested string replace_all",
+                json!({"path": file.to_string_lossy(), "edits": [{"old_string": "alpha", "new_string": "gamma", "replace_all": "true"}]}),
+                "'replace_all' must be a boolean",
+            ),
+            (
+                "top-level invalid old_string alongside edits",
+                json!({"path": file.to_string_lossy(), "old_string": 123, "edits": [{"old_string": "alpha", "new_string": "gamma"}]}),
+                "'old_string' must be a string",
+            ),
+        ] {
+            let err = fs_edit(&args, &store)
+                .await
+                .expect_err(&format!("expected error for {case}"))
+                .to_string();
+            assert!(err.contains(expect), "{case}: got {err}");
+        }
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "alpha beta\n",
+            "invalid fs_edit must never mutate target file"
+        );
+
+        // Explicit null defaults must succeed cleanly
+        let ok = fs_edit(
+            &json!({
+                "path": file.to_string_lossy(),
+                "old_string": "alpha",
+                "new_string": "gamma",
+                "dry_run": null,
+                "replace_all": null,
+                "confirm_destructive": null,
+                "expected_replacements": null,
+                "rollback_id": null,
+                "edits": null
+            }),
+            &store,
+        )
+        .await
+        .expect("explicit null defaults should succeed");
+        let rb_id = ok["rollback_id"].as_str().unwrap().to_string();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "gamma beta\n");
+
+        // Invalid sibling params alongside rollback_id must fail fast without restoring or consuming snapshot
+        for (case, bad_rb, expect) in [
+            (
+                "rollback + non-array edits",
+                json!({"rollback_id": &rb_id, "edits": "bad"}),
+                "'edits' must be an array",
+            ),
+            (
+                "rollback + non-string old_string",
+                json!({"rollback_id": &rb_id, "old_string": 123}),
+                "'old_string' must be a string",
+            ),
+            (
+                "rollback + negative expected_replacements",
+                json!({"rollback_id": &rb_id, "expected_replacements": -1}),
+                "'expected_replacements' must be a non-negative integer",
+            ),
+        ] {
+            let err = fs_edit(&bad_rb, &store)
+                .await
+                .expect_err(&format!("expected error for {case}"))
+                .to_string();
+            assert!(err.contains(expect), "{case}: got {err}");
+        }
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "gamma beta\n",
+            "failed rollback with invalid sibling params must not restore disk"
+        );
+
+        // Snapshot must still be intact and usable for a valid rollback
+        let restored = fs_edit(&json!({"rollback_id": rb_id}), &store)
+            .await
+            .expect("valid rollback should succeed after rejected sibling-param calls");
+        assert_eq!(restored["rolled_back"], json!(true));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "alpha beta\n");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

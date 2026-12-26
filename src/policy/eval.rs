@@ -151,15 +151,23 @@ fn enforce_tool_policy_inner(
             "about_this_machine" | "system_info" | "fs_read" | "fs_search" | "fs_list"
             | "browser_snapshot" | "desktop_observe" | "batch" => true,
             "browser_tabs" => {
-                let a = args
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("list");
-                matches!(a, "list" | "release")
+                let a = match args.get("action") {
+                    None | Some(Value::Null) => "list".to_string(),
+                    Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+                    Some(_) => String::new(),
+                };
+                matches!(a.as_str(), "list" | "release")
             }
             "browser_inspect" => {
-                let m = args.get("mode").and_then(|v| v.as_str()).unwrap_or("text");
-                matches!(m, "text" | "console" | "network" | "cookies" | "fast_fetch")
+                let m = match args.get("mode") {
+                    None | Some(Value::Null) => "text".to_string(),
+                    Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+                    Some(_) => String::new(),
+                };
+                matches!(
+                    m.as_str(),
+                    "text" | "console" | "network" | "cookies" | "fast_fetch"
+                )
             }
             "pty_manage" => {
                 let a = match args.get("action") {
@@ -170,7 +178,7 @@ fn enforce_tool_policy_inner(
                 matches!(a, "list" | "processes")
             }
             "fs_edit" => {
-                args.get("rollback_id").is_none()
+                matches!(args.get("rollback_id"), None | Some(Value::Null))
                     && args
                         .get("dry_run")
                         .and_then(|v| v.as_bool())
@@ -269,7 +277,12 @@ fn enforce_tool_policy_inner(
             return Err("Policy blocked: network fetch is disabled for this agent".to_string());
         }
         if tool == "browser_inspect"
-            && args.get("mode").and_then(|v| v.as_str()) == Some("fast_fetch")
+            && args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref()
+                == Some("fast_fetch")
         {
             return Err("Policy blocked: fast_fetch is disabled for this agent".to_string());
         }
@@ -356,12 +369,21 @@ fn enforce_tool_policy_inner(
         }
     }
 
-    // Depth cap on fs_list
+    // Depth cap on fs_list (preserve invalid non-u64 values so fs_list fails fast)
     if tool == "fs_list" {
         if let Some(obj) = args.as_object_mut() {
-            let cur = obj.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
-            let capped = cur.min(perms.max_fs_depth);
-            obj.insert("depth".into(), json!(capped));
+            match obj.get("depth") {
+                None | Some(Value::Null) => {
+                    let capped = 2usize.min(perms.max_fs_depth);
+                    obj.insert("depth".into(), json!(capped));
+                }
+                Some(v) => {
+                    if let Some(cur) = v.as_u64() {
+                        let capped = cur.min(perms.max_fs_depth as u64) as usize;
+                        obj.insert("depth".into(), json!(capped));
+                    }
+                }
+            }
         }
     }
 
@@ -378,4 +400,79 @@ fn enforce_tool_policy_inner(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_readonly_browser_and_fs_edit_fail_closed() {
+        let mut ro = PermissionSet::from_preset("readonly");
+        ro.tools.insert("fs_edit".to_string(), ToolLevel::ReadOnly);
+        for (tool, mut ok_args) in [
+            ("browser_tabs", json!({})),
+            ("browser_tabs", json!({"action": null})),
+            ("browser_tabs", json!({"action": " list "})),
+            ("browser_tabs", json!({"action": " LIST "})),
+            ("browser_inspect", json!({})),
+            ("browser_inspect", json!({"mode": " text "})),
+            ("browser_inspect", json!({"mode": " TEXT "})),
+            ("fs_edit", json!({"dry_run": true, "rollback_id": null})),
+        ] {
+            assert!(
+                enforce_tool_policy(&ro, tool, &mut ok_args).is_ok(),
+                "expected readonly allow for {tool} {ok_args}"
+            );
+        }
+        for (tool, mut blocked_args) in [
+            ("browser_tabs", json!({"action": 123})),
+            ("browser_tabs", json!({"action": ""})),
+            ("browser_inspect", json!({"mode": 123})),
+            ("browser_inspect", json!({"mode": "   "})),
+            ("fs_edit", json!({"dry_run": "true"})),
+            ("fs_edit", json!({"dry_run": true, "rollback_id": "rb-1"})),
+            ("fs_edit", json!({"dry_run": true, "rollback_id": 123})),
+        ] {
+            let err = enforce_tool_policy(&ro, tool, &mut blocked_args).expect_err(&format!(
+                "expected readonly block for {tool} {blocked_args}"
+            ));
+            assert!(
+                err.contains("restricted to READ_ONLY"),
+                "unexpected error for {tool} {blocked_args}: {err}"
+            );
+        }
+
+        // allow_network_fetch = false must block fast_fetch case-insensitively
+        let mut no_net = PermissionSet::from_preset("full");
+        no_net.allow_network_fetch = false;
+        for mode in ["fast_fetch", "FAST_FETCH", " Fast_Fetch "] {
+            let mut args = json!({"mode": mode, "url": "https://example.com"});
+            let err = enforce_tool_policy(&no_net, "browser_inspect", &mut args)
+                .expect_err(&format!("expected fast_fetch block for mode={mode}"));
+            assert!(
+                err.contains("fast_fetch is disabled"),
+                "unexpected error for mode={mode}: {err}"
+            );
+        }
+
+        // fs_list depth clamping: cap > max and u64::MAX, default null, preserve non-u64 (-1)
+        let mut capped = PermissionSet::from_preset("full");
+        capped.max_fs_depth = 3;
+        let mut over = json!({"depth": 10});
+        enforce_tool_policy(&capped, "fs_list", &mut over).unwrap();
+        assert_eq!(over["depth"], json!(3));
+
+        let mut max_u64 = json!({"depth": u64::MAX});
+        enforce_tool_policy(&capped, "fs_list", &mut max_u64).unwrap();
+        assert_eq!(max_u64["depth"], json!(3));
+
+        let mut null_depth = json!({"depth": null});
+        enforce_tool_policy(&capped, "fs_list", &mut null_depth).unwrap();
+        assert_eq!(null_depth["depth"], json!(2));
+
+        let mut bad_depth = json!({"depth": -1});
+        enforce_tool_policy(&capped, "fs_list", &mut bad_depth).unwrap();
+        assert_eq!(bad_depth["depth"], json!(-1));
+    }
 }

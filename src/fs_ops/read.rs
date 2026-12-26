@@ -440,16 +440,13 @@ fn read_single_file(
 }
 
 pub async fn fs_read(args: &Value, _http_client: &reqwest::Client) -> Result<Value> {
-    let offset = args.get("offset").and_then(|v| v.as_i64()).unwrap_or(0);
-    let limit =
-        (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(500) as usize).min(MAX_READ_LIMIT);
-    let max_chars = args
-        .get("max_chars")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(32_000) as usize;
-    let mode = args
-        .get("mode")
-        .and_then(|v| v.as_str())
+    let offset = super::validate::opt_i64(args, "offset", 0, "fs_read")?;
+    let limit = super::validate::opt_u64(args, "limit", 500, "fs_read")?.min(MAX_READ_LIMIT as u64)
+        as usize;
+    let max_chars = super::validate::opt_u64(args, "max_chars", 32_000, "fs_read")?
+        .min(usize::MAX as u64) as usize;
+    let mode = super::validate::opt_str(args, "mode", "fs_read")?
+        .map(str::trim)
         .unwrap_or("full")
         .to_string();
     if !matches!(mode.as_str(), "full" | "outline") {
@@ -457,8 +454,22 @@ pub async fn fs_read(args: &Value, _http_client: &reqwest::Client) -> Result<Val
             "unknown fs_read mode '{mode}'; use 'full' or 'outline'"
         ));
     }
+    let url_opt = super::validate::opt_nonempty_str(args, "url", "fs_read")?;
+    let paths_opt = super::validate::opt_nonempty_string_array(args, "paths", "fs_read")?;
+    if let Some(ref path_list) = paths_opt {
+        if path_list.is_empty() {
+            return Err(anyhow!("fs_read 'paths' array must not be empty"));
+        }
+        if path_list.len() > MAX_BATCH_PATHS {
+            return Err(anyhow!(
+                "fs_read 'paths' exceeds maximum of {MAX_BATCH_PATHS} files (got {})",
+                path_list.len()
+            ));
+        }
+    }
+    let path_opt = super::validate::opt_nonempty_str(args, "path", "fs_read")?;
 
-    if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
+    if let Some(url) = url_opt {
         static SSRF_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
         let no_redirect_client = match SSRF_CLIENT.get() {
             Some(c) => c.clone(),
@@ -527,17 +538,7 @@ pub async fn fs_read(args: &Value, _http_client: &reqwest::Client) -> Result<Val
         }));
     }
 
-    if let Some(paths) = args.get("paths").and_then(|v| v.as_array()) {
-        if paths.len() > MAX_BATCH_PATHS {
-            return Err(anyhow!(
-                "fs_read 'paths' exceeds maximum of {MAX_BATCH_PATHS} files (got {})",
-                paths.len()
-            ));
-        }
-        let path_list: Vec<String> = paths
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect();
+    if let Some(path_list) = paths_opt {
         return tokio::task::spawn_blocking(move || {
             let mut text_items = Vec::new();
             let mut image_blocks = Vec::new();
@@ -576,9 +577,7 @@ pub async fn fs_read(args: &Value, _http_client: &reqwest::Client) -> Result<Val
         .await?;
     }
 
-    let path = args
-        .get("path")
-        .and_then(|v| v.as_str())
+    let path = path_opt
         .ok_or_else(|| anyhow!("provide 'path', 'paths', or 'url'"))?
         .to_string();
 
@@ -657,6 +656,95 @@ mod tests {
         assert!(content.len() <= 10);
         assert!(content.starts_with("alpha "));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_read_rejects_invalid_parameter_types_and_paths() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_rd_val_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.txt");
+        fs::write(&file, "hello\nworld\n").unwrap();
+        let client = reqwest::Client::new();
+
+        for (case, args, expect) in [
+            (
+                "non-int offset",
+                json!({"path": file.to_string_lossy(), "offset": "5"}),
+                "'offset' must be an integer",
+            ),
+            (
+                "negative limit",
+                json!({"path": file.to_string_lossy(), "limit": -1}),
+                "'limit' must be a non-negative integer",
+            ),
+            (
+                "non-int max_chars",
+                json!({"path": file.to_string_lossy(), "max_chars": "100"}),
+                "'max_chars' must be a non-negative integer",
+            ),
+            (
+                "non-string mode",
+                json!({"path": file.to_string_lossy(), "mode": 123}),
+                "'mode' must be a string",
+            ),
+            (
+                "non-string url",
+                json!({"url": 123}),
+                "'url' must be a string",
+            ),
+            (
+                "blank url",
+                json!({"url": "   "}),
+                "'url' must be a non-empty string",
+            ),
+            (
+                "non-array paths",
+                json!({"paths": file.to_string_lossy()}),
+                "'paths' must be an array",
+            ),
+            (
+                "empty paths array",
+                json!({"paths": []}),
+                "'paths' array must not be empty",
+            ),
+            (
+                "non-string paths element",
+                json!({"paths": [file.to_string_lossy(), 42]}),
+                "'paths[1]' must be a non-empty string",
+            ),
+            (
+                "blank paths element",
+                json!({"paths": ["   "]}),
+                "'paths[0]' must be a non-empty string",
+            ),
+            (
+                "blank path",
+                json!({"path": "   "}),
+                "'path' must be a non-empty string",
+            ),
+        ] {
+            let err = fs_read(&args, &client)
+                .await
+                .expect_err(&format!("expected error for {case}"))
+                .to_string();
+            assert!(err.contains(expect), "{case}: got {err}");
+        }
+
+        // Trimmed mode and explicit null optional fields must succeed
+        let trimmed = fs_read(
+            &json!({
+                "path": file.to_string_lossy(),
+                "mode": " outline ",
+                "offset": null,
+                "limit": null,
+                "max_chars": null
+            }),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(trimmed["mode"], json!("outline"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,7 @@
 mod edit;
 mod read;
 mod search;
+mod validate;
 
 pub use edit::fs_edit;
 pub use read::fs_read;
@@ -197,31 +198,30 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
-    let action = args
-        .get("action")
-        .and_then(|v| v.as_str())
+    let action = validate::opt_str(args, "action", "fs_write")?
+        .map(str::trim)
         .unwrap_or("write")
         .to_string();
-    let confirm = args
-        .get("confirm_destructive")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let path_str = args
-        .get("path")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("missing 'path'"))?
-        .to_string();
+    if !matches!(
+        action.as_str(),
+        "write" | "append" | "mkdir" | "move" | "rename" | "delete" | "remove" | "write_pdf"
+    ) {
+        return Err(anyhow!(
+            "unknown fs_write action '{action}' (expected write, append, mkdir, move, delete, or write_pdf)"
+        ));
+    }
+    let confirm = validate::opt_bool(args, "confirm_destructive", false, "fs_write")?;
+    let path_str = validate::req_nonempty_str(args, "path", "fs_write")?.to_string();
+    let content_opt = validate::opt_str(args, "content", "fs_write")?.map(str::to_string);
+    let dest_opt = validate::opt_nonempty_str(args, "destination", "fs_write")?.map(str::to_string);
     let path = expand_path(&path_str);
 
     if action == "write_pdf" {
         if let Some(reason) = guard::check_path_guard(&path.to_string_lossy(), confirm) {
             return Ok(json!({"blocked": true, "reason": reason}));
         }
-        let content = args
-            .get("content")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("missing 'content' for write_pdf"))?;
-        let bytes = browser.print_html_to_pdf(content).await?;
+        let content = content_opt.ok_or_else(|| anyhow!("missing 'content' for write_pdf"))?;
+        let bytes = browser.print_html_to_pdf(&content).await?;
         let path_out = path.clone();
         let len = bytes.len();
         tokio::task::spawn_blocking(move || atomic_write(&path_out, &bytes)).await??;
@@ -231,15 +231,6 @@ pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
             "bytes": len
         }));
     }
-
-    let content_opt = args
-        .get("content")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let dest_opt = args
-        .get("destination")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
 
     tokio::task::spawn_blocking(move || -> Result<Value> {
         if matches!(action.as_str(), "delete" | "remove") {
@@ -407,5 +398,70 @@ mod tests {
         .to_string();
         assert!(err.contains("unknown fs_write action 'typo'"));
         assert!(!tmp.exists());
+    }
+
+    #[tokio::test]
+    async fn fs_write_rejects_invalid_parameter_types_and_blank_path() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_wr_val_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("out.txt");
+        let browser = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+
+        for (case, args, expect) in [
+            (
+                "non-string action",
+                json!({"action": 123, "path": target.to_string_lossy(), "content": "x"}),
+                "'action' must be a string",
+            ),
+            (
+                "non-bool confirm_destructive",
+                json!({"action": "write", "path": target.to_string_lossy(), "content": "x", "confirm_destructive": "true"}),
+                "'confirm_destructive' must be a boolean",
+            ),
+            (
+                "blank path",
+                json!({"action": "write", "path": "   ", "content": "x"}),
+                "'path' must be a non-empty string",
+            ),
+            (
+                "non-string content",
+                json!({"action": "write", "path": target.to_string_lossy(), "content": 42}),
+                "'content' must be a string",
+            ),
+            (
+                "non-string destination",
+                json!({"action": "move", "path": target.to_string_lossy(), "destination": 99}),
+                "'destination' must be a string",
+            ),
+            (
+                "blank destination",
+                json!({"action": "move", "path": target.to_string_lossy(), "destination": "  "}),
+                "'destination' must be a non-empty string",
+            ),
+        ] {
+            let err = fs_write(&args, &browser)
+                .await
+                .expect_err(&format!("expected error for {case}"))
+                .to_string();
+            assert!(err.contains(expect), "{case}: got {err}");
+        }
+        assert!(!target.exists(), "invalid fs_write must not create file");
+
+        // Trimmed action and explicit null optional fields must succeed
+        let ok = fs_write(
+            &json!({
+                "action": " write ",
+                "path": target.to_string_lossy(),
+                "content": "hello",
+                "confirm_destructive": null,
+                "destination": null
+            }),
+            &browser,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok["written"], json!(true));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
