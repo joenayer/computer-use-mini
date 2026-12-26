@@ -7,7 +7,12 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-const DEFAULT_TAB_LIST_LIMIT: usize = 50;
+#[path = "tabs_validate.rs"]
+mod validate;
+#[cfg(test)]
+use validate::{validate_tabs_action, validate_tabs_visibility};
+use validate::{validate_tabs_request, DEFAULT_TAB_LIST_LIMIT};
+
 const TAB_CLAIM_MISMATCH_HINT: &str = "Hint: Call browser_tabs(action=\"list\", filter=\"...\") to locate the right tab, pass force=true to reclaim anyway, or use browser_tabs(action=\"open\") to open an isolated tab.";
 
 pub(super) struct TabListResult {
@@ -148,36 +153,6 @@ pub(super) fn verify_tab_claim(
     Ok(expected_url.is_some() || expected_title.is_some())
 }
 
-pub(super) fn validate_tabs_action(action: &str) -> Result<()> {
-    match action {
-        "list" | "open" | "navigate" | "focus" | "select" | "claim" | "release" | "close"
-        | "finish" => Ok(()),
-        other => Err(anyhow!(
-            "unknown action '{other}'; use list, open, navigate, focus, select, claim, release, close, or finish"
-        )),
-    }
-}
-
-pub(super) fn validate_tabs_visibility(args: &Value) -> Result<Option<String>> {
-    let raw = match args.get("visibility") {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(s)) => s.as_str(),
-        Some(_) => {
-            return Err(anyhow!(
-                "visibility must be a string; use headless, background, or visible"
-            ));
-        }
-    };
-    let norm = raw.trim().to_ascii_lowercase();
-    match norm.as_str() {
-        "" => Ok(None),
-        "headless" | "background" | "visible" => Ok(Some(norm)),
-        other => Err(anyhow!(
-            "unknown visibility '{other}'; use headless, background, or visible"
-        )),
-    }
-}
-
 /// For `action="open"` with `visibility="headless"`, force CDP + `profile="agent"`
 /// (`--headless=new`) so silent web tasks never touch or flash the user's Chrome window.
 pub(super) fn effective_tabs_args(requested_action: &str, args: &Value) -> Value {
@@ -200,12 +175,8 @@ pub(super) fn effective_tabs_args(requested_action: &str, args: &Value) -> Value
 impl BrowserEngine {
     /// Tool: browser_tabs
     pub async fn tabs(&self, args: &Value) -> Result<Value> {
-        let requested_action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("list");
-        validate_tabs_action(requested_action)?;
-        validate_tabs_visibility(args)?;
+        let req = validate_tabs_request(args)?;
+        let requested_action = req.action.as_str();
         let effective_args = effective_tabs_args(requested_action, args);
         let args = &effective_args;
         if self.transport.select(args).is_extension() {
@@ -231,6 +202,8 @@ impl BrowserEngine {
 
         match action {
             "list" => {
+                let _ = req.visibility.as_deref();
+                let _ = req.limit;
                 let targets = self.list_raw_targets(&profile).await?;
                 let list: Vec<Value> = targets
                     .into_iter()
@@ -250,19 +223,9 @@ impl BrowserEngine {
                 Ok(build_tab_list_response(base, res))
             }
             "open" => {
-                let url = args
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("about:blank");
-                let wait_for_load = args
-                    .get("wait_for_load")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let wait_ms = args
-                    .get("wait_ms")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(2500)
-                    .min(15_000);
+                let url = req.url.as_deref().unwrap_or("about:blank");
+                let wait_for_load = req.wait_for_load;
+                let wait_ms = req.wait_ms.unwrap_or(2500).min(15_000);
                 let (tid, mut title, mut final_url, ws_url_opt) =
                     if let Some(ref base) = profile.http_base {
                         // Create a blank tab first, then navigate via Page.navigate after
@@ -411,12 +374,12 @@ impl BrowserEngine {
                 }))
             }
             "navigate" => {
-                let url = args
-                    .get("url")
-                    .and_then(|v| v.as_str())
+                let url = req
+                    .url
+                    .as_deref()
                     .ok_or_else(|| anyhow!("missing 'url' for navigate"))?;
                 let (tab_id, mut sess) = self
-                    .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
+                    .get_tab_session(&profile, req.tab_id.as_deref())
                     .await?;
                 let sess_before = sess.clone();
                 let mut before = sess.load_gen.load(Ordering::SeqCst);
@@ -432,15 +395,8 @@ impl BrowserEngine {
                 if !Arc::ptr_eq(&sess_before, &sess) {
                     before = 0;
                 }
-                let wait_for_load = args
-                    .get("wait_for_load")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let wait_ms = args
-                    .get("wait_ms")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(2000)
-                    .min(15_000);
+                let wait_for_load = req.wait_for_load;
+                let wait_ms = req.wait_ms.unwrap_or(2000).min(15_000);
                 let nav_err = res
                     .get("errorText")
                     .and_then(|v| v.as_str())
@@ -460,18 +416,19 @@ impl BrowserEngine {
                 }))
             }
             "focus" | "select" | "claim" => {
-                let tab_id = args
-                    .get("tab_id")
-                    .and_then(|v| v.as_str())
+                let tab_id = req
+                    .tab_id
+                    .as_deref()
                     .ok_or_else(|| anyhow!("missing 'tab_id'"))?;
-                let needs_verify = args
-                    .get("expected_url")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty())
-                    || args
-                        .get("expected_title")
+                let needs_verify = !req.force
+                    && (args
+                        .get("expected_url")
                         .and_then(|v| v.as_str())
-                        .is_some_and(|s| !s.trim().is_empty());
+                        .is_some_and(|s| !s.trim().is_empty())
+                        || args
+                            .get("expected_title")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| !s.trim().is_empty()));
 
                 let mut actual_url = String::new();
                 let mut actual_title = String::new();
@@ -490,13 +447,9 @@ impl BrowserEngine {
                 }
 
                 let should_focus = if action == "focus" {
-                    args.get("focused")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true)
+                    req.focused.unwrap_or(true)
                 } else {
-                    args.get("focused")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
+                    req.focused.unwrap_or(false)
                 };
 
                 if should_focus || action != "claim" {
@@ -552,7 +505,7 @@ impl BrowserEngine {
                 Ok(out)
             }
             "release" => {
-                let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+                let all = req.all;
                 if all {
                     let evicted = self.evict_profile_tabs(&profile).await;
                     let mut out = json!({
@@ -571,7 +524,7 @@ impl BrowserEngine {
                     }
                     return Ok(out);
                 }
-                let tab_id = if let Some(id) = args.get("tab_id").and_then(|v| v.as_str()) {
+                let tab_id = if let Some(id) = req.tab_id.as_deref() {
                     id.to_string()
                 } else {
                     self.list_raw_targets(&profile)
@@ -598,7 +551,7 @@ impl BrowserEngine {
                 Ok(out)
             }
             "close" => {
-                let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+                let all = req.all;
                 let tab_ids: Vec<String> = if all {
                     if profile.kind == "agent" {
                         self.list_raw_targets(&profile)
@@ -616,7 +569,7 @@ impl BrowserEngine {
                             .collect()
                     }
                 } else {
-                    let tab_id = if let Some(id) = args.get("tab_id").and_then(|v| v.as_str()) {
+                    let tab_id = if let Some(id) = req.tab_id.as_deref() {
                         id.to_string()
                     } else {
                         self.list_raw_targets(&profile)

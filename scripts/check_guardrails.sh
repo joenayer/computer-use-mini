@@ -3466,14 +3466,79 @@ if errors:
 print("CDP/MV3 browser_inspect fail-fast validation parity verified")
 PY
 )"; then
-  pass "68/68: CDP/MV3 browser_inspect fail-fast validation parity ($ACT19_OUT)"
+  pass "68/69: CDP/MV3 browser_inspect fail-fast validation parity ($ACT19_OUT)"
 else
-  fail "68/68: CDP/MV3 browser_inspect fail-fast validation parity check failed"
+  fail "68/69: CDP/MV3 browser_inspect fail-fast validation parity check failed"
+fi
+
+if ACT20_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+errors = []
+tabs_rs = pathlib.Path("src/browser/tabs.rs").read_text(encoding="utf-8")
+validate_rs = pathlib.Path("src/browser/tabs_validate.rs").read_text(encoding="utf-8")
+tabs_js = pathlib.Path("extension/lib/tabs.js").read_text(encoding="utf-8")
+
+for needle in (
+    "pub(super) struct TabsRequest",
+    "pub(super) fn validate_tabs_request(args: &Value) -> Result<TabsRequest>",
+    "tabs params must be an object",
+    "tabs 'action' must be a non-empty string",
+    "tabs '{field}' must be a boolean",
+    "tabs 'limit' must be an integer between 0 and {MAX_ALLOWED_LIMIT}",
+    "tabs 'wait_ms' must be an integer between 0 and {MAX_ALLOWED_WAIT_MS}",
+    "tabs 'window_id' must be a non-negative integer",
+    "tabs '{field}' must be a string",
+    "tabs 'tab_id' must be a non-empty string or non-negative integer",
+    "missing 'url' for navigate",
+):
+    if needle not in validate_rs:
+        errors.append(f"src/browser/tabs_validate.rs missing `{needle}`")
+
+fn_tabs_idx = tabs_rs.find("pub async fn tabs(&self, args: &Value)")
+validate_rs_idx = tabs_rs.find("let req = validate_tabs_request(args)?;", fn_tabs_idx if fn_tabs_idx >= 0 else 0)
+ext_rs_idx = tabs_rs.find("ExtensionCommand::tabs(args)", fn_tabs_idx if fn_tabs_idx >= 0 else 0)
+if fn_tabs_idx < 0 or validate_rs_idx < 0 or ext_rs_idx < 0 or validate_rs_idx > ext_rs_idx:
+    errors.append("src/browser/tabs.rs tabs() must call validate_tabs_request(args)? before ExtensionCommand::tabs")
+
+for needle in (
+    "function validateTabsParams(params = {})",
+    "tabs params must be an object",
+    "tabs 'action' must be a non-empty string",
+    "Unsupported tabs action: ${action}",
+    "tabs '${field}' must be a boolean",
+    "tabs 'limit' must be an integer between 0 and 5000",
+    "tabs 'wait_ms' must be an integer between 0 and 300000",
+    "tabs 'window_id' must be a non-negative integer",
+    "tabs '${field}' must be a string",
+    "tabs 'tab_id' must be a non-empty string or non-negative integer",
+    "tabs navigate requires 'url'",
+    "const req = validateTabsParams(params);",
+):
+    if needle not in tabs_js:
+        errors.append(f"extension/lib/tabs.js missing `{needle}`")
+
+rpc_tabs_idx = tabs_js.find("async function rpcTabs(")
+validate_js_idx = tabs_js.find("const req = validateTabsParams(params);", rpc_tabs_idx if rpc_tabs_idx >= 0 else 0)
+switch_js_idx = tabs_js.find("switch (action)", rpc_tabs_idx if rpc_tabs_idx >= 0 else 0)
+if rpc_tabs_idx < 0 or validate_js_idx < 0 or switch_js_idx < 0 or validate_js_idx > switch_js_idx:
+    errors.append("extension/lib/tabs.js rpcTabs() must call validateTabsParams(params) before switch (action)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 browser_tabs fail-fast validation parity verified")
+PY
+)"; then
+  pass "69/69: CDP/MV3 browser_tabs fail-fast validation parity ($ACT20_OUT)"
+else
+  fail "69/69: CDP/MV3 browser_tabs fail-fast validation parity check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 68 guardrails PASSED."
+echo "All 69 guardrails PASSED."
 

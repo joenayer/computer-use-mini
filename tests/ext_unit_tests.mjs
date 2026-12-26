@@ -4184,6 +4184,175 @@ await testAsync("inspect.js: rpcInspect strictly validates params fail-fast befo
   }
 });
 
+await testAsync("tabs.js: rpcTabs strictly validates params fail-fast before Chrome tab/window APIs", async () => {
+  const tabsMod = await import("../extension/lib/tabs.js");
+  const { validateTabsParams } = tabsMod;
+  assert.equal(typeof validateTabsParams, "function", "validateTabsParams must be exported");
+
+  const prevChrome = globalThis.chrome;
+  let tabApiCalls = 0;
+  let winApiCalls = 0;
+  globalThis.chrome = {
+    tabs: {
+      query: async () => {
+        tabApiCalls += 1;
+        return [{ id: 1, windowId: 1, url: "https://example.com", title: "Example" }];
+      },
+      get: async () => {
+        tabApiCalls += 1;
+        return { id: 1, windowId: 1, url: "https://example.com", title: "Example" };
+      },
+      create: async () => {
+        tabApiCalls += 1;
+        return { id: 2, windowId: 1, url: "about:blank", title: "" };
+      },
+      update: async () => {
+        tabApiCalls += 1;
+        return { id: 1, windowId: 1, url: "https://example.com", title: "Example" };
+      },
+      remove: async () => {
+        tabApiCalls += 1;
+      },
+    },
+    windows: {
+      get: async () => {
+        winApiCalls += 1;
+        return { id: 1 };
+      },
+      create: async () => {
+        winApiCalls += 1;
+        return { id: 2, tabs: [{ id: 2, windowId: 2, url: "about:blank" }] };
+      },
+      update: async () => {
+        winApiCalls += 1;
+        return { id: 1 };
+      },
+    },
+  };
+
+  try {
+    for (const nonObj of [null, [], "list", 42, true]) {
+      assert.throws(() => validateTabsParams(nonObj), /tabs params must be an object/);
+      await assert.rejects(() => rpcTabs(nonObj), /tabs params must be an object/);
+    }
+
+    for (const [badParams, pattern] of [
+      [{ action: "" }, /tabs 'action' must be a non-empty string/],
+      [{ action: "   " }, /tabs 'action' must be a non-empty string/],
+      [{ action: 123 }, /tabs 'action' must be a non-empty string/],
+      [{ action: "bogus" }, /Unsupported tabs action: bogus/],
+      [{ visibility: "popup" }, /unknown visibility 'popup'; use headless, background, or visible/],
+      [{ visibility: true }, /visibility must be a string; use headless, background, or visible/],
+      [{ wait_for_load: "true" }, /tabs 'wait_for_load' must be a boolean/],
+      [{ force: 1 }, /tabs 'force' must be a boolean/],
+      [{ focused: "yes" }, /tabs 'focused' must be a boolean/],
+      [{ all: "true" }, /tabs 'all' must be a boolean/],
+      [{ active: 1 }, /tabs 'active' must be a boolean/],
+      [{ isolated_window: "true" }, /tabs 'isolated_window' must be a boolean/],
+      [{ current_window: 0 }, /tabs 'current_window' must be a boolean/],
+      [{ limit: -1 }, /tabs 'limit' must be an integer between 0 and 5000/],
+      [{ limit: 5001 }, /tabs 'limit' must be an integer between 0 and 5000/],
+      [{ limit: 12.5 }, /tabs 'limit' must be an integer between 0 and 5000/],
+      [{ limit: "10" }, /tabs 'limit' must be an integer between 0 and 5000/],
+      [{ wait_ms: -5 }, /tabs 'wait_ms' must be an integer between 0 and 300000/],
+      [{ wait_ms: 300_001 }, /tabs 'wait_ms' must be an integer between 0 and 300000/],
+      [{ wait_ms: 1.5 }, /tabs 'wait_ms' must be an integer between 0 and 300000/],
+      [{ wait_ms: "1000" }, /tabs 'wait_ms' must be an integer between 0 and 300000/],
+      [{ window_id: -1 }, /tabs 'window_id' must be a non-negative integer/],
+      [{ window_id: 1.2 }, /tabs 'window_id' must be a non-negative integer/],
+      [{ window_id: "1" }, /tabs 'window_id' must be a non-negative integer/],
+      [{ filter: 123 }, /tabs 'filter' must be a string/],
+      [{ query: ["a"] }, /tabs 'query' must be a string/],
+      [{ expected_url: 42 }, /tabs 'expected_url' must be a string/],
+      [{ expected_title: true }, /tabs 'expected_title' must be a string/],
+      [{ url: 99 }, /tabs 'url' must be a string/],
+      [{ agent_id: 7 }, /tabs 'agent_id' must be a string/],
+      [{ tab_id: "" }, /tabs 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ tab_id: "   " }, /tabs 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ tab_id: -1 }, /tabs 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ tab_id: 1.5 }, /tabs 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ tab_id: true }, /tabs 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ action: "navigate" }, /tabs navigate requires 'url'/],
+      [{ action: "navigate", url: "   " }, /tabs navigate requires 'url'/],
+    ]) {
+      assert.throws(() => validateTabsParams(badParams), pattern);
+      await assert.rejects(() => rpcTabs(badParams), pattern);
+    }
+
+    assert.equal(tabApiCalls, 0, "invalid rpcTabs params must fail fast before chrome.tabs APIs");
+    assert.equal(winApiCalls, 0, "invalid rpcTabs params must fail fast before chrome.windows APIs");
+
+    assert.deepEqual(validateTabsParams({}), {
+      action: "list",
+      visibility: "",
+      limit: 50,
+      waitForLoad: true,
+      waitMs: 10_000,
+      windowId: null,
+      force: false,
+      focused: null,
+      all: false,
+      active: null,
+      isolatedWindow: false,
+      currentWindow: false,
+      filter: "",
+      query: "",
+      expectedUrl: "",
+      expectedTitle: "",
+      url: "",
+      agentId: null,
+      tabId: null,
+    });
+
+    assert.deepEqual(
+      validateTabsParams({
+        action: "  NAVIGATE  ",
+        url: "  https://example.com/a  ",
+        visibility: "  VISIBLE ",
+        limit: 0,
+        wait_ms: 5000,
+        window_id: 7,
+        wait_for_load: false,
+        force: true,
+        focused: true,
+        all: false,
+        active: true,
+        isolated_window: true,
+        current_window: false,
+        filter: "  docs  ",
+        query: "  plan  ",
+        expected_url: "  example.com  ",
+        expected_title: "  Home  ",
+        agent_id: "  agent-1  ",
+        tab_id: 42,
+      }),
+      {
+        action: "navigate",
+        visibility: "visible",
+        limit: 0,
+        waitForLoad: false,
+        waitMs: 5000,
+        windowId: 7,
+        force: true,
+        focused: true,
+        all: false,
+        active: true,
+        isolatedWindow: true,
+        currentWindow: false,
+        filter: "docs",
+        query: "plan",
+        expectedUrl: "example.com",
+        expectedTitle: "Home",
+        url: "https://example.com/a",
+        agentId: "agent-1",
+        tabId: "42",
+      }
+    );
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
