@@ -122,6 +122,9 @@ fn evaluate_guard_test(
     value: &str,
     perms: &PermissionSet,
 ) -> Result<Value, &'static str> {
+    if value.trim().is_empty() {
+        return Err("value must not be empty");
+    }
     match mode.trim().to_ascii_lowercase().as_str() {
         "command" => {
             if let Some(reason) = guard::check_command_guard(value, false) {
@@ -130,7 +133,8 @@ fn evaluate_guard_test(
                     "reason": humanize_guard_reason(&reason)
                 }));
             }
-            match perms.level_for("shell_exec") {
+            let shell_level = perms.level_for("shell_exec");
+            match shell_level {
                 ToolLevel::Off => Ok(json!({
                     "allowed": false,
                     "reason": "Running commands is turned off for this agent."
@@ -139,10 +143,20 @@ fn evaluate_guard_test(
                     "allowed": false,
                     "reason": "Running commands is limited to read-only access for this agent."
                 })),
-                ToolLevel::Scoped | ToolLevel::Full => Ok(json!({
-                    "allowed": true,
-                    "reason": "Allowed by safety checks and this agent's permissions."
-                })),
+                ToolLevel::Scoped | ToolLevel::Full => {
+                    if crate::shell::contains_sudo_word(value)
+                        && (!perms.allow_sudo || shell_level == ToolLevel::Scoped)
+                    {
+                        return Ok(json!({
+                            "allowed": false,
+                            "reason": "Sudo commands are not allowed for this agent."
+                        }));
+                    }
+                    Ok(json!({
+                        "allowed": true,
+                        "reason": "Allowed by safety checks and this agent's permissions."
+                    }))
+                }
             }
         }
         "path" => {
@@ -442,13 +456,11 @@ pub(super) async fn handle_preset(headers: &HeaderMap, body: Body) -> AdminRespo
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    if !matches!(
-        body.preset.as_str(),
-        "full" | "coder" | "browser" | "readonly" | "screen"
-    ) {
+    let preset = body.preset.trim().to_ascii_lowercase();
+    if !crate::policy::is_known_preset(&preset) {
         return AdminResponse::json_err(StatusCode::BAD_REQUEST, "unknown preset");
     }
-    AdminResponse::json_ok(crate::policy::PermissionSet::from_preset(&body.preset))
+    AdminResponse::json_ok(crate::policy::PermissionSet::from_preset(&preset))
 }
 
 pub(super) fn handle_mcp_config(

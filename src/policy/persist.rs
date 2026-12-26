@@ -239,12 +239,10 @@ impl PolicyStore {
         if clean_name.chars().count() > 128 {
             return Err(anyhow!("agent name cannot exceed 128 characters"));
         }
-        if !matches!(
-            preset.as_str(),
-            "full" | "coder" | "browser" | "readonly" | "screen"
-        ) {
+        let preset = preset.trim().to_ascii_lowercase();
+        if !super::is_known_preset(&preset) {
             return Err(anyhow!(
-                "unknown preset '{preset}'; expected one of: full, coder, browser, readonly, screen"
+                "unknown preset '{preset}'; expected one of: full, coder, browser, browser-desktop, readonly, screen"
             ));
         }
         let short_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
@@ -318,9 +316,13 @@ impl PolicyStore {
             color: chosen_color,
             app_id: setup.app_id,
             use_remote: setup.use_remote,
-            permissions: setup
-                .permissions
-                .unwrap_or_else(|| PermissionSet::from_preset(&preset)),
+            permissions: match setup.permissions {
+                Some(mut perms) => {
+                    perms.normalize_for_preset(&preset);
+                    perms
+                }
+                None => PermissionSet::from_preset(&preset),
+            },
             input_seat,
             virtual_monitor,
         };

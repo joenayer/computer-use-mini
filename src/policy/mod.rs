@@ -109,6 +109,19 @@ fn default_browser_profile() -> String {
     "auto".to_string()
 }
 
+pub const KNOWN_PRESETS: &[&str] = &[
+    "full",
+    "coder",
+    "browser",
+    "browser-desktop",
+    "readonly",
+    "screen",
+];
+
+pub fn is_known_preset(preset: &str) -> bool {
+    KNOWN_PRESETS.contains(&preset)
+}
+
 impl Default for PermissionSet {
     fn default() -> Self {
         Self::from_preset("full")

@@ -860,3 +860,125 @@ async fn scoped_agent_destructive_action_requires_hardware_verified_confirm_gate
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn admin_preset_and_agent_creation_support_browser_desktop_and_normalize_custom_perms() {
+    let (state, dir) = make_test_state();
+
+    // 1. POST /api/admin/preset accepts browser-desktop (and trimmed/case-insensitive names)
+    let (st, val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/preset",
+        Some(json!({"preset": "  Browser-Desktop "})),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "browser-desktop preset must succeed: {val}"
+    );
+    assert_eq!(val["tools"]["desktop_act"], json!("full"));
+    assert_eq!(val["tools"]["browser_act"], json!("full"));
+    assert_eq!(val["tools"]["shell_exec"], json!("off"));
+
+    // Unknown preset still rejected with 400
+    let (st_bad, _) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/preset",
+        Some(json!({"preset": "nonexistent"})),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+
+    // 2. POST /api/admin/agents accepts browser-desktop and normalizes custom permissions
+    let mut custom = crate::policy::PermissionSet::from_preset("browser-desktop");
+    custom.max_fs_depth = 99;
+    custom.default_browser_profile = "bogus".to_string();
+    let (st_create, created) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/agents",
+        Some(json!({
+            "name": "Desktop Browser Bot",
+            "preset": "Browser-Desktop",
+            "permissions": custom
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_create,
+        StatusCode::CREATED,
+        "creating browser-desktop agent must succeed: {created}"
+    );
+    assert_eq!(created["agent"]["preset"], json!("browser-desktop"));
+    assert_eq!(created["agent"]["permissions"]["max_fs_depth"], json!(6));
+    assert_eq!(
+        created["agent"]["permissions"]["default_browser_profile"],
+        json!("auto")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admin_guard_test_enforces_sudo_policy_and_rejects_empty_value() {
+    let (state, dir) = make_test_state();
+
+    // Empty or whitespace-only value must fail fast with 400
+    for mode in ["command", "path"] {
+        let (st, _) = call_admin(
+            state.clone(),
+            Method::POST,
+            "/api/admin/guard-test",
+            Some(json!({"mode": mode, "value": "   "})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "blank {mode} value must 400");
+    }
+
+    // Create a coder agent (shell_exec=Scoped, allow_sudo=false)
+    let (st_c, created) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/agents",
+        Some(json!({"name": "Coder Agent", "preset": "coder"})),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CREATED);
+    let coder_id = created["agent"]["id"].as_str().unwrap().to_string();
+
+    // sudo command against coder agent must report allowed=false (matching enforce_tool_policy)
+    let (st_sudo, sudo_val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "command", "value": "sudo apt update", "target": coder_id})),
+    )
+    .await;
+    assert_eq!(st_sudo, StatusCode::OK);
+    assert_eq!(
+        sudo_val["allowed"],
+        json!(false),
+        "sudo on coder agent must report allowed=false: {sudo_val}"
+    );
+    assert!(sudo_val["reason"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .contains("sudo"));
+
+    // Non-sudo benign command on coder agent remains allowed=true
+    let (st_ok, ok_val) = call_admin(
+        state.clone(),
+        Method::POST,
+        "/api/admin/guard-test",
+        Some(json!({"mode": "command", "value": "ls -la", "target": coder_id})),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(ok_val["allowed"], json!(true));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
