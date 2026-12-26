@@ -502,3 +502,121 @@ fn browser_tool_schemas_support_iframe_refs_root_scoping_and_silent_tab_default(
         json!([{"type": "integer"}, {"type": "string"}])
     );
 }
+
+#[test]
+fn system_info_sections_validation_rejects_bad_types_and_trims() {
+    // Omitted or null -> None (all sections)
+    assert_eq!(parse_system_info_sections(&json!({})).unwrap(), None);
+    assert_eq!(
+        parse_system_info_sections(&json!({"sections": null})).unwrap(),
+        None
+    );
+    // Empty array -> Some([]) (all sections)
+    assert_eq!(
+        parse_system_info_sections(&json!({"sections": []})).unwrap(),
+        Some(vec![])
+    );
+    // Valid strings trimmed
+    assert_eq!(
+        parse_system_info_sections(&json!({"sections": ["  hardware ", "mcp"]})).unwrap(),
+        Some(vec!["hardware".to_string(), "mcp".to_string()])
+    );
+    // Non-array sections must fail fast
+    for bad in [
+        json!({"sections": "hardware"}),
+        json!({"sections": 123}),
+        json!({"sections": true}),
+        json!({"sections": {"a": 1}}),
+    ] {
+        let err = parse_system_info_sections(&bad)
+            .expect_err(&format!("expected error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains("sections") && err.contains("array"),
+            "unexpected error for {bad}: {err}"
+        );
+    }
+    // Non-string or blank elements must fail fast (not silently drop into all-sections)
+    for bad in [
+        json!({"sections": [123]}),
+        json!({"sections": ["hardware", 42]}),
+        json!({"sections": [null]}),
+        json!({"sections": [""]}),
+        json!({"sections": ["   "]}),
+    ] {
+        let err = parse_system_info_sections(&bad)
+            .expect_err(&format!("expected error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains("non-empty string"),
+            "unexpected error for {bad}: {err}"
+        );
+    }
+    // Over-cap (> 32 entries) must fail fast
+    let too_many: Vec<&str> = vec!["hardware"; 33];
+    let err = parse_system_info_sections(&json!({"sections": too_many}))
+        .expect_err("expected >32 cap error")
+        .to_string();
+    assert!(err.contains("32"), "unexpected cap error: {err}");
+}
+
+#[test]
+fn jsonrpc_envelope_rejects_blank_method() {
+    for bad_method in ["", "   ", "\t\n"] {
+        match parse_rpc_envelope(&json!({"jsonrpc": "2.0", "id": 1, "method": bad_method})) {
+            RpcEnvelope::Error(e) => {
+                assert_eq!(e["error"]["code"], -32600);
+                assert_eq!(e["id"], 1);
+            }
+            _ => panic!("expected -32600 for blank method {bad_method:?}"),
+        }
+        // Even without id (would-be notification), blank method is Invalid Request
+        match parse_rpc_envelope(&json!({"jsonrpc": "2.0", "method": bad_method})) {
+            RpcEnvelope::Error(e) => {
+                assert_eq!(e["error"]["code"], -32600);
+                assert_eq!(e["id"], Value::Null);
+            }
+            _ => panic!("expected -32600 for blank notification method {bad_method:?}"),
+        }
+    }
+}
+
+#[test]
+fn tools_call_name_validation_rejects_whitespace_only() {
+    assert_eq!(
+        extract_tool_call_name(&json!({"name": "system_info"})),
+        Some("system_info")
+    );
+    assert_eq!(extract_tool_call_name(&json!({"name": ""})), None);
+    assert_eq!(extract_tool_call_name(&json!({"name": "   "})), None);
+    assert_eq!(extract_tool_call_name(&json!({"name": 123})), None);
+    assert_eq!(extract_tool_call_name(&json!({})), None);
+}
+
+#[test]
+fn initialize_protocol_version_rejects_non_string() {
+    assert_eq!(
+        negotiate_protocol_version(&json!({})).unwrap(),
+        "2025-06-18"
+    );
+    assert_eq!(
+        negotiate_protocol_version(&json!({"protocolVersion": null})).unwrap(),
+        "2025-06-18"
+    );
+    assert_eq!(
+        negotiate_protocol_version(&json!({"protocolVersion": "2024-11-05"})).unwrap(),
+        "2024-11-05"
+    );
+    assert_eq!(
+        negotiate_protocol_version(&json!({"protocolVersion": "2099-01-01"})).unwrap(),
+        "2025-06-18"
+    );
+    for bad in [
+        json!({"protocolVersion": 20250618}),
+        json!({"protocolVersion": true}),
+        json!({"protocolVersion": []}),
+    ] {
+        let err = negotiate_protocol_version(&bad).expect_err(&format!("expected error for {bad}"));
+        assert!(err.contains("protocolVersion"), "unexpected error: {err}");
+    }
+}
