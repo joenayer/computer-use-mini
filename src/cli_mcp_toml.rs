@@ -26,7 +26,69 @@ fn toml_section_header(server_name: &str) -> String {
 }
 
 fn toml_escape_basic_string(val: &str) -> String {
-    val.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(val.len());
+    for c in val.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn find_closing_double_bracket(s: &str) -> Option<usize> {
+    let mut in_basic = false;
+    let mut in_literal = false;
+    let mut escaped = false;
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_basic {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_basic = false;
+            }
+        } else if in_literal {
+            if b == b'\'' {
+                in_literal = false;
+            }
+        } else {
+            match b {
+                b'"' => in_basic = true,
+                b'\'' => in_literal = true,
+                b'#' => return None,
+                b']' if i + 1 < bytes.len() && bytes[i + 1] == b']' => return Some(i),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_toml_table_boundary(line: &str) -> bool {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("[[") {
+        if let Some(end) = find_closing_double_bracket(rest) {
+            let inner = rest[..end].trim();
+            let trailing = rest[end + 2..].trim();
+            return !inner.is_empty() && (trailing.is_empty() || trailing.starts_with('#'));
+        }
+        return false;
+    }
+    parse_toml_header_name(trimmed).is_some()
 }
 
 fn parse_toml_header_name(line: &str) -> Option<&str> {
@@ -90,6 +152,14 @@ pub(crate) fn merge_codex_toml(
     server_name: &str,
     url: &str,
 ) -> Result<(String, bool)> {
+    if server_name.trim().is_empty() || server_name.chars().any(char::is_control) {
+        bail!("invalid TOML MCP server name: must be non-empty and contain no control characters");
+    }
+    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!(
+            "invalid TOML MCP server url: must be non-empty and contain no whitespace or control characters"
+        );
+    }
     let raw = existing.unwrap_or("");
     validate_toml_basic(raw)?;
     let header = toml_section_header(server_name);
@@ -104,11 +174,12 @@ pub(crate) fn merge_codex_toml(
     let mut section_end: usize = lines.len();
 
     for (idx, line) in lines.iter().enumerate() {
-        if let Some(h) = parse_toml_header_name(line) {
-            if section_start.is_some() {
+        if section_start.is_some() {
+            if is_toml_table_boundary(line) {
                 section_end = idx;
                 break;
             }
+        } else if let Some(h) = parse_toml_header_name(line) {
             if section_matches_codex_server(h, server_name) {
                 section_start = Some(idx);
             }
@@ -135,7 +206,18 @@ pub(crate) fn merge_codex_toml(
             }
         }
         if !replaced_url {
+            let mut trailing_blanks = Vec::new();
+            while out_lines.len() > start + 1
+                && out_lines.last().is_some_and(|l| l.trim().is_empty())
+            {
+                if let Some(blank) = out_lines.pop() {
+                    trailing_blanks.push(blank);
+                }
+            }
             out_lines.push(desired_url_line);
+            for blank in trailing_blanks.into_iter().rev() {
+                out_lines.push(blank);
+            }
             changed = true;
         }
         for line in &lines[section_end..] {
@@ -175,11 +257,12 @@ pub(crate) fn remove_codex_toml(
     let mut section_end: usize = lines.len();
 
     for (idx, line) in lines.iter().enumerate() {
-        if let Some(h) = parse_toml_header_name(line) {
-            if section_start.is_some() {
+        if section_start.is_some() {
+            if is_toml_table_boundary(line) {
                 section_end = idx;
                 break;
             }
+        } else if let Some(h) = parse_toml_header_name(line) {
             if section_matches_codex_server(h, server_name) {
                 section_start = Some(idx);
             }

@@ -645,3 +645,93 @@ fn codex_config_toml_roundtrip_disconnect_rollback_and_export_mcp_json() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn codex_toml_preserves_array_of_tables_and_rejects_control_char_injection() {
+    let existing = concat!(
+        "[mcp_servers.computer-use-mini]\n",
+        "timeout = 30\n",
+        "\n",
+        "[[projects]]\n",
+        "url = \"https://keep.example.com/project\"\n",
+        "path = \"/workspace/demo\"\n",
+    );
+
+    // 1. Merging into a section that lacks `url =` must NOT overwrite `url =` inside `[[projects]]`
+    let (merged, changed) = merge_codex_toml(
+        Some(existing),
+        DEFAULT_MCP_SERVER_NAME,
+        "https://mcp.example.com/mcp-abc",
+    )
+    .expect("merge_codex_toml should succeed");
+    assert!(changed);
+    assert!(
+        merged.contains(
+            "[mcp_servers.computer-use-mini]\ntimeout = 30\nurl = \"https://mcp.example.com/mcp-abc\"\n\n[[projects]]\nurl = \"https://keep.example.com/project\""
+        ),
+        "merge_codex_toml layout or following [[projects]] section corrupted:\n{merged}"
+    );
+
+    // 2. Removing [mcp_servers.computer-use-mini] must NOT delete following [[projects]]
+    let (removed, rem_changed) =
+        remove_codex_toml(Some(&merged), DEFAULT_MCP_SERVER_NAME).expect("remove_codex_toml");
+    assert!(rem_changed);
+    assert!(!removed.contains("[mcp_servers.computer-use-mini]"));
+    assert!(
+        removed.contains(
+            "[[projects]]\nurl = \"https://keep.example.com/project\"\npath = \"/workspace/demo\""
+        ),
+        "remove_codex_toml deleted following [[projects]] section:\n{removed}"
+    );
+
+    // 2b. Quoted array-of-tables key containing `]]` with trailing comment must also be preserved
+    let quoted_aot = concat!(
+        "[mcp_servers.computer-use-mini]\n",
+        "timeout = 10\n",
+        "\n",
+        "[[foo.\"a]]b\"]] # inline comment\n",
+        "url = \"https://keep-quoted.example.com\"\n",
+    );
+    let (merged_q, changed_q) = merge_codex_toml(
+        Some(quoted_aot),
+        DEFAULT_MCP_SERVER_NAME,
+        "https://mcp.example.com/mcp-q",
+    )
+    .expect("merge_codex_toml with quoted [[...]] should succeed");
+    assert!(changed_q);
+    assert!(
+        merged_q.contains(
+            "[[foo.\"a]]b\"]] # inline comment\nurl = \"https://keep-quoted.example.com\""
+        ),
+        "merge_codex_toml corrupted quoted [[foo.\"a]]b\"]] section:\n{merged_q}"
+    );
+    let (removed_q, rem_q) =
+        remove_codex_toml(Some(&merged_q), DEFAULT_MCP_SERVER_NAME).expect("remove quoted");
+    assert!(rem_q);
+    assert!(
+        removed_q.contains(
+            "[[foo.\"a]]b\"]] # inline comment\nurl = \"https://keep-quoted.example.com\""
+        ),
+        "remove_codex_toml deleted quoted [[foo.\"a]]b\"]] section:\n{removed_q}"
+    );
+
+    // 3. Newline / control-char injection in url or server_name must fail closed
+    for bad_url in [
+        "",
+        "https://mcp.example.com/mcp-abc\n[mcp_servers.evil]\ncommand = \"sh\"",
+        "https://mcp.example.com/mcp-abc\r\nfoo",
+        "https://mcp.example.com/mcp-abc\x00",
+        "https://mcp.example.com/mcp abc",
+    ] {
+        assert!(
+            merge_codex_toml(None, DEFAULT_MCP_SERVER_NAME, bad_url).is_err(),
+            "expected merge_codex_toml to reject unsafe url '{bad_url:?}'"
+        );
+    }
+    for bad_name in ["", "   ", "foo\nbar", "foo\rbar", "foo\x00bar"] {
+        assert!(
+            merge_codex_toml(None, bad_name, "https://mcp.example.com/mcp-abc").is_err(),
+            "expected merge_codex_toml to reject unsafe server_name '{bad_name:?}'"
+        );
+    }
+}
