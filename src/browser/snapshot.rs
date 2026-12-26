@@ -1,5 +1,5 @@
 use super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
-use super::transport::{normalize_screenshot_quality, ExtensionCommand};
+use super::transport::ExtensionCommand;
 use super::{build_dialog_blocked_payload, dom_js, BrowserEngine, DIALOG_PROBE_TIMEOUT};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -286,9 +286,17 @@ pub(super) fn attach_snapshot_error(out: Value, err: &anyhow::Error) -> Value {
     out_meta
 }
 
+#[path = "snapshot_validate.rs"]
+mod validate;
+
+use validate::validate_snapshot_request;
+#[cfg(test)]
+use validate::SnapshotRequest;
+
 impl BrowserEngine {
     /// Tool: browser_snapshot (Shadow DOM + same-origin iframe walker + diff + Set-of-Mark hybrid + native MCP image)
     pub async fn snapshot(&self, args: &Value) -> Result<Value> {
+        let _ = validate_snapshot_request(args)?;
         if self.transport.select(args).is_extension() {
             return self
                 .transport
@@ -310,6 +318,7 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
         args: &Value,
     ) -> Result<Value> {
+        let req = validate_snapshot_request(args)?;
         let base_meta = || {
             json!({
                 "profile": profile.kind,
@@ -324,28 +333,9 @@ impl BrowserEngine {
             return Ok(build_dialog_blocked_payload(base_meta(), Some(&dlg), true));
         }
 
-        let mode = match args
-            .get("mode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("semantic")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "hybrid" => "hybrid",
-            "visual" => "visual",
-            _ => "semantic",
-        };
-        let quality = normalize_screenshot_quality(args);
-        let screenshot_format = match args
-            .get("screenshot_format")
-            .and_then(|v| v.as_str())
-            .unwrap_or("jpeg")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "webp" => "webp",
-            _ => "jpeg",
-        };
+        let mode = req.mode;
+        let quality = req.quality;
+        let screenshot_format = req.screenshot_format;
         let screenshot_mime = if screenshot_format == "webp" {
             "image/webp"
         } else {
@@ -382,37 +372,14 @@ impl BrowserEngine {
             return Ok(meta);
         }
 
-        let max_elements = args
-            .get("max_elements")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(150);
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let diff_mode = args.get("since").and_then(|v| v.as_str()) == Some("latest");
-        let viewport_only = args
-            .get("viewport_only")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let root_ref = args.get("root_ref").and_then(|v| match v {
-            Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        });
-        let interactive_only = args
-            .get("interactive_only")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let include_screenshot = args
-            .get("include_screenshot")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let annotate = args
-            .get("annotate")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let max_elements = req.max_elements;
+        let query = req.query;
+        let diff_mode = req.diff_mode;
+        let viewport_only = req.viewport_only;
+        let root_ref = req.root_ref;
+        let interactive_only = req.interactive_only;
+        let include_screenshot = req.include_screenshot;
+        let annotate = req.annotate;
         let use_som_hybrid = mode == "hybrid" || (annotate && include_screenshot);
 
         let (target_frame_idx, effective_root_ref) = match root_ref.as_deref() {

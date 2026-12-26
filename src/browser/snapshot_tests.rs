@@ -258,3 +258,211 @@ fn merge_act_snapshot_and_unwrap_preserve_is_error_and_secondary_text() {
     assert_eq!(parsed["error"], "click failed");
     assert_eq!(parsed["notes"], json!(["extra diagnostic note"]));
 }
+
+#[test]
+fn validate_snapshot_request_rejects_malformed_params_and_normalizes_valid_inputs() {
+    for (bad, needle) in [
+        (json!(null), "snapshot params must be an object"),
+        (json!([]), "snapshot params must be an object"),
+        (json!("semantic"), "snapshot params must be an object"),
+        (
+            json!({"mode": "screenshot"}),
+            "snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'",
+        ),
+        (
+            json!({"mode": ""}),
+            "snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'",
+        ),
+        (
+            json!({"mode": 42}),
+            "snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'",
+        ),
+        (
+            json!({"screenshot_format": "png"}),
+            "snapshot 'screenshot_format' must be 'jpeg' or 'webp'",
+        ),
+        (
+            json!({"screenshot_format": 123}),
+            "snapshot 'screenshot_format' must be 'jpeg' or 'webp'",
+        ),
+        (
+            json!({"since": "yesterday"}),
+            "snapshot 'since' must be 'latest'",
+        ),
+        (json!({"since": ""}), "snapshot 'since' must be 'latest'"),
+        (json!({"since": true}), "snapshot 'since' must be 'latest'"),
+        (
+            json!({"max_elements": 0}),
+            "snapshot 'max_elements' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"max_elements": -5}),
+            "snapshot 'max_elements' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"max_elements": 5001}),
+            "snapshot 'max_elements' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"max_elements": 12.5}),
+            "snapshot 'max_elements' must be an integer between 1 and 5000",
+        ),
+        (
+            json!({"max_elements": "150"}),
+            "snapshot 'max_elements' must be an integer between 1 and 5000",
+        ),
+        (json!({"query": 123}), "snapshot 'query' must be a string"),
+        (json!({"query": []}), "snapshot 'query' must be a string"),
+        (
+            json!({"root_ref": ""}),
+            "snapshot 'root_ref' must be a positive integer or non-empty string",
+        ),
+        (
+            json!({"root_ref": "   "}),
+            "snapshot 'root_ref' must be a positive integer or non-empty string",
+        ),
+        (
+            json!({"root_ref": 0}),
+            "snapshot 'root_ref' must be a positive integer or non-empty string",
+        ),
+        (
+            json!({"root_ref": -2}),
+            "snapshot 'root_ref' must be a positive integer or non-empty string",
+        ),
+        (
+            json!({"root_ref": 1.5}),
+            "snapshot 'root_ref' must be a positive integer or non-empty string",
+        ),
+        (
+            json!({"root_ref": true}),
+            "snapshot 'root_ref' must be a positive integer or non-empty string",
+        ),
+        (
+            json!({"viewport_only": "true"}),
+            "snapshot 'viewport_only' must be a boolean",
+        ),
+        (
+            json!({"interactive_only": 1}),
+            "snapshot 'interactive_only' must be a boolean",
+        ),
+        (
+            json!({"include_screenshot": "yes"}),
+            "snapshot 'include_screenshot' must be a boolean",
+        ),
+        (
+            json!({"include_frames": 0}),
+            "snapshot 'include_frames' must be a boolean",
+        ),
+        (
+            json!({"allow_activate": "true"}),
+            "snapshot 'allow_activate' must be a boolean",
+        ),
+        (
+            json!({"annotate": 1}),
+            "snapshot 'annotate' must be a boolean",
+        ),
+        (
+            json!({"quality": 0}),
+            "snapshot 'quality' must be an integer between 1 and 100",
+        ),
+        (
+            json!({"quality": 101}),
+            "snapshot 'quality' must be an integer between 1 and 100",
+        ),
+        (
+            json!({"quality": "55"}),
+            "snapshot 'quality' must be an integer between 1 and 100",
+        ),
+        (
+            json!({"screenshot_quality": 150}),
+            "snapshot 'screenshot_quality' must be an integer between 1 and 100",
+        ),
+        (
+            json!({"screenshot_quality": false}),
+            "snapshot 'screenshot_quality' must be an integer between 1 and 100",
+        ),
+    ] {
+        let err = validate_snapshot_request(&bad)
+            .expect_err(&format!("expected error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "expected error containing {needle:?} for {bad}, got {err:?}"
+        );
+    }
+
+    let defaults = validate_snapshot_request(&json!({
+        "mode": null,
+        "screenshot_format": null,
+        "since": null,
+        "max_elements": null,
+        "query": null,
+        "root_ref": null,
+        "viewport_only": null,
+        "interactive_only": null,
+        "include_screenshot": null,
+        "include_frames": null,
+        "allow_activate": null,
+        "annotate": null,
+        "quality": null,
+        "screenshot_quality": null
+    }))
+    .expect("defaults with null optionals should pass");
+    assert_eq!(
+        defaults,
+        SnapshotRequest {
+            mode: "semantic",
+            screenshot_format: "jpeg",
+            diff_mode: false,
+            max_elements: 150,
+            query: String::new(),
+            root_ref: None,
+            viewport_only: false,
+            interactive_only: false,
+            include_screenshot: false,
+            annotate: false,
+            quality: 55,
+        }
+    );
+
+    let full = validate_snapshot_request(&json!({
+        "mode": " HYBRID ",
+        "screenshot_format": " WEBP ",
+        "since": " LATEST ",
+        "max_elements": 80,
+        "query": "Checkout",
+        "root_ref": 42,
+        "viewport_only": true,
+        "interactive_only": true,
+        "include_screenshot": true,
+        "annotate": true,
+        "quality": 5
+    }))
+    .expect("valid full snapshot params should pass");
+    assert_eq!(
+        full,
+        SnapshotRequest {
+            mode: "hybrid",
+            screenshot_format: "webp",
+            diff_mode: true,
+            max_elements: 80,
+            query: "checkout".to_string(),
+            root_ref: Some("42".to_string()),
+            viewport_only: true,
+            interactive_only: true,
+            include_screenshot: true,
+            annotate: true,
+            quality: 20,
+        }
+    );
+
+    let alias_q = validate_snapshot_request(&json!({
+        "mode": "visual",
+        "root_ref": "  f2:7  ",
+        "screenshot_quality": 100
+    }))
+    .expect("valid visual snapshot with screenshot_quality alias should pass");
+    assert_eq!(alias_q.mode, "visual");
+    assert_eq!(alias_q.root_ref.as_deref(), Some("f2:7"));
+    assert_eq!(alias_q.quality, 95);
+}

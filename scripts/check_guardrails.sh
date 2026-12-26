@@ -3339,9 +3339,78 @@ else
   fail "66/66: CDP/MV3 browser_eval fail-fast validation parity check failed"
 fi
 
+if ACT18_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+snap_rs = (root / "src/browser/snapshot.rs").read_text()
+snap_val_rs = (root / "src/browser/snapshot_validate.rs").read_text()
+snap_js = (root / "extension/lib/snapshot.js").read_text()
+
+errors = []
+for needle in (
+    "pub(super) struct SnapshotRequest",
+    "pub(super) fn validate_snapshot_request(",
+    "snapshot params must be an object",
+    "snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'",
+    "snapshot 'screenshot_format' must be 'jpeg' or 'webp'",
+    "snapshot 'since' must be 'latest'",
+    "snapshot 'max_elements' must be an integer between 1 and 5000",
+    "snapshot 'query' must be a string",
+    "snapshot 'root_ref' must be a positive integer or non-empty string",
+    "snapshot 'quality' must be an integer between 1 and 100",
+    "snapshot 'screenshot_quality' must be an integer between 1 and 100",
+):
+    if needle not in snap_val_rs:
+        errors.append(f"src/browser/snapshot_validate.rs missing `{needle}`")
+
+if "let _ = validate_snapshot_request(args)?;" not in snap_rs:
+    errors.append("src/browser/snapshot.rs missing `let _ = validate_snapshot_request(args)?;`")
+
+snap_fn_idx = snap_rs.find("pub async fn snapshot(&self, args: &Value)")
+validate_rs_idx = snap_rs.find("let _ = validate_snapshot_request(args)?;", snap_fn_idx if snap_fn_idx >= 0 else 0)
+ext_rs_idx = snap_rs.find("ExtensionCommand::snapshot(args)", snap_fn_idx if snap_fn_idx >= 0 else 0)
+if snap_fn_idx < 0 or validate_rs_idx < 0 or ext_rs_idx < 0 or validate_rs_idx > ext_rs_idx:
+    errors.append("src/browser/snapshot.rs snapshot() must call validate_snapshot_request(args)? before ExtensionCommand::snapshot")
+
+for needle in (
+    "function validateSnapshotParams(",
+    "snapshot params must be an object",
+    "snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'",
+    "snapshot 'screenshot_format' must be 'jpeg' or 'webp'",
+    "snapshot 'since' must be 'latest'",
+    "snapshot 'max_elements' must be an integer between 1 and 5000",
+    "snapshot 'query' must be a string",
+    "snapshot 'root_ref' must be a positive integer or non-empty string",
+    "snapshot 'quality' must be an integer between 1 and 100",
+    "snapshot 'screenshot_quality' must be an integer between 1 and 100",
+    "const req = validateSnapshotParams(params);",
+):
+    if needle not in snap_js:
+        errors.append(f"extension/lib/snapshot.js missing `{needle}`")
+
+rpc_snap_idx = snap_js.find("async function rpcSnapshot(")
+validate_js_idx = snap_js.find("const req = validateSnapshotParams(params);", rpc_snap_idx if rpc_snap_idx >= 0 else 0)
+resolve_js_idx = snap_js.find("resolveTab(params)", rpc_snap_idx if rpc_snap_idx >= 0 else 0)
+if rpc_snap_idx < 0 or validate_js_idx < 0 or resolve_js_idx < 0 or validate_js_idx > resolve_js_idx:
+    errors.append("extension/lib/snapshot.js rpcSnapshot() must call validateSnapshotParams(params) before resolveTab(params)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 browser_snapshot fail-fast validation parity verified")
+PY
+)"; then
+  pass "67/67: CDP/MV3 browser_snapshot fail-fast validation parity ($ACT18_OUT)"
+else
+  fail "67/67: CDP/MV3 browser_snapshot fail-fast validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 66 guardrails PASSED."
+echo "All 67 guardrails PASSED."
 

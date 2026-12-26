@@ -207,32 +207,156 @@ function diffSnapshotRows(prev, curr) {
   return diffLines.length === 0 ? "no change" : diffLines.join("\n");
 }
 
+function validateOptionalSnapshotBool(params, key) {
+  const val = params[key];
+  if (val === undefined || val === null) return undefined;
+  if (typeof val !== "boolean") {
+    throw new Error(`snapshot '${key}' must be a boolean`);
+  }
+  return val;
+}
+
+function validateSnapshotParams(params) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("snapshot params must be an object");
+  }
+
+  let mode = "semantic";
+  if (params.mode !== undefined && params.mode !== null) {
+    if (typeof params.mode !== "string") {
+      throw new Error("snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'");
+    }
+    const norm = params.mode.trim().toLowerCase();
+    if (norm !== "semantic" && norm !== "hybrid" && norm !== "visual") {
+      throw new Error("snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'");
+    }
+    mode = norm;
+  }
+
+  let screenshotFormat = "jpeg";
+  if (params.screenshot_format !== undefined && params.screenshot_format !== null) {
+    if (typeof params.screenshot_format !== "string") {
+      throw new Error("snapshot 'screenshot_format' must be 'jpeg' or 'webp'");
+    }
+    const norm = params.screenshot_format.trim().toLowerCase();
+    if (norm !== "jpeg" && norm !== "webp") {
+      throw new Error("snapshot 'screenshot_format' must be 'jpeg' or 'webp'");
+    }
+    screenshotFormat = norm;
+  }
+
+  let diffMode = false;
+  if (params.since !== undefined && params.since !== null) {
+    if (typeof params.since !== "string" || params.since.trim().toLowerCase() !== "latest") {
+      throw new Error("snapshot 'since' must be 'latest'");
+    }
+    diffMode = true;
+  }
+
+  let maxElements = 120;
+  if (params.max_elements !== undefined && params.max_elements !== null) {
+    if (
+      typeof params.max_elements !== "number" ||
+      !Number.isInteger(params.max_elements) ||
+      params.max_elements < 1 ||
+      params.max_elements > 5000
+    ) {
+      throw new Error("snapshot 'max_elements' must be an integer between 1 and 5000");
+    }
+    maxElements = params.max_elements;
+  }
+
+  let query = "";
+  if (params.query !== undefined && params.query !== null) {
+    if (typeof params.query !== "string") {
+      throw new Error("snapshot 'query' must be a string");
+    }
+    query = params.query;
+  }
+
+  let rootRef = null;
+  if (params.root_ref !== undefined && params.root_ref !== null) {
+    if (typeof params.root_ref === "string") {
+      const trimmed = params.root_ref.trim();
+      if (!trimmed) {
+        throw new Error("snapshot 'root_ref' must be a positive integer or non-empty string");
+      }
+      rootRef = trimmed;
+    } else if (typeof params.root_ref === "number" && Number.isInteger(params.root_ref) && params.root_ref > 0) {
+      rootRef = String(params.root_ref);
+    } else {
+      throw new Error("snapshot 'root_ref' must be a positive integer or non-empty string");
+    }
+  }
+
+  const viewportOnly = validateOptionalSnapshotBool(params, "viewport_only") ?? false;
+  const interactiveOnly = validateOptionalSnapshotBool(params, "interactive_only") ?? false;
+  const includeScreenshot = validateOptionalSnapshotBool(params, "include_screenshot") ?? false;
+  const rawIncludeFrames = validateOptionalSnapshotBool(params, "include_frames");
+  const includeFrames = rawIncludeFrames !== false && !rootRef;
+  const allowActivate = validateOptionalSnapshotBool(params, "allow_activate") ?? false;
+  const annotate = validateOptionalSnapshotBool(params, "annotate") ?? false;
+
+  let quality = 55;
+  if (params.quality !== undefined && params.quality !== null) {
+    if (typeof params.quality !== "number" || !Number.isInteger(params.quality) || params.quality < 1 || params.quality > 100) {
+      throw new Error("snapshot 'quality' must be an integer between 1 and 100");
+    }
+    quality = Math.max(20, Math.min(95, params.quality));
+  } else if (params.screenshot_quality !== undefined && params.screenshot_quality !== null) {
+    if (
+      typeof params.screenshot_quality !== "number" ||
+      !Number.isInteger(params.screenshot_quality) ||
+      params.screenshot_quality < 1 ||
+      params.screenshot_quality > 100
+    ) {
+      throw new Error("snapshot 'screenshot_quality' must be an integer between 1 and 100");
+    }
+    quality = Math.max(20, Math.min(95, params.screenshot_quality));
+  }
+
+  return {
+    mode,
+    screenshotFormat,
+    diffMode,
+    maxElements,
+    query,
+    rootRef,
+    viewportOnly,
+    interactiveOnly,
+    includeScreenshot,
+    includeFrames,
+    allowActivate,
+    annotate,
+    quality,
+  };
+}
+
 async function rpcSnapshot(params = {}, resolvedTab = null) {
+  const req = validateSnapshotParams(params);
   const tab = resolvedTab || (await resolveTab(params));
   await waitIfTabPaused(tab.id);
-  const mode = String(params.mode || "semantic").toLowerCase();
-  const query = typeof params.query === "string" ? params.query : "";
-  const maxElements = Number(params.max_elements) || 120;
-  const viewportOnly = Boolean(params.viewport_only);
-  const rawRootRef = params.root_ref != null ? String(params.root_ref).trim() : "";
-  const rootRef = rawRootRef || null;
+  const mode = req.mode;
+  const query = req.query;
+  const maxElements = req.maxElements;
+  const viewportOnly = req.viewportOnly;
+  const rootRef = req.rootRef;
   const parsedRootRef = rootRef ? parseFrameRef(rootRef) : { frameId: null, localRef: "" };
   const targetFrameId = parsedRootRef.frameId;
   const effectiveRootRef = rootRef ? parsedRootRef.localRef : null;
-  const interactiveOnly = Boolean(params.interactive_only);
-  const includeFrames = params.include_frames !== false && !rootRef;
-  const diffMode = params.since === "latest";
-  const rawQuality = Number(params.quality ?? params.screenshot_quality);
-  const quality = Number.isFinite(rawQuality) && rawQuality > 0 ? Math.max(20, Math.min(95, Math.round(rawQuality))) : 55;
-  const allowActivate = params.allow_activate === true;
+  const interactiveOnly = req.interactiveOnly;
+  const includeFrames = req.includeFrames;
+  const diffMode = req.diffMode;
+  const quality = req.quality;
+  const allowActivate = req.allowActivate;
   const canCaptureWithoutStealingFocus =
     Boolean(tab.active) || isAgentWindow(tab.windowId) || allowActivate;
   const requestedScreenshot =
-    mode === "hybrid" || mode === "visual" || params.include_screenshot === true;
+    mode === "hybrid" || mode === "visual" || req.includeScreenshot;
   const skippedScreenshot = requestedScreenshot && !canCaptureWithoutStealingFocus;
   const wantScreenshot = requestedScreenshot && canCaptureWithoutStealingFocus;
   const wantSom =
-    wantScreenshot && (mode === "hybrid" || (params.include_screenshot === true && mode !== "visual"));
+    wantScreenshot && (mode === "hybrid" || (req.includeScreenshot && mode !== "visual"));
 
   const existingDialog = activeDialogs.get(tab.id);
   if (existingDialog) {
@@ -486,4 +610,4 @@ async function rpcSnapshot(params = {}, resolvedTab = null) {
   return out;
 }
 
-export { rpcSnapshot };
+export { rpcSnapshot, validateSnapshotParams };
