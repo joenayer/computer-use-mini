@@ -245,6 +245,26 @@ fn enforce_tool_policy_inner(
             return Err("Policy blocked: sudo execution is disabled for this agent".to_string());
         }
     }
+    if tool == "desktop_advanced"
+        && args
+            .get("op")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+            == Some("run_script")
+    {
+        let inline_sudo = args.get("params").is_some_and(|params| {
+            ["script", "code", "command"].iter().any(|k| {
+                params
+                    .get(*k)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(crate::shell::contains_sudo_word)
+            })
+        });
+        if inline_sudo && (!perms.allow_sudo || level == ToolLevel::Scoped) {
+            return Err("Policy blocked: sudo execution is disabled for this agent".to_string());
+        }
+    }
     let want_destructive = args
         .get("confirm_destructive")
         .and_then(|v| v.as_bool())
@@ -344,6 +364,7 @@ fn enforce_tool_policy_inner(
             "image_path",
             "file_path",
             "screenshot_out_file",
+            "cwd",
         ] {
             if let Some(p) = params.get(key).and_then(|v| v.as_str()) {
                 check_path_scope_ctx(perms, p, in_batch)?;
@@ -474,5 +495,73 @@ mod tests {
         let mut bad_depth = json!({"depth": -1});
         enforce_tool_policy(&capped, "fs_list", &mut bad_depth).unwrap();
         assert_eq!(bad_depth["depth"], json!(-1));
+
+        // desktop_advanced op='run_script' must enforce allow_sudo on script/code/command
+        let mut no_sudo = PermissionSet::from_preset("full");
+        no_sudo.allow_sudo = false;
+        for (op, field) in [
+            ("run_script", "script"),
+            (" RUN_SCRIPT ", "code"),
+            ("Run_Script", "command"),
+        ] {
+            let mut args = json!({"op": op, "params": {field: "sudo id"}});
+            let err = enforce_tool_policy(&no_sudo, "desktop_advanced", &mut args)
+                .expect_err(&format!("expected sudo block for op={op} field={field}"));
+            assert!(
+                err.contains("sudo execution is disabled"),
+                "unexpected error for op={op} field={field}: {err}"
+            );
+        }
+
+        // ToolLevel::Scoped blocks desktop_advanced run_script with inline sudo even when allow_sudo=true
+        let mut scoped_sudo = PermissionSet::from_preset("full");
+        scoped_sudo.allow_sudo = true;
+        scoped_sudo
+            .tools
+            .insert("desktop_advanced".to_string(), ToolLevel::Scoped);
+        let mut scoped_args = json!({"op": "run_script", "params": {"script": "sudo id"}});
+        let err = enforce_tool_policy(&scoped_sudo, "desktop_advanced", &mut scoped_args)
+            .expect_err("expected Scoped sudo block on desktop_advanced run_script");
+        assert!(
+            err.contains("sudo execution is disabled"),
+            "unexpected error for Scoped desktop_advanced: {err}"
+        );
+
+        // ToolLevel::ReadOnly blocks desktop_advanced
+        let mut ro_adv = PermissionSet::from_preset("readonly");
+        ro_adv
+            .tools
+            .insert("desktop_advanced".to_string(), ToolLevel::ReadOnly);
+        let mut ro_args = json!({"op": "run_script", "params": {"script": "echo hi"}});
+        let err = enforce_tool_policy(&ro_adv, "desktop_advanced", &mut ro_args)
+            .expect_err("expected ReadOnly block on desktop_advanced");
+        assert!(
+            err.contains("restricted to READ_ONLY"),
+            "unexpected error for ReadOnly desktop_advanced: {err}"
+        );
+
+        // Non-object / null params on desktop_advanced(op='run_script') must not panic
+        for params in [json!(null), json!("bad"), json!([])] {
+            let mut args = json!({"op": "run_script", "params": params});
+            assert!(
+                enforce_tool_policy(&no_sudo, "desktop_advanced", &mut args).is_ok(),
+                "non-object params should pass policy for downstream fail-fast validation"
+            );
+        }
+
+        // Top-level confirm_destructive: null with params.confirm_destructive: true blocked when allow_destructive=false
+        let mut no_dest = PermissionSet::from_preset("full");
+        no_dest.allow_destructive = false;
+        let mut dest_args = json!({
+            "op": "run_script",
+            "confirm_destructive": null,
+            "params": {"script": "echo hi", "confirm_destructive": true}
+        });
+        let err = enforce_tool_policy(&no_dest, "desktop_advanced", &mut dest_args)
+            .expect_err("expected destructive block when params.confirm_destructive=true");
+        assert!(
+            err.contains("confirm_destructive override is disabled"),
+            "unexpected error: {err}"
+        );
     }
 }

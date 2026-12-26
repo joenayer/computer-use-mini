@@ -1,3 +1,4 @@
+use super::validate;
 #[cfg(test)]
 pub(super) use super::window_select::annotate_windows_result;
 use super::window_select::{
@@ -136,15 +137,16 @@ impl CuaClient {
 
     /// Tool: desktop_observe
     pub async fn observe(&self, args: &Value) -> Result<Value> {
-        let mode = match args.get("mode") {
-            None | Some(Value::Null) => "windows",
-            Some(Value::String(s)) => s.as_str(),
+        let mode_owned = match args.get("mode") {
+            None | Some(Value::Null) => "windows".to_string(),
+            Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
             Some(other) => {
                 return Err(anyhow!(
                     "invalid desktop_observe mode {other}; expected a string. Valid modes: {VALID_OBSERVE_MODES}."
                 ));
             }
         };
+        let mode = mode_owned.as_str();
         let res = self.observe_inner(mode, args).await?;
         Ok(self.record_and_tag_frame(mode, args, res))
     }
@@ -152,33 +154,39 @@ impl CuaClient {
     async fn observe_inner(&self, mode: &str, args: &Value) -> Result<Value> {
         match mode {
             "apps" => {
+                let filter = validate::opt_str(args, "filter", "desktop_observe")?;
+                let limit =
+                    validate::opt_u64(args, "limit", 50, "desktop_observe")?.min(10_000) as usize;
                 let res = self.call_tool("list_apps", json!({})).await?;
-                let filter = args.get("filter").and_then(|v| v.as_str());
-                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
                 Ok(filter_apps_result(res, filter, limit))
             }
             "windows" => {
+                let app = validate::opt_str(args, "app", "desktop_observe")?;
+                let pid = validate::opt_u64_opt(args, "pid", "desktop_observe")?;
+                let on_screen_only =
+                    validate::opt_bool_opt(args, "on_screen_only", "desktop_observe")?;
+                let session = validate::opt_str(args, "session", "desktop_observe")?;
+                let filter_raw = validate::opt_str(args, "filter", "desktop_observe")?;
+                let query_raw = validate::opt_str(args, "query", "desktop_observe")?;
+                let limit = validate::opt_u64_opt(args, "limit", "desktop_observe")?
+                    .map(|n| n.min(10_000) as usize);
                 let mut p = serde_json::Map::new();
-                for k in ["app", "pid", "on_screen_only", "session"] {
-                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
-                        p.insert(k.into(), v.clone());
-                    }
+                if let Some(v) = app {
+                    p.insert("app".into(), json!(v));
                 }
-                let filter = args
-                    .get("filter")
-                    .and_then(|v| v.as_str())
+                if let Some(v) = pid {
+                    p.insert("pid".into(), json!(v));
+                }
+                if let Some(v) = on_screen_only {
+                    p.insert("on_screen_only".into(), json!(v));
+                }
+                if let Some(v) = session {
+                    p.insert("session".into(), json!(v));
+                }
+                let filter = filter_raw
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        args.get("query")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    });
-                let limit = args
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize);
+                    .or_else(|| query_raw.map(str::trim).filter(|s| !s.is_empty()));
                 let res = self.call_tool("list_windows", Value::Object(p)).await?;
                 Ok(filter_and_annotate_windows_result(res, filter, limit))
             }
@@ -187,6 +195,19 @@ impl CuaClient {
                     return Err(anyhow!(
                         "desktop_observe mode='window' requires 'pid' or 'window_id'. Hint: call desktop_observe(mode='windows') to list targets, or use mode='hybrid' to auto-target the active window. Valid modes: {VALID_OBSERVE_MODES}."
                     ));
+                }
+                validate::opt_u64_opt(args, "pid", "desktop_observe")?;
+                validate::opt_window_id(args, "window_id", "desktop_observe")?;
+                validate::opt_u64_opt(args, "max_elements", "desktop_observe")?;
+                validate::opt_u64_opt(args, "max_depth", "desktop_observe")?;
+                validate::opt_finite_number(args, "timeout_ms", "desktop_observe")?;
+                for k in ["max_image_dimension", "max_dim", "max_width"] {
+                    validate::opt_u64_opt(args, k, "desktop_observe")?;
+                }
+                validate::opt_bool_opt(args, "include_screenshot", "desktop_observe")?;
+                validate::opt_bool_opt(args, "include_accessibility_tree", "desktop_observe")?;
+                for k in ["query", "since", "tree_format", "session"] {
+                    validate::opt_str(args, k, "desktop_observe")?;
                 }
                 let mut p = serde_json::Map::new();
                 for k in [
@@ -224,6 +245,23 @@ impl CuaClient {
                 self.call_tool("get_window_state", Value::Object(p)).await
             }
             "hybrid" => {
+                validate::opt_u64_opt(args, "pid", "desktop_observe")?;
+                validate::opt_window_id(args, "window_id", "desktop_observe")?;
+                validate::opt_u64_opt(args, "max_elements", "desktop_observe")?;
+                validate::opt_u64_opt(args, "max_depth", "desktop_observe")?;
+                validate::opt_finite_number(args, "timeout_ms", "desktop_observe")?;
+                for k in ["max_image_dimension", "max_dim", "max_width"] {
+                    validate::opt_u64_opt(args, k, "desktop_observe")?;
+                }
+                for k in [
+                    "query",
+                    "since",
+                    "tree_format",
+                    "session",
+                    "screenshot_out_file",
+                ] {
+                    validate::opt_str(args, k, "desktop_observe")?;
+                }
                 let mut p = serde_json::Map::new();
                 for k in [
                     "pid",
@@ -395,6 +433,12 @@ impl CuaClient {
                 }
             }
             "desktop" => {
+                for k in ["screenshot_out_file", "session"] {
+                    validate::opt_str(args, k, "desktop_observe")?;
+                }
+                for k in ["max_image_dimension", "max_dim", "max_width"] {
+                    validate::opt_u64_opt(args, k, "desktop_observe")?;
+                }
                 let mut p = serde_json::Map::new();
                 for k in ["screenshot_out_file", "session"] {
                     if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
@@ -407,6 +451,12 @@ impl CuaClient {
                 self.call_tool("get_desktop_state", Value::Object(p)).await
             }
             "zoom" => {
+                validate::opt_u64_opt(args, "pid", "desktop_observe")?;
+                validate::opt_window_id(args, "window_id", "desktop_observe")?;
+                for k in ["x1", "y1", "x2", "y2"] {
+                    validate::opt_finite_number(args, k, "desktop_observe")?;
+                }
+                validate::opt_str(args, "session", "desktop_observe")?;
                 let mut p = serde_json::Map::new();
                 for k in ["pid", "window_id", "x1", "y1", "x2", "y2", "session"] {
                     if let Some(v) = args.get(k).filter(|v| !v.is_null()) {

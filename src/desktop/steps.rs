@@ -289,8 +289,13 @@ pub(crate) fn normalize_step(step: &Value) -> Value {
     }
     if let Some(act) = out.get("action").and_then(|v| v.as_str()) {
         let trimmed = act.trim();
-        if let Some(c) = canonicalize_action_name(trimmed) {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(c) = canonicalize_action_name(&lower) {
             out.insert("action".into(), Value::String(c.to_string()));
+        } else if is_supported_step_action(&lower) || lower == "resume" {
+            if lower != act {
+                out.insert("action".into(), Value::String(lower));
+            }
         } else if trimmed != act {
             out.insert("action".into(), Value::String(trimmed.to_string()));
         }
