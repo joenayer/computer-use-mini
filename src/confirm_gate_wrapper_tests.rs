@@ -511,3 +511,174 @@ fn classifies_watch_and_env_split_string_escape_edge_cases() {
         );
     }
 }
+
+#[test]
+fn classifies_watch_abbrevs_env_double_quotes_and_exec_wrappers() {
+    for (cmd, expected_cat) in [
+        // Beta 48 P2: GNU getopt_long abbreviated watch flags (--int, --eq, --ex, --equexit=2, -dx, -nx)
+        ("watch --int 1 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("watch --eq 2 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("watch --equexit=2 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("watch --ex rm -rf ./tmp/demo", "recursive_delete"),
+        ("watch -dx 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("watch -nx 'rm -rf ./tmp/demo'", "recursive_delete"),
+        (
+            "watch -s /tmp/shots 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "watch --shotsdir /tmp/shots 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "watch --sh /tmp/shots 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        // Beta 48 P2: env -S in_double tracking (literal ' inside "..." does not enter in_single)
+        (
+            r#"env -S "FOO=\"it's\"\_rm\_-rf\_./tmp/demo""#,
+            "recursive_delete",
+        ),
+        // Beta 48 P2: POSIX \<newline> line continuation inside double quotes
+        ("bash -c \"rm -\\\nrf ./tmp/demo\"", "recursive_delete"),
+        // setsid wrapper bypasses
+        ("setsid rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "setsid -f -w chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        ("setsid -- git reset --hard", "git_reset_hard"),
+        // stdbuf wrapper bypasses (including GNU getopt_long abbreviations)
+        ("stdbuf -o0 -e0 rm -rf ./tmp/demo", "recursive_delete"),
+        ("stdbuf -o L rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "stdbuf --out L --in 0 rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "stdbuf --output 0 --error=L chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        // ionice wrapper bypasses (including GNU getopt_long abbreviations)
+        ("ionice -c 3 rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "ionice -c2 -n7 git push --force origin main",
+            "git_force_push",
+        ),
+        ("ionice -tc 3 rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "ionice --class 3 --classdata 7 rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "ionice -c 3 --classd 7 rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        // flock wrapper bypasses (direct exec, -c/--command, --wait, attached -c, GNU abbreviations)
+        ("flock /tmp/demo.lock rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "flock -n -w 5 /tmp/demo.lock chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        (
+            "flock --wait 5 /tmp/demo.lock rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "flock --wa 5 --conf 1 /tmp/demo.lock rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "flock --time 5 /tmp/demo.lock --comm 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "flock /tmp/demo.lock --comm='rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "flock /tmp/demo.lock -c'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "flock -c 'rm -rf ./tmp/demo' /tmp/demo.lock",
+            "recursive_delete",
+        ),
+        (
+            "flock -nw 5 /tmp/demo.lock -c 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "flock --nonblock --timeout 5 /tmp/demo.lock --command 'git reset --hard'",
+            "git_reset_hard",
+        ),
+        (
+            "flock -- /tmp/demo.lock -c 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        // runuser wrapper bypasses (-u direct exec + su-compatible + GNU getopt_long abbreviations)
+        ("runuser -u root -- rm -rf ./tmp/demo", "recursive_delete"),
+        ("runuser --user root rm -rf ./tmp/demo", "recursive_delete"),
+        ("runuser --us root rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "runuser --us=root --sh /bin/sh --gr wheel rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "runuser -u root -g wheel chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        ("runuser -l root -c 'rm -rf ./tmp/demo'", "recursive_delete"),
+        (
+            "runuser --comm='rm -rf ./tmp/demo' root",
+            "recursive_delete",
+        ),
+        (
+            "runuser --comm 'rm -rf ./tmp/demo' root",
+            "recursive_delete",
+        ),
+        (
+            "runuser --sess='rm -rf ./tmp/demo' root",
+            "recursive_delete",
+        ),
+        (
+            "runuser --command='git push --force origin main' root",
+            "git_force_push",
+        ),
+        (
+            "runuser --session-command 'rm -rf ./tmp/demo' root",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations must NOT false-positive
+    for safe_cmd in [
+        // Double-quoted \\_ (escaped backslash before literal underscore) stays intact
+        r#"env -S "rm\\\\_-rf\\\\_./tmp/demo""#,
+        // watch --ex 'rm -rf' is single exec argv (not sh -c); watch -dx 'ls -la' is safe
+        "watch --ex 'rm -rf ./tmp/demo'",
+        "watch -dx 'ls -la'",
+        "setsid -f ls -la ./tmp",
+        "stdbuf -o0 ls -la ./tmp",
+        "ionice -p 1234",
+        "ionice -c 3 ls -la",
+        "flock -n 200",
+        "flock -n /tmp/demo.lock ls -la",
+        "flock -n /tmp/demo.lock -c 'ls -la'",
+        "runuser -u root -- ls -la",
+        "runuser -l root -c 'ls -la'",
+        "runuser -- -c 'rm -rf ./tmp/demo'",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
