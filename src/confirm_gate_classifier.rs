@@ -131,7 +131,10 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
             i += 1;
             continue;
         }
-        if ch == '\\' && !in_single {
+        if ch == '\\'
+            && !in_single
+            && (!in_double || matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\')))
+        {
             escaped = true;
             i += 1;
             continue;

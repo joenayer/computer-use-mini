@@ -247,6 +247,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
                 &mut payloads,
             );
         }
+        "watch" => {
+            extract_watch_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
@@ -335,13 +338,23 @@ fn decode_env_split_string(split_str: &str) -> String {
     let mut out = String::with_capacity(split_str.len());
     let mut chars = split_str.chars().peekable();
     let mut in_single = false;
+    let mut in_double = false;
     while let Some(ch) = chars.next() {
-        if ch == '\'' {
+        if !in_double && ch == '\'' {
             in_single = !in_single;
             out.push(ch);
-        } else if !in_single && ch == '\\' && chars.peek() == Some(&'_') {
-            chars.next();
-            out.push(' ');
+        } else if !in_single && ch == '"' {
+            in_double = !in_double;
+            out.push(ch);
+        } else if !in_single && ch == '\\' {
+            match chars.next() {
+                Some('_') => out.push(' '),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            }
         } else {
             out.push(ch);
         }
@@ -427,6 +440,54 @@ fn extract_flag_c_wrapper_payloads(
             }
         }
         i += if takes_next { 2 } else { 1 };
+    }
+}
+
+fn extract_watch_payloads(args: &[String], payloads: &mut Vec<String>) {
+    let mut i = 0usize;
+    let mut exec_mode = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg == "--exec" {
+            exec_mode = true;
+            i += 1;
+            continue;
+        }
+        if matches!(arg, "--interval" | "--equexit") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if ch == 'x' {
+                exec_mode = true;
+            } else if ch == 'd' {
+                break;
+            } else if matches!(ch, 'n' | 'q') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i < args.len() {
+        if exec_mode {
+            payloads.push(quote_shell_argv(&args[i..]));
+        } else {
+            payloads.push(args[i..].join(" "));
+        }
     }
 }
 

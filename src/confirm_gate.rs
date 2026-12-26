@@ -410,3 +410,6 @@ pub use classifier::classify_scoped_high_risk;
 #[cfg(test)]
 #[path = "confirm_gate_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "confirm_gate_wrapper_tests.rs"]
+mod wrapper_tests;
