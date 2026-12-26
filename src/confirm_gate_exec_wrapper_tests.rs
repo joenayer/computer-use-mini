@@ -1,0 +1,179 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn classifies_chroot_taskset_chrt_unshare_nsenter_and_flock_v2() {
+    for (cmd, expected_cat) in [
+        // Beta 49 P2 + Round 2: newer util-linux flock --fd/--start/--length/--fcntl
+        (
+            "flock --start 0 --length 16 /tmp/demo.lock rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "flock --fcntl --st 0 --len 8 /tmp/demo.lock chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        ("flock --fd 10 rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "flock --fd=10 chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        (
+            "flock --fd 10 -c 'git reset --hard'",
+            "git_reset_hard",
+        ),
+        // chroot wrapper bypasses (GNU getopt_long abbreviations + spaced/=)
+        ("chroot /mnt/target rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "chroot --userspec=0:0 --skip-chdir /mnt/target chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        (
+            "chroot --us 0:0 --gr 0,10 /mnt/target git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "chroot -- /mnt/target rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        // taskset wrapper bypasses
+        ("taskset 0x1 rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "taskset -c 0,1 chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        (
+            "taskset --cpu-list 0-3 git push --force origin main",
+            "git_force_push",
+        ),
+        ("taskset -- 0x3 rm -rf ./tmp/demo", "recursive_delete"),
+        // chrt wrapper bypasses (scheduling policies + DEADLINE/clamp value flags + v2.42 optional priority)
+        ("chrt -f 50 rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "chrt --batch 0 chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        (
+            "chrt -d -T 10000 -P 20000 -D 15000 0 rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "chrt --dead --sched-r 10000 --sched-p 20000 0 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "chrt -U 100 -X 512 -f 1 rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "chrt --clamp-min 100 --clamp-max 512 0 chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        ("chrt -o rm -rf ./tmp/demo", "recursive_delete"),
+        ("chrt --idle git reset --hard", "git_reset_hard"),
+        ("chrt -f 1 -- rm -rf ./tmp/demo", "recursive_delete"),
+        ("chrt -- 10 rm -rf ./tmp/demo", "recursive_delete"),
+        // unshare wrapper bypasses
+        ("unshare -r -m rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "unshare --user --map-root-user -R /mnt/target -w /tmp chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        (
+            "unshare -f --prop private --setgr deny -- rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "unshare --map-user 1000 --map-group 1000 git push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "unshare -Ul /tmp/interp rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "unshare -U --load-interp /tmp/interp --owner 1000:1000 --whitelist-env PATH chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        // nsenter wrapper bypasses (required -S/-G/-N and optional -W/--wdns)
+        (
+            "nsenter -t 1 -m -u -i -n -p rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "nsenter -t 1 -U -S 0 -G 0 rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        (
+            "nsenter -t 1 -U --setuid 0 --setgid 0 chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        ("nsenter -t 1 -N 3 git reset --hard", "git_reset_hard"),
+        (
+            "nsenter -t 1 --net-s 3 rm -rf ./tmp/demo",
+            "recursive_delete",
+        ),
+        ("nsenter -t 1 -W rm -rf ./tmp/demo", "recursive_delete"),
+        (
+            "nsenter --tar 1 -a --wdns=/tmp chmod -R 777 ./tmp",
+            "recursive_permission_change",
+        ),
+        (
+            "nsenter -t1 --root=/mnt -- git reset --hard",
+            "git_reset_hard",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + PID-only modes must NOT false-positive
+    for safe_cmd in [
+        "flock --fd 10",
+        "chroot /mnt/target",
+        "chroot --userspec=0:0 /mnt/target ls -la",
+        "taskset -p 1234",
+        "taskset -pc 0,1 1234",
+        "taskset --pid 0x1 1234",
+        "taskset -c 0 ls -la",
+        "chrt -p 1234",
+        "chrt -fp 50 1234",
+        "chrt --pid 50 1234",
+        "chrt -m",
+        "chrt -f 50 ls -la",
+        "unshare -r -m ls -la",
+        "nsenter -t 1 -m ls -la",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+
+    // Beta 49 P2: explicit GNU getopt_long ambiguous-prefix rejection in match_long_opt
+    const TABLE: &[(&str, u8)] = &[
+        ("--class", 1),
+        ("--classdata", 2),
+        ("--command", 3),
+        ("--conflict-exit-code", 4),
+        ("--pid", 5),
+        ("--pgid", 6),
+    ];
+    assert_eq!(super::classifier::match_long_opt("--class", TABLE), Some(1));
+    assert_eq!(
+        super::classifier::match_long_opt("--classd", TABLE),
+        Some(2)
+    );
+    assert_eq!(super::classifier::match_long_opt("--c", TABLE), None);
+    assert_eq!(super::classifier::match_long_opt("--cl", TABLE), None);
+    assert_eq!(super::classifier::match_long_opt("--co", TABLE), None);
+    assert_eq!(super::classifier::match_long_opt("--com", TABLE), Some(3));
+    assert_eq!(super::classifier::match_long_opt("--con", TABLE), Some(4));
+    assert_eq!(super::classifier::match_long_opt("--p", TABLE), None);
+    assert_eq!(super::classifier::match_long_opt("--pi", TABLE), Some(5));
+    assert_eq!(super::classifier::match_long_opt("--pg", TABLE), Some(6));
+}
