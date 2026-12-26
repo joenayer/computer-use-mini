@@ -3768,6 +3768,79 @@ await testAsync("actions.js: wait_for and navigate strictly validate condition s
   }
 });
 
+await testAsync("actions_nav + actions.js: rpcAct strictly validates steps[], action, and stop_on_error fail-fast", async () => {
+  const { validateActParams } = await import("../extension/lib/actions_nav.js");
+  const { rpcAct } = await import("../extension/lib/actions.js");
+  const prevChrome = globalThis.chrome;
+  try {
+    let tabGetCalls = 0;
+    let execCalls = 0;
+    const fakeTab = { id: 820, url: "https://example.com/beta20", title: "Beta20", status: "complete" };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => {
+          tabGetCalls += 1;
+          return fakeTab;
+        },
+        query: async () => {
+          tabGetCalls += 1;
+          return [fakeTab];
+        },
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          return [{ result: { steps: [{ action: "click", ok: true }], url: fakeTab.url, title: fakeTab.title } }];
+        },
+      },
+    };
+
+    for (const [badParams, pattern] of [
+      [null, /act params must be an object/],
+      [["click"], /act params must be an object/],
+      ["click", /act params must be an object/],
+      [{ action: "click", stop_on_error: "false" }, /act 'stop_on_error' must be a boolean/],
+      [{ action: "click", stop_on_error: 0 }, /act 'stop_on_error' must be a boolean/],
+      [{ steps: [] }, /act 'steps' must be a non-empty array/],
+      [{ steps: "click" }, /act 'steps' must be a non-empty array/],
+      [{ steps: { action: "click" } }, /act 'steps' must be a non-empty array/],
+      [{ steps: [{ action: "click" }, null] }, /act 'steps\[1\]' must be an object/],
+      [{ steps: [{ action: "click" }, "click"] }, /act 'steps\[1\]' must be an object/],
+      [{ steps: [{ action: "click" }, []] }, /act 'steps\[1\]' must be an object/],
+      [{ steps: [{ action: "click" }, {}] }, /act 'steps\[1\]\.action' must be a non-empty string/],
+      [{ steps: [{ action: "click" }, { action: "   " }] }, /act 'steps\[1\]\.action' must be a non-empty string/],
+      [{ steps: [{ action: "click" }, { action: 123 }] }, /act 'steps\[1\]\.action' must be a non-empty string/],
+      [{ steps: [{ action: "click" }, { action: "fill", stop_on_error: "false" }] }, /act 'steps\[1\]\.stop_on_error' must be a boolean/],
+      [{}, /act 'action' must be a non-empty string/],
+      [{ steps: null }, /act 'action' must be a non-empty string/],
+      [{ action: "   " }, /act 'action' must be a non-empty string/],
+      [{ action: 42 }, /act 'action' must be a non-empty string/],
+    ]) {
+      assert.throws(() => validateActParams(badParams), pattern);
+      await assert.rejects(() => rpcAct(badParams), pattern);
+    }
+
+    assert.equal(tabGetCalls, 0, "invalid rpcAct params must fail fast before resolveTab");
+    assert.equal(execCalls, 0, "invalid rpcAct params must fail fast before executeScript");
+
+    const single = validateActParams({ action: "click", ref: 1, steps: null, stop_on_error: null });
+    assert.equal(single.length, 1);
+    assert.equal(single[0].action, "click");
+
+    const batch = validateActParams({
+      stop_on_error: false,
+      steps: [
+        { action: "fill", ref: 1, value: "hi" },
+        { action: "click", ref: 2, stop_on_error: true },
+      ],
+    });
+    assert.equal(batch.length, 2);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

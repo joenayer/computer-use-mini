@@ -214,6 +214,45 @@ function isRetryableActionabilityFailure(stepRes) {
   );
 }
 
+function validateActParams(params) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("act params must be an object");
+  }
+  if (
+    params.stop_on_error !== undefined &&
+    params.stop_on_error !== null &&
+    typeof params.stop_on_error !== "boolean"
+  ) {
+    throw new Error("act 'stop_on_error' must be a boolean");
+  }
+  if (params.steps !== undefined && params.steps !== null) {
+    if (!Array.isArray(params.steps) || params.steps.length === 0) {
+      throw new Error("act 'steps' must be a non-empty array");
+    }
+    for (let i = 0; i < params.steps.length; i += 1) {
+      const step = params.steps[i];
+      if (!step || typeof step !== "object" || Array.isArray(step)) {
+        throw new Error(`act 'steps[${i}]' must be an object`);
+      }
+      if (typeof step.action !== "string" || step.action.trim() === "") {
+        throw new Error(`act 'steps[${i}].action' must be a non-empty string`);
+      }
+      if (
+        step.stop_on_error !== undefined &&
+        step.stop_on_error !== null &&
+        typeof step.stop_on_error !== "boolean"
+      ) {
+        throw new Error(`act 'steps[${i}].stop_on_error' must be a boolean`);
+      }
+    }
+    return params.steps;
+  }
+  if (typeof params.action !== "string" || params.action.trim() === "") {
+    throw new Error("act 'action' must be a non-empty string");
+  }
+  return [params];
+}
+
 function shouldStopOnError(step, params) {
   if (typeof step?.stop_on_error === "boolean") return step.stop_on_error;
   if (typeof params?.stop_on_error === "boolean") return params.stop_on_error;
@@ -227,6 +266,7 @@ export {
   isTargetNotFoundError,
   isRetryableActionabilityFailure,
   shouldStopOnError,
+  validateActParams,
   resolveAutoWaitMs,
   stepMayNavigate,
   executeScriptNavSafe,
