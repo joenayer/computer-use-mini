@@ -59,27 +59,27 @@ impl PtyManager {
     }
 
     pub async fn manage(&self, args: &Value) -> Result<Value> {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
+        let action = super::validate::parse_optional_nonempty_str(args, "pty_manage", "action")?
+            .map(str::trim)
             .unwrap_or("list");
-        let confirm = args
-            .get("confirm_destructive")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let confirm =
+            super::validate::parse_optional_bool(args, "pty_manage", "confirm_destructive")?;
 
         match action {
             "list" => Ok(json!({"sessions": self.list_sessions_detailed()})),
             "kill" | "close" => {
-                if let Some(sid) = args.get("session_id").and_then(|v| v.as_str()) {
+                if let Some(sid) =
+                    super::validate::parse_optional_nonempty_str(args, "pty_manage", "session_id")?
+                        .map(str::trim)
+                {
                     return match self.kill_session_detailed(sid).await {
                         Ok(pid) => Ok(json!({"killed": true, "session_id": sid, "pid": pid})),
                         Err(_) => Err(self.unknown_session_manage_err(sid)),
                     };
                 }
-                if let Some(pid_raw) = args.get("pid").and_then(|v| v.as_u64()) {
-                    let pid_u32 = u32::try_from(pid_raw)
-                        .map_err(|_| anyhow!("invalid pid {pid_raw}: exceeds u32::MAX"))?;
+                if let Some(pid_u32) =
+                    super::validate::parse_optional_u32(args, "pty_manage", "pid")?
+                {
                     return tokio::task::spawn_blocking(move || -> Result<Value> {
                         if let Some(reason) = guard::check_pid_guard(pid_u32, confirm) {
                             guard::log_audit(
@@ -111,12 +111,11 @@ impl PtyManager {
                 Err(anyhow!("provide 'session_id' or 'pid' for action='kill'"))
             }
             "processes" => {
-                let filter = args
-                    .get("filter")
-                    .and_then(|v| v.as_str())
+                let filter = super::validate::parse_optional_str(args, "pty_manage", "filter")?
                     .map(|s| s.to_lowercase());
-                let limit =
-                    (args.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize).min(500);
+                let limit = super::validate::parse_optional_u64(args, "pty_manage", "limit")?
+                    .unwrap_or(30)
+                    .min(500) as usize;
                 tokio::task::spawn_blocking(move || -> Result<Value> {
                     let mut sys = System::new();
                     sys.refresh_processes_specifics(

@@ -2,6 +2,7 @@ mod exec;
 mod pty;
 mod pty_manage;
 mod pty_ring;
+mod validate;
 
 #[cfg(test)]
 mod tests;

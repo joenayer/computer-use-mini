@@ -666,3 +666,276 @@ async fn pty_manage_unknown_session_hint_and_list_metadata() {
         .unwrap();
     assert_eq!(killed["killed"], true);
 }
+
+#[tokio::test]
+async fn shell_exec_validates_params_fail_fast() {
+    for (bad, needle) in [
+        (
+            json!({"command": "   "}),
+            "shell_exec 'command' must be a non-empty string",
+        ),
+        (
+            json!({"command": 123}),
+            "shell_exec 'command' must be a non-empty string",
+        ),
+        (
+            json!({"command": "echo ok", "sudo": "true"}),
+            "shell_exec 'sudo' must be a boolean",
+        ),
+        (
+            json!({"command": "echo ok", "confirm_destructive": "true"}),
+            "shell_exec 'confirm_destructive' must be a boolean",
+        ),
+        (
+            json!({"command": "echo ok", "cwd": 123}),
+            "shell_exec 'cwd' must be a non-empty string",
+        ),
+        (
+            json!({"command": "echo ok", "cwd": "   "}),
+            "shell_exec 'cwd' must be a non-empty string",
+        ),
+        (
+            json!({"command": "echo ok", "timeout_ms": -1}),
+            "shell_exec 'timeout_ms' must be a non-negative integer",
+        ),
+        (
+            json!({"command": "echo ok", "timeout_ms": "5000"}),
+            "shell_exec 'timeout_ms' must be a non-negative integer",
+        ),
+        (
+            json!({"command": "echo ok", "max_output_chars": 1.5}),
+            "shell_exec 'max_output_chars' must be a non-negative integer",
+        ),
+        (
+            json!({"command": "echo ok", "env": "FOO=bar"}),
+            "shell_exec 'env' must be an object",
+        ),
+        (
+            json!({"command": "echo ok", "env": {"FOO": 123}}),
+            "shell_exec 'env.FOO' must be a string",
+        ),
+        (
+            json!({"command": "echo ok", "env": {"": "v"}}),
+            "shell_exec 'env' contains invalid variable name",
+        ),
+        (
+            json!({"command": "echo ok", "env": {"A=B": "v"}}),
+            "shell_exec 'env' contains invalid variable name",
+        ),
+        (
+            json!({"command": "echo ok", "env": {"A,B": "v"}}),
+            "shell_exec 'env' contains invalid variable name",
+        ),
+        (
+            json!({"command": "echo ok", "env": {"A\0B": "v"}}),
+            "shell_exec 'env' contains invalid variable name",
+        ),
+        (
+            json!({"command": "echo ok", "env": {"FOO": "a\0b"}}),
+            "shell_exec 'env.FOO' must not contain NUL bytes",
+        ),
+    ] {
+        let err = shell_exec(&bad)
+            .await
+            .expect_err(&format!("expected shell_exec validation error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "expected error containing {needle:?} for {bad}, got: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pty_start_io_and_manage_validate_params_fail_fast() {
+    let mgr = PtyManager::new();
+
+    for (bad, needle) in [
+        (
+            json!({"command": "   "}),
+            "pty_start 'command' must be a non-empty string",
+        ),
+        (
+            json!({"command": 42}),
+            "pty_start 'command' must be a non-empty string",
+        ),
+        (
+            json!({"cwd": 42}),
+            "pty_start 'cwd' must be a non-empty string",
+        ),
+        (
+            json!({"cwd": "/nonexistent-beta29-cwd-dir-99999"}),
+            "invalid cwd",
+        ),
+        (
+            json!({"cols": -5}),
+            "pty_start 'cols' must be a non-negative integer",
+        ),
+        (
+            json!({"rows": "40"}),
+            "pty_start 'rows' must be a non-negative integer",
+        ),
+        (
+            json!({"wait_ms": 1.5}),
+            "pty_start 'wait_ms' must be a non-negative integer",
+        ),
+        (
+            json!({"confirm_destructive": "yes"}),
+            "pty_start 'confirm_destructive' must be a boolean",
+        ),
+    ] {
+        let err = mgr
+            .start(&bad)
+            .await
+            .expect_err(&format!("expected pty_start validation error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "expected pty_start error containing {needle:?} for {bad}, got: {err}"
+        );
+    }
+
+    for (bad, needle) in [
+        (
+            json!({"session_id": "   "}),
+            "pty_io 'session_id' must be a non-empty string",
+        ),
+        (
+            json!({"session_id": "s1", "input": 123}),
+            "pty_io 'input' must be a string",
+        ),
+        (
+            json!({"session_id": "s1", "send_enter": "true"}),
+            "pty_io 'send_enter' must be a boolean",
+        ),
+        (
+            json!({"session_id": "s1", "confirm_destructive": 1}),
+            "pty_io 'confirm_destructive' must be a boolean",
+        ),
+        (
+            json!({"session_id": "s1", "signal": 9}),
+            "pty_io 'signal' must be a non-empty string",
+        ),
+        (
+            json!({"session_id": "s1", "read_mode": "full"}),
+            "pty_io 'read_mode' must be one of: new, all, tail",
+        ),
+        (
+            json!({"session_id": "s1", "read_mode": 123}),
+            "pty_io 'read_mode' must be one of: new, all, tail",
+        ),
+        (
+            json!({"session_id": "s1", "wait_ms": -1}),
+            "pty_io 'wait_ms' must be a non-negative integer",
+        ),
+        (
+            json!({"session_id": "s1", "wait_idle_ms": "100"}),
+            "pty_io 'wait_idle_ms' must be a non-negative integer",
+        ),
+        (
+            json!({"session_id": "s1", "max_output_chars": -10}),
+            "pty_io 'max_output_chars' must be a non-negative integer",
+        ),
+        (
+            json!({"session_id": "s1", "cols": "120"}),
+            "pty_io 'cols' must be a non-negative integer",
+        ),
+        (
+            json!({"session_id": "s1", "rows": -5}),
+            "pty_io 'rows' must be a non-negative integer",
+        ),
+        (
+            json!({"session_id": "s1", "wait_for": 123}),
+            "pty_io 'wait_for' must be a string",
+        ),
+        (
+            json!({"session_id": "s1", "wait_for": "[unclosed"}),
+            "invalid wait_for regex",
+        ),
+    ] {
+        let err = mgr
+            .io(&bad)
+            .await
+            .expect_err(&format!("expected pty_io validation error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "expected pty_io error containing {needle:?} for {bad}, got: {err}"
+        );
+    }
+
+    assert_eq!(
+        super::validate::parse_pty_read_mode(&json!({"read_mode": " ALL "})).unwrap(),
+        "all"
+    );
+
+    let tmp_file = std::env::temp_dir().join(format!("beta29_cwd_file_{}.tmp", std::process::id()));
+    std::fs::write(&tmp_file, b"not a dir").expect("write temp file");
+    let file_cwd_err = mgr
+        .start(&json!({"cwd": tmp_file.to_string_lossy()}))
+        .await
+        .expect_err("regular file cwd must fail pty_start preflight")
+        .to_string();
+    let _ = std::fs::remove_file(&tmp_file);
+    assert!(
+        file_cwd_err.contains("invalid cwd"),
+        "expected invalid cwd error for file path, got: {file_cwd_err}"
+    );
+
+    for (bad, needle) in [
+        (
+            json!({"action": 123}),
+            "pty_manage 'action' must be a non-empty string",
+        ),
+        (
+            json!({"action": ""}),
+            "pty_manage 'action' must be a non-empty string",
+        ),
+        (
+            json!({"action": "   "}),
+            "pty_manage 'action' must be a non-empty string",
+        ),
+        (
+            json!({"action": "list", "confirm_destructive": "true"}),
+            "pty_manage 'confirm_destructive' must be a boolean",
+        ),
+        (
+            json!({"action": "kill", "session_id": "   "}),
+            "pty_manage 'session_id' must be a non-empty string",
+        ),
+        (
+            json!({"action": "kill", "session_id": 123}),
+            "pty_manage 'session_id' must be a non-empty string",
+        ),
+        (
+            json!({"action": "kill", "pid": "1234"}),
+            "pty_manage 'pid' must be a non-negative integer",
+        ),
+        (
+            json!({"action": "kill", "pid": -1}),
+            "pty_manage 'pid' must be a non-negative integer",
+        ),
+        (
+            json!({"action": "kill", "pid": u64::from(u32::MAX) + 1}),
+            "exceeds u32::MAX",
+        ),
+        (
+            json!({"action": "processes", "filter": 123}),
+            "pty_manage 'filter' must be a string",
+        ),
+        (
+            json!({"action": "processes", "limit": -5}),
+            "pty_manage 'limit' must be a non-negative integer",
+        ),
+    ] {
+        let err = mgr
+            .manage(&bad)
+            .await
+            .expect_err(&format!("expected pty_manage validation error for {bad}"))
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "expected pty_manage error containing {needle:?} for {bad}, got: {err}"
+        );
+    }
+}

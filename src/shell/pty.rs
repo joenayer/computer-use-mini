@@ -212,34 +212,22 @@ impl PtyManager {
         #[cfg(windows)]
         let default_shell = resolve_windows_shell();
 
-        let command = args
-            .get("command")
-            .and_then(|v| v.as_str())
+        let command = super::validate::parse_optional_nonempty_str(args, "pty_start", "command")?
             .unwrap_or(default_shell)
             .to_string();
-        let cwd = args
-            .get("cwd")
-            .and_then(|v| v.as_str())
+        let cwd = super::validate::parse_optional_nonempty_str(args, "pty_start", "cwd")?
             .map(|s| s.to_string());
-        let cols = args
-            .get("cols")
-            .and_then(|v| v.as_u64())
+        let cols = super::validate::parse_optional_u64(args, "pty_start", "cols")?
             .unwrap_or(120)
             .clamp(10, 500) as u16;
-        let rows = args
-            .get("rows")
-            .and_then(|v| v.as_u64())
+        let rows = super::validate::parse_optional_u64(args, "pty_start", "rows")?
             .unwrap_or(40)
             .clamp(2, 200) as u16;
-        let wait_ms = args
-            .get("wait_ms")
-            .and_then(|v| v.as_u64())
+        let wait_ms = super::validate::parse_optional_u64(args, "pty_start", "wait_ms")?
             .unwrap_or(400)
             .min(10_000);
-        let confirm = args
-            .get("confirm_destructive")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let confirm =
+            super::validate::parse_optional_bool(args, "pty_start", "confirm_destructive")?;
 
         if let Some(reason) = guard::check_command_guard(&command, confirm) {
             guard::log_audit(
@@ -252,6 +240,11 @@ impl PtyManager {
             );
             return Ok(json!({"blocked": true, "reason": reason}));
         }
+
+        let resolved_cwd = match cwd.as_deref() {
+            Some(dir) => Some(super::exec::validate_cwd(dir)?),
+            None => None,
+        };
 
         if confirm || contains_sudo_word(&command) {
             guard::log_audit(
@@ -312,8 +305,8 @@ impl PtyManager {
                 }
                 b
             };
-            if let Some(dir) = &cwd {
-                cb.cwd(crate::fs_ops::expand_path(dir));
+            if let Some(dir) = &resolved_cwd {
+                cb.cwd(dir);
             }
             cb.env("TERM", "xterm-256color");
             for &var in SENSITIVE_ENV_VARS {
@@ -411,34 +404,17 @@ impl PtyManager {
     }
 
     pub async fn io(&self, args: &Value) -> Result<Value> {
-        let session_id = args
-            .get("session_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("missing 'session_id'"))?;
-        let input = args
-            .get("input")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let send_enter = args
-            .get("send_enter")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let confirm = args
-            .get("confirm_destructive")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let signal = args
-            .get("signal")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_uppercase());
-        let read_mode = args
-            .get("read_mode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("new");
-        let wait_ms_explicit = args.get("wait_ms").and_then(|v| v.as_u64());
-        let wait_idle_ms = args
-            .get("wait_idle_ms")
-            .and_then(|v| v.as_u64())
+        let session_id =
+            super::validate::parse_required_nonempty_str(args, "pty_io", "session_id")?.trim();
+        let input =
+            super::validate::parse_optional_str(args, "pty_io", "input")?.map(|s| s.to_string());
+        let send_enter = super::validate::parse_optional_bool(args, "pty_io", "send_enter")?;
+        let confirm = super::validate::parse_optional_bool(args, "pty_io", "confirm_destructive")?;
+        let signal = super::validate::parse_optional_nonempty_str(args, "pty_io", "signal")?
+            .map(|s| s.trim().to_ascii_uppercase());
+        let read_mode = super::validate::parse_pty_read_mode(args)?;
+        let wait_ms_explicit = super::validate::parse_optional_u64(args, "pty_io", "wait_ms")?;
+        let wait_idle_ms = super::validate::parse_optional_u64(args, "pty_io", "wait_idle_ms")?
             .map(|v| v.clamp(50, 15_000));
         let wait_ms = wait_ms_explicit
             .unwrap_or(if input.is_some() || signal.is_some() {
@@ -447,11 +423,20 @@ impl PtyManager {
                 0
             })
             .min(30_000);
-        let max_chars = (args
-            .get("max_output_chars")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(16_000) as usize)
-            .min(MAX_PTY_BUFFER);
+        let max_chars = super::validate::parse_optional_u64(args, "pty_io", "max_output_chars")?
+            .unwrap_or(16_000)
+            .min(MAX_PTY_BUFFER as u64) as usize;
+        let resize_cols = super::validate::parse_optional_u64(args, "pty_io", "cols")?;
+        let resize_rows = super::validate::parse_optional_u64(args, "pty_io", "rows")?;
+        let wait_for_re = match super::validate::parse_optional_str(args, "pty_io", "wait_for")? {
+            Some(pat) if !pat.is_empty() => Some(
+                regex::RegexBuilder::new(pat)
+                    .size_limit(2 * 1024 * 1024)
+                    .build()
+                    .map_err(|e| anyhow!("invalid wait_for regex: {e}"))?,
+            ),
+            _ => None,
+        };
 
         if let Some(ref sig) = signal {
             if !matches!(sig.as_str(), "SIGINT" | "SIGTERM" | "EOF") {
@@ -655,10 +640,7 @@ impl PtyManager {
             .await??;
         }
 
-        if let (Some(cols), Some(rows)) = (
-            args.get("cols").and_then(|v| v.as_u64()),
-            args.get("rows").and_then(|v| v.as_u64()),
-        ) {
+        if let (Some(cols), Some(rows)) = (resize_cols, resize_rows) {
             let _ = sess
                 .master
                 .lock()
@@ -670,16 +652,6 @@ impl PtyManager {
                     pixel_height: 0,
                 });
         }
-
-        let wait_for_re = match args.get("wait_for").and_then(|v| v.as_str()) {
-            Some(pat) if !pat.is_empty() => Some(
-                regex::RegexBuilder::new(pat)
-                    .size_limit(2 * 1024 * 1024)
-                    .build()
-                    .map_err(|e| anyhow!("invalid wait_for regex: {e}"))?,
-            ),
-            _ => None,
-        };
 
         let mut matched_pattern = false;
         let mut idle_reached = false;
