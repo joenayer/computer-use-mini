@@ -4353,6 +4353,95 @@ await testAsync("tabs.js: rpcTabs strictly validates params fail-fast before Chr
   }
 });
 
+await testAsync("actions_nav + actions.js: rpcAct strictly validates action enum, observe, tab_id, agent_id, and force fail-fast", async () => {
+  const { validateActParams } = await import("../extension/lib/actions_nav.js");
+  const { rpcAct } = await import("../extension/lib/actions.js");
+  const prevChrome = globalThis.chrome;
+  let tabApiCalls = 0;
+  let execCalls = 0;
+
+  globalThis.chrome = {
+    tabs: {
+      get: async () => {
+        tabApiCalls += 1;
+        return { id: 1, windowId: 1, url: "https://example.com", title: "Example" };
+      },
+      query: async () => {
+        tabApiCalls += 1;
+        return [{ id: 1, windowId: 1, active: true, url: "https://example.com", title: "Example" }];
+      },
+    },
+    scripting: {
+      executeScript: async () => {
+        execCalls += 1;
+        return [{ result: { ok: true, steps: [] } }];
+      },
+    },
+  };
+
+  try {
+    const invalidCases = [
+      [{ action: "bogus" }, /act 'action' is unsupported:/],
+      [{ action: "submit" }, /act 'action' is unsupported:/],
+      [{ action: "ask_user" }, /act 'action' is unsupported:/],
+      [{ steps: [{ action: "click", ref: 1 }, { action: "bogus" }] }, /act 'steps\[1\]\.action' is unsupported:/],
+      [{ steps: [{ action: "click", ref: 1 }, { action: "ask_user" }] }, /act 'steps\[1\]\.action' is unsupported:/],
+      [{ action: "click", observe: "" }, /act 'observe' must be a boolean or one of: diff, semantic, hybrid/],
+      [{ action: "click", observe: "   " }, /act 'observe' must be a boolean or one of: diff, semantic, hybrid/],
+      [{ action: "click", observe: "visual" }, /act 'observe' must be a boolean or one of: diff, semantic, hybrid/],
+      [{ action: "click", observe: 123 }, /act 'observe' must be a boolean or one of: diff, semantic, hybrid/],
+      [{ action: "click", observe: [] }, /act 'observe' must be a boolean or one of: diff, semantic, hybrid/],
+      [{ action: "click", observe: {} }, /act 'observe' must be a boolean or one of: diff, semantic, hybrid/],
+      [{ action: "click", tab_id: "" }, /act 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ action: "click", tab_id: "   " }, /act 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ action: "click", tab_id: -1 }, /act 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ action: "click", tab_id: 1.5 }, /act 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ action: "click", tab_id: true }, /act 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ action: "click", tab_id: [] }, /act 'tab_id' must be a non-empty string or non-negative integer/],
+      [{ action: "click", agent_id: 42 }, /act 'agent_id' must be a string/],
+      [{ action: "click", agent_id: true }, /act 'agent_id' must be a string/],
+      [{ action: "click", agent_id: {} }, /act 'agent_id' must be a string/],
+      [{ action: "click", force: "true" }, /act 'force' must be a boolean/],
+      [{ action: "click", force: 1 }, /act 'force' must be a boolean/],
+      [{ steps: [{ action: "click", ref: 1 }, { action: "hover", ref: 2, force: "yes" }] }, /act 'steps\[1\]\.force' must be a boolean/],
+      [{ steps: [{ action: "click", ref: 1 }, { action: "hover", ref: 2, force: 0 }] }, /act 'steps\[1\]\.force' must be a boolean/],
+    ];
+
+    for (const [badParams, pattern] of invalidCases) {
+      assert.throws(() => validateActParams(badParams), pattern);
+      await assert.rejects(() => rpcAct(badParams), pattern);
+    }
+
+    assert.equal(tabApiCalls, 0, "invalid rpcAct params must fail fast before resolveTab");
+    assert.equal(execCalls, 0, "invalid rpcAct params must fail fast before executeScript");
+
+    const rawSingle = {
+      action: "  CLICK ",
+      observe: " HYBRID ",
+      tab_id: 42,
+      agent_id: "agent-1",
+      force: true,
+    };
+    const normSingle = validateActParams(rawSingle);
+    assert.equal(normSingle.length, 1);
+    assert.equal(normSingle[0].action, "click");
+    assert.equal(rawSingle.action, "  CLICK ", "validateActParams must not mutate caller input");
+
+    const normBatch = validateActParams({
+      observe: false,
+      tab_id: " tab-9 ",
+      steps: [
+        { action: " Navigate ", url: "https://example.com" },
+        { action: "WAIT_FOR", selector: "#done", force: false },
+      ],
+    });
+    assert.equal(normBatch[0].action, "navigate");
+    assert.equal(normBatch[1].action, "wait_for");
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

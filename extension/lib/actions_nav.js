@@ -214,6 +214,80 @@ function isRetryableActionabilityFailure(stepRes) {
   );
 }
 
+const SUPPORTED_ACT_ACTIONS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "hover",
+  "drag",
+  "fill",
+  "type",
+  "press_key",
+  "select",
+  "upload",
+  "dialog",
+  "scroll",
+  "wait_ms",
+  "navigate",
+  "wait_for",
+  "emulate",
+  "block_urls",
+]);
+
+const SUPPORTED_ACT_ACTIONS_LIST =
+  "click, double_click, right_click, hover, drag, fill, type, press_key, select, upload, dialog, scroll, wait_ms, navigate, wait_for, emulate, block_urls";
+
+const SUPPORTED_ACT_OBSERVE_MODES = new Set(["diff", "semantic", "hybrid"]);
+
+function validateOptionalBoolField(obj, key, label) {
+  const value = obj[key];
+  if (value !== undefined && value !== null && typeof value !== "boolean") {
+    throw new Error(`act '${label}' must be a boolean`);
+  }
+}
+
+function validateActObserve(params) {
+  const value = params.observe;
+  if (value === undefined || value === null || typeof value === "boolean") {
+    return;
+  }
+  if (typeof value === "string") {
+    const mode = value.trim().toLowerCase();
+    if (SUPPORTED_ACT_OBSERVE_MODES.has(mode)) {
+      return;
+    }
+  }
+  throw new Error("act 'observe' must be a boolean or one of: diff, semantic, hybrid");
+}
+
+function validateActTabId(params) {
+  const value = params.tab_id;
+  if (value === undefined || value === null) return;
+  if (typeof value === "string" && value.trim() !== "") return;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return;
+  throw new Error("act 'tab_id' must be a non-empty string or non-negative integer");
+}
+
+function validateActAgentId(params) {
+  const value = params.agent_id;
+  if (value !== undefined && value !== null && typeof value !== "string") {
+    throw new Error("act 'agent_id' must be a string");
+  }
+}
+
+function normalizeActStep(step, actionLabel) {
+  if (typeof step.action !== "string" || step.action.trim() === "") {
+    throw new Error(`act '${actionLabel}' must be a non-empty string`);
+  }
+  const normalized = step.action.trim().toLowerCase();
+  if (!SUPPORTED_ACT_ACTIONS.has(normalized)) {
+    throw new Error(
+      `act '${actionLabel}' is unsupported: '${normalized}'; supported: ${SUPPORTED_ACT_ACTIONS_LIST}`
+    );
+  }
+  return { ...step, action: normalized };
+}
+
 function validateActParams(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("act params must be an object");
@@ -225,10 +299,16 @@ function validateActParams(params) {
   ) {
     throw new Error("act 'stop_on_error' must be a boolean");
   }
+  validateOptionalBoolField(params, "force", "force");
+  validateActObserve(params);
+  validateActTabId(params);
+  validateActAgentId(params);
+
   if (params.steps !== undefined && params.steps !== null) {
     if (!Array.isArray(params.steps) || params.steps.length === 0) {
       throw new Error("act 'steps' must be a non-empty array");
     }
+    const normalizedSteps = [];
     for (let i = 0; i < params.steps.length; i += 1) {
       const step = params.steps[i];
       if (!step || typeof step !== "object" || Array.isArray(step)) {
@@ -244,13 +324,15 @@ function validateActParams(params) {
       ) {
         throw new Error(`act 'steps[${i}].stop_on_error' must be a boolean`);
       }
+      validateOptionalBoolField(step, "force", `steps[${i}].force`);
+      normalizedSteps.push(normalizeActStep(step, `steps[${i}].action`));
     }
-    return params.steps;
+    return normalizedSteps;
   }
   if (typeof params.action !== "string" || params.action.trim() === "") {
     throw new Error("act 'action' must be a non-empty string");
   }
-  return [params];
+  return [normalizeActStep(params, "action")];
 }
 
 function shouldStopOnError(step, params) {
