@@ -1,4 +1,4 @@
-use super::expand_path;
+use super::{expand_path, validate};
 use anyhow::{anyhow, Result};
 use ignore::WalkBuilder;
 use regex::{Regex, RegexBuilder};
@@ -76,38 +76,24 @@ fn glob_to_regex(glob: &str) -> Result<Regex> {
 pub async fn fs_search(args: &Value, perms: &crate::policy::PermissionSet) -> Result<Value> {
     let started = std::time::Instant::now();
     let perms = perms.clone();
-    let root = expand_path(args.get("path").and_then(|v| v.as_str()).unwrap_or("."));
-    let pattern = args
-        .get("pattern")
-        .and_then(|v| v.as_str())
+    let root = expand_path(validate::opt_nonempty_str(args, "path", "fs_search")?.unwrap_or("."));
+    let pattern = validate::opt_str(args, "pattern", "fs_search")?
         .ok_or_else(|| anyhow!("missing 'pattern'"))?
         .to_string();
-    let mode = args
-        .get("mode")
-        .and_then(|v| v.as_str())
+    let mode = validate::opt_str(args, "mode", "fs_search")?
+        .map(str::trim)
         .unwrap_or("content")
         .to_string();
-    let ignore_case = args
-        .get("ignore_case")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let literal = args
-        .get("literal")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let include_hidden = args
-        .get("include_hidden")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let max_results = (args
-        .get("max_results")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(100) as usize)
-        .min(2_000);
-    let file_glob = args
-        .get("glob")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+    if !matches!(mode.as_str(), "content" | "files") {
+        return Err(anyhow!(
+            "unknown fs_search mode '{mode}'; use 'content' or 'files'"
+        ));
+    }
+    let ignore_case = validate::opt_bool(args, "ignore_case", true, "fs_search")?;
+    let literal = validate::opt_bool(args, "literal", false, "fs_search")?;
+    let include_hidden = validate::opt_bool(args, "include_hidden", false, "fs_search")?;
+    let max_results = validate::opt_u64(args, "max_results", 100, "fs_search")?.min(2_000) as usize;
+    let file_glob = validate::opt_nonempty_str(args, "glob", "fs_search")?.map(str::to_string);
 
     if pattern.is_empty() {
         return Err(anyhow!(
@@ -306,20 +292,10 @@ fn list_dir_recursive(
 
 pub async fn fs_list(args: &Value, perms: &crate::policy::PermissionSet) -> Result<Value> {
     let perms = perms.clone();
-    let path = expand_path(args.get("path").and_then(|v| v.as_str()).unwrap_or("."));
-    let depth = args
-        .get("depth")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(2)
-        .min(6) as usize;
-    let max_items = args
-        .get("max_items")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(200) as usize;
-    let include_hidden = args
-        .get("include_hidden")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let path = expand_path(validate::opt_nonempty_str(args, "path", "fs_list")?.unwrap_or("."));
+    let depth = validate::opt_u64(args, "depth", 2, "fs_list")?.min(6) as usize;
+    let max_items = validate::opt_u64(args, "max_items", 200, "fs_list")?.min(10_000) as usize;
+    let include_hidden = validate::opt_bool(args, "include_hidden", false, "fs_list")?;
 
     tokio::task::spawn_blocking(move || -> Result<Value> {
         if !path.exists() {
@@ -634,6 +610,123 @@ mod tests {
                 .contains("'pattern' must not be empty (use fs_list to browse files)"),
             "unexpected error: {err}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_search_and_list_reject_invalid_parameter_types() {
+        let dir = std::env::temp_dir().join(format!("cum_srch_val_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let perms = crate::policy::PermissionSet::from_preset("full");
+
+        for (case, args, expect) in [
+            (
+                "fs_search unknown mode",
+                json!({"path": dir.to_string_lossy(), "pattern": "x", "mode": "typo"}),
+                "unknown fs_search mode 'typo'",
+            ),
+            (
+                "fs_search non-string mode",
+                json!({"path": dir.to_string_lossy(), "pattern": "x", "mode": 123}),
+                "'mode' must be a string",
+            ),
+            (
+                "fs_search non-bool ignore_case",
+                json!({"path": dir.to_string_lossy(), "pattern": "x", "ignore_case": "false"}),
+                "'ignore_case' must be a boolean",
+            ),
+            (
+                "fs_search non-bool literal",
+                json!({"path": dir.to_string_lossy(), "pattern": "x", "literal": "true"}),
+                "'literal' must be a boolean",
+            ),
+            (
+                "fs_search non-bool include_hidden",
+                json!({"path": dir.to_string_lossy(), "pattern": "x", "include_hidden": 1}),
+                "'include_hidden' must be a boolean",
+            ),
+            (
+                "fs_search negative max_results",
+                json!({"path": dir.to_string_lossy(), "pattern": "x", "max_results": -5}),
+                "'max_results' must be a non-negative integer",
+            ),
+            (
+                "fs_search non-string glob",
+                json!({"path": dir.to_string_lossy(), "pattern": "x", "glob": 99}),
+                "'glob' must be a string",
+            ),
+            (
+                "fs_search blank path",
+                json!({"path": "  ", "pattern": "x"}),
+                "'path' must be a non-empty string",
+            ),
+        ] {
+            let err = fs_search(&args, &perms)
+                .await
+                .expect_err(&format!("expected error for {case}"))
+                .to_string();
+            assert!(err.contains(expect), "{case}: got {err}");
+        }
+
+        for (case, args, expect) in [
+            (
+                "fs_list negative depth",
+                json!({"path": dir.to_string_lossy(), "depth": -1}),
+                "'depth' must be a non-negative integer",
+            ),
+            (
+                "fs_list non-int max_items",
+                json!({"path": dir.to_string_lossy(), "max_items": "50"}),
+                "'max_items' must be a non-negative integer",
+            ),
+            (
+                "fs_list non-bool include_hidden",
+                json!({"path": dir.to_string_lossy(), "include_hidden": "true"}),
+                "'include_hidden' must be a boolean",
+            ),
+            (
+                "fs_list blank path",
+                json!({"path": "   "}),
+                "'path' must be a non-empty string",
+            ),
+        ] {
+            let err = fs_list(&args, &perms)
+                .await
+                .expect_err(&format!("expected error for {case}"))
+                .to_string();
+            assert!(err.contains(expect), "{case}: got {err}");
+        }
+
+        // Trimmed mode & explicit null defaults must succeed
+        let ok_search = fs_search(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "pattern": ".*",
+                "mode": " files ",
+                "ignore_case": null,
+                "literal": null,
+                "include_hidden": null,
+                "max_results": null,
+                "glob": null
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_search["mode"], json!("files"));
+
+        let ok_list = fs_list(
+            &json!({
+                "path": dir.to_string_lossy(),
+                "depth": null,
+                "max_items": null,
+                "include_hidden": null
+            }),
+            &perms,
+        )
+        .await
+        .unwrap();
+        assert!(ok_list["entries"].is_array());
         let _ = fs::remove_dir_all(&dir);
     }
 }

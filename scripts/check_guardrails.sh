@@ -4040,9 +4040,164 @@ else
   fail "74/74: shell_exec & PTY fail-fast parameter validation check failed"
 fi
 
+# 75. fs_ops fail-fast parameter validation & READ_ONLY policy fail-closed parity (Beta 30)
+if FS_VALIDATION_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def strip_rust_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    return re.sub(r"//[^\n]*", "", src)
+
+def extract_brace_block(src: str, marker: str) -> str:
+    idx = src.find(marker)
+    if idx < 0:
+        return ""
+    start = src.find("{", idx)
+    if start < 0:
+        return ""
+    depth = 0
+    for pos in range(start, len(src)):
+        ch = src[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start:pos + 1]
+    return ""
+
+val_rs = strip_rust_comments(pathlib.Path("src/fs_ops/validate.rs").read_text())
+mod_rs = strip_rust_comments(pathlib.Path("src/fs_ops/mod.rs").read_text())
+read_rs = strip_rust_comments(pathlib.Path("src/fs_ops/read.rs").read_text())
+edit_rs = strip_rust_comments(pathlib.Path("src/fs_ops/edit.rs").read_text())
+search_rs = strip_rust_comments(pathlib.Path("src/fs_ops/search.rs").read_text())
+policy_rs = strip_rust_comments(pathlib.Path("src/policy/eval.rs").read_text())
+
+errors = []
+
+for fn_name in (
+    "fn opt_bool(",
+    "fn opt_u64(",
+    "fn opt_i64(",
+    "fn opt_str<",
+    "fn opt_nonempty_str<",
+    "fn req_nonempty_str<",
+    "fn opt_nonempty_string_array(",
+):
+    if fn_name not in val_rs:
+        errors.append(f"src/fs_ops/validate.rs missing `{fn_name}`")
+
+for needle in (
+    'validate::opt_str(args, "action", "fs_write")?',
+    'validate::opt_bool(args, "confirm_destructive", false, "fs_write")?',
+    'validate::req_nonempty_str(args, "path", "fs_write")?',
+    'validate::opt_str(args, "content", "fs_write")?',
+    'validate::opt_nonempty_str(args, "destination", "fs_write")?',
+):
+    if needle not in mod_rs:
+        errors.append(f"src/fs_ops/mod.rs missing `{needle}`")
+
+for needle in (
+    'super::validate::opt_i64(args, "offset", 0, "fs_read")?',
+    'super::validate::opt_u64(args, "limit", 500, "fs_read")?',
+    'super::validate::opt_u64(args, "max_chars", 32_000, "fs_read")?',
+    'super::validate::opt_str(args, "mode", "fs_read")?',
+    'super::validate::opt_nonempty_str(args, "url", "fs_read")?',
+    'super::validate::opt_nonempty_string_array(args, "paths", "fs_read")?',
+    'super::validate::opt_nonempty_str(args, "path", "fs_read")?',
+):
+    if needle not in read_rs:
+        errors.append(f"src/fs_ops/read.rs missing `{needle}`")
+
+for needle in (
+    'validate::opt_bool(args, "confirm_destructive", false, "fs_edit")?',
+    'validate::opt_nonempty_str(args, "rollback_id", "fs_edit")?',
+    'validate::opt_bool(args, "dry_run", false, "fs_edit")?',
+    'validate::opt_nonempty_str(args, "path", "fs_edit")?',
+    'validate::opt_bool(args, "replace_all", false, "fs_edit")?',
+    'validate::opt_str(args, "old_string", "fs_edit")?',
+    'validate::opt_str(args, "new_string", "fs_edit")?',
+    'validate::opt_u64(args, "expected_replacements", 1, "fs_edit")?',
+    "if !edit.is_object()",
+    'validate::opt_nonempty_str(edit, "path", &ctx)?',
+    'validate::opt_str(edit, "old_string", &ctx)?',
+    'validate::opt_str(edit, "new_string", &ctx)?',
+    'validate::opt_u64(edit, "expected_replacements", 1, &ctx)?',
+    'validate::opt_bool(edit, "replace_all", default_replace_all, &ctx)?',
+):
+    if needle not in edit_rs:
+        errors.append(f"src/fs_ops/edit.rs missing `{needle}`")
+
+for needle in (
+    'validate::opt_nonempty_str(args, "path", "fs_search")?',
+    'validate::opt_str(args, "pattern", "fs_search")?',
+    'validate::opt_str(args, "mode", "fs_search")?',
+    'matches!(mode.as_str(), "content" | "files")',
+    'validate::opt_bool(args, "ignore_case", true, "fs_search")?',
+    'validate::opt_bool(args, "literal", false, "fs_search")?',
+    'validate::opt_bool(args, "include_hidden", false, "fs_search")?',
+    'validate::opt_u64(args, "max_results", 100, "fs_search")?.min(2_000) as usize',
+    'validate::opt_nonempty_str(args, "glob", "fs_search")?',
+    'validate::opt_nonempty_str(args, "path", "fs_list")?',
+    'validate::opt_u64(args, "depth", 2, "fs_list")?.min(6) as usize',
+    'validate::opt_u64(args, "max_items", 200, "fs_list")?.min(10_000) as usize',
+    'validate::opt_bool(args, "include_hidden", false, "fs_list")?',
+):
+    if needle not in search_rs:
+        errors.append(f"src/fs_ops/search.rs missing `{needle}`")
+
+for marker, default_val in (
+    ('"browser_tabs" =>', '"list".to_string()'),
+    ('"browser_inspect" =>', '"text".to_string()'),
+):
+    blk = extract_brace_block(policy_rs, marker)
+    if not blk:
+        errors.append(f"src/policy/eval.rs missing `{marker}` block")
+    else:
+        for needle in (
+            f"None | Some(Value::Null) => {default_val}",
+            "Some(Value::String(s)) => s.trim().to_ascii_lowercase()",
+            "Some(_) => String::new()",
+        ):
+            if needle not in blk:
+                errors.append(f"src/policy/eval.rs `{marker}` block missing `{needle}`")
+
+fs_edit_blk = extract_brace_block(policy_rs, '"fs_edit" =>')
+if (
+    not fs_edit_blk
+    or 'matches!(args.get("rollback_id"), None | Some(Value::Null))' not in fs_edit_blk
+    or '.get("dry_run")' not in fs_edit_blk
+    or '.and_then(|v| v.as_bool())' not in fs_edit_blk
+):
+    errors.append('src/policy/eval.rs `"fs_edit" =>` block must treat null rollback_id safely and require exact bool dry_run')
+
+net_fetch_blk = extract_brace_block(policy_rs, "if !perms.allow_network_fetch")
+if (
+    not net_fetch_blk
+    or ".map(|s| s.trim().to_ascii_lowercase())" not in net_fetch_blk
+    or '== Some("fast_fetch")' not in net_fetch_blk
+):
+    errors.append("src/policy/eval.rs `if !perms.allow_network_fetch` block must enforce case-insensitive trimmed fast_fetch network fetch gate")
+
+fs_list_blk = extract_brace_block(policy_rs, 'if tool == "fs_list"')
+if not fs_list_blk or "if let Some(cur) = v.as_u64()" not in fs_list_blk:
+    errors.append('src/policy/eval.rs `if tool == "fs_list"` block must preserve invalid non-u64 depth values')
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("all-5 fs_ops tools fail-fast param validation & fail-closed READ_ONLY policy parity verified")
+PY
+)"; then
+  pass "75/75: fs_ops fail-fast parameter validation & policy parity ($FS_VALIDATION_OUT)"
+else
+  fail "75/75: fs_ops fail-fast parameter validation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 74 guardrails PASSED."
+echo "All 75 guardrails PASSED."
 
