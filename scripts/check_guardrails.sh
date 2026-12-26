@@ -4438,9 +4438,63 @@ else
   fail "77/77: MCP dispatch, system_info & prompts/get fail-fast validation check failed"
 fi
 
+# ── 78. Canonical preset parity, custom perm normalization & guard-test sudo parity (Beta 33) ─
+if PRESET_GUARD_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+pol_mod = pathlib.Path("src/policy/mod.rs").read_text(encoding="utf-8")
+pol_persist = pathlib.Path("src/policy/persist.rs").read_text(encoding="utf-8")
+handlers = pathlib.Path("src/admin_ui/handlers.rs").read_text(encoding="utf-8")
+route_tests = pathlib.Path("src/admin_ui/tests_routes.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "pub const KNOWN_PRESETS: &[&str] = &[",
+    "\"browser-desktop\",",
+    "pub fn is_known_preset(preset: &str) -> bool",
+):
+    if needle not in pol_mod:
+        errors.append(f"src/policy/mod.rs missing `{needle}`")
+
+for needle in (
+    "let preset = preset.trim().to_ascii_lowercase();",
+    "if !super::is_known_preset(&preset)",
+    "perms.normalize_for_preset(&preset);",
+):
+    if needle not in pol_persist:
+        errors.append(f"src/policy/persist.rs missing `{needle}`")
+
+for needle in (
+    "if value.trim().is_empty()",
+    "crate::shell::contains_sudo_word(value)",
+    "(!perms.allow_sudo || shell_level == ToolLevel::Scoped)",
+    "if !crate::policy::is_known_preset(&preset)",
+):
+    if needle not in handlers:
+        errors.append(f"src/admin_ui/handlers.rs missing `{needle}`")
+
+for needle in (
+    "async fn admin_preset_and_agent_creation_support_browser_desktop_and_normalize_custom_perms()",
+    "async fn admin_guard_test_enforces_sudo_policy_and_rejects_empty_value()",
+):
+    if needle not in route_tests:
+        errors.append(f"src/admin_ui/tests_routes.rs missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("canonical KNOWN_PRESETS (incl. browser-desktop), custom perms normalization & guard-test sudo parity verified")
+PY
+)"; then
+  pass "78/78: canonical preset parity & admin guard-test sudo parity ($PRESET_GUARD_OUT)"
+else
+  fail "78/78: canonical preset parity & admin guard-test sudo parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 77 guardrails PASSED."
+echo "All 78 guardrails PASSED."
 
