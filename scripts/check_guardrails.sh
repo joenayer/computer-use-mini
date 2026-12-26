@@ -4717,9 +4717,42 @@ else
   fail "83/83: secret_io hardening & doctor semantic policy validation check failed"
 fi
 
+# ── 84. TOML array-of-tables boundary & control-char injection hardening (Beta 39) ────
+if TOML_HARDEN_84_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+toml_mod = pathlib.Path("src/cli_mcp_toml.rs").read_text(encoding="utf-8")
+write_tests = pathlib.Path("src/cli_mcp_write_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "fn find_closing_double_bracket(",
+    "fn is_toml_table_boundary(",
+    "is_toml_table_boundary(line)",
+    "c.is_whitespace() || c.is_control()",
+    "server_name.chars().any(char::is_control)",
+):
+    if needle not in toml_mod:
+        errors.append(f"src/cli_mcp_toml.rs missing `{needle}`")
+
+if "fn codex_toml_preserves_array_of_tables_and_rejects_control_char_injection()" not in write_tests:
+    errors.append("src/cli_mcp_write_tests.rs missing `codex_toml_preserves_array_of_tables_and_rejects_control_char_injection`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("TOML [[array_of_tables]] boundary & control-char injection hardening verified")
+PY
+)"; then
+  pass "84/84: TOML array-of-tables boundary & control-char injection hardening ($TOML_HARDEN_84_OUT)"
+else
+  fail "84/84: TOML array-of-tables boundary & control-char injection hardening check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 83 guardrails PASSED."
+echo "All 84 guardrails PASSED."
 
