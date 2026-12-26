@@ -4567,6 +4567,142 @@ await testAsync("inspect.js + snapshot.js: rpcInspect, rpcEval, and rpcSnapshot 
   }
 });
 
+await testAsync("state.js + all 5 browser RPCs: validate transport and profile fail-fast", async () => {
+  const { validateTabsParams, rpcTabs } = await import("../extension/lib/tabs.js");
+  const { validateActParams } = await import("../extension/lib/actions_nav.js");
+  const { rpcAct } = await import("../extension/lib/actions.js");
+  const { validateInspectParams, rpcInspect, validateEvalParams, rpcEval } = await import(
+    "../extension/lib/inspect.js"
+  );
+  const { validateSnapshotParams, rpcSnapshot } = await import("../extension/lib/snapshot.js");
+  const prevChrome = globalThis.chrome;
+  let apiCalls = 0;
+
+  globalThis.chrome = {
+    tabs: {
+      get: async () => {
+        apiCalls += 1;
+        return { id: 1, windowId: 1, url: "https://example.com", title: "Example" };
+      },
+      query: async () => {
+        apiCalls += 1;
+        return [{ id: 1, windowId: 1, active: true, url: "https://example.com", title: "Example" }];
+      },
+    },
+    scripting: {
+      executeScript: async () => {
+        apiCalls += 1;
+        return [{ result: { ok: true } }];
+      },
+    },
+  };
+
+  try {
+    const badTransports = ["", "   ", "ext", "ws", 123, true, [], {}];
+    const badProfiles = ["", "   ", "admin", "guest", 123, false, [], {}];
+
+    for (const badT of badTransports) {
+      assert.throws(
+        () => validateTabsParams({ action: "list", transport: badT }),
+        /tabs 'transport' must be one of: auto, extension, cdp/
+      );
+      await assert.rejects(
+        () => rpcTabs({ action: "list", transport: badT }),
+        /tabs 'transport' must be one of: auto, extension, cdp/
+      );
+      assert.throws(
+        () => validateActParams({ action: "click", ref: 1, transport: badT }),
+        /act 'transport' must be one of: auto, extension, cdp/
+      );
+      await assert.rejects(
+        () => rpcAct({ action: "click", ref: 1, transport: badT }),
+        /act 'transport' must be one of: auto, extension, cdp/
+      );
+      assert.throws(
+        () => validateEvalParams({ expression: "1+1", transport: badT }),
+        /eval 'transport' must be one of: auto, extension, cdp/
+      );
+      await assert.rejects(
+        () => rpcEval({ expression: "1+1", transport: badT }),
+        /eval 'transport' must be one of: auto, extension, cdp/
+      );
+      assert.throws(
+        () => validateInspectParams({ mode: "text", transport: badT }),
+        /inspect 'transport' must be one of: auto, extension, cdp/
+      );
+      await assert.rejects(
+        () => rpcInspect({ mode: "text", transport: badT }),
+        /inspect 'transport' must be one of: auto, extension, cdp/
+      );
+      assert.throws(
+        () => validateSnapshotParams({ mode: "semantic", transport: badT }),
+        /snapshot 'transport' must be one of: auto, extension, cdp/
+      );
+      await assert.rejects(
+        () => rpcSnapshot({ mode: "semantic", transport: badT }),
+        /snapshot 'transport' must be one of: auto, extension, cdp/
+      );
+    }
+
+    for (const badP of badProfiles) {
+      assert.throws(
+        () => validateTabsParams({ action: "list", profile: badP }),
+        /tabs 'profile' must be one of: auto, user, agent/
+      );
+      await assert.rejects(
+        () => rpcTabs({ action: "list", profile: badP }),
+        /tabs 'profile' must be one of: auto, user, agent/
+      );
+      assert.throws(
+        () => validateActParams({ action: "click", ref: 1, profile: badP }),
+        /act 'profile' must be one of: auto, user, agent/
+      );
+      await assert.rejects(
+        () => rpcAct({ action: "click", ref: 1, profile: badP }),
+        /act 'profile' must be one of: auto, user, agent/
+      );
+      assert.throws(
+        () => validateEvalParams({ expression: "1+1", profile: badP }),
+        /eval 'profile' must be one of: auto, user, agent/
+      );
+      await assert.rejects(
+        () => rpcEval({ expression: "1+1", profile: badP }),
+        /eval 'profile' must be one of: auto, user, agent/
+      );
+      assert.throws(
+        () => validateInspectParams({ mode: "text", profile: badP }),
+        /inspect 'profile' must be one of: auto, user, agent/
+      );
+      await assert.rejects(
+        () => rpcInspect({ mode: "text", profile: badP }),
+        /inspect 'profile' must be one of: auto, user, agent/
+      );
+      assert.throws(
+        () => validateSnapshotParams({ mode: "semantic", profile: badP }),
+        /snapshot 'profile' must be one of: auto, user, agent/
+      );
+      await assert.rejects(
+        () => rpcSnapshot({ mode: "semantic", profile: badP }),
+        /snapshot 'profile' must be one of: auto, user, agent/
+      );
+    }
+
+    assert.equal(apiCalls, 0, "invalid transport/profile must fail fast before any Chrome API call");
+
+    for (const okT of [undefined, null, "auto", " AUTO ", "extension", "Extension", "cdp", " CDP "]) {
+      for (const okP of [undefined, null, "auto", " AUTO ", "user", "User", "agent", " AGENT "]) {
+        assert.doesNotThrow(() => validateTabsParams({ action: "list", transport: okT, profile: okP }));
+        assert.doesNotThrow(() => validateActParams({ action: "click", ref: 1, transport: okT, profile: okP }));
+        assert.doesNotThrow(() => validateEvalParams({ expression: "1+1", transport: okT, profile: okP }));
+        assert.doesNotThrow(() => validateInspectParams({ mode: "text", transport: okT, profile: okP }));
+        assert.doesNotThrow(() => validateSnapshotParams({ mode: "semantic", transport: okT, profile: okP }));
+      }
+    }
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

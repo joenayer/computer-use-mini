@@ -105,6 +105,8 @@ pub(super) fn validate_act_request(args: &Value) -> Result<Vec<Value>> {
     if !args.is_object() {
         return Err(anyhow!("act params must be an object"));
     }
+    let _ = super::validate_optional_transport(args, "act")?;
+    let _ = super::validate_optional_profile(args, "act")?;
     validate_optional_bool_field(args, "stop_on_error", "stop_on_error")?;
     validate_optional_bool_field(args, "force", "force")?;
     validate_act_observe(args)?;

@@ -387,6 +387,8 @@ pub(super) fn validate_eval_request(args: &Value) -> Result<EvalRequest> {
     let Some(obj) = args.as_object() else {
         return Err(anyhow!("eval params must be an object"));
     };
+    let _ = super::validate_optional_transport(args, "eval")?;
+    let _ = super::validate_optional_profile(args, "eval")?;
     let _ = super::validate_optional_tab_id(args, "eval")?;
     super::validate_optional_agent_id(args, "eval")?;
     if let Some(raw_url) = obj.get("fetch_url").filter(|v| !v.is_null()) {

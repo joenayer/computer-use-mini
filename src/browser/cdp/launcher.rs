@@ -337,10 +337,7 @@ impl BrowserEngine {
     }
 
     pub(in crate::browser) async fn resolve_profile(&self, args: &Value) -> Result<ActiveProfile> {
-        let req = args
-            .get("profile")
-            .and_then(|v| v.as_str())
-            .unwrap_or("auto");
+        let req = super::super::validate_optional_profile(args, "browser")?;
         {
             let cache = self.cached_profile.lock().await;
             if let Some((ref cached_req, ref profile, ts)) = *cache {

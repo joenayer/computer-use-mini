@@ -69,6 +69,8 @@ pub(super) fn validate_tabs_request(args: &Value) -> Result<TabsRequest> {
     let Some(obj) = args.as_object() else {
         return Err(anyhow!("tabs params must be an object"));
     };
+    let _ = super::super::validate_optional_transport(args, "tabs")?;
+    let _ = super::super::validate_optional_profile(args, "tabs")?;
 
     let action = match obj.get("action") {
         None | Some(Value::Null) => "list".to_string(),

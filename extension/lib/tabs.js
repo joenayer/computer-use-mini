@@ -8,6 +8,8 @@ import {
   pendingAgentWindows,
   persistSessionControlState,
   tabVisualMeta,
+  validateOptionalTransport,
+  validateOptionalProfile,
 } from "./state.js";
 import { persistAgentWindows } from "./transport.js";
 import {
@@ -316,6 +318,8 @@ function validateTabsParams(params = {}) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("tabs params must be an object");
   }
+  validateOptionalTransport(params, "tabs");
+  validateOptionalProfile(params, "tabs");
 
   let action = "list";
   if (params.action !== undefined && params.action !== null) {

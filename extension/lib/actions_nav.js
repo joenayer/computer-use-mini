@@ -1,6 +1,11 @@
 // Navigation-safe script execution and SPA auto-wait classification helpers for rpcAct.
 
-import { activeDialogs, logIgnored } from "./state.js";
+import {
+  activeDialogs,
+  logIgnored,
+  validateOptionalTransport,
+  validateOptionalProfile,
+} from "./state.js";
 import { probeDialogViaDebugger } from "./debugger.js";
 import { waitForTabComplete } from "./tabs.js";
 
@@ -292,6 +297,8 @@ function validateActParams(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("act params must be an object");
   }
+  validateOptionalTransport(params, "act");
+  validateOptionalProfile(params, "act");
   if (
     params.stop_on_error !== undefined &&
     params.stop_on_error !== null &&

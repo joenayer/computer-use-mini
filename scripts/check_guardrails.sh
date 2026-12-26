@@ -3756,9 +3756,97 @@ else
   fail "71/71: CDP/MV3 browser_eval/inspect/snapshot tab_id & agent_id fail-fast validation parity check failed"
 fi
 
+if TRANSPORT_PROFILE_PARITY_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+mod_rs = (root / "src/browser/mod.rs").read_text()
+transport_rs = (root / "src/browser/transport.rs").read_text()
+launcher_rs = (root / "src/browser/cdp/launcher.rs").read_text()
+tabs_val_rs = (root / "src/browser/tabs_validate.rs").read_text()
+act_rs = (root / "src/browser/act.rs").read_text()
+inspect_rs = (root / "src/browser/inspect.rs").read_text()
+inspect_val_rs = (root / "src/browser/inspect_validate.rs").read_text()
+snapshot_val_rs = (root / "src/browser/snapshot_validate.rs").read_text()
+state_js = (root / "extension/lib/state.js").read_text()
+tabs_js = (root / "extension/lib/tabs.js").read_text()
+actions_nav_js = (root / "extension/lib/actions_nav.js").read_text()
+inspect_js = (root / "extension/lib/inspect.js").read_text()
+snapshot_js = (root / "extension/lib/snapshot.js").read_text()
+
+errors = []
+for needle in (
+    "pub(in crate::browser) fn validate_optional_transport(",
+    "pub(in crate::browser) fn validate_optional_profile(",
+    "{tool} 'transport' must be one of: auto, extension, cdp",
+    "{tool} 'profile' must be one of: auto, user, agent",
+):
+    if needle not in mod_rs:
+        errors.append(f"src/browser/mod.rs missing `{needle}`")
+
+for needle in (
+    "match raw.trim().to_ascii_lowercase().as_str()",
+    '!profile.trim().eq_ignore_ascii_case("agent")',
+):
+    if needle not in transport_rs:
+        errors.append(f"src/browser/transport.rs missing `{needle}`")
+
+if 'super::super::validate_optional_profile(args, "browser")?' not in launcher_rs:
+    errors.append("src/browser/cdp/launcher.rs resolve_profile must use validate_optional_profile")
+
+rust_checks = [
+    ("src/browser/tabs_validate.rs", tabs_val_rs, 'validate_optional_transport(args, "tabs")?', 'validate_optional_profile(args, "tabs")?'),
+    ("src/browser/act.rs", act_rs, 'validate_optional_transport(args, "act")?', 'validate_optional_profile(args, "act")?'),
+    ("src/browser/inspect.rs", inspect_rs, 'validate_optional_transport(args, "eval")?', 'validate_optional_profile(args, "eval")?'),
+    ("src/browser/inspect_validate.rs", inspect_val_rs, 'validate_optional_transport(args, "inspect")?', 'validate_optional_profile(args, "inspect")?'),
+    ("src/browser/snapshot_validate.rs", snapshot_val_rs, 'validate_optional_transport(args, "snapshot")?', 'validate_optional_profile(args, "snapshot")?'),
+]
+for fname, src, n1, n2 in rust_checks:
+    if n1 not in src:
+        errors.append(f"{fname} missing `{n1}`")
+    if n2 not in src:
+        errors.append(f"{fname} missing `{n2}`")
+
+for needle in (
+    "function validateOptionalTransport(params, tool)",
+    "function validateOptionalProfile(params, tool)",
+    "  validateOptionalTransport,",
+    "  validateOptionalProfile,",
+    "${tool} 'transport' must be one of: auto, extension, cdp",
+    "${tool} 'profile' must be one of: auto, user, agent",
+):
+    if needle not in state_js:
+        errors.append(f"extension/lib/state.js missing `{needle}`")
+
+js_checks = [
+    ("extension/lib/tabs.js", tabs_js, 'validateOptionalTransport(params, "tabs");', 'validateOptionalProfile(params, "tabs");'),
+    ("extension/lib/actions_nav.js", actions_nav_js, 'validateOptionalTransport(params, "act");', 'validateOptionalProfile(params, "act");'),
+    ("extension/lib/inspect.js", inspect_js, 'validateOptionalTransport(params, "inspect");', 'validateOptionalProfile(params, "inspect");'),
+    ("extension/lib/inspect.js", inspect_js, 'validateOptionalTransport(params, "eval");', 'validateOptionalProfile(params, "eval");'),
+    ("extension/lib/snapshot.js", snapshot_js, 'validateOptionalTransport(params, "snapshot");', 'validateOptionalProfile(params, "snapshot");'),
+]
+for fname, src, n1, n2 in js_checks:
+    if n1 not in src:
+        errors.append(f"{fname} missing `{n1}`")
+    if n2 not in src:
+        errors.append(f"{fname} missing `{n2}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 all-5 browser tools transport & profile fail-fast validation + case-insensitive profile isolation verified")
+PY
+)"; then
+  pass "72/72: CDP/MV3 browser transport & profile fail-fast validation parity ($TRANSPORT_PROFILE_PARITY_OUT)"
+else
+  fail "72/72: CDP/MV3 browser transport & profile fail-fast validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 71 guardrails PASSED."
+echo "All 72 guardrails PASSED."
 
