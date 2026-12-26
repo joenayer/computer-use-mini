@@ -177,3 +177,154 @@ fn classifies_chroot_taskset_chrt_unshare_nsenter_and_flock_v2() {
     assert_eq!(super::classifier::match_long_opt("--pi", TABLE), Some(5));
     assert_eq!(super::classifier::match_long_opt("--pg", TABLE), Some(6));
 }
+
+#[test]
+fn beta51_time_prlimit_setpriv_setarch_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // GNU /usr/bin/time (+af:o:pqvV) value-taking short & abbreviated long flags
+        (
+            "/usr/bin/time -o /tmp/t.log rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/time -ao /tmp/t.log rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("/usr/bin/time -f \"%e\" git reset --hard", "git_reset_hard"),
+        (
+            "/usr/bin/time --output /tmp/t.log rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/time --ou /tmp/t.log --fo \"%e\" rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("/usr/bin/time -v -- rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/time -o/tmp/t.log rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/time --output=/tmp/t.log --format=\"%e\" rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // prlimit (+c::d::e::f::i::l::m::n::q::r::s::t::u::v::x::y::p:o:vVh)
+        ("prlimit --nofile=1024 rm -rf /tmp/foo", "recursive_delete"),
+        ("prlimit -n1024 rm -rf /tmp/foo", "recursive_delete"),
+        ("prlimit -n rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "prlimit -o RESOURCE --nofile=1024 -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "prlimit --ou RESOURCE --core=0 git push --force",
+            "git_force_push",
+        ),
+        (
+            "prlimit --verbose --as=1048576 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // setpriv (+dhV + util-linux 2.39-2.41 long options)
+        ("setpriv --no-new-privs rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "setpriv --reuid 1000 --regid 1000 --clear-groups rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "setpriv --reui 1000 --inh -all -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "setpriv --landlock-access fs --landlock-rule path-beneath:read:/tmp rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("setpriv --ptracer any git reset --hard", "git_reset_hard"),
+        (
+            "setpriv --pdeathsig keep --reset-env rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "setpriv --seccomp-filter /tmp/filter.bpf rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "setpriv --seccomp /tmp/filter.bpf rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "setpriv --seccomp-filter=/tmp/filter.bpf rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "setpriv --reuid=1000 --regid=1000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // setarch / linux32 / linux64 / uname26 (+hVv3BFILRSTXZ)
+        ("setarch x86_64 rm -rf /tmp/foo", "recursive_delete"),
+        ("setarch x86_64 -R rm -rf /tmp/foo", "recursive_delete"),
+        ("setarch -R x86_64 -v rm -rf /tmp/foo", "recursive_delete"),
+        ("setarch -R rm -rf /tmp/foo", "recursive_delete"),
+        ("setarch -R -- rm -rf /tmp/foo", "recursive_delete"),
+        ("setarch x86_64 -R -- git push --force", "git_force_push"),
+        (
+            "setarch aarch64 --addr-no-randomize rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("linux32 -R rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "linux64 --addr-no-randomize git reset --hard",
+            "git_reset_hard",
+        ),
+        ("uname26 -v -- rm -rf /tmp/foo", "recursive_delete"),
+        ("linux32 -p 1234 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "linux32 --pid 1234 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("linux64 -p1234 git reset --hard", "git_reset_hard"),
+        ("uname26 --pid=1234 rm -rf /tmp/foo", "recursive_delete"),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + non-exec inspection modes must NOT false-positive
+    for safe_cmd in [
+        "/usr/bin/time -o /tmp/t.log -f \"%e\" ls -la",
+        "prlimit -p 1234",
+        "prlimit -p1234",
+        "prlimit --pid 1234 --output RESOURCE,SOFT,HARD",
+        "prlimit --nofile=1024 ls -la",
+        "setpriv -d",
+        "setpriv --dump",
+        "setpriv --list-caps",
+        "setpriv --reuid 1000 --regid 1000 ls -la",
+        "setarch --list",
+        "setarch --show",
+        "setarch --show=0",
+        "setarch -p 1234 --show",
+        "setarch --pid 1234 --show rm -rf /tmp/foo",
+        "setarch --pid=1234 --show",
+        "setarch -h rm -rf /tmp/foo",
+        "setarch -V rm -rf /tmp/foo",
+        "setarch --list rm -rf /tmp/foo",
+        "setarch --show rm -rf /tmp/foo",
+        "setarch x86_64 -R ls -la",
+        "linux32 -R ls -la",
+        "linux32 -p 1234 --show rm -rf /tmp/foo",
+        "linux32 --list rm -rf /tmp/foo",
+        "linux64 ls -la",
+        "linux64 -h rm -rf /tmp/foo",
+        "uname26 ls -la",
+        "uname26 -V rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

@@ -317,7 +317,7 @@ fn unwrap_command_segment(seg: &[String]) -> Option<(String, &[String])> {
                 return Some((base, &seg[idx + 1..]));
             }
             "env" | "command" | "nohup" | "exec" | "sudo" | "doas" | "nice" | "time" | "setsid"
-            | "stdbuf" | "ionice" | "unshare" | "nsenter" => {
+            | "stdbuf" | "ionice" | "unshare" | "nsenter" | "prlimit" | "setpriv" => {
                 idx += 1;
                 while idx < seg.len() && seg[idx].starts_with('-') {
                     let flag = seg[idx].as_str();
