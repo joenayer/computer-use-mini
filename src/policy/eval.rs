@@ -191,6 +191,7 @@ fn enforce_tool_policy_inner(
                 let sub_tool = call
                     .get("tool")
                     .and_then(|v| v.as_str())
+                    .map(str::trim)
                     .unwrap_or("")
                     .to_string();
                 if sub_tool == "batch" {
@@ -210,7 +211,7 @@ fn enforce_tool_policy_inner(
                     } else {
                         perms
                     };
-                    if let Some(sub_args) = call.get_mut("args") {
+                    if let Some(sub_args) = call.get_mut("args").filter(|v| !v.is_null()) {
                         enforce_tool_policy_inner(sub_perms, &sub_tool, sub_args, true)
                             .map_err(|e| format!("batch calls[{idx}] ({sub_tool}): {e}"))?;
                     } else {
