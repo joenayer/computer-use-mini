@@ -4933,9 +4933,43 @@ else
   fail "89/89: Recursive xargs & find -exec classification check failed"
 fi
 
+# ── 90. find -delete, strict {} + termination & GNU xargs long-option prefixes (Beta 45) ─
+if FIND_XARGS_90_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "fn xargs_long_opt_takes_value(",
+    "fn find_primary_arity(",
+    "fn find_exec_clause_end(",
+    "fn find_has_delete_primary(",
+    'if cmd == "find" && find_has_delete_primary(args)',
+    'allows_plus && tok == "+" && j > start && args[j - 1] == "{}"',
+):
+    if needle not in classifier:
+        errors.append(f"src/confirm_gate_classifier.rs missing `{needle}`")
+
+if "fn classifies_find_delete_strict_plus_and_xargs_long_prefixes()" not in confirm_tests:
+    errors.append("src/confirm_gate_tests.rs missing `classifies_find_delete_strict_plus_and_xargs_long_prefixes`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("find -delete, strict {} + termination & GNU xargs long-option prefixes verified")
+PY
+)"; then
+  pass "90/90: find -delete, strict {} + termination & GNU xargs prefixes ($FIND_XARGS_90_OUT)"
+else
+  fail "90/90: find -delete, strict {} + termination & GNU xargs prefixes check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 89 guardrails PASSED."
+echo "All 90 guardrails PASSED."
 
