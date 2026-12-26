@@ -3912,6 +3912,158 @@ await testAsync("inspect.js: rpcEval strictly validates params, fetch_url, metho
   }
 });
 
+await testAsync("snapshot.js: rpcSnapshot strictly validates params fail-fast before resolveTab", async () => {
+  const { validateSnapshotParams, rpcSnapshot } = await import("../extension/lib/snapshot.js");
+  const prevChrome = globalThis.chrome;
+  try {
+    let tabGetCalls = 0;
+    let execCalls = 0;
+    const fakeTab = { id: 822, windowId: 1, active: true, url: "https://example.com/beta22", title: "Beta22", status: "complete" };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => {
+          tabGetCalls += 1;
+          return fakeTab;
+        },
+        query: async () => {
+          tabGetCalls += 1;
+          return [fakeTab];
+        },
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          return [{ frameId: 0, result: { url: fakeTab.url, title: fakeTab.title, rows: [], blockers: [] } }];
+        },
+      },
+    };
+
+    assert.throws(() => validateSnapshotParams(undefined), /snapshot params must be an object/);
+    for (const [badParams, pattern] of [
+      [null, /snapshot params must be an object/],
+      [["semantic"], /snapshot params must be an object/],
+      ["semantic", /snapshot params must be an object/],
+      [{ mode: "screenshot" }, /snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'/],
+      [{ mode: "" }, /snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'/],
+      [{ mode: 42 }, /snapshot 'mode' must be 'semantic', 'hybrid', or 'visual'/],
+      [{ screenshot_format: "png" }, /snapshot 'screenshot_format' must be 'jpeg' or 'webp'/],
+      [{ screenshot_format: 123 }, /snapshot 'screenshot_format' must be 'jpeg' or 'webp'/],
+      [{ since: "yesterday" }, /snapshot 'since' must be 'latest'/],
+      [{ since: "" }, /snapshot 'since' must be 'latest'/],
+      [{ since: true }, /snapshot 'since' must be 'latest'/],
+      [{ max_elements: 0 }, /snapshot 'max_elements' must be an integer between 1 and 5000/],
+      [{ max_elements: -5 }, /snapshot 'max_elements' must be an integer between 1 and 5000/],
+      [{ max_elements: 5001 }, /snapshot 'max_elements' must be an integer between 1 and 5000/],
+      [{ max_elements: 12.5 }, /snapshot 'max_elements' must be an integer between 1 and 5000/],
+      [{ max_elements: "150" }, /snapshot 'max_elements' must be an integer between 1 and 5000/],
+      [{ query: 123 }, /snapshot 'query' must be a string/],
+      [{ query: [] }, /snapshot 'query' must be a string/],
+      [{ root_ref: "" }, /snapshot 'root_ref' must be a positive integer or non-empty string/],
+      [{ root_ref: "   " }, /snapshot 'root_ref' must be a positive integer or non-empty string/],
+      [{ root_ref: 0 }, /snapshot 'root_ref' must be a positive integer or non-empty string/],
+      [{ root_ref: -2 }, /snapshot 'root_ref' must be a positive integer or non-empty string/],
+      [{ root_ref: 1.5 }, /snapshot 'root_ref' must be a positive integer or non-empty string/],
+      [{ root_ref: true }, /snapshot 'root_ref' must be a positive integer or non-empty string/],
+      [{ viewport_only: "true" }, /snapshot 'viewport_only' must be a boolean/],
+      [{ interactive_only: 1 }, /snapshot 'interactive_only' must be a boolean/],
+      [{ include_screenshot: "yes" }, /snapshot 'include_screenshot' must be a boolean/],
+      [{ include_frames: 0 }, /snapshot 'include_frames' must be a boolean/],
+      [{ allow_activate: "true" }, /snapshot 'allow_activate' must be a boolean/],
+      [{ annotate: 1 }, /snapshot 'annotate' must be a boolean/],
+      [{ quality: 0 }, /snapshot 'quality' must be an integer between 1 and 100/],
+      [{ quality: 101 }, /snapshot 'quality' must be an integer between 1 and 100/],
+      [{ quality: "55" }, /snapshot 'quality' must be an integer between 1 and 100/],
+      [{ screenshot_quality: 150 }, /snapshot 'screenshot_quality' must be an integer between 1 and 100/],
+      [{ screenshot_quality: false }, /snapshot 'screenshot_quality' must be an integer between 1 and 100/],
+    ]) {
+      assert.throws(() => validateSnapshotParams(badParams), pattern);
+      await assert.rejects(() => rpcSnapshot(badParams), pattern);
+    }
+
+    assert.equal(tabGetCalls, 0, "invalid rpcSnapshot params must fail fast before resolveTab");
+    assert.equal(execCalls, 0, "invalid rpcSnapshot params must fail fast before executeScript");
+
+    assert.deepEqual(
+      validateSnapshotParams({
+        mode: null,
+        screenshot_format: null,
+        since: null,
+        max_elements: null,
+        query: null,
+        root_ref: null,
+        viewport_only: null,
+        interactive_only: null,
+        include_screenshot: null,
+        include_frames: null,
+        allow_activate: null,
+        annotate: null,
+        quality: null,
+        screenshot_quality: null,
+      }),
+      {
+        mode: "semantic",
+        screenshotFormat: "jpeg",
+        diffMode: false,
+        maxElements: 120,
+        query: "",
+        rootRef: null,
+        viewportOnly: false,
+        interactiveOnly: false,
+        includeScreenshot: false,
+        includeFrames: true,
+        allowActivate: false,
+        annotate: false,
+        quality: 55,
+      }
+    );
+
+    assert.deepEqual(
+      validateSnapshotParams({
+        mode: " HYBRID ",
+        screenshot_format: " WEBP ",
+        since: " LATEST ",
+        max_elements: 80,
+        query: "Checkout",
+        root_ref: 42,
+        viewport_only: true,
+        interactive_only: true,
+        include_screenshot: true,
+        include_frames: false,
+        allow_activate: true,
+        annotate: true,
+        quality: 5,
+      }),
+      {
+        mode: "hybrid",
+        screenshotFormat: "webp",
+        diffMode: true,
+        maxElements: 80,
+        query: "Checkout",
+        rootRef: "42",
+        viewportOnly: true,
+        interactiveOnly: true,
+        includeScreenshot: true,
+        includeFrames: false,
+        allowActivate: true,
+        annotate: true,
+        quality: 20,
+      }
+    );
+
+    const aliasValid = validateSnapshotParams({
+      mode: "visual",
+      root_ref: "  f2:7  ",
+      screenshot_quality: 100,
+    });
+    assert.equal(aliasValid.mode, "visual");
+    assert.equal(aliasValid.rootRef, "f2:7");
+    assert.equal(aliasValid.quality, 95);
+    assert.equal(aliasValid.includeFrames, false);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);
