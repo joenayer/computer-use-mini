@@ -403,6 +403,8 @@ pub fn record_gate_locked(
 mod classifier;
 #[path = "confirm_gate_desktop.rs"]
 mod desktop;
+#[path = "confirm_gate_wrappers.rs"]
+mod wrappers;
 pub use classifier::classify_scoped_high_risk;
 
 #[cfg(test)]

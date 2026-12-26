@@ -820,3 +820,52 @@ fn classifies_find_delete_strict_plus_and_xargs_long_prefixes() {
         );
     }
 }
+
+#[test]
+fn classifies_find_leading_options_strict_newerxy_and_edge_cases() {
+    for (cmd, expected_cat) in [
+        // GNU find `--` only terminates leading options (-H/-L/-P/-O/-D); predicates after `--` remain active
+        ("find -- -delete", "recursive_delete"),
+        ("find -H -- -delete", "recursive_delete"),
+        ("find -D tree -- -delete", "recursive_delete"),
+        ("find -- -D -delete", "recursive_delete"),
+        ("find . -D -delete", "recursive_delete"),
+        ("find -- -exec rm -rf {} \\;", "recursive_delete"),
+        // Invalid -newerXY suffix must fail closed (arity 0) rather than swallowing -delete
+        ("find . -newerzz -delete", "recursive_delete"),
+        ("find . -newerXt -delete", "recursive_delete"),
+        // GNU xargs ambiguous prefixes and optional-arg `=` forms must not swallow inner command
+        ("echo ./tmp | xargs --max rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --m rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --eof=END rm -rf", "recursive_delete"),
+        (
+            "echo ./tmp | xargs --max-lines=1 rm -rf",
+            "recursive_delete",
+        ),
+        ("echo ./tmp | xargs --replace=X rm -rf", "recursive_delete"),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe edge cases: leading -D before `--`, valid -newerXY, 2-arg -fprintf, and strict {} + / -ok clauses
+    for safe_cmd in [
+        "find -D -delete .",
+        "find . -newermt -delete -print",
+        "find . -newerBa -delete -print",
+        "find . -fprintf /tmp/out -delete -print",
+        "find . -exec echo + -delete \\;",
+        "find . -exec echo foo{} + -delete \\;",
+        "find . -ok echo {} + -delete \\;",
+        "find . -exec echo -delete {} +",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
