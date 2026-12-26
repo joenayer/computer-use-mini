@@ -162,10 +162,11 @@ fn enforce_tool_policy_inner(
                 matches!(m, "text" | "console" | "network" | "cookies" | "fast_fetch")
             }
             "pty_manage" => {
-                let a = args
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("list");
+                let a = match args.get("action") {
+                    None | Some(Value::Null) => "list",
+                    Some(Value::String(s)) => s.trim(),
+                    Some(_) => "",
+                };
                 matches!(a, "list" | "processes")
             }
             "fs_edit" => {

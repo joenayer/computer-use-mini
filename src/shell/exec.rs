@@ -125,7 +125,7 @@ pub(super) fn kill_process_group(pid: u32) {
     }
 }
 
-fn validate_cwd(cwd: &str) -> Result<std::path::PathBuf> {
+pub(super) fn validate_cwd(cwd: &str) -> Result<std::path::PathBuf> {
     let expanded = crate::fs_ops::expand_path(cwd);
     match std::fs::metadata(&expanded) {
         Ok(meta) if meta.is_dir() => Ok(expanded),
@@ -171,26 +171,17 @@ async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
 }
 
 pub async fn shell_exec(args: &Value) -> Result<Value> {
-    let command = args
-        .get("command")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("missing 'command'"))?;
-    let use_sudo = args.get("sudo").and_then(|v| v.as_bool()).unwrap_or(false);
-    let confirm = args
-        .get("confirm_destructive")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let cwd = args.get("cwd").and_then(|v| v.as_str());
-    let timeout_ms = args
-        .get("timeout_ms")
-        .and_then(|v| v.as_u64())
+    let command = super::validate::parse_required_nonempty_str(args, "shell_exec", "command")?;
+    let use_sudo = super::validate::parse_optional_bool(args, "shell_exec", "sudo")?;
+    let confirm = super::validate::parse_optional_bool(args, "shell_exec", "confirm_destructive")?;
+    let cwd = super::validate::parse_optional_nonempty_str(args, "shell_exec", "cwd")?;
+    let timeout_ms = super::validate::parse_optional_u64(args, "shell_exec", "timeout_ms")?
         .unwrap_or(30_000)
         .clamp(100, 600_000);
-    let max_chars = (args
-        .get("max_output_chars")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(24_000) as usize)
-        .min(MAX_STREAM_CAPTURE as usize);
+    let max_chars = super::validate::parse_optional_u64(args, "shell_exec", "max_output_chars")?
+        .unwrap_or(24_000)
+        .min(MAX_STREAM_CAPTURE) as usize;
+    let env_pairs = super::validate::parse_shell_env(args)?;
 
     if let Some(reason) = guard::check_command_guard(command, confirm) {
         guard::log_audit(
@@ -220,16 +211,6 @@ pub async fn shell_exec(args: &Value) -> Result<Value> {
             }),
         );
     }
-
-    let env_pairs: Vec<(String, String)> = args
-        .get("env")
-        .and_then(|v| v.as_object())
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|val| (k.clone(), val.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
 
     let resolved_cwd = match cwd {
         Some(dir) => Some(validate_cwd(dir)?),

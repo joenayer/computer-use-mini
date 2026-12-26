@@ -955,3 +955,34 @@ fn policy_store_reload_missing_file_resets_to_default() {
         default_cfg.global.max_fs_depth
     );
 }
+
+#[test]
+fn policy_readonly_pty_manage_trims_action_and_fails_closed_on_non_string() {
+    let ro = PermissionSet::from_preset("readonly");
+    for mut ok_args in [
+        json!({}),
+        json!({"action": null}),
+        json!({"action": " list "}),
+        json!({"action": " processes "}),
+    ] {
+        assert!(
+            enforce_tool_policy(&ro, "pty_manage", &mut ok_args).is_ok(),
+            "expected readonly pty_manage allow for {ok_args}"
+        );
+    }
+    for mut blocked_args in [
+        json!({"action": " kill "}),
+        json!({"action": ""}),
+        json!({"action": "   "}),
+        json!({"action": 123}),
+        json!({"action": {}}),
+    ] {
+        let err = enforce_tool_policy(&ro, "pty_manage", &mut blocked_args).expect_err(&format!(
+            "expected readonly pty_manage block for {blocked_args}"
+        ));
+        assert!(
+            err.contains("restricted to READ_ONLY"),
+            "unexpected error for {blocked_args}: {err}"
+        );
+    }
+}

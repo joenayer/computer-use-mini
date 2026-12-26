@@ -3914,9 +3914,135 @@ else
   fail "73/73: batch fail-fast validation & trimmed nested-batch policy hardening check failed"
 fi
 
+if SHELL_VALIDATION_OUT="$(python3 - <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(".")
+
+def strip_rust_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    return re.sub(r"//[^\n]*", "", src)
+
+def extract_brace_block(src: str, header: str) -> str:
+    idx = src.find(header)
+    if idx < 0:
+        return ""
+    start = src.find("{", idx)
+    if start < 0:
+        return ""
+    depth = 0
+    for pos in range(start, len(src)):
+        ch = src[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start:pos + 1]
+    return ""
+
+val_rs = strip_rust_comments((root / "src/shell/validate.rs").read_text())
+exec_rs = strip_rust_comments((root / "src/shell/exec.rs").read_text())
+pty_rs = strip_rust_comments((root / "src/shell/pty.rs").read_text())
+manage_rs = strip_rust_comments((root / "src/shell/pty_manage.rs").read_text())
+policy_eval_rs = strip_rust_comments((root / "src/policy/eval.rs").read_text())
+
+errors = []
+for needle in (
+    "pub(super) fn parse_optional_bool(",
+    "pub(super) fn parse_optional_u64(",
+    "pub(super) fn parse_optional_u32(",
+    "pub(super) fn parse_optional_str<'a>(",
+    "pub(super) fn parse_optional_nonempty_str<'a>(",
+    "pub(super) fn parse_required_nonempty_str<'a>(",
+    "pub(super) fn parse_shell_env(",
+    "pub(super) fn parse_pty_read_mode(",
+):
+    if needle not in val_rs:
+        errors.append(f"src/shell/validate.rs missing `{needle}`")
+
+for needle in (
+    'parse_required_nonempty_str(args, "shell_exec", "command")?',
+    'parse_optional_bool(args, "shell_exec", "sudo")?',
+    'parse_optional_bool(args, "shell_exec", "confirm_destructive")?',
+    'parse_optional_nonempty_str(args, "shell_exec", "cwd")?',
+    'parse_optional_u64(args, "shell_exec", "timeout_ms")?',
+    'parse_optional_u64(args, "shell_exec", "max_output_chars")?',
+    "parse_shell_env(args)?",
+):
+    if needle not in exec_rs:
+        errors.append(f"src/shell/exec.rs missing `{needle}`")
+
+for needle in (
+    'parse_optional_nonempty_str(args, "pty_start", "command")?',
+    'parse_optional_nonempty_str(args, "pty_start", "cwd")?',
+    'parse_optional_u64(args, "pty_start", "cols")?',
+    'parse_optional_u64(args, "pty_start", "rows")?',
+    'parse_optional_u64(args, "pty_start", "wait_ms")?',
+    'parse_optional_bool(args, "pty_start", "confirm_destructive")?',
+    "super::exec::validate_cwd(dir)?",
+    'parse_required_nonempty_str(args, "pty_io", "session_id")?',
+    'parse_optional_str(args, "pty_io", "input")?',
+    'parse_optional_bool(args, "pty_io", "send_enter")?',
+    'parse_optional_bool(args, "pty_io", "confirm_destructive")?',
+    'parse_optional_nonempty_str(args, "pty_io", "signal")?',
+    "parse_pty_read_mode(args)?",
+    'parse_optional_u64(args, "pty_io", "wait_ms")?',
+    'parse_optional_u64(args, "pty_io", "wait_idle_ms")?',
+    'parse_optional_u64(args, "pty_io", "max_output_chars")?',
+    'parse_optional_u64(args, "pty_io", "cols")?',
+    'parse_optional_u64(args, "pty_io", "rows")?',
+    'parse_optional_str(args, "pty_io", "wait_for")?',
+):
+    if needle not in pty_rs:
+        errors.append(f"src/shell/pty.rs missing `{needle}`")
+
+io_block = extract_brace_block(pty_rs, "pub async fn io(")
+if not io_block:
+    errors.append("src/shell/pty.rs missing `pub async fn io(` block")
+else:
+    wf_pos = io_block.find('parse_optional_str(args, "pty_io", "wait_for")?')
+    re_pos = io_block.find("RegexBuilder::new(pat)")
+    sess_pos = io_block.find("self.sessions.lock()")
+    if wf_pos < 0 or re_pos < 0 or sess_pos < 0 or not (wf_pos < re_pos < sess_pos):
+        errors.append("src/shell/pty.rs PtyManager::io must validate wait_for and compile regex before session lookup/writes")
+
+for needle in (
+    'parse_optional_nonempty_str(args, "pty_manage", "action")?',
+    'parse_optional_bool(args, "pty_manage", "confirm_destructive")?',
+    'parse_optional_nonempty_str(args, "pty_manage", "session_id")?',
+    'parse_optional_u32(args, "pty_manage", "pid")?',
+    'parse_optional_str(args, "pty_manage", "filter")?',
+    'parse_optional_u64(args, "pty_manage", "limit")?',
+):
+    if needle not in manage_rs:
+        errors.append(f"src/shell/pty_manage.rs missing `{needle}`")
+
+pty_manage_policy = extract_brace_block(policy_eval_rs, '"pty_manage" =>')
+if not pty_manage_policy:
+    errors.append('src/policy/eval.rs missing `"pty_manage" =>` block')
+else:
+    for needle in ('None | Some(Value::Null) => "list"', "Some(Value::String(s)) => s.trim()", 'Some(_) => ""'):
+        if needle not in pty_manage_policy:
+            errors.append(f'src/policy/eval.rs `"pty_manage" =>` block missing `{needle}`')
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("all-4 shell/PTY tools fail-fast param validation, env/cwd/wait_for preflight & fail-closed pty_manage policy parity verified")
+PY
+)"; then
+  pass "74/74: shell_exec & PTY fail-fast parameter validation ($SHELL_VALIDATION_OUT)"
+else
+  fail "74/74: shell_exec & PTY fail-fast parameter validation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 73 guardrails PASSED."
+echo "All 74 guardrails PASSED."
 
