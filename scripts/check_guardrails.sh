@@ -3536,9 +3536,75 @@ else
   fail "69/69: CDP/MV3 browser_tabs fail-fast validation parity check failed"
 fi
 
+if ACT21_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+act_rs = (root / "src/browser/act.rs").read_text()
+nav_js = (root / "extension/lib/actions_nav.js").read_text()
+actions_js = (root / "extension/lib/actions.js").read_text()
+
+errors = []
+for needle in (
+    "const SUPPORTED_ACT_ACTIONS: &[&str]",
+    "fn validate_act_observe(",
+    "fn validate_act_tab_id(",
+    "fn validate_act_agent_id(",
+    "fn normalize_act_step(",
+    "act 'observe' must be a boolean or one of: diff, semantic, hybrid",
+    "act 'tab_id' must be a non-empty string or non-negative integer",
+    "act 'agent_id' must be a string",
+    "act '{action_label}' is unsupported: '{normalized}'; supported: {SUPPORTED_ACT_ACTIONS_LIST}",
+    "validate_optional_bool_field(args, \"force\", \"force\")?",
+    "validate_optional_bool_field(step, \"force\", &format!(\"steps[{idx}].force\"))?",
+):
+    if needle not in act_rs:
+        errors.append(f"src/browser/act.rs missing `{needle}`")
+
+fn_act_idx = act_rs.find("pub async fn act(&self, args: &Value)")
+validate_rs_idx = act_rs.find("let steps = validate_act_request(args)?;", fn_act_idx if fn_act_idx >= 0 else 0)
+ext_rs_idx = act_rs.find("self.act_extension(args, observe_mode)", fn_act_idx if fn_act_idx >= 0 else 0)
+if fn_act_idx < 0 or validate_rs_idx < 0 or ext_rs_idx < 0 or validate_rs_idx > ext_rs_idx:
+    errors.append("src/browser/act.rs act() must call validate_act_request(args)? before act_extension")
+
+for needle in (
+    "const SUPPORTED_ACT_ACTIONS = new Set([",
+    "function validateActObserve(params)",
+    "function validateActTabId(params)",
+    "function validateActAgentId(params)",
+    "function normalizeActStep(step, actionLabel)",
+    "act 'observe' must be a boolean or one of: diff, semantic, hybrid",
+    "act 'tab_id' must be a non-empty string or non-negative integer",
+    "act 'agent_id' must be a string",
+    "act '${actionLabel}' is unsupported: '${normalized}'; supported: ${SUPPORTED_ACT_ACTIONS_LIST}",
+    "validateOptionalBoolField(params, \"force\", \"force\");",
+    "validateOptionalBoolField(step, \"force\", `steps[${i}].force`);",
+):
+    if needle not in nav_js:
+        errors.append(f"extension/lib/actions_nav.js missing `{needle}`")
+
+rpc_act_idx = actions_js.find("async function rpcAct(")
+validate_js_idx = actions_js.find("const steps = validateActParams(params);", rpc_act_idx if rpc_act_idx >= 0 else 0)
+resolve_js_idx = actions_js.find("await resolveTab(params);", rpc_act_idx if rpc_act_idx >= 0 else 0)
+if rpc_act_idx < 0 or validate_js_idx < 0 or resolve_js_idx < 0 or validate_js_idx > resolve_js_idx:
+    errors.append("extension/lib/actions.js rpcAct() must call validateActParams(params) before resolveTab(params)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 browser_act fail-fast action enum/observe/tab_id/agent_id/force validation parity verified")
+PY
+)"; then
+  pass "70/70: CDP/MV3 browser_act fail-fast action enum/observe/tab_id/agent_id/force validation parity ($ACT21_OUT)"
+else
+  fail "70/70: CDP/MV3 browser_act fail-fast action enum/observe/tab_id/agent_id/force validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 69 guardrails PASSED."
+echo "All 70 guardrails PASSED."
 
