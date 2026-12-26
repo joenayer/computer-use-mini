@@ -245,6 +245,11 @@ impl PolicyStore {
                 "unknown preset '{preset}'; expected one of: full, coder, browser, browser-desktop, readonly, screen"
             ));
         }
+        if !(320..=7680).contains(&mon_width) || !(240..=4320).contains(&mon_height) {
+            return Err(anyhow!(
+                "invalid monitor dimensions {mon_width}x{mon_height}; width must be 320..=7680 and height 240..=4320"
+            ));
+        }
         let short_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
         let slug: String = clean_name
             .to_lowercase()

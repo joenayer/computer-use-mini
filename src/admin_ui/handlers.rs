@@ -242,7 +242,10 @@ pub(super) async fn handle_guard_test(
     };
     let cfg = state.policy.snapshot();
     let perms = match body.target.as_deref().map(str::trim) {
-        None | Some("") | Some("primary") | Some("global") => cfg.global,
+        None | Some("") => cfg.global,
+        Some(t) if t.eq_ignore_ascii_case("primary") || t.eq_ignore_ascii_case("global") => {
+            cfg.global
+        }
         Some(aid) => match cfg.agents.into_iter().find(|a| a.id == aid) {
             Some(a) => a.permissions,
             None => {
@@ -502,7 +505,9 @@ pub(super) fn handle_mcp_config(
     } else {
         None
     };
-    let target_url = if target_raw == "primary" || target_raw == "global" {
+    let target_url = if target_raw.eq_ignore_ascii_case("primary")
+        || target_raw.eq_ignore_ascii_case("global")
+    {
         match bind_url.as_deref() {
             Some(local) => {
                 let primary_secret = state

@@ -10,6 +10,8 @@ mod tests;
 #[cfg(test)]
 mod tests_routes;
 #[cfg(test)]
+mod tests_routes_parity;
+#[cfg(test)]
 mod tests_routes_update;
 
 pub use http::is_local_admin_request;
@@ -353,7 +355,7 @@ impl AdminControl {
                         Ok(v) => v,
                         Err(resp) => return resp,
                     };
-                    if agent_id == "primary" {
+                    if agent_id.eq_ignore_ascii_case("primary") {
                         return handlers::handle_primary_rotate(&self.state, &self.base_url).await;
                     }
                     return handlers::handle_agent_rotate(&self.state, &agent_id, &self.base_url)
@@ -368,7 +370,7 @@ impl AdminControl {
                 };
                 match *method {
                     Method::PATCH => {
-                        if agent_id == "primary" {
+                        if agent_id.eq_ignore_ascii_case("primary") {
                             let primary_url = self.effective_primary_url();
                             return handlers::handle_primary_patch(
                                 &self.state,
@@ -382,7 +384,7 @@ impl AdminControl {
                             .await;
                     }
                     Method::DELETE => {
-                        if agent_id == "primary" {
+                        if agent_id.eq_ignore_ascii_case("primary") {
                             return AdminResponse::json_err(
                                 StatusCode::BAD_REQUEST,
                                 "Primary agent cannot be deleted",
@@ -460,7 +462,7 @@ impl AdminControl {
         let primary_url = self.effective_primary_url();
         AdminResponse::json_ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
-            "base_url": self.base_url,
+            "base_url": self.base_url.trim_end_matches('/'),
             "primary_url": primary_url,
             "primary_enabled": policy_snap.primary_enabled,
             "local_url": bind_url,

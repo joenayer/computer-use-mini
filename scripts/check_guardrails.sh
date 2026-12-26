@@ -4549,9 +4549,55 @@ else
   fail "79/79: admin policy PUT integrity, If-Match & trailing-slash URL parity check failed"
 fi
 
+# ── 80. Admin primary/global case-insensitive parity, state base_url & monitor bounds (Beta 35) ─
+if ADMIN_PARITY_80_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+admin_mod = pathlib.Path("src/admin_ui/mod.rs").read_text(encoding="utf-8")
+handlers = pathlib.Path("src/admin_ui/handlers.rs").read_text(encoding="utf-8")
+persist = pathlib.Path("src/policy/persist.rs").read_text(encoding="utf-8")
+parity_tests = pathlib.Path("src/admin_ui/tests_routes_parity.rs").read_text(encoding="utf-8")
+
+errors = []
+if admin_mod.count('agent_id.eq_ignore_ascii_case("primary")') < 3:
+    errors.append("src/admin_ui/mod.rs must check agent_id.eq_ignore_ascii_case(\"primary\") across rotate/patch/delete")
+if '"base_url": self.base_url.trim_end_matches(\'/\'),' not in admin_mod:
+    errors.append("src/admin_ui/mod.rs handle_state missing base_url.trim_end_matches('/')")
+
+for needle in (
+    't.eq_ignore_ascii_case("primary") || t.eq_ignore_ascii_case("global")',
+    'target_raw.eq_ignore_ascii_case("primary")',
+    'target_raw.eq_ignore_ascii_case("global")',
+):
+    if needle not in handlers:
+        errors.append(f"src/admin_ui/handlers.rs missing `{needle}`")
+
+if "!(320..=7680).contains(&mon_width) || !(240..=4320).contains(&mon_height)" not in persist:
+    errors.append("src/policy/persist.rs missing monitor dimension bounds (320..=7680 x 240..=4320)")
+
+for needle in (
+    "async fn admin_primary_global_targets_are_case_insensitive()",
+    "async fn admin_state_strips_trailing_slash_from_base_url()",
+    "async fn admin_agent_create_rejects_out_of_range_monitor_dimensions()",
+):
+    if needle not in parity_tests:
+        errors.append(f"src/admin_ui/tests_routes_parity.rs missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Admin primary/global case-insensitive parity, state base_url & monitor bounds verified")
+PY
+)"; then
+  pass "80/80: admin primary/global parity, state base_url & monitor bounds ($ADMIN_PARITY_80_OUT)"
+else
+  fail "80/80: admin primary/global parity, state base_url & monitor bounds check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 79 guardrails PASSED."
+echo "All 80 guardrails PASSED."
 
