@@ -4791,7 +4791,11 @@ if CONFIRM_LOCK_86_OUT="$(python3 - <<'PY'
 import pathlib, sys
 
 confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
-confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+confirm_tests = (
+    pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrapper_tests.rs").read_text(encoding="utf-8")
+)
 
 errors = []
 for needle in (
@@ -4831,7 +4835,11 @@ classifier = (
     + "\n"
     + pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 )
-confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+confirm_tests = (
+    pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrapper_tests.rs").read_text(encoding="utf-8")
+)
 
 errors = []
 for needle in (
@@ -4912,7 +4920,11 @@ classifier = (
     + "\n"
     + pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 )
-confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+confirm_tests = (
+    pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrapper_tests.rs").read_text(encoding="utf-8")
+)
 
 errors = []
 for needle in (
@@ -4950,7 +4962,11 @@ classifier = (
     + "\n"
     + pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 )
-confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+confirm_tests = (
+    pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrapper_tests.rs").read_text(encoding="utf-8")
+)
 
 errors = []
 for needle in (
@@ -4986,7 +5002,11 @@ import pathlib, sys
 confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
 classifier_lines = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8").splitlines()
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
-confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+confirm_tests = (
+    pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrapper_tests.rs").read_text(encoding="utf-8")
+)
 
 errors = []
 if '#[path = "confirm_gate_wrappers.rs"]' not in confirm_gate:
@@ -5023,7 +5043,11 @@ import pathlib, sys
 
 classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
-confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+confirm_tests = (
+    pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrapper_tests.rs").read_text(encoding="utf-8")
+)
 
 errors = []
 if '"env" if super::wrappers::env_has_split_string(&seg[idx + 1..]) =>' not in classifier:
@@ -5055,9 +5079,49 @@ else
   fail "92/92: Recursive env -S, su -c & script -c classification check failed"
 fi
 
+# ── 93. Modular confirm_gate_wrapper_tests + watch & env -S escape hardening (Beta 48) ─
+if WATCH_ENV_93_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+core_test_lines = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8").splitlines()
+wrapper_tests_path = pathlib.Path("src/confirm_gate_wrapper_tests.rs")
+wrapper_test_lines = wrapper_tests_path.read_text(encoding="utf-8").splitlines() if wrapper_tests_path.exists() else []
+wrapper_tests = "\n".join(wrapper_test_lines)
+
+errors = []
+if '#[path = "confirm_gate_wrapper_tests.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_wrapper_tests.rs"]`')
+if len(core_test_lines) > 800:
+    errors.append(f"src/confirm_gate_tests.rs exceeded 800 LOC modular ceiling ({len(core_test_lines)} LOC)")
+if len(wrapper_test_lines) > 800:
+    errors.append(f"src/confirm_gate_wrapper_tests.rs exceeded 800 LOC modular ceiling ({len(wrapper_test_lines)} LOC)")
+for needle in (
+    "fn extract_watch_payloads(",
+    '"watch" =>',
+    "let mut in_double = false;",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+if "fn classifies_watch_and_env_split_string_escape_edge_cases()" not in wrapper_tests:
+    errors.append("src/confirm_gate_wrapper_tests.rs missing `classifies_watch_and_env_split_string_escape_edge_cases`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"confirm_gate_wrapper_tests split ({len(core_test_lines)}L core / {len(wrapper_test_lines)}L wrapper), watch & env -S escapes verified")
+PY
+)"; then
+  pass "93/93: Modular confirm_gate_wrapper_tests, watch & env -S escapes ($WATCH_ENV_93_OUT)"
+else
+  fail "93/93: Modular confirm_gate_wrapper_tests, watch & env -S escapes check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 92 guardrails PASSED."
+echo "All 93 guardrails PASSED."
 
