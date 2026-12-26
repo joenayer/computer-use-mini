@@ -5017,9 +5017,47 @@ else
   fail "91/91: Modular confirm_gate_wrappers, find -- & strict -newerXY check failed"
 fi
 
+# ── 92. Recursive env -S/--split-string, su -c, and script -c wrapper classification (Beta 47) ─
+if ENV_SU_SCRIPT_92_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+if '"env" if super::wrappers::env_has_split_string(&seg[idx + 1..]) =>' not in classifier:
+    errors.append("src/confirm_gate_classifier.rs missing env_has_split_string routing in unwrap_command_segment")
+for needle in (
+    "pub(super) fn env_has_split_string(",
+    "fn find_env_split_string(",
+    "fn decode_env_split_string(",
+    "fn extract_env_split_string_payloads(",
+    "fn extract_flag_c_wrapper_payloads(",
+    '"env" =>',
+    '"su" =>',
+    '"script" =>',
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+if "fn classifies_env_split_string_su_and_script_wrappers_recursively()" not in confirm_tests:
+    errors.append("src/confirm_gate_tests.rs missing `classifies_env_split_string_su_and_script_wrappers_recursively`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Recursive env -S, su -c & script -c wrapper classification verified")
+PY
+)"; then
+  pass "92/92: Recursive env -S, su -c & script -c classification ($ENV_SU_SCRIPT_92_OUT)"
+else
+  fail "92/92: Recursive env -S, su -c & script -c classification check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 91 guardrails PASSED."
+echo "All 92 guardrails PASSED."
 
