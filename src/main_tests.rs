@@ -798,3 +798,116 @@ fn secret_files_audit_warns_on_divergence_and_passes_clean_regular_files() {
     assert!(!div.warnings[0].contains("mcp-alpha-secret-111"));
     assert!(!div.warnings[0].contains("mcp-beta-secret-222"));
 }
+
+#[tokio::test]
+async fn batch_tools_call_enforces_top_level_confirm_gate_lockout() {
+    let (state, dir) = make_oauth_test_state(None);
+    let hub = state.handoffs.clone();
+    let gate_task = tokio::spawn(async move {
+        let _ = hub
+            .request_confirm_gate("agent-1", "shell_exec", "test confirm gate", None, true)
+            .await;
+    });
+
+    for _ in 0..200 {
+        if state.handoffs.has_pending_confirm_gate() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        state.handoffs.has_pending_confirm_gate(),
+        "confirm gate must be pending before testing batch lockout"
+    );
+
+    let perms = policy::PermissionSet::from_preset("full");
+
+    // Mixed read + mutating batches must fail closed at the top level before any sub-step runs.
+    for locked_calls in [
+        serde_json::json!([
+            {"tool": "about_this_machine"},
+            {"tool": "shell_exec", "args": {"command": "echo hi"}}
+        ]),
+        serde_json::json!([
+            {"tool": "about_this_machine"},
+            {"tool": "browser_tabs", "args": {"action": "navigate", "url": "https://example.com"}}
+        ]),
+        serde_json::json!([
+            {"tool": "about_this_machine"},
+            {"tool": "desktop_clipboard", "args": {"action": "write", "text": "x"}}
+        ]),
+        serde_json::json!([
+            {"tool": "about_this_machine"},
+            {"tool": "desktop_advanced", "args": {"op": "run_script", "script": "echo hi"}}
+        ]),
+    ] {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "batch",
+                "arguments": { "calls": locked_calls }
+            }
+        });
+        let resp = mcp::handle_rpc_for_agent(&state, &perms, Some("agent-1"), req)
+            .await
+            .expect("tools/call must return a JSON-RPC response");
+        let result = &resp["result"];
+        assert_eq!(
+            result["isError"], true,
+            "locked batch must return isError=true: {resp}"
+        );
+        let text = result["content"][0]["text"]
+            .as_str()
+            .expect("locked batch must include JSON text payload");
+        let payload: serde_json::Value =
+            serde_json::from_str(text).expect("locked batch payload must be valid JSON");
+        assert_eq!(payload["blocked"], true, "expected blocked=true: {payload}");
+        assert_eq!(
+            payload["confirm_gate_locked"], true,
+            "expected top-level confirm_gate_locked=true before sub-step execution: {payload}"
+        );
+        assert_eq!(payload["tool"], "batch");
+    }
+
+    // Purely read-only batch remains allowed while a Confirm Gate is pending.
+    let ro_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "batch",
+            "arguments": {
+                "calls": [
+                    {"tool": "about_this_machine"}
+                ]
+            }
+        }
+    });
+    let ro_resp = mcp::handle_rpc_for_agent(&state, &perms, Some("agent-1"), ro_req)
+        .await
+        .expect("read-only batch must return a JSON-RPC response");
+    assert_eq!(
+        ro_resp["result"]["isError"], false,
+        "purely read-only batch should remain unlocked: {ro_resp}"
+    );
+    let ro_text = ro_resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("read-only batch must include text payload");
+    let ro_payload: serde_json::Value =
+        serde_json::from_str(ro_text).expect("read-only batch payload must be valid JSON");
+    assert_eq!(ro_payload["batch_results"][0]["ok"], true);
+
+    for pending in state.handoffs.list_pending() {
+        let _ = state.handoffs.resolve_with_attestation(
+            &pending.id,
+            false,
+            None,
+            &confirm_gate::ConfirmAttestation::default(),
+            &state.confirm_gate,
+        );
+    }
+    let _ = gate_task.await;
+    let _ = fs::remove_dir_all(&dir);
+}
