@@ -43,11 +43,23 @@ pub fn normalize_init_preset(raw: &str) -> Result<String> {
         "browser-desktop" | "browser_desktop" => Ok("browser-desktop".to_string()),
         "claude-dev" | "coder" => Ok("coder".to_string()),
         "readonly" | "read-only" | "ro" => Ok("readonly".to_string()),
+        "screen" => Ok("screen".to_string()),
         "full" => Ok("full".to_string()),
         other => bail!(
-            "unknown --preset '{other}'; expected one of: gemini-safe (browser), browser-desktop, claude-dev (coder), readonly, full"
+            "unknown --preset '{other}'; expected one of: gemini-safe (browser), browser-desktop, claude-dev (coder), readonly, screen, full"
         ),
     }
+}
+
+pub fn normalize_agent_name(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("--name cannot be empty");
+    }
+    if trimmed.chars().count() > 128 {
+        bail!("--name cannot exceed 128 characters");
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
@@ -61,15 +73,12 @@ pub fn parse_init_args(args: &[String]) -> Result<InitOpts> {
             opts.non_interactive = true;
             i += 1;
         } else if let Some(val) = take_flag_value(args, &mut i, "--name", "<agent>")? {
-            if val.trim().is_empty() {
-                bail!("--name cannot be empty");
-            }
-            opts.name = val.trim().to_string();
+            opts.name = normalize_agent_name(val)?;
         } else if let Some(val) = take_flag_value(
             args,
             &mut i,
             "--preset",
-            "gemini-safe, browser-desktop, claude-dev, readonly, or full",
+            "gemini-safe, browser-desktop, claude-dev, readonly, screen, or full",
         )? {
             opts.preset = normalize_init_preset(val)?;
         } else if let Some(val) =
@@ -125,9 +134,10 @@ pub fn run_init(mut opts: InitOpts, fallback_base_url: &str) -> Result<()> {
     );
 
     if !opts.non_interactive && atty_is_interactive() {
-        opts.name = prompt_line("Agent display name", &opts.name);
+        let raw_name = prompt_line("Agent display name", &opts.name);
+        opts.name = normalize_agent_name(&raw_name)?;
         let raw_preset = prompt_line(
-            "Permission preset (gemini-safe / claude-dev / readonly / full)",
+            "Permission preset (gemini-safe / browser-desktop / claude-dev / readonly / screen / full)",
             &opts.preset,
         );
         opts.preset = normalize_init_preset(&raw_preset)?;
@@ -363,5 +373,47 @@ mod tests {
         assert_eq!(perms.level_for("fs_edit"), crate::policy::ToolLevel::Off);
         assert!(!perms.allow_sudo);
         assert!(!perms.allow_destructive);
+    }
+
+    #[test]
+    fn parse_init_args_supports_screen_preset_and_rejects_oversized_name() {
+        // Every canonical KNOWN_PRESET must be accepted by normalize_init_preset
+        for preset in crate::policy::KNOWN_PRESETS {
+            assert_eq!(
+                normalize_init_preset(preset).unwrap(),
+                *preset,
+                "normalize_init_preset must support canonical preset '{preset}'"
+            );
+        }
+        let parsed = parse_init_args(&[
+            "--name".into(),
+            "Screen Watcher".into(),
+            "--preset".into(),
+            "SCREEN".into(),
+            "--url".into(),
+            "HTTPS://screen.example.com/".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.preset, "screen");
+        assert_eq!(
+            parsed.public_url.as_deref(),
+            Some("https://screen.example.com")
+        );
+
+        // Oversized --name (>128 chars) must fail fast (char count, post-trim, multibyte-safe)
+        let ok_128 = "a".repeat(128);
+        assert!(parse_init_args(&["--name".into(), ok_128]).is_ok());
+        let ok_unicode_padded = format!("  {}  ", "é".repeat(128));
+        assert_eq!(
+            normalize_agent_name(&ok_unicode_padded)
+                .unwrap()
+                .chars()
+                .count(),
+            128
+        );
+        let bad_129 = "a".repeat(129);
+        assert!(parse_init_args(&["--name".into(), bad_129]).is_err());
+        assert!(normalize_agent_name(&"é".repeat(129)).is_err());
+        assert!(normalize_agent_name("   ").is_err());
     }
 }

@@ -314,27 +314,41 @@ pub fn normalize_public_base_url(raw: &str) -> Result<Option<String>, String> {
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("Public URL must not contain spaces or control characters".to_string());
     }
-    let with_scheme = if trimmed.contains("://") {
-        let lower = trimmed.to_ascii_lowercase();
-        if !lower.starts_with("https://") && !lower.starts_with("http://") {
+    let with_scheme = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let scheme_lc = scheme.to_ascii_lowercase();
+        if scheme_lc != "https" && scheme_lc != "http" {
             return Err("Public URL must start with https:// or http://".to_string());
         }
-        trimmed.to_string()
+        format!("{scheme_lc}://{rest}")
     } else {
         format!("https://{trimmed}")
     };
     let normalized = with_scheme.trim_end_matches('/').to_string();
+    if normalized.contains('?') || normalized.contains('#') || normalized.contains('\\') {
+        return Err(
+            "Public URL must not contain query strings, fragments, or backslashes".to_string(),
+        );
+    }
     let after_scheme = normalized
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or("");
+    if after_scheme.split('/').skip(1).any(|seg| {
+        let seg_lc = seg.to_ascii_lowercase();
+        matches!(
+            seg_lc.as_str(),
+            "." | ".." | "%2e" | "%2e%2e" | ".%2e" | "%2e."
+        )
+    }) {
+        return Err("Public URL must not contain dot path segments".to_string());
+    }
     let host_part = after_scheme.split('/').next().unwrap_or("");
     let (host_only, port_opt) = match host_part.rsplit_once(':') {
         Some((h, p)) if !host_part.ends_with(']') => (h, Some(p)),
         _ => (host_part, None),
     };
     let port_ok = port_opt
-        .map(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .map(|p| p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0))
         .unwrap_or(true);
     let host_ok = !host_only.is_empty()
         && !host_only.starts_with('.')
@@ -585,6 +599,43 @@ mod tests {
         assert!(normalize_public_base_url("javascript:alert(1)").is_err());
         assert!(normalize_public_base_url("https://bad host.com").is_err());
         assert!(normalize_public_base_url("https://user@evil.com").is_err());
+    }
+
+    #[test]
+    fn normalize_public_base_url_lowercases_scheme_and_rejects_bad_ports_query_fragment() {
+        // Uppercase scheme must normalize to lowercase so PolicyConfig::normalize keeps it
+        assert_eq!(
+            normalize_public_base_url("HTTPS://mcp.example.com/").unwrap(),
+            Some("https://mcp.example.com".to_string())
+        );
+        assert_eq!(
+            normalize_public_base_url("HTTP://127.0.0.1:8790/").unwrap(),
+            Some("http://127.0.0.1:8790".to_string())
+        );
+        // Port 0, out-of-range ports (>65535), signed, and non-numeric ports must be rejected
+        assert!(normalize_public_base_url("https://mcp.example.com:0").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com:65536").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com:999999").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com:+443").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com:abc").is_err());
+        // Valid boundary port 65535 accepted
+        assert_eq!(
+            normalize_public_base_url("https://mcp.example.com:65535/").unwrap(),
+            Some("https://mcp.example.com:65535".to_string())
+        );
+        // Query strings, fragments, backslashes, and dot segments (literal & %2e) must be rejected
+        assert!(normalize_public_base_url("https://mcp.example.com/?foo=bar").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com?a=1").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/#frag").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com#x").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/prefix?x=1").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/a\\b").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/./x").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/../x").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/.").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/..").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/%2e%2e/x").is_err());
+        assert!(normalize_public_base_url("https://mcp.example.com/%2E/x").is_err());
     }
 
     #[test]
