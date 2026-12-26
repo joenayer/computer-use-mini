@@ -299,9 +299,139 @@ function serializeTab(tab) {
 // 1. RPC: "tabs" (list, open, navigate, focus, close)
 // ---------------------------------------------------------------------------
 
+const VALID_TABS_ACTIONS = new Set([
+  "list",
+  "open",
+  "navigate",
+  "focus",
+  "select",
+  "claim",
+  "release",
+  "close",
+  "finish",
+]);
+const VALID_TABS_VISIBILITIES = new Set(["headless", "background", "visible"]);
+
+function validateTabsParams(params = {}) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("tabs params must be an object");
+  }
+
+  let action = "list";
+  if (params.action !== undefined && params.action !== null) {
+    if (typeof params.action !== "string" || params.action.trim() === "") {
+      throw new Error("tabs 'action' must be a non-empty string");
+    }
+    action = params.action.trim().toLowerCase();
+  }
+  if (!VALID_TABS_ACTIONS.has(action)) {
+    throw new Error(`Unsupported tabs action: ${action}`);
+  }
+
+  let visibility = "";
+  if (params.visibility !== undefined && params.visibility !== null) {
+    if (typeof params.visibility !== "string") {
+      throw new Error("visibility must be a string; use headless, background, or visible");
+    }
+    const norm = params.visibility.trim().toLowerCase();
+    if (norm !== "" && !VALID_TABS_VISIBILITIES.has(norm)) {
+      throw new Error(`unknown visibility '${norm}'; use headless, background, or visible`);
+    }
+    visibility = norm;
+  }
+
+  for (const field of [
+    "wait_for_load",
+    "force",
+    "focused",
+    "all",
+    "active",
+    "isolated_window",
+    "current_window",
+  ]) {
+    if (params[field] !== undefined && params[field] !== null && typeof params[field] !== "boolean") {
+      throw new Error(`tabs '${field}' must be a boolean`);
+    }
+  }
+
+  let limit = DEFAULT_TAB_LIST_LIMIT;
+  if (params.limit !== undefined && params.limit !== null) {
+    if (!Number.isInteger(params.limit) || params.limit < 0 || params.limit > 5000) {
+      throw new Error("tabs 'limit' must be an integer between 0 and 5000");
+    }
+    limit = params.limit;
+  }
+
+  let waitMs = 10_000;
+  if (params.wait_ms !== undefined && params.wait_ms !== null) {
+    if (!Number.isInteger(params.wait_ms) || params.wait_ms < 0 || params.wait_ms > 300_000) {
+      throw new Error("tabs 'wait_ms' must be an integer between 0 and 300000");
+    }
+    waitMs = params.wait_ms;
+  }
+
+  let windowId = null;
+  if (params.window_id !== undefined && params.window_id !== null) {
+    if (!Number.isInteger(params.window_id) || params.window_id < 0) {
+      throw new Error("tabs 'window_id' must be a non-negative integer");
+    }
+    windowId = params.window_id;
+  }
+
+  for (const field of ["filter", "query", "expected_url", "expected_title", "url", "agent_id"]) {
+    if (params[field] !== undefined && params[field] !== null && typeof params[field] !== "string") {
+      throw new Error(`tabs '${field}' must be a string`);
+    }
+  }
+
+  let tabId = null;
+  if (params.tab_id !== undefined && params.tab_id !== null) {
+    if (typeof params.tab_id === "string") {
+      const trimmed = params.tab_id.trim();
+      if (!trimmed) {
+        throw new Error("tabs 'tab_id' must be a non-empty string or non-negative integer");
+      }
+      tabId = trimmed;
+    } else if (Number.isInteger(params.tab_id) && params.tab_id >= 0) {
+      tabId = String(params.tab_id);
+    } else {
+      throw new Error("tabs 'tab_id' must be a non-empty string or non-negative integer");
+    }
+  }
+
+  const url = typeof params.url === "string" ? params.url.trim() : "";
+  if (action === "navigate" && !url) {
+    throw new Error("tabs navigate requires 'url'");
+  }
+
+  const agentIdRaw = typeof params.agent_id === "string" ? params.agent_id.trim() : "";
+  return {
+    action,
+    visibility,
+    limit,
+    waitForLoad: params.wait_for_load !== false,
+    waitMs,
+    windowId,
+    force: params.force === true,
+    focused: typeof params.focused === "boolean" ? params.focused : null,
+    all: params.all === true,
+    active: typeof params.active === "boolean" ? params.active : null,
+    isolatedWindow: params.isolated_window === true,
+    currentWindow: params.current_window === true,
+    filter: typeof params.filter === "string" ? params.filter.trim() : "",
+    query: typeof params.query === "string" ? params.query.trim() : "",
+    expectedUrl: typeof params.expected_url === "string" ? params.expected_url.trim() : "",
+    expectedTitle: typeof params.expected_title === "string" ? params.expected_title.trim() : "",
+    url,
+    agentId: agentIdRaw || null,
+    tabId,
+  };
+}
+
 async function rpcTabs(params = {}) {
-  const action = String(params.action || "list").toLowerCase();
-  const agentId = params.agent_id ? String(params.agent_id) : null;
+  const req = validateTabsParams(params);
+  const action = req.action;
+  const agentId = req.agentId;
 
   switch (action) {
     case "list": {
@@ -318,8 +448,8 @@ async function rpcTabs(params = {}) {
           };
         }
         query.windowId = scopedWindowId;
-      } else if (params.window_id !== undefined && params.window_id !== null) {
-        scopedWindowId = Number(params.window_id);
+      } else if (req.windowId !== null) {
+        scopedWindowId = req.windowId;
         query.windowId = scopedWindowId;
       }
       const tabs = (await chrome.tabs.query(query)).filter((t) => !closingTabIds.has(t.id));
@@ -332,23 +462,20 @@ async function rpcTabs(params = {}) {
     }
 
     case "open": {
-      const url = typeof params.url === "string" && params.url.trim()
-        ? params.url.trim()
-        : "about:blank";
-      const waitForLoad = params.wait_for_load !== false;
-      const waitMs = params.wait_ms || 10_000;
-      const visibility =
-        typeof params.visibility === "string" ? params.visibility.trim().toLowerCase() : "";
+      const url = req.url || "about:blank";
+      const waitForLoad = req.waitForLoad;
+      const waitMs = req.waitMs;
+      const visibility = req.visibility;
       // Default to opening an inactive background tab in the existing Chrome window
       // so Windows/Linux/macOS never flash a brand-new OS window frame.
       // Only spawn a dedicated minimized agent window when isolated_window: true is explicitly requested.
       const useIsolated =
         visibility === "visible"
           ? false
-          : params.isolated_window === true && params.current_window !== true;
+          : req.isolatedWindow && !req.currentWindow;
       const isolatedKey = useIsolated ? (agentId || "__isolated__") : null;
       const openActive =
-        visibility === "visible" ? params.active !== false : params.active === true;
+        visibility === "visible" ? req.active !== false : req.active === true;
 
       let tab;
       if (isolatedKey) {
@@ -390,10 +517,9 @@ async function rpcTabs(params = {}) {
     }
 
     case "navigate": {
-      const url = typeof params.url === "string" ? params.url.trim() : "";
-      if (!url) throw new Error("tabs navigate requires 'url'");
-      const waitForLoad = params.wait_for_load !== false;
-      const waitMs = params.wait_ms || 10_000;
+      const url = req.url;
+      const waitForLoad = req.waitForLoad;
+      const waitMs = req.waitMs;
       const target = await resolveTab(params);
 
       let updated = await chrome.tabs.update(target.id, { url });
@@ -415,12 +541,12 @@ async function rpcTabs(params = {}) {
     case "claim": {
       const target = await resolveTab(params);
       const verified = verifyTabClaim(target, params);
-      const activate = action === "claim" ? params.active === true : true;
+      const activate = action === "claim" ? req.active === true : true;
       const updated = activate
         ? await chrome.tabs.update(target.id, { active: true })
         : target;
       const shouldFocus =
-        action === "focus" ? params.focused !== false : params.focused === true;
+        action === "focus" ? req.focused !== false : req.focused === true;
       if (shouldFocus) {
         await chrome.windows.update(target.windowId, { focused: true });
       }
@@ -438,7 +564,7 @@ async function rpcTabs(params = {}) {
     }
 
     case "release": {
-      if (params.all === true) {
+      if (req.all) {
         const visualId = params._visual?.id ? String(params._visual.id) : null;
         const tabIds = new Set();
         for (const [tid, meta] of tabVisualMeta.entries()) {
@@ -525,7 +651,7 @@ async function rpcTabs(params = {}) {
         }
       };
 
-      if (params.all === true) {
+      if (req.all) {
         const visualId = params._visual?.id ? String(params._visual.id) : null;
         const targets = new Map();
         let prunedStale = false;
@@ -598,5 +724,6 @@ export {
   verifyTabClaim,
   resolveTab,
   waitForTabComplete,
+  validateTabsParams,
   rpcTabs,
 };
