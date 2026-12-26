@@ -508,7 +508,7 @@ pub(super) fn handle_mcp_config(
                 let primary_secret = state
                     .policy
                     .effective_primary_secret_path(&state.secret_path);
-                format!("{local}{primary_secret}")
+                format!("{}{}", local.trim_end_matches('/'), primary_secret)
             }
             None => primary_url.to_string(),
         }
@@ -516,7 +516,10 @@ pub(super) fn handle_mcp_config(
         let cfg = state.policy.snapshot();
         match cfg.agents.into_iter().find(|a| a.id == target_raw) {
             Some(a) => {
-                let eff_base = bind_url.as_deref().unwrap_or(base_url);
+                let eff_base = bind_url
+                    .as_deref()
+                    .unwrap_or(base_url)
+                    .trim_end_matches('/');
                 format!("{eff_base}{}", a.secret_path)
             }
             None => {
@@ -541,7 +544,7 @@ pub(super) async fn handle_agent_rotate(
     let aid = agent_id.to_string();
     match tokio::task::spawn_blocking(move || policy.rotate_agent_secret(&aid)).await {
         Ok(Ok(Some(agent))) => {
-            let url = format!("{base_url}{}", agent.secret_path);
+            let url = format!("{}{}", base_url.trim_end_matches('/'), agent.secret_path);
             AdminResponse::json_ok(json!({ "agent": agent, "url": url }))
         }
         Ok(Ok(None)) => AdminResponse::json_err(StatusCode::NOT_FOUND, "not found"),

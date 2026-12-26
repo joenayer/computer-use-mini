@@ -4492,9 +4492,66 @@ else
   fail "78/78: canonical preset parity & admin guard-test sudo parity check failed"
 fi
 
+# ── 79. Admin Policy PUT integrity, RFC 9110 If-Match & trailing-slash URL parity (Beta 34) ─
+if POLICY_PUT_GUARD_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+pol_mod = pathlib.Path("src/policy/mod.rs").read_text(encoding="utf-8")
+admin_mod = pathlib.Path("src/admin_ui/mod.rs").read_text(encoding="utf-8")
+handlers = pathlib.Path("src/admin_ui/handlers.rs").read_text(encoding="utf-8")
+update_tests = pathlib.Path("src/admin_ui/tests_routes_update.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "pub fn validate_for_save(",
+    "fallback_primary_path: Option<&str>",
+    "fn is_valid_secret_path(path: &str) -> bool",
+    "path.contains(\"//\")",
+    "id.eq_ignore_ascii_case(\"primary\")",
+    "duplicate agent id",
+    "duplicate secret_path",
+):
+    if needle not in pol_mod:
+        errors.append(f"src/policy/mod.rs missing `{needle}`")
+
+for needle in (
+    "fn parse_if_match_revision(headers: &HeaderMap) -> Option<String>",
+    "cfg.validate_for_save(Some(&self.state.secret_path))",
+    "self.base_url.trim_end_matches('/')",
+):
+    if needle not in admin_mod:
+        errors.append(f"src/admin_ui/mod.rs missing `{needle}`")
+
+for needle in (
+    "base_url.trim_end_matches('/')",
+    "local.trim_end_matches('/')",
+):
+    if needle not in handlers:
+        errors.append(f"src/admin_ui/handlers.rs missing `{needle}`")
+
+for needle in (
+    "async fn admin_policy_put_rejects_invalid_agents_and_reserved_secret_paths()",
+    "async fn admin_policy_put_if_match_accepts_weak_etag_whitespace_and_wildcard()",
+    "async fn admin_agent_urls_strip_trailing_slash_from_base_url()",
+):
+    if needle not in update_tests:
+        errors.append(f"src/admin_ui/tests_routes_update.rs missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Admin Policy PUT integrity, RFC 9110 If-Match & trailing-slash URL parity verified")
+PY
+)"; then
+  pass "79/79: admin policy PUT integrity, If-Match & trailing-slash URL parity ($POLICY_PUT_GUARD_OUT)"
+else
+  fail "79/79: admin policy PUT integrity, If-Match & trailing-slash URL parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 78 guardrails PASSED."
+echo "All 79 guardrails PASSED."
 
