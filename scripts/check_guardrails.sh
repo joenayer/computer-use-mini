@@ -4786,9 +4786,45 @@ else
   fail "85/85: TOML single-bracket quoted header & symmetric validation check failed"
 fi
 
+# ── 86. Confirm Gate lockout parity for browser_tabs, desktop_clipboard & batch (Beta 41) ────
+if CONFIRM_LOCK_86_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "fn is_read_only_action_or_default(",
+    "Some(_) => false,",
+    "let tool_norm = tool.trim().to_ascii_lowercase();",
+    "\"browser_tabs\" => !is_read_only_action_or_default(args, \"list\")",
+    "\"desktop_clipboard\" => !is_read_only_action_or_default(args, \"read\")",
+    "\"batch\" => {",
+    "if sub_tool.eq_ignore_ascii_case(\"batch\") {",
+    "is_locked_during_confirm_gate(sub_tool, sub_args, _level)",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+if "fn confirm_gate_locks_mutating_browser_tabs_clipboard_and_batch_fail_closed()" not in confirm_tests:
+    errors.append("src/confirm_gate_tests.rs missing `confirm_gate_locks_mutating_browser_tabs_clipboard_and_batch_fail_closed`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Confirm Gate lockout parity for browser_tabs, desktop_clipboard & batch verified")
+PY
+)"; then
+  pass "86/86: Confirm Gate lockout parity for browser_tabs, desktop_clipboard & batch ($CONFIRM_LOCK_86_OUT)"
+else
+  fail "86/86: Confirm Gate lockout parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 85 guardrails PASSED."
+echo "All 86 guardrails PASSED."
 
