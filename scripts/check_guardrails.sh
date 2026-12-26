@@ -4634,9 +4634,50 @@ else
   fail "81/81: public base URL hardening & CLI --init preset/name parity check failed"
 fi
 
+# ── 82. SSRF userinfo/port-0/internal-host hardening & policy validate_for_save parity (Beta 37) ─
+if SSRF_POLICY_82_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+net_guard = pathlib.Path("src/net_guard.rs").read_text(encoding="utf-8")
+policy_mod = pathlib.Path("src/policy/mod.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "pub fn is_blocked_hostname(",
+    "!parsed.username().is_empty() || parsed.password().is_some()",
+    "parsed.port() == Some(0)",
+    "is_6to4_relay",
+    "is_discard",
+    "is_benchmark_v6",
+    "async fn blocks_userinfo_port_zero_internal_hosts_and_reserved_ranges()",
+):
+    if needle not in net_guard:
+        errors.append(f"src/net_guard.rs missing `{needle}`")
+
+for needle in (
+    "if self.listen_port == Some(0)",
+    "crate::admin_ui::normalize_public_base_url(raw_url)",
+    "!(320..=7680).contains(&mon_w) || !(240..=4320).contains(&mon_h)",
+    "fn validate_for_save_rejects_zero_port_bad_public_url_and_bad_monitor_bounds()",
+):
+    if needle not in policy_mod:
+        errors.append(f"src/policy/mod.rs missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("SSRF userinfo/port-0/internal-host hardening & policy validate_for_save parity verified")
+PY
+)"; then
+  pass "82/82: SSRF hardening & policy validate_for_save parity ($SSRF_POLICY_82_OUT)"
+else
+  fail "82/82: SSRF hardening & policy validate_for_save parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 81 guardrails PASSED."
+echo "All 82 guardrails PASSED."
 
