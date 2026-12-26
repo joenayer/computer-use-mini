@@ -304,8 +304,9 @@ impl BrowserEngine {
                 .await;
         }
         let profile = self.resolve_profile(args).await?;
+        let tab_id_arg = super::validate_optional_tab_id(args, "snapshot")?;
         let (tab_id, mut sess) = self
-            .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
+            .get_tab_session(&profile, tab_id_arg.as_deref())
             .await?;
         self.snapshot_on_session(&profile, &tab_id, &mut sess, args)
             .await

@@ -2,7 +2,11 @@
 //
 // Parity Note: perf metrics fields align with `PERF_METRICS_JS` in `src/browser/dom_js.rs`.
 
-import { activeDialogs } from "./state.js";
+import {
+  activeDialogs,
+  validateOptionalTabId,
+  validateOptionalAgentId,
+} from "./state.js";
 import {
   applyBypassServiceWorker,
   buildDialogBlockedResponse,
@@ -39,6 +43,8 @@ function validateInspectParams(params = {}) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("inspect params must be an object");
   }
+  validateOptionalTabId(params, "inspect");
+  validateOptionalAgentId(params, "inspect");
   let mode = "text";
   if (params.mode !== undefined && params.mode !== null) {
     if (typeof params.mode !== "string" || params.mode.trim() === "") {
@@ -616,6 +622,8 @@ function validateEvalParams(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("eval params must be an object");
   }
+  validateOptionalTabId(params, "eval");
+  validateOptionalAgentId(params, "eval");
   if (params.fetch_url !== undefined && params.fetch_url !== null) {
     if (typeof params.fetch_url !== "string" || params.fetch_url.trim() === "") {
       throw new Error("eval 'fetch_url' must be a non-empty string");

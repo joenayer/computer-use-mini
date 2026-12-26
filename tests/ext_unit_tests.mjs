@@ -4442,6 +4442,131 @@ await testAsync("actions_nav + actions.js: rpcAct strictly validates action enum
   }
 });
 
+await testAsync("inspect.js + snapshot.js: rpcInspect, rpcEval, and rpcSnapshot validate tab_id and agent_id fail-fast", async () => {
+  const { validateInspectParams, rpcInspect, validateEvalParams, rpcEval } = await import(
+    "../extension/lib/inspect.js"
+  );
+  const { validateSnapshotParams, rpcSnapshot } = await import("../extension/lib/snapshot.js");
+  const prevChrome = globalThis.chrome;
+  let tabApiCalls = 0;
+  let execCalls = 0;
+
+  globalThis.chrome = {
+    tabs: {
+      get: async () => {
+        tabApiCalls += 1;
+        return { id: 1, windowId: 1, url: "https://example.com", title: "Example" };
+      },
+      query: async () => {
+        tabApiCalls += 1;
+        return [{ id: 1, windowId: 1, active: true, url: "https://example.com", title: "Example" }];
+      },
+    },
+    scripting: {
+      executeScript: async () => {
+        execCalls += 1;
+        return [{ result: { ok: true } }];
+      },
+    },
+  };
+
+  try {
+    const badTabs = ["", "   ", -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, true, [], {}];
+    const badAgents = [42, true, [], {}];
+
+    for (const badTab of badTabs) {
+      assert.throws(
+        () => validateInspectParams({ mode: "text", tab_id: badTab }),
+        /inspect 'tab_id' must be a non-empty string or non-negative integer/
+      );
+      await assert.rejects(
+        () => rpcInspect({ mode: "text", tab_id: badTab }),
+        /inspect 'tab_id' must be a non-empty string or non-negative integer/
+      );
+      assert.throws(
+        () => validateEvalParams({ expression: "1 + 1", tab_id: badTab }),
+        /eval 'tab_id' must be a non-empty string or non-negative integer/
+      );
+      await assert.rejects(
+        () => rpcEval({ expression: "1 + 1", tab_id: badTab }),
+        /eval 'tab_id' must be a non-empty string or non-negative integer/
+      );
+      assert.throws(
+        () => validateSnapshotParams({ mode: "semantic", tab_id: badTab }),
+        /snapshot 'tab_id' must be a non-empty string or non-negative integer/
+      );
+      await assert.rejects(
+        () => rpcSnapshot({ mode: "semantic", tab_id: badTab }),
+        /snapshot 'tab_id' must be a non-empty string or non-negative integer/
+      );
+    }
+
+    for (const badAgent of badAgents) {
+      assert.throws(
+        () => validateInspectParams({ mode: "text", agent_id: badAgent }),
+        /inspect 'agent_id' must be a string/
+      );
+      await assert.rejects(
+        () => rpcInspect({ mode: "text", agent_id: badAgent }),
+        /inspect 'agent_id' must be a string/
+      );
+      assert.throws(
+        () => validateEvalParams({ expression: "1 + 1", agent_id: badAgent }),
+        /eval 'agent_id' must be a string/
+      );
+      await assert.rejects(
+        () => rpcEval({ expression: "1 + 1", agent_id: badAgent }),
+        /eval 'agent_id' must be a string/
+      );
+      assert.throws(
+        () => validateSnapshotParams({ mode: "semantic", agent_id: badAgent }),
+        /snapshot 'agent_id' must be a string/
+      );
+      await assert.rejects(
+        () => rpcSnapshot({ mode: "semantic", agent_id: badAgent }),
+        /snapshot 'agent_id' must be a string/
+      );
+    }
+
+    assert.equal(tabApiCalls, 0, "invalid tab_id/agent_id must fail fast before resolveTab");
+    assert.equal(execCalls, 0, "invalid tab_id/agent_id must fail fast before executeScript");
+
+    for (const validTab of [null, undefined, 0, 42, " tab-7 "]) {
+      assert.doesNotThrow(() =>
+        validateInspectParams({ mode: "text", tab_id: validTab, agent_id: "agent-1" })
+      );
+      assert.doesNotThrow(() =>
+        validateEvalParams({ expression: "1 + 1", tab_id: validTab, agent_id: null })
+      );
+      assert.doesNotThrow(() =>
+        validateSnapshotParams({ mode: "semantic", tab_id: validTab, agent_id: undefined })
+      );
+    }
+
+    // Pin intentional agent_id parity with browser_tabs / browser_act (empty/whitespace strings accepted)
+    for (const okAgent of ["", "   "]) {
+      assert.doesNotThrow(() => validateInspectParams({ mode: "text", agent_id: okAgent }));
+      assert.doesNotThrow(() => validateEvalParams({ expression: "1 + 1", agent_id: okAgent }));
+      assert.doesNotThrow(() => validateSnapshotParams({ mode: "semantic", agent_id: okAgent }));
+    }
+
+    // Verify resolveTab handles numeric and whitespace-trimmed numeric tab_id consistently
+    const { resolveTab } = await import("../extension/lib/tabs.js");
+    const requestedTabIds = [];
+    globalThis.chrome.tabs.get = async (id) => {
+      requestedTabIds.push(id);
+      return { id, windowId: 1, url: "https://example.com", title: "Example" };
+    };
+    const resolvedNum = await resolveTab({ tab_id: 42 });
+    const resolvedTrimmed = await resolveTab({ tab_id: " 42 " });
+    assert.equal(resolvedNum.id, 42);
+    assert.equal(resolvedTrimmed.id, 42);
+    assert.deepEqual(requestedTabIds, [42, 42]);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

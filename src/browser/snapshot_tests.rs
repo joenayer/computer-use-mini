@@ -466,3 +466,67 @@ fn validate_snapshot_request_rejects_malformed_params_and_normalizes_valid_input
     assert_eq!(alias_q.root_ref.as_deref(), Some("f2:7"));
     assert_eq!(alias_q.quality, 95);
 }
+
+#[tokio::test]
+async fn snapshot_validates_tab_id_and_agent_id_fail_fast() {
+    for bad_tab in [
+        json!(""),
+        json!("   "),
+        json!(-1),
+        json!(1.5),
+        json!(true),
+        json!([]),
+        json!({}),
+    ] {
+        let err = validate_snapshot_request(&json!({
+            "mode": "semantic",
+            "tab_id": bad_tab
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("snapshot 'tab_id' must be a non-empty string or non-negative integer"),
+            "unexpected snapshot tab_id err for {bad_tab}: {err}"
+        );
+    }
+
+    for bad_agent in [json!(42), json!(true), json!([]), json!({})] {
+        let err = validate_snapshot_request(&json!({
+            "mode": "semantic",
+            "agent_id": bad_agent
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("snapshot 'agent_id' must be a string"),
+            "unexpected snapshot agent_id err for {bad_agent}: {err}"
+        );
+    }
+
+    for valid_tab in [json!(null), json!(0), json!(42), json!(" tab-7 ")] {
+        assert!(
+            validate_snapshot_request(&json!({
+                "mode": "semantic",
+                "tab_id": valid_tab,
+                "agent_id": "agent-1"
+            }))
+            .is_ok(),
+            "expected valid snapshot tab_id={valid_tab} to pass"
+        );
+    }
+
+    let engine = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+    let err = engine
+        .snapshot(&json!({
+            "transport": "extension",
+            "mode": "semantic",
+            "tab_id": -3
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("snapshot 'tab_id' must be a non-empty string or non-negative integer"),
+        "BrowserEngine::snapshot must fail fast before extension dispatch, got: {err}"
+    );
+}

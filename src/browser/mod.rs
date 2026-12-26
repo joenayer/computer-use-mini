@@ -244,6 +244,32 @@ impl BrowserEngine {
     }
 }
 
+pub(super) fn validate_optional_tab_id(args: &Value, tool: &str) -> Result<Option<String>> {
+    let Some(v) = args.get("tab_id").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_string()));
+        }
+    } else if let Some(n) = v.as_u64() {
+        return Ok(Some(n.to_string()));
+    }
+    Err(anyhow!(
+        "{tool} 'tab_id' must be a non-empty string or non-negative integer"
+    ))
+}
+
+pub(super) fn validate_optional_agent_id(args: &Value, tool: &str) -> Result<()> {
+    if let Some(v) = args.get("agent_id").filter(|v| !v.is_null()) {
+        if !v.is_string() {
+            return Err(anyhow!("{tool} 'agent_id' must be a string"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

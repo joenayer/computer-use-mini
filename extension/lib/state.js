@@ -231,6 +231,21 @@ async function restoreAgentWindows() {
   } catch (err) { logIgnored("restoreSessionControlState", err); }
 }
 
+function validateOptionalTabId(params, tool) {
+  const value = params.tab_id;
+  if (value === undefined || value === null) return;
+  if (typeof value === "string" && value.trim() !== "") return;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return;
+  throw new Error(`${tool} 'tab_id' must be a non-empty string or non-negative integer`);
+}
+
+function validateOptionalAgentId(params, tool) {
+  const value = params.agent_id;
+  if (value !== undefined && value !== null && typeof value !== "string") {
+    throw new Error(`${tool} 'agent_id' must be a string`);
+  }
+}
+
 export {
   DEFAULT_WS_URL,
   EXTENSION_VERSION,
@@ -265,4 +280,6 @@ export {
   hexToChromeGroupColor,
   persistSessionControlState,
   restoreAgentWindows,
+  validateOptionalTabId,
+  validateOptionalAgentId,
 };

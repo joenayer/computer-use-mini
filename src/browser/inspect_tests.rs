@@ -449,3 +449,149 @@ fn validate_inspect_request_rejects_malformed_params_and_normalizes_valid_inputs
     assert_eq!(sync_req.source_profile, "agent");
     assert_eq!(sync_req.domain.as_deref(), Some("example.com"));
 }
+
+#[tokio::test]
+async fn eval_and_inspect_validate_tab_id_and_agent_id_fail_fast() {
+    for bad_tab in [
+        json!(""),
+        json!("   "),
+        json!(-1),
+        json!(1.5),
+        json!(true),
+        json!([]),
+        json!({}),
+    ] {
+        let eval_err = validate_eval_request(&json!({
+            "expression": "1 + 1",
+            "tab_id": bad_tab
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            eval_err.contains("eval 'tab_id' must be a non-empty string or non-negative integer"),
+            "unexpected eval tab_id err for {bad_tab}: {eval_err}"
+        );
+
+        let inspect_err = validate_inspect_request(&json!({
+            "mode": "text",
+            "tab_id": bad_tab
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            inspect_err
+                .contains("inspect 'tab_id' must be a non-empty string or non-negative integer"),
+            "unexpected inspect tab_id err for {bad_tab}: {inspect_err}"
+        );
+    }
+
+    for bad_agent in [json!(42), json!(true), json!([]), json!({})] {
+        let eval_err = validate_eval_request(&json!({
+            "expression": "1 + 1",
+            "agent_id": bad_agent
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            eval_err.contains("eval 'agent_id' must be a string"),
+            "unexpected eval agent_id err for {bad_agent}: {eval_err}"
+        );
+
+        let inspect_err = validate_inspect_request(&json!({
+            "mode": "text",
+            "agent_id": bad_agent
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            inspect_err.contains("inspect 'agent_id' must be a string"),
+            "unexpected inspect agent_id err for {bad_agent}: {inspect_err}"
+        );
+    }
+
+    for valid_tab in [json!(null), json!(0), json!(42), json!(" tab-7 ")] {
+        assert!(
+            validate_eval_request(&json!({
+                "expression": "1 + 1",
+                "tab_id": valid_tab,
+                "agent_id": "agent-1"
+            }))
+            .is_ok(),
+            "expected valid eval tab_id={valid_tab} to pass"
+        );
+        assert!(
+            validate_inspect_request(&json!({
+                "mode": "text",
+                "tab_id": valid_tab,
+                "agent_id": null
+            }))
+            .is_ok(),
+            "expected valid inspect tab_id={valid_tab} to pass"
+        );
+    }
+
+    // Direct normalization assertions on validate_optional_tab_id (proves integer tab_id is preserved, not dropped to None)
+    assert_eq!(
+        super::super::validate_optional_tab_id(&json!({}), "eval").unwrap(),
+        None
+    );
+    assert_eq!(
+        super::super::validate_optional_tab_id(&json!({"tab_id": null}), "eval").unwrap(),
+        None
+    );
+    assert_eq!(
+        super::super::validate_optional_tab_id(&json!({"tab_id": 0}), "eval").unwrap(),
+        Some("0".to_string())
+    );
+    assert_eq!(
+        super::super::validate_optional_tab_id(&json!({"tab_id": 42}), "inspect").unwrap(),
+        Some("42".to_string())
+    );
+    assert_eq!(
+        super::super::validate_optional_tab_id(&json!({"tab_id": " tab-7 "}), "snapshot").unwrap(),
+        Some("tab-7".to_string())
+    );
+
+    // Pin intentional agent_id parity with browser_tabs / browser_act (empty/whitespace strings are accepted as unset)
+    for ok_agent in [json!(""), json!("   ")] {
+        assert!(validate_eval_request(&json!({
+            "expression": "1 + 1",
+            "agent_id": ok_agent
+        }))
+        .is_ok());
+        assert!(validate_inspect_request(&json!({
+            "mode": "text",
+            "agent_id": ok_agent
+        }))
+        .is_ok());
+    }
+
+    let engine = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+    let eval_fast_err = engine
+        .eval(&json!({
+            "transport": "extension",
+            "expression": "1 + 1",
+            "tab_id": -5
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        eval_fast_err.contains("eval 'tab_id' must be a non-empty string or non-negative integer"),
+        "BrowserEngine::eval must fail fast before extension dispatch, got: {eval_fast_err}"
+    );
+
+    let inspect_fast_err = engine
+        .inspect(&json!({
+            "transport": "extension",
+            "mode": "text",
+            "agent_id": 99
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        inspect_fast_err.contains("inspect 'agent_id' must be a string"),
+        "BrowserEngine::inspect must fail fast before extension dispatch, got: {inspect_fast_err}"
+    );
+}

@@ -3602,9 +3602,163 @@ else
   fail "70/70: CDP/MV3 browser_act fail-fast action enum/observe/tab_id/agent_id/force validation parity check failed"
 fi
 
+if TAB_AGENT_PARITY_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+mod_rs = (root / "src/browser/mod.rs").read_text()
+inspect_rs = (root / "src/browser/inspect.rs").read_text()
+inspect_val_rs = (root / "src/browser/inspect_validate.rs").read_text()
+snapshot_rs = (root / "src/browser/snapshot.rs").read_text()
+snapshot_val_rs = (root / "src/browser/snapshot_validate.rs").read_text()
+state_js = (root / "extension/lib/state.js").read_text()
+inspect_js = (root / "extension/lib/inspect.js").read_text()
+snapshot_js = (root / "extension/lib/snapshot.js").read_text()
+
+errors = []
+for needle in (
+    "pub(super) fn validate_optional_tab_id(",
+    "pub(super) fn validate_optional_agent_id(",
+    "{tool} 'tab_id' must be a non-empty string or non-negative integer",
+    "{tool} 'agent_id' must be a string",
+):
+    if needle not in mod_rs:
+        errors.append(f"src/browser/mod.rs missing `{needle}`")
+
+for needle in (
+    'validate_optional_tab_id(args, "eval")?',
+    'validate_optional_agent_id(args, "eval")?',
+    'validate_optional_tab_id(args, "inspect")?',
+    "tab_id_arg.as_deref()",
+):
+    if needle not in inspect_rs:
+        errors.append(f"src/browser/inspect.rs missing `{needle}`")
+if 'args.get("tab_id").and_then(|v| v.as_str())' in inspect_rs:
+    errors.append("src/browser/inspect.rs still uses raw args.get(\"tab_id\").and_then(|v| v.as_str())")
+
+# Bounded Rust fail-fast ordering checks
+rs_eval_start = inspect_rs.find("pub async fn eval(&self, args: &Value)")
+rs_inspect_start = inspect_rs.find("pub async fn inspect(&self, args: &Value)")
+if rs_eval_start < 0 or rs_inspect_start < 0 or rs_eval_start >= rs_inspect_start:
+    errors.append("src/browser/inspect.rs missing pub async fn eval() / inspect()")
+else:
+    rs_eval_body = inspect_rs[rs_eval_start:rs_inspect_start]
+    v_idx = rs_eval_body.find("validate_eval_request(args)?;")
+    p_idx = rs_eval_body.find("resolve_profile(args)")
+    if v_idx < 0 or p_idx < 0 or v_idx > p_idx:
+        errors.append("src/browser/inspect.rs eval() must call validate_eval_request(args)? before resolve_profile(args)")
+    rs_inspect_body = inspect_rs[rs_inspect_start:]
+    v_idx = rs_inspect_body.find("validate_inspect_request(args)?;")
+    p_idx = rs_inspect_body.find("resolve_profile(args)")
+    if v_idx < 0 or p_idx < 0 or v_idx > p_idx:
+        errors.append("src/browser/inspect.rs inspect() must call validate_inspect_request(args)? before resolve_profile(args)")
+
+for needle in (
+    'super::super::validate_optional_tab_id(args, "inspect")?',
+    'super::super::validate_optional_agent_id(args, "inspect")?',
+):
+    if needle not in inspect_val_rs:
+        errors.append(f"src/browser/inspect_validate.rs missing `{needle}`")
+
+for needle in (
+    'super::super::validate_optional_tab_id(args, "snapshot")?',
+    'super::super::validate_optional_agent_id(args, "snapshot")?',
+):
+    if needle not in snapshot_val_rs:
+        errors.append(f"src/browser/snapshot_validate.rs missing `{needle}`")
+
+for needle in (
+    'super::validate_optional_tab_id(args, "snapshot")?',
+    "tab_id_arg.as_deref()",
+):
+    if needle not in snapshot_rs:
+        errors.append(f"src/browser/snapshot.rs missing `{needle}`")
+if 'args.get("tab_id").and_then(|v| v.as_str())' in snapshot_rs:
+    errors.append("src/browser/snapshot.rs still uses raw args.get(\"tab_id\").and_then(|v| v.as_str())")
+
+rs_snap_start = snapshot_rs.find("pub async fn snapshot(&self, args: &Value)")
+rs_snap_end = snapshot_rs.find("pub(super) async fn snapshot_on_session(", rs_snap_start if rs_snap_start >= 0 else 0)
+if rs_snap_start < 0 or rs_snap_end <= rs_snap_start:
+    errors.append("src/browser/snapshot.rs missing bounded pub async fn snapshot()")
+else:
+    rs_snap_body = snapshot_rs[rs_snap_start:rs_snap_end]
+    v_idx = rs_snap_body.find("validate_snapshot_request(args)?;")
+    p_idx = rs_snap_body.find("resolve_profile(args)")
+    if v_idx < 0 or p_idx < 0 or v_idx > p_idx:
+        errors.append("src/browser/snapshot.rs snapshot() must call validate_snapshot_request(args)? before resolve_profile(args)")
+
+for needle in (
+    "function validateOptionalTabId(params, tool)",
+    "function validateOptionalAgentId(params, tool)",
+    "  validateOptionalTabId,",
+    "  validateOptionalAgentId,",
+    "${tool} 'tab_id' must be a non-empty string or non-negative integer",
+    "${tool} 'agent_id' must be a string",
+):
+    if needle not in state_js:
+        errors.append(f"extension/lib/state.js missing `{needle}`")
+
+for needle in (
+    'validateOptionalTabId(params, "inspect");',
+    'validateOptionalAgentId(params, "inspect");',
+    'validateOptionalTabId(params, "eval");',
+    'validateOptionalAgentId(params, "eval");',
+):
+    if needle not in inspect_js:
+        errors.append(f"extension/lib/inspect.js missing `{needle}`")
+
+rpc_inspect_idx = inspect_js.find("async function rpcInspect(")
+rpc_eval_idx = inspect_js.find("async function rpcEval(")
+if rpc_inspect_idx < 0 or rpc_eval_idx < 0 or rpc_inspect_idx >= rpc_eval_idx:
+    errors.append("extension/lib/inspect.js missing bounded rpcInspect() / rpcEval()")
+else:
+    rpc_inspect_body = inspect_js[rpc_inspect_idx:rpc_eval_idx]
+    val_inspect_idx = rpc_inspect_body.find("validateInspectParams(params);")
+    res_inspect_idx = rpc_inspect_body.find("await resolveTab(params);")
+    if val_inspect_idx < 0 or res_inspect_idx < 0 or val_inspect_idx > res_inspect_idx:
+        errors.append("extension/lib/inspect.js rpcInspect() must call validateInspectParams(params) before resolveTab(params)")
+
+    rpc_eval_end = inspect_js.find("export {", rpc_eval_idx)
+    rpc_eval_body = inspect_js[rpc_eval_idx:rpc_eval_end] if rpc_eval_end > rpc_eval_idx else inspect_js[rpc_eval_idx:]
+    val_eval_idx = rpc_eval_body.find("validateEvalParams(params);")
+    res_eval_idx = rpc_eval_body.find("await resolveTab(params);")
+    if val_eval_idx < 0 or res_eval_idx < 0 or val_eval_idx > res_eval_idx:
+        errors.append("extension/lib/inspect.js rpcEval() must call validateEvalParams(params) before resolveTab(params)")
+
+for needle in (
+    'validateOptionalTabId(params, "snapshot");',
+    'validateOptionalAgentId(params, "snapshot");',
+):
+    if needle not in snapshot_js:
+        errors.append(f"extension/lib/snapshot.js missing `{needle}`")
+
+rpc_snap_idx = snapshot_js.find("async function rpcSnapshot(")
+rpc_snap_end = snapshot_js.find("export {", rpc_snap_idx if rpc_snap_idx >= 0 else 0)
+if rpc_snap_idx < 0 or rpc_snap_end <= rpc_snap_idx:
+    errors.append("extension/lib/snapshot.js missing bounded rpcSnapshot()")
+else:
+    rpc_snap_body = snapshot_js[rpc_snap_idx:rpc_snap_end]
+    val_snap_idx = rpc_snap_body.find("validateSnapshotParams(params);")
+    res_snap_idx = rpc_snap_body.find("await resolveTab(params)")
+    if val_snap_idx < 0 or res_snap_idx < 0 or val_snap_idx > res_snap_idx:
+        errors.append("extension/lib/snapshot.js rpcSnapshot() must call validateSnapshotParams(params) before resolveTab(params)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 browser_eval/inspect/snapshot tab_id & agent_id fail-fast validation parity verified")
+PY
+)"; then
+  pass "71/71: CDP/MV3 browser_eval/inspect/snapshot tab_id & agent_id fail-fast validation parity ($TAB_AGENT_PARITY_OUT)"
+else
+  fail "71/71: CDP/MV3 browser_eval/inspect/snapshot tab_id & agent_id fail-fast validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 70 guardrails PASSED."
+echo "All 71 guardrails PASSED."
 

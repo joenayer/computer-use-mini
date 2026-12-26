@@ -13,6 +13,8 @@ import {
   logIgnored,
   pendingSomCleanup,
   sleepMs,
+  validateOptionalTabId,
+  validateOptionalAgentId,
 } from "./state.js";
 import {
   buildDialogBlockedResponse,
@@ -220,6 +222,8 @@ function validateSnapshotParams(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("snapshot params must be an object");
   }
+  validateOptionalTabId(params, "snapshot");
+  validateOptionalAgentId(params, "snapshot");
 
   let mode = "semantic";
   if (params.mode !== undefined && params.mode !== null) {

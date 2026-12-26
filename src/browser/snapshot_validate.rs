@@ -30,6 +30,8 @@ pub(super) fn validate_snapshot_request(args: &Value) -> Result<SnapshotRequest>
     let Some(obj) = args.as_object() else {
         return Err(anyhow!("snapshot params must be an object"));
     };
+    let _ = super::super::validate_optional_tab_id(args, "snapshot")?;
+    super::super::validate_optional_agent_id(args, "snapshot")?;
 
     let mode = match obj.get("mode").filter(|v| !v.is_null()) {
         None => "semantic",
