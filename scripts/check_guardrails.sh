@@ -4750,9 +4750,45 @@ else
   fail "84/84: TOML array-of-tables boundary & control-char injection hardening check failed"
 fi
 
+# ── 85. TOML single-bracket quoted header & symmetric entrypoint validation (Beta 40) ────
+if TOML_HARDEN_85_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+toml_mod = pathlib.Path("src/cli_mcp_toml.rs").read_text(encoding="utf-8")
+write_tests = pathlib.Path("src/cli_mcp_write_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "fn find_closing_bracket(",
+    "fn find_closing_single_bracket(",
+    "fn validate_toml_server_name(",
+    "if inner.is_empty()",
+    "!server_name.contains('\\'')",
+):
+    if needle not in toml_mod:
+        errors.append(f"src/cli_mcp_toml.rs missing `{needle}`")
+
+if toml_mod.count("validate_toml_server_name(server_name)?") < 3:
+    errors.append("src/cli_mcp_toml.rs must call validate_toml_server_name across merge, remove, and inspect")
+
+if "fn codex_toml_handles_quoted_single_bracket_headers_and_validates_all_entrypoints()" not in write_tests:
+    errors.append("src/cli_mcp_write_tests.rs missing `codex_toml_handles_quoted_single_bracket_headers_and_validates_all_entrypoints`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("TOML single-bracket quoted header & symmetric entrypoint validation verified")
+PY
+)"; then
+  pass "85/85: TOML single-bracket quoted header & symmetric validation ($TOML_HARDEN_85_OUT)"
+else
+  fail "85/85: TOML single-bracket quoted header & symmetric validation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 84 guardrails PASSED."
+echo "All 85 guardrails PASSED."
 
