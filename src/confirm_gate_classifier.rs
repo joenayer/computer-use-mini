@@ -109,10 +109,6 @@ fn preview_text(s: &str) -> String {
 ///
 /// Fails closed with `Err("excessive_shell_nesting")` if command substitution
 /// nesting exceeds `MAX_SHELL_SUBSTITUTION_DEPTH`.
-fn split_shell_segments(cmd: &str) -> Result<Vec<Vec<String>>, &'static str> {
-    split_shell_segments_depth(cmd, 0)
-}
-
 fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>>, &'static str> {
     if depth > MAX_SHELL_SUBSTITUTION_DEPTH {
         return Err("excessive_shell_nesting");
@@ -528,11 +524,174 @@ fn is_high_risk_shell_segment(cmd: &str, args: &[String]) -> Option<&'static str
     None
 }
 
+fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<String> {
+    let mut payloads = Vec::new();
+    match cmd {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "fish" => {
+            let is_fish = cmd == "fish";
+            let mut saw_c = false;
+            let mut i = 0usize;
+            while i < args.len() {
+                let arg = args[i].as_str();
+                if arg == "--" {
+                    if saw_c {
+                        if let Some(next) = args.get(i + 1) {
+                            payloads.push(next.clone());
+                        }
+                    }
+                    break;
+                }
+                if is_fish && matches!(arg, "-C" | "--init-command" | "-c" | "--command") {
+                    if let Some(next) = args.get(i + 1) {
+                        payloads.push(next.clone());
+                    }
+                    i += 2;
+                    continue;
+                }
+                if is_fish {
+                    if let Some(inline) = arg
+                        .strip_prefix("--init-command=")
+                        .or_else(|| arg.strip_prefix("-C").filter(|s| !s.is_empty()))
+                        .or_else(|| arg.strip_prefix("-c").filter(|s| !s.is_empty()))
+                    {
+                        payloads.push(inline.to_string());
+                        i += 1;
+                        continue;
+                    }
+                }
+                if let Some(inline) = arg.strip_prefix("--command=") {
+                    payloads.push(inline.to_string());
+                    i += 1;
+                    continue;
+                }
+                if matches!(arg, "--rcfile" | "--init-file") {
+                    i += 2;
+                    continue;
+                }
+                if arg == "--command" {
+                    saw_c = true;
+                    i += 1;
+                    continue;
+                }
+                if arg.starts_with("--") {
+                    i += 1;
+                    continue;
+                }
+                if (arg.starts_with('-') || arg.starts_with('+')) && arg.len() > 1 {
+                    let is_minus = arg.starts_with('-');
+                    let mut chars = arg[1..].chars().peekable();
+                    let mut takes_next = false;
+                    while let Some(ch) = chars.next() {
+                        if is_minus && ch == 'c' {
+                            saw_c = true;
+                        } else if ch == 'o' || ch == 'O' {
+                            if chars.peek().is_none() {
+                                takes_next = true;
+                            }
+                            break;
+                        }
+                    }
+                    i += if takes_next { 2 } else { 1 };
+                    continue;
+                }
+                // First positional operand: inline command if -c was seen, else script path.
+                if saw_c {
+                    payloads.push(arg.to_string());
+                }
+                break;
+            }
+        }
+        "eval" => {
+            let rest = if args.first().map(String::as_str) == Some("--") {
+                &args[1..]
+            } else {
+                args
+            };
+            if !rest.is_empty() {
+                payloads.push(rest.join(" "));
+            }
+        }
+        "pwsh" | "powershell" => {
+            let mut i = 0usize;
+            while i < args.len() {
+                let lc = args[i].to_ascii_lowercase();
+                let is_flag = lc.starts_with('-') || lc.starts_with('/');
+                let flag = lc.trim_start_matches(['-', '/']);
+                if is_flag
+                    && matches!(
+                        flag,
+                        "executionpolicy"
+                            | "ep"
+                            | "windowstyle"
+                            | "w"
+                            | "inputformat"
+                            | "if"
+                            | "outputformat"
+                            | "of"
+                            | "version"
+                            | "v"
+                            | "workingdirectory"
+                            | "wd"
+                            | "configurationname"
+                            | "config"
+                            | "settingsfile"
+                    )
+                {
+                    i += 2;
+                    continue;
+                }
+                if is_flag && matches!(flag, "f" | "file") {
+                    break;
+                }
+                if is_flag
+                    && (flag == "c"
+                        || flag == "cmd"
+                        || (flag.len() >= 2 && "command".starts_with(flag)))
+                {
+                    let rest = &args[i + 1..];
+                    if !rest.is_empty() {
+                        payloads.push(rest.join(" "));
+                    }
+                    break;
+                }
+                i += 1;
+            }
+        }
+        "cmd" => {
+            for (i, arg) in args.iter().enumerate() {
+                let lc = arg.to_ascii_lowercase();
+                if matches!(lc.as_str(), "/c" | "/k" | "-c" | "-k") {
+                    let rest = &args[i + 1..];
+                    if !rest.is_empty() {
+                        payloads.push(rest.join(" "));
+                    }
+                    break;
+                }
+                if (lc.starts_with("/c") || lc.starts_with("/k")) && arg.len() > 2 {
+                    let mut parts = vec![arg[2..].to_string()];
+                    parts.extend(args[i + 1..].iter().cloned());
+                    payloads.push(parts.join(" "));
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+    payloads
+}
+
 fn is_high_risk_shell_command(cmd: &str) -> Option<&'static str> {
+    is_high_risk_shell_command_depth(cmd, 0)
+}
+
+fn is_high_risk_shell_command_depth(cmd: &str, depth: usize) -> Option<&'static str> {
+    if depth > MAX_SHELL_SUBSTITUTION_DEPTH {
+        return Some("excessive_shell_nesting");
+    }
     if guard::check_command_guard(cmd, false).is_some() {
         return Some("protected_command");
     }
-    let segments = match split_shell_segments(cmd) {
+    let segments = match split_shell_segments_depth(cmd, depth) {
         Ok(s) => s,
         Err(reason) => return Some(reason),
     };
@@ -540,6 +699,11 @@ fn is_high_risk_shell_command(cmd: &str) -> Option<&'static str> {
         if let Some((base, args)) = unwrap_command_segment(&seg) {
             if let Some(cat) = is_high_risk_shell_segment(&base, args) {
                 return Some(cat);
+            }
+            for wrapped in extract_wrapped_shell_payloads(&base, args) {
+                if let Some(cat) = is_high_risk_shell_command_depth(&wrapped, depth + 1) {
+                    return Some(cat);
+                }
             }
         }
     }
@@ -677,7 +841,8 @@ fn is_destructive_desktop_action(raw_step: &Value) -> Option<String> {
 /// Classify whether a `Scoped`-agent tool call is a high-risk destructive shell
 /// or desktop action that must pass through the Local Unbypassable Confirm Gate.
 pub fn classify_scoped_high_risk(tool: &str, args: &Value) -> Option<HighRiskAction> {
-    match tool {
+    let tool_norm = tool.trim().to_ascii_lowercase();
+    match tool_norm.as_str() {
         "shell_exec" | "pty_start" | "pty_io" => {
             let cmd = args
                 .get("command")
