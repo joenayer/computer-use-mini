@@ -370,7 +370,7 @@ fn is_high_risk_shell_segment(cmd: &str, args: &[String]) -> Option<&'static str
     {
         return Some("recursive_delete");
     }
-    if cmd == "find" && lc_args.iter().any(|a| a == "-delete") {
+    if cmd == "find" && find_has_delete_primary(args) {
         return Some("recursive_delete");
     }
     if matches!(cmd, "chmod" | "chown") {
@@ -682,14 +682,6 @@ fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<String> {
             }
         }
         "xargs" => {
-            const VALUE_LONG_OPTS: &[&str] = &[
-                "--arg-file",
-                "--delimiter",
-                "--max-args",
-                "--max-procs",
-                "--max-chars",
-                "--process-slot-var",
-            ];
             let mut i = 0usize;
             while i < args.len() {
                 let arg = args[i].as_str();
@@ -697,7 +689,7 @@ fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<String> {
                     i += 1;
                     break;
                 }
-                if VALUE_LONG_OPTS.contains(&arg) {
+                if xargs_long_opt_takes_value(arg) {
                     i += 2;
                     continue;
                 }
@@ -729,24 +721,145 @@ fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<String> {
         "find" => {
             let mut i = 0usize;
             while i < args.len() {
-                if matches!(args[i].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                let tok = args[i].as_str();
+                if matches!(tok, "-exec" | "-execdir" | "-ok" | "-okdir") {
                     let start = i + 1;
-                    let mut j = start;
-                    while j < args.len() && !matches!(args[j].as_str(), ";" | "+") {
-                        j += 1;
-                    }
+                    let j = find_exec_clause_end(args, tok, start);
                     if j > start {
                         payloads.push(quote_shell_argv(&args[start..j]));
                     }
                     i = if j < args.len() { j + 1 } else { j };
                     continue;
                 }
-                i += 1;
+                i += 1 + find_primary_arity(tok);
             }
         }
         _ => {}
     }
     payloads
+}
+
+fn xargs_long_opt_takes_value(arg: &str) -> bool {
+    if !arg.starts_with("--") || arg.len() <= 2 || arg.contains('=') {
+        return false;
+    }
+    const XARGS_LONG_OPTS: &[(&str, bool)] = &[
+        ("--arg-file", true),
+        ("--delimiter", true),
+        ("--eof", false),
+        ("--exit", false),
+        ("--help", false),
+        ("--interactive", false),
+        ("--max-args", true),
+        ("--max-chars", true),
+        ("--max-lines", false),
+        ("--max-procs", true),
+        ("--no-run-if-empty", false),
+        ("--null", false),
+        ("--open-tty", false),
+        ("--process-slot-var", true),
+        ("--replace", false),
+        ("--show-limits", false),
+        ("--verbose", false),
+        ("--version", false),
+    ];
+    let mut matched_takes_value: Option<bool> = None;
+    let mut match_count = 0usize;
+    for &(name, takes_value) in XARGS_LONG_OPTS {
+        if name == arg {
+            return takes_value;
+        }
+        if name.starts_with(arg) {
+            matched_takes_value = Some(takes_value);
+            match_count += 1;
+        }
+    }
+    match_count == 1 && matched_takes_value == Some(true)
+}
+
+fn find_primary_arity(tok: &str) -> usize {
+    if tok == "-fprintf" {
+        return 2;
+    }
+    const ONE_ARG_PRIMARIES: &[&str] = &[
+        "-name",
+        "-iname",
+        "-path",
+        "-ipath",
+        "-wholename",
+        "-iwholename",
+        "-lname",
+        "-ilname",
+        "-regex",
+        "-iregex",
+        "-regextype",
+        "-type",
+        "-xtype",
+        "-user",
+        "-group",
+        "-uid",
+        "-gid",
+        "-perm",
+        "-size",
+        "-links",
+        "-inum",
+        "-samefile",
+        "-fstype",
+        "-context",
+        "-maxdepth",
+        "-mindepth",
+        "-mtime",
+        "-atime",
+        "-ctime",
+        "-mmin",
+        "-amin",
+        "-cmin",
+        "-used",
+        "-newer",
+        "-anewer",
+        "-cnewer",
+        "-printf",
+        "-fprint",
+        "-fprint0",
+        "-fls",
+        "-files0-from",
+        "-D",
+        "-f",
+    ];
+    if ONE_ARG_PRIMARIES.contains(&tok) || (tok.starts_with("-newer") && tok.len() == 8) {
+        return 1;
+    }
+    0
+}
+
+fn find_exec_clause_end(args: &[String], primary: &str, start: usize) -> usize {
+    let allows_plus = matches!(primary, "-exec" | "-execdir");
+    let mut j = start;
+    while j < args.len() {
+        let tok = args[j].as_str();
+        if tok == ";" || (allows_plus && tok == "+" && j > start && args[j - 1] == "{}") {
+            break;
+        }
+        j += 1;
+    }
+    j
+}
+
+fn find_has_delete_primary(args: &[String]) -> bool {
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = args[i].as_str();
+        if tok == "-delete" {
+            return true;
+        }
+        if matches!(tok, "-exec" | "-execdir" | "-ok" | "-okdir") {
+            let j = find_exec_clause_end(args, tok, i + 1);
+            i = if j < args.len() { j + 1 } else { j };
+            continue;
+        }
+        i += 1 + find_primary_arity(tok);
+    }
+    false
 }
 
 fn is_high_risk_shell_command(cmd: &str) -> Option<&'static str> {

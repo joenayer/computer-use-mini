@@ -759,3 +759,64 @@ fn classifies_xargs_and_find_exec_commands_recursively() {
         );
     }
 }
+
+#[test]
+fn classifies_find_delete_strict_plus_and_xargs_long_prefixes() {
+    for (cmd, expected_cat) in [
+        // Active find -delete primary
+        ("find ./tmp -type f -delete", "recursive_delete"),
+        ("find . -name -exec -delete", "recursive_delete"),
+        ("find . -exec echo ok \\; -delete", "recursive_delete"),
+        ("find . -exec echo ok {} + -delete", "recursive_delete"),
+        // Strict {} + termination: standalone `+` not preceded by `{}` (or on -ok/-okdir) must not truncate the clause
+        ("find . -exec xargs -I + rm -rf {} \\;", "recursive_delete"),
+        (
+            "find . -execdir xargs -I + chmod -R 777 {} \\;",
+            "recursive_permission_change",
+        ),
+        ("find . -ok xargs -I + rm -rf {} \\;", "recursive_delete"),
+        (
+            "find . -okdir xargs -I + chmod -R 777 {} \\;",
+            "recursive_permission_change",
+        ),
+        // GNU xargs unambiguous long-option prefixes
+        ("echo ./tmp | xargs --max-a 1 rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --max-p 4 rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --max-c 100 rm -rf", "recursive_delete"),
+        (
+            "echo ./tmp | xargs --arg /tmp/list rm -rf",
+            "recursive_delete",
+        ),
+        ("echo ./tmp | xargs --del '\\n' rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --proc SLOT rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --max-l rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --rep rm -rf", "recursive_delete"),
+        ("echo ./tmp | xargs --no-run rm -rf", "recursive_delete"),
+        (
+            "echo ./tmp | xargs --max-a=1 git reset --hard",
+            "git_reset_hard",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe find/xargs commands where `-delete` is a literal argument or inside an inert -exec must NOT false-positive
+    for safe_cmd in [
+        "find . -name -delete -print",
+        "find . -path -delete -print",
+        "find . -exec echo -delete \\;",
+        "find . -exec xargs -I + echo {} \\;",
+        "echo foo | xargs --max-a 1 echo 'rm -rf ./tmp/demo'",
+        "echo foo | xargs --proc SLOT ls -la",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
