@@ -69,11 +69,40 @@ fn policy_enforces_nested_batch_calls() {
     let mut ro = PermissionSet::from_preset("readonly");
     ro.allowed_paths = vec!["/tmp/workspace".to_string()];
 
-    // Nested batch is blocked
+    // Nested batch is blocked (including whitespace-padded " batch ")
     let mut nested_batch = json!({
         "calls": [{"tool": "batch", "args": {"calls": []}}]
     });
     assert!(enforce_tool_policy(&ro, "batch", &mut nested_batch).is_err());
+
+    let mut padded_nested_batch = json!({
+        "calls": [{"tool": " batch ", "args": {"calls": []}}]
+    });
+    let padded_err = enforce_tool_policy(&ro, "batch", &mut padded_nested_batch)
+        .expect_err("whitespace-padded nested batch must be blocked by policy");
+    assert!(
+        padded_err.contains("nested 'batch'"),
+        "expected nested batch policy block, got: {padded_err}"
+    );
+
+    let mut null_args_disabled = json!({
+        "calls": [{"tool": " fs_write ", "args": null}]
+    });
+    let null_disabled_err = enforce_tool_policy(&ro, "batch", &mut null_args_disabled)
+        .expect_err("whitespace-padded disabled sub-tool with null args must be blocked");
+    assert!(
+        null_disabled_err.contains("batch calls[0] (fs_write):")
+            && null_disabled_err.contains("Policy blocked"),
+        "expected disabled sub-tool policy block, got: {null_disabled_err}"
+    );
+
+    let mut null_args_allowed = json!({
+        "calls": [{"tool": " system_info ", "args": null}]
+    });
+    assert!(
+        enforce_tool_policy(&ro, "batch", &mut null_args_allowed).is_ok(),
+        "whitespace-padded allowed read-only sub-tool with null args should pass policy"
+    );
 
     // Disabled sub-tool inside batch is blocked upfront
     let mut write_in_batch = json!({

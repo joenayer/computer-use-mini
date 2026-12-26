@@ -3844,9 +3844,79 @@ else
   fail "72/72: CDP/MV3 browser transport & profile fail-fast validation parity check failed"
 fi
 
+if BATCH_VALIDATION_PARITY_OUT="$(python3 - <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(".")
+batch_rs = (root / "src/mcp/batch.rs").read_text()
+policy_eval_rs = (root / "src/policy/eval.rs").read_text()
+
+def strip_rust_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    return re.sub(r"//[^\n]*", "", src)
+
+def extract_brace_block(src: str, header: str) -> str:
+    idx = src.find(header)
+    if idx < 0:
+        return ""
+    start = src.find("{", idx)
+    if start < 0:
+        return ""
+    depth = 0
+    for pos in range(start, len(src)):
+        ch = src[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start:pos + 1]
+    return ""
+
+errors = []
+for needle in (
+    "struct ValidatedBatchCall",
+    "fn parse_optional_bool(",
+    "fn parse_return_mode(",
+    "fn parse_optional_step_id(",
+    "fn parse_optional_u64_range(",
+    'parse_optional_bool(args, "parallel")',
+    'parse_optional_bool(args, "continue_on_error")',
+    'parse_optional_u64_range(obj, i, "retries", 0, 3, 0)',
+    'parse_optional_u64_range(obj, i, "retry_delay_ms", 50, 3_000, 250)',
+    "None | Some(Value::Null) => json!({}),",
+):
+    if needle not in batch_rs:
+        errors.append(f"src/mcp/batch.rs missing `{needle}`")
+
+policy_batch_block = extract_brace_block(strip_rust_comments(policy_eval_rs), 'if tool == "batch"')
+if not policy_batch_block:
+    errors.append('src/policy/eval.rs missing `if tool == "batch"` block')
+else:
+    for needle in (
+        ".map(str::trim)",
+        'call.get_mut("args").filter(|v| !v.is_null())',
+    ):
+        if needle not in policy_batch_block:
+            errors.append(f'src/policy/eval.rs `if tool == "batch"` block missing `{needle}`')
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("batch fail-fast schema validation + trimmed nested-batch policy & null-args hardening verified")
+PY
+)"; then
+  pass "73/73: batch fail-fast validation & trimmed nested-batch policy hardening ($BATCH_VALIDATION_PARITY_OUT)"
+else
+  fail "73/73: batch fail-fast validation & trimmed nested-batch policy hardening check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 72 guardrails PASSED."
+echo "All 73 guardrails PASSED."
 

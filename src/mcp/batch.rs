@@ -3,7 +3,7 @@ use crate::policy::PermissionSet;
 use futures_util::future::join_all;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub(super) const MAX_BATCH_CALLS: usize = 32;
@@ -284,6 +284,90 @@ pub(super) async fn handle_batch(
     .await
 }
 
+struct ValidatedBatchCall {
+    tool: String,
+    args: Value,
+    id: Option<String>,
+    retries: u64,
+    retry_delay_ms: u64,
+}
+
+fn parse_optional_bool(args: &Value, field: &str) -> Result<bool, String> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("batch '{field}' must be a boolean")),
+    }
+}
+
+fn parse_return_mode(args: &Value) -> Result<&'static str, String> {
+    match args.get("return_mode") {
+        None | Some(Value::Null) => Ok("all"),
+        Some(Value::String(raw)) => match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Ok("all"),
+            "last" => Ok("last"),
+            "errors_only" => Ok("errors_only"),
+            _ => Err(format!(
+                "invalid return_mode '{raw}' (expected 'all', 'last', or 'errors_only')"
+            )),
+        },
+        Some(_) => Err("batch 'return_mode' must be one of: all, last, errors_only".to_string()),
+    }
+}
+
+fn is_valid_step_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn parse_optional_step_id(
+    obj: &serde_json::Map<String, Value>,
+    idx: usize,
+    seen_ids: &mut HashSet<String>,
+) -> Result<Option<String>, String> {
+    match obj.get("id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if !is_valid_step_id(trimmed) {
+                return Err(format!(
+                    "batch calls[{idx}].id must be a non-empty string matching [a-zA-Z0-9_-]+"
+                ));
+            }
+            if !seen_ids.insert(trimmed.to_string()) {
+                return Err(format!(
+                    "batch calls[{idx}].id '{trimmed}' duplicates an earlier step id"
+                ));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(format!(
+            "batch calls[{idx}].id must be a non-empty string matching [a-zA-Z0-9_-]+"
+        )),
+    }
+}
+
+fn parse_optional_u64_range(
+    obj: &serde_json::Map<String, Value>,
+    idx: usize,
+    field: &str,
+    min: u64,
+    max: u64,
+    default: u64,
+) -> Result<u64, String> {
+    match obj.get(field) {
+        None | Some(Value::Null) => Ok(default),
+        Some(val) => val
+            .as_u64()
+            .filter(|&n| (min..=max).contains(&n))
+            .ok_or_else(|| {
+                format!("batch calls[{idx}].{field} must be an integer between {min} and {max}")
+            }),
+    }
+}
+
 async fn handle_batch_with<F, Fut>(args: &Value, dispatch: F) -> (Value, Vec<Value>, bool, bool)
 where
     F: Fn(&str, &Value) -> Fut,
@@ -299,49 +383,71 @@ where
             calls.len()
         ));
     }
-    let parallel = args
-        .get("parallel")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let cont = args
-        .get("continue_on_error")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let return_mode = args
-        .get("return_mode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("all");
-    if !matches!(return_mode, "all" | "last" | "errors_only") {
-        return batch_validation_err(format!(
-            "invalid return_mode '{return_mode}' (expected 'all', 'last', or 'errors_only')"
-        ));
-    }
+    let parallel = match parse_optional_bool(args, "parallel") {
+        Ok(v) => v,
+        Err(msg) => return batch_validation_err(msg),
+    };
+    let cont = match parse_optional_bool(args, "continue_on_error") {
+        Ok(v) => v,
+        Err(msg) => return batch_validation_err(msg),
+    };
+    let return_mode = match parse_return_mode(args) {
+        Ok(v) => v,
+        Err(msg) => return batch_validation_err(msg),
+    };
 
+    let mut seen_ids: HashSet<String> = HashSet::with_capacity(calls.len());
+    let mut validated_calls: Vec<ValidatedBatchCall> = Vec::with_capacity(calls.len());
     for (i, c) in calls.iter().enumerate() {
         let Some(obj) = c.as_object() else {
             return batch_validation_err(format!("batch calls[{i}] must be a JSON object"));
         };
-        if !obj
+        let Some(tool) = obj
             .get("tool")
             .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
-        {
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             return batch_validation_err(format!(
                 "batch calls[{i}].tool must be a non-empty string"
             ));
-        }
-        if let Some(a) = obj.get("args") {
-            if !a.is_object() && !a.is_null() {
+        };
+        let step_args = match obj.get("args") {
+            None | Some(Value::Null) => json!({}),
+            Some(a) if a.is_object() => {
+                if parallel && value_contains_step_template(a) {
+                    return batch_validation_err(format!(
+                        "batch calls[{i}].args uses ${{{{steps.*}}}} templates, which are not supported when parallel=true (set parallel=false for step chaining)"
+                    ));
+                }
+                a.clone()
+            }
+            Some(_) => {
                 return batch_validation_err(format!(
                     "batch calls[{i}].args must be a JSON object"
                 ));
             }
-            if parallel && value_contains_step_template(a) {
-                return batch_validation_err(format!(
-                    "batch calls[{i}].args uses ${{{{steps.*}}}} templates, which are not supported when parallel=true (set parallel=false for step chaining)"
-                ));
-            }
-        }
+        };
+        let step_id = match parse_optional_step_id(obj, i, &mut seen_ids) {
+            Ok(v) => v,
+            Err(msg) => return batch_validation_err(msg),
+        };
+        let retries = match parse_optional_u64_range(obj, i, "retries", 0, 3, 0) {
+            Ok(v) => v,
+            Err(msg) => return batch_validation_err(msg),
+        };
+        let retry_delay_ms =
+            match parse_optional_u64_range(obj, i, "retry_delay_ms", 50, 3_000, 250) {
+                Ok(v) => v,
+                Err(msg) => return batch_validation_err(msg),
+            };
+        validated_calls.push(ValidatedBatchCall {
+            tool: tool.to_string(),
+            args: step_args,
+            id: step_id,
+            retries,
+            retry_delay_ms,
+        });
     }
 
     let mut had_error = false;
@@ -351,12 +457,11 @@ where
         const MAX_BATCH_PARALLEL_CONCURRENCY: usize = 8;
         let sem = tokio::sync::Semaphore::new(MAX_BATCH_PARALLEL_CONCURRENCY);
         let sem_ref = &sem;
-        let futs = calls.iter().enumerate().map(|(i, c)| async move {
+        let futs = validated_calls.iter().enumerate().map(|(i, c)| async move {
             let _permit = sem_ref.acquire().await;
             let step_t0 = std::time::Instant::now();
-            let t = c.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-            let a = c.get("args").cloned().unwrap_or_else(|| json!({}));
-            let step_id = c.get("id").and_then(|v| v.as_str());
+            let t = c.tool.as_str();
+            let step_id = c.id.as_deref();
             if t == "batch" {
                 return (
                     json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": 0, "error": "nested batch not allowed"}),
@@ -364,12 +469,8 @@ where
                     false,
                 );
             }
-            let retries = c.get("retries").and_then(|v| v.as_u64()).unwrap_or(0);
-            let retry_delay_ms = c
-                .get("retry_delay_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(250);
-            let res = dispatch_with_retries(dispatch_ref, t, &a, retries, retry_delay_ms).await;
+            let res =
+                dispatch_with_retries(dispatch_ref, t, &c.args, c.retries, c.retry_delay_ms).await;
             let duration_ms = step_t0.elapsed().as_millis() as u64;
             match res {
                 (Ok(v), attempts) => {
@@ -403,17 +504,16 @@ where
         }
         out
     } else {
-        let needs_ctx = calls
+        let needs_ctx = validated_calls
             .iter()
-            .any(|c| c.get("args").is_some_and(value_contains_step_template));
+            .any(|c| value_contains_step_template(&c.args));
         let mut out = Vec::new();
         let mut ctx: HashMap<String, Value> = HashMap::new();
-        for (i, c) in calls.iter().enumerate() {
+        for (i, c) in validated_calls.iter().enumerate() {
             let step_t0 = std::time::Instant::now();
-            let t = c.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-            let raw_args = c.get("args").cloned().unwrap_or_else(|| json!({}));
-            let a = interpolate_value(&raw_args, &ctx);
-            let step_id = c.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let t = c.tool.as_str();
+            let a = interpolate_value(&c.args, &ctx);
+            let step_id = c.id.clone();
 
             if t == "batch" {
                 had_error = true;
@@ -423,12 +523,7 @@ where
                 }
                 continue;
             }
-            let retries = c.get("retries").and_then(|v| v.as_u64()).unwrap_or(0);
-            let retry_delay_ms = c
-                .get("retry_delay_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(250);
-            let res = dispatch_with_retries(dispatch_ref, t, &a, retries, retry_delay_ms).await;
+            let res = dispatch_with_retries(dispatch_ref, t, &a, c.retries, c.retry_delay_ms).await;
             let duration_ms = step_t0.elapsed().as_millis() as u64;
             match res {
                 (Ok(v), attempts) => {
@@ -721,5 +816,128 @@ mod tests {
             summarize_first_batch_error(&payload).as_deref(),
             Some("read_cfg (fs_read): file not found")
         );
+    }
+
+    #[tokio::test]
+    async fn batch_validates_top_level_and_per_call_fields_fail_fast() {
+        let dispatched = Arc::new(AtomicUsize::new(0));
+        let dispatch_fn = {
+            let dispatched = dispatched.clone();
+            move |tool: &str, args: &Value| {
+                let dispatched = dispatched.clone();
+                let tool = tool.to_string();
+                let args = args.clone();
+                async move {
+                    dispatched.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({"tool": tool, "args": args}))
+                }
+            }
+        };
+
+        // Non-boolean parallel / continue_on_error must fail fast
+        for (field, bad_val) in [
+            ("parallel", json!("true")),
+            ("parallel", json!(1)),
+            ("continue_on_error", json!("true")),
+            ("continue_on_error", json!(0)),
+        ] {
+            let args = json!({
+                field: bad_val,
+                "calls": [{"tool": "ok_tool"}]
+            });
+            let (body, _, is_err, _) = handle_batch_with(&args, &dispatch_fn).await;
+            assert!(is_err, "{field}={bad_val} must fail fast");
+            assert!(
+                body["error"].as_str().unwrap_or("").contains(field),
+                "error should mention {field}: {body}"
+            );
+        }
+
+        // Non-string return_mode must fail fast
+        let (body, _, is_err, _) = handle_batch_with(
+            &json!({"return_mode": 123, "calls": [{"tool": "ok_tool"}]}),
+            &dispatch_fn,
+        )
+        .await;
+        assert!(is_err, "numeric return_mode must fail fast");
+        assert!(body["error"].as_str().unwrap_or("").contains("return_mode"));
+
+        // Invalid / non-string / duplicate step id must fail fast
+        for bad_calls in [
+            json!([{"id": 123, "tool": "ok_tool"}]),
+            json!([{"id": "   ", "tool": "ok_tool"}]),
+            json!([{"id": "step.1", "tool": "ok_tool"}]),
+            json!([{"id": "dup", "tool": "ok_tool"}, {"id": "dup", "tool": "ok_tool"}]),
+        ] {
+            let (body, _, is_err, _) =
+                handle_batch_with(&json!({"calls": bad_calls}), &dispatch_fn).await;
+            assert!(is_err, "bad id calls must fail fast: {bad_calls}");
+            assert!(body["error"].as_str().unwrap_or("").contains(".id"));
+        }
+
+        // Out-of-range or non-integer retries / retry_delay_ms must fail fast
+        for bad_calls in [
+            json!([{"tool": "ok_tool", "retries": -1}]),
+            json!([{"tool": "ok_tool", "retries": 4}]),
+            json!([{"tool": "ok_tool", "retries": "2"}]),
+            json!([{"tool": "ok_tool", "retries": 1.5}]),
+            json!([{"tool": "ok_tool", "retry_delay_ms": 49}]),
+            json!([{"tool": "ok_tool", "retry_delay_ms": 3001}]),
+            json!([{"tool": "ok_tool", "retry_delay_ms": "250"}]),
+        ] {
+            let (body, _, is_err, _) =
+                handle_batch_with(&json!({"calls": bad_calls}), &dispatch_fn).await;
+            assert!(is_err, "bad retry config must fail fast: {bad_calls}");
+            let err = body["error"].as_str().unwrap_or("");
+            assert!(
+                err.contains("retries") || err.contains("retry_delay_ms"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // Nothing should have been dispatched for any invalid batch
+        assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+
+        // Whitespace-padded nested " batch " must be blocked in both sequential and parallel modes
+        for parallel in [false, true] {
+            let (body, _, is_err, _) = handle_batch_with(
+                &json!({"parallel": parallel, "calls": [{"tool": " batch "}]}),
+                &dispatch_fn,
+            )
+            .await;
+            assert!(
+                is_err,
+                "whitespace-padded nested batch must fail (parallel={parallel})"
+            );
+            let err = summarize_first_batch_error(&body).unwrap_or_default();
+            assert!(
+                err.contains("nested batch not allowed"),
+                "expected nested batch block (parallel={parallel}), got: {err}"
+            );
+        }
+        assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+
+        // args: null must normalize to {} (not Value::Null), and trimmed tool + case-insensitive return_mode work
+        for parallel in [false, true] {
+            let (body, _, is_err, _) = handle_batch_with(
+                &json!({
+                    "parallel": parallel,
+                    "return_mode": " LAST ",
+                    "calls": [{"id": " s1 ", "tool": " ok_tool ", "args": null}]
+                }),
+                &dispatch_fn,
+            )
+            .await;
+            assert!(
+                !is_err,
+                "valid normalized batch failed (parallel={parallel}): {body}"
+            );
+            let row = &body["batch_results"][0];
+            assert_eq!(row["id"], json!("s1"));
+            assert_eq!(row["tool"], json!("ok_tool"));
+            assert_eq!(row["result"]["tool"], json!("ok_tool"));
+            assert_eq!(row["result"]["args"], json!({}));
+        }
+        assert_eq!(dispatched.load(Ordering::SeqCst), 2);
     }
 }
