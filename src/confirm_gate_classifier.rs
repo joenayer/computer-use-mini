@@ -290,23 +290,6 @@ fn wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
     if flag.contains('=') {
         return false;
     }
-    const STDBUF_LONG_OPTS: &[(&str, bool)] = &[
-        ("--error", true),
-        ("--help", false),
-        ("--input", true),
-        ("--output", true),
-        ("--version", false),
-    ];
-    const IONICE_LONG_OPTS: &[(&str, bool)] = &[
-        ("--class", true),
-        ("--classdata", true),
-        ("--help", false),
-        ("--ignore", false),
-        ("--pgid", true),
-        ("--pid", true),
-        ("--uid", true),
-        ("--version", false),
-    ];
     match wrapper {
         "sudo" | "doas" => matches!(
             flag,
@@ -316,15 +299,7 @@ fn wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
         "env" => matches!(flag, "-u" | "--unset" | "-C" | "--chdir"),
         "exec" => flag == "-a",
         "timeout" => matches!(flag, "-k" | "--kill-after" | "-s" | "--signal"),
-        "stdbuf" => {
-            matches!(flag, "-i" | "-o" | "-e")
-                || match_long_opt(flag, STDBUF_LONG_OPTS) == Some(true)
-        }
-        "ionice" => {
-            short_flag_takes_next(flag, "cnpPu")
-                || match_long_opt(flag, IONICE_LONG_OPTS) == Some(true)
-        }
-        _ => false,
+        _ => super::exec_wrappers::exec_wrapper_flag_takes_value(wrapper, flag),
     }
 }
 
@@ -342,7 +317,7 @@ fn unwrap_command_segment(seg: &[String]) -> Option<(String, &[String])> {
                 return Some((base, &seg[idx + 1..]));
             }
             "env" | "command" | "nohup" | "exec" | "sudo" | "doas" | "nice" | "time" | "setsid"
-            | "stdbuf" | "ionice" => {
+            | "stdbuf" | "ionice" | "unshare" | "nsenter" => {
                 idx += 1;
                 while idx < seg.len() && seg[idx].starts_with('-') {
                     let flag = seg[idx].as_str();

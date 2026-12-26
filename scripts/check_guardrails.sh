@@ -5084,7 +5084,11 @@ if WATCH_ENV_93_OUT="$(python3 - <<'PY'
 import pathlib, sys
 
 confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
-wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+wrappers = (
+    pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_exec_wrappers.rs").read_text(encoding="utf-8")
+)
 core_test_lines = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8").splitlines()
 wrapper_tests_path = pathlib.Path("src/confirm_gate_wrapper_tests.rs")
 wrapper_test_lines = wrapper_tests_path.read_text(encoding="utf-8").splitlines() if wrapper_tests_path.exists() else []
@@ -5103,7 +5107,7 @@ for needle in (
     "let mut in_double = false;",
 ):
     if needle not in wrappers:
-        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+        errors.append(f"confirm_gate wrapper modules missing `{needle}`")
 if "fn classifies_watch_and_env_split_string_escape_edge_cases()" not in wrapper_tests:
     errors.append("src/confirm_gate_wrapper_tests.rs missing `classifies_watch_and_env_split_string_escape_edge_cases`")
 
@@ -5124,7 +5128,11 @@ if EXEC_WRAPPERS_94_OUT="$(python3 - <<'PY'
 import pathlib, sys
 
 classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
-wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+wrappers = (
+    pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_exec_wrappers.rs").read_text(encoding="utf-8")
+)
 wrapper_tests_path = pathlib.Path("src/confirm_gate_wrapper_tests.rs")
 
 errors = []
@@ -5155,7 +5163,7 @@ for needle in (
     '"runuser" =>',
 ):
     if needle not in wrappers:
-        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+        errors.append(f"confirm_gate wrapper modules missing `{needle}`")
 
 if "fn classifies_watch_abbrevs_env_double_quotes_and_exec_wrappers()" not in wrapper_tests:
     errors.append("src/confirm_gate_wrapper_tests.rs missing `classifies_watch_abbrevs_env_double_quotes_and_exec_wrappers`")
@@ -5172,9 +5180,79 @@ else
   fail "94/94: GNU watch abbrevs, POSIX \\<newline> & exec wrapper classification check failed"
 fi
 
+# ── 95. Modular confirm_gate_exec_wrappers + chroot/taskset/chrt/unshare/nsenter & flock v2 (Beta 50) ─
+if EXEC_WRAPPERS_95_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+wrappers_lines = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8").splitlines()
+exec_wrappers_path = pathlib.Path("src/confirm_gate_exec_wrappers.rs")
+exec_tests_path = pathlib.Path("src/confirm_gate_exec_wrapper_tests.rs")
+
+errors = []
+if '#[path = "confirm_gate_exec_wrappers.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_exec_wrappers.rs"]`')
+if '#[path = "confirm_gate_exec_wrapper_tests.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_exec_wrapper_tests.rs"]`')
+if len(wrappers_lines) > 800:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 800 LOC modular ceiling ({len(wrappers_lines)} LOC)")
+
+exec_wrappers = exec_wrappers_path.read_text(encoding="utf-8") if exec_wrappers_path.exists() else ""
+exec_wrapper_lines = exec_wrappers.splitlines()
+if not exec_wrappers_path.exists():
+    errors.append("src/confirm_gate_exec_wrappers.rs is missing")
+elif len(exec_wrapper_lines) > 800:
+    errors.append(f"src/confirm_gate_exec_wrappers.rs exceeded 800 LOC modular ceiling ({len(exec_wrapper_lines)} LOC)")
+
+exec_tests = exec_tests_path.read_text(encoding="utf-8") if exec_tests_path.exists() else ""
+if not exec_tests_path.exists():
+    errors.append("src/confirm_gate_exec_wrapper_tests.rs is missing")
+elif len(exec_tests.splitlines()) > 800:
+    errors.append(f"src/confirm_gate_exec_wrapper_tests.rs exceeded 800 LOC modular ceiling ({len(exec_tests.splitlines())} LOC)")
+
+for needle in ('"unshare"', '"nsenter"', "exec_wrapper_flag_takes_value("):
+    if needle not in classifier:
+        errors.append(f"src/confirm_gate_classifier.rs missing `{needle}`")
+
+for needle in (
+    "pub(super) fn exec_wrapper_flag_takes_value(",
+    "UNSHARE_LONG_OPTS",
+    "NSENTER_LONG_OPTS",
+    "FlockLongOptKind::Fd",
+    "enum TasksetLongOptKind",
+    "fn extract_chroot_payloads(",
+    "fn extract_taskset_payloads(",
+    "fn extract_chrt_payloads(",
+    '"--net-socket"',
+    '"--load-interp"',
+    '"--clamp-min"',
+    '"--fd"',
+    '"--start"',
+    '"--length"',
+    '"--fcntl"',
+):
+    if needle not in exec_wrappers:
+        errors.append(f"src/confirm_gate_exec_wrappers.rs missing `{needle}`")
+
+if "fn classifies_chroot_taskset_chrt_unshare_nsenter_and_flock_v2()" not in exec_tests:
+    errors.append("src/confirm_gate_exec_wrapper_tests.rs missing `classifies_chroot_taskset_chrt_unshare_nsenter_and_flock_v2`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"confirm_gate_exec_wrappers split ({len(wrappers_lines)}L wrappers / {len(exec_wrapper_lines)}L exec_wrappers), chroot/taskset/chrt/unshare/nsenter verified")
+PY
+)"; then
+  pass "95/95: Modular confirm_gate_exec_wrappers & chroot/taskset/chrt/unshare/nsenter ($EXEC_WRAPPERS_95_OUT)"
+else
+  fail "95/95: Modular confirm_gate_exec_wrappers & chroot/taskset/chrt/unshare/nsenter check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 94 guardrails PASSED."
+echo "All 95 guardrails PASSED."
 
