@@ -200,6 +200,53 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
                 payloads.push(quote_shell_argv(&args[i..]));
             }
         }
+        "env" => {
+            extract_env_split_string_payloads(args, &mut payloads);
+        }
+        "su" => {
+            extract_flag_c_wrapper_payloads(
+                args,
+                &["--command", "--session-command"],
+                &[
+                    "-s",
+                    "--shell",
+                    "-g",
+                    "--group",
+                    "-G",
+                    "--supp-group",
+                    "-w",
+                    "--whitelist-environment",
+                ],
+                "sgGw",
+                "",
+                &mut payloads,
+            );
+        }
+        "script" => {
+            extract_flag_c_wrapper_payloads(
+                args,
+                &["--command"],
+                &[
+                    "-I",
+                    "--log-in",
+                    "-O",
+                    "--log-out",
+                    "-B",
+                    "--log-io",
+                    "-T",
+                    "--log-timing",
+                    "-m",
+                    "--logging-format",
+                    "-o",
+                    "--output-limit",
+                    "-E",
+                    "--echo",
+                ],
+                "IOBTmoE",
+                "t",
+                &mut payloads,
+            );
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
@@ -219,6 +266,168 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         _ => {}
     }
     payloads
+}
+
+pub(super) fn env_has_split_string(args: &[String]) -> bool {
+    find_env_split_string(args).is_some()
+}
+
+fn find_env_split_string(args: &[String]) -> Option<(&str, &[String])> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" || !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if let Some(inline) = arg.strip_prefix("--split-string=") {
+            return Some((inline, &args[i + 1..]));
+        }
+        if arg == "--split-string" {
+            let next = args.get(i + 1).map(String::as_str).unwrap_or("");
+            let trailing = if i + 2 < args.len() {
+                &args[i + 2..]
+            } else {
+                &[]
+            };
+            return Some((next, trailing));
+        }
+        if matches!(arg, "-u" | "--unset" | "-C" | "--chdir") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((byte_idx, ch)) = chars.next() {
+            if ch == 'S' {
+                let rest_in_tok = &arg[1 + byte_idx + ch.len_utf8()..];
+                if !rest_in_tok.is_empty() {
+                    return Some((rest_in_tok, &args[i + 1..]));
+                }
+                let next = args.get(i + 1).map(String::as_str).unwrap_or("");
+                let trailing = if i + 2 < args.len() {
+                    &args[i + 2..]
+                } else {
+                    &[]
+                };
+                return Some((next, trailing));
+            }
+            if matches!(ch, 'u' | 'C') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    None
+}
+
+fn extract_env_split_string_payloads(args: &[String], payloads: &mut Vec<String>) {
+    if let Some((split_str, trailing)) = find_env_split_string(args) {
+        push_split_payload(split_str, trailing, payloads);
+    }
+}
+
+fn decode_env_split_string(split_str: &str) -> String {
+    let mut out = String::with_capacity(split_str.len());
+    let mut chars = split_str.chars().peekable();
+    let mut in_single = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\'' {
+            in_single = !in_single;
+            out.push(ch);
+        } else if !in_single && ch == '\\' && chars.peek() == Some(&'_') {
+            chars.next();
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn push_split_payload(split_str: &str, trailing: &[String], payloads: &mut Vec<String>) {
+    let decoded = decode_env_split_string(split_str);
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() && trailing.is_empty() {
+        return;
+    }
+    if trailing.is_empty() {
+        payloads.push(format!("env {decoded}"));
+    } else if trimmed.is_empty() {
+        payloads.push(format!("env {}", quote_shell_argv(trailing)));
+    } else {
+        payloads.push(format!("env {decoded} {}", quote_shell_argv(trailing)));
+    }
+}
+
+fn extract_flag_c_wrapper_payloads(
+    args: &[String],
+    cmd_long_flags: &[&str],
+    value_flags: &[&str],
+    short_value_chars: &str,
+    optional_short_value_chars: &str,
+    payloads: &mut Vec<String>,
+) {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if let Some(inline) = cmd_long_flags
+            .iter()
+            .find_map(|f| arg.strip_prefix(f).and_then(|rest| rest.strip_prefix('=')))
+        {
+            if !inline.is_empty() {
+                payloads.push(inline.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if cmd_long_flags.contains(&arg) || arg == "-c" {
+            if let Some(next) = args.get(i + 1) {
+                payloads.push(next.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if value_flags.contains(&arg) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--") || !arg.starts_with('-') || arg.len() == 1 {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((byte_idx, ch)) = chars.next() {
+            if ch == 'c' {
+                let rest = &arg[1 + byte_idx + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    payloads.push(rest.to_string());
+                } else {
+                    if let Some(next) = args.get(i + 1) {
+                        payloads.push(next.clone());
+                    }
+                    takes_next = true;
+                }
+                break;
+            }
+            if optional_short_value_chars.contains(ch) {
+                break;
+            }
+            if short_value_chars.contains(ch) {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
 }
 
 fn xargs_long_opt_takes_value(arg: &str) -> bool {
@@ -271,12 +480,12 @@ fn find_skip_leading_options(args: &[String]) -> usize {
         if tok == "--" {
             return i + 1;
         }
-        if matches!(tok, "-H" | "-L" | "-P") || tok.starts_with("-O") {
+        if matches!(tok, "-H" | "-L" | "-P" | "-O0" | "-O1" | "-O2" | "-O3") {
             i += 1;
             continue;
         }
         if matches!(tok, "-D" | "-f") {
-            i += 2;
+            i = (i + 2).min(args.len());
             continue;
         }
         break;

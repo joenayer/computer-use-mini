@@ -255,10 +255,7 @@ fn wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
             "-u" | "-g" | "-C" | "-D" | "-p" | "-h" | "-r" | "-t" | "-T" | "-U"
         ),
         "nice" => matches!(flag, "-n" | "--adjustment"),
-        "env" => matches!(
-            flag,
-            "-u" | "--unset" | "-C" | "--chdir" | "-S" | "--split-string"
-        ),
+        "env" => matches!(flag, "-u" | "--unset" | "-C" | "--chdir"),
         "exec" => flag == "-a",
         "timeout" => matches!(flag, "-k" | "--kill-after" | "-s" | "--signal"),
         _ => false,
@@ -275,6 +272,9 @@ fn unwrap_command_segment(seg: &[String]) -> Option<(String, &[String])> {
         }
         let base = base_command_name(raw);
         match base.as_str() {
+            "env" if super::wrappers::env_has_split_string(&seg[idx + 1..]) => {
+                return Some((base, &seg[idx + 1..]));
+            }
             "env" | "command" | "nohup" | "exec" | "sudo" | "doas" | "nice" | "time" => {
                 idx += 1;
                 while idx < seg.len() && seg[idx].starts_with('-') {

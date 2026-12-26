@@ -869,3 +869,123 @@ fn classifies_find_leading_options_strict_newerxy_and_edge_cases() {
         );
     }
 }
+
+#[test]
+fn classifies_env_split_string_su_and_script_wrappers_recursively() {
+    for (cmd, expected_cat) in [
+        // GNU env -S / --split-string wrapper bypasses
+        ("env -S 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("env --split-string 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("env --split-string='rm -rf ./tmp/demo'", "recursive_delete"),
+        ("env -iS 'rm -rf ./tmp/demo'", "recursive_delete"),
+        (
+            "env -u FOO -S 'chmod -R 777 ./tmp'",
+            "recursive_permission_change",
+        ),
+        (
+            "env -S 'FOO=1 bash -c \"rm -rf ./tmp/demo\"'",
+            "recursive_delete",
+        ),
+        ("env -S 'rm -rf' ./tmp/demo", "recursive_delete"),
+        // -S consumed as the variable name by -u, falling through to normal env unwrapping
+        ("env -u -S rm -rf ./tmp/demo", "recursive_delete"),
+        // GNU env optional =SIG flags must NOT swallow following -S / --split-string
+        (
+            "env --default-signal -S 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "env --ignore-signal -S 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "env --block-signal -S 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "env --ignore-signal --split-string='rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        // GNU env -S \_ escape, leading flags inside -S, and empty first -S
+        (r"env -S 'rm\_-rf\_./tmp/demo'", "recursive_delete"),
+        ("env -S '-i rm -rf ./tmp/demo'", "recursive_delete"),
+        ("env -S '' -S 'rm -rf ./tmp/demo'", "recursive_delete"),
+        // su -c / --command / --session-command wrapper bypasses
+        ("su -c 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("su root -c 'rm -rf ./tmp/demo'", "recursive_delete"),
+        (
+            "su - root -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        ("su --command='rm -rf ./tmp/demo' root", "recursive_delete"),
+        ("su --command 'git reset --hard' root", "git_reset_hard"),
+        (
+            "su --session-command='rm -rf ./tmp/demo' root",
+            "recursive_delete",
+        ),
+        ("su -lc 'rm -rf ./tmp/demo' root", "recursive_delete"),
+        // script -c / --command wrapper bypasses
+        (
+            "script -c 'rm -rf ./tmp/demo' /tmp/out.log",
+            "recursive_delete",
+        ),
+        (
+            "script -q -c 'chmod -R 777 ./tmp' /dev/null",
+            "recursive_permission_change",
+        ),
+        (
+            "script -qc 'rm -rf ./tmp/demo' /tmp/out.log",
+            "recursive_delete",
+        ),
+        (
+            "script --command='git reset --hard' /dev/null",
+            "git_reset_hard",
+        ),
+        (
+            "script --command 'rm -rf ./tmp/demo' /tmp/out.log",
+            "recursive_delete",
+        ),
+        // util-linux script optional -t / --timing must NOT swallow following -c / --command
+        (
+            "script -t -c 'rm -rf ./tmp/demo' /tmp/out.log",
+            "recursive_delete",
+        ),
+        (
+            "script -qt -c 'rm -rf ./tmp/demo' /tmp/out.log",
+            "recursive_delete",
+        ),
+        (
+            "script --timing -c 'rm -rf ./tmp/demo' /tmp/out.log",
+            "recursive_delete",
+        ),
+        (
+            "script --timing --command='rm -rf ./tmp/demo' /tmp/out.log",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe env -S, su, and script invocations must NOT false-positive
+    for safe_cmd in [
+        "env -S 'ls -la ./tmp'",
+        "env --split-string='echo rm -rf ./tmp/demo'",
+        "su - root -c 'ls -la'",
+        "su -s /bin/bash root",
+        "su -- -c 'rm -rf ./tmp/demo'",
+        "script -q -c 'ls -la' /dev/null",
+        "script /tmp/typescript",
+        "script -t/tmp/cmd.log /tmp/typescript",
+        "script -- -c 'rm -rf ./tmp/demo'",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
