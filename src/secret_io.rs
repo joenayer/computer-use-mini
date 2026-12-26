@@ -123,10 +123,15 @@ pub(crate) fn normalize_secret_path(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.starts_with('/') {
-        Some(trimmed.to_string())
+    let candidate = if trimmed.starts_with('/') {
+        trimmed.to_string()
     } else {
-        Some(format!("/{trimmed}"))
+        format!("/{trimmed}")
+    };
+    if crate::policy::is_valid_secret_path(&candidate) {
+        Some(candidate)
+    } else {
+        None
     }
 }
 
@@ -134,20 +139,37 @@ pub(crate) fn normalize_secret_path(raw: &str) -> Option<String> {
 /// `(base_url, secret_path)` without ever splitting inside the `http(s)://` scheme.
 pub(crate) fn split_capability_url(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
     let scheme_pos = trimmed.find("://")?;
     let scheme = &trimmed[..scheme_pos];
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
     }
     let after_scheme = scheme_pos + 3;
-    let rel_slash = trimmed[after_scheme..].rfind('/')?;
-    let slash_idx = after_scheme + rel_slash;
-    let base = &trimmed[..slash_idx];
-    let seg = &trimmed[slash_idx + 1..];
-    if base.len() <= after_scheme || seg.is_empty() {
+    let rest_after_scheme = &trimmed[after_scheme..];
+    if rest_after_scheme.contains("//")
+        || rest_after_scheme.contains('?')
+        || rest_after_scheme.contains('#')
+    {
         return None;
     }
-    Some((base.to_string(), format!("/{seg}")))
+    let rel_slash = rest_after_scheme.rfind('/')?;
+    let slash_idx = after_scheme + rel_slash;
+    let raw_base = &trimmed[..slash_idx];
+    let seg = &trimmed[slash_idx + 1..];
+    if raw_base.len() <= after_scheme || seg.is_empty() {
+        return None;
+    }
+    let norm_base = crate::admin_ui::normalize_public_base_url(raw_base)
+        .ok()
+        .flatten()?;
+    let seg_path = format!("/{seg}");
+    if !crate::policy::is_valid_secret_path(&seg_path) {
+        return None;
+    }
+    Some((norm_base, seg_path))
 }
 
 fn ensure_target_safe_to_replace(path: &Path) -> io::Result<()> {
@@ -469,4 +491,96 @@ pub(crate) fn check_secret_files_preflight(
             errs.join("; ")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_secret_path_and_split_capability_url_reject_unsafe_inputs() {
+        // Valid secret paths pass
+        assert_eq!(
+            normalize_secret_path("mcp-abc123/"),
+            Some("/mcp-abc123".to_string())
+        );
+        assert_eq!(
+            normalize_secret_path("  /mcp-abc123  "),
+            Some("/mcp-abc123".to_string())
+        );
+
+        assert_eq!(
+            normalize_secret_path("/mcp-abc123\r\n"),
+            Some("/mcp-abc123".to_string())
+        );
+
+        // Unsafe or reserved secret paths must return None
+        for bad_path in [
+            "",
+            "/",
+            "/mcp-abc?x=1",
+            "/mcp-abc#frag",
+            "/mcp-abc foo",
+            "/mcp-abc\r\nfoo",
+            "/mcp-abc\x00",
+            "/mcp-abc\\x",
+            "/mcp-abc%2e",
+            "/mcp-abc%2F",
+            "//evil.com/mcp-abc",
+            "/..",
+            "/.",
+            "/ui",
+            "/UI/settings",
+            "/api/admin",
+            "/api/admin/state",
+            "/health",
+            "/favicon.ico",
+        ] {
+            assert_eq!(
+                normalize_secret_path(bad_path),
+                None,
+                "expected normalize_secret_path('{bad_path:?}') to return None"
+            );
+        }
+
+        // Valid capability URLs normalize uppercase scheme to lowercase
+        assert_eq!(
+            split_capability_url("HTTPS://mcp.example.com/prefix/mcp-abc123/"),
+            Some((
+                "https://mcp.example.com/prefix".to_string(),
+                "/mcp-abc123".to_string()
+            ))
+        );
+        assert_eq!(
+            split_capability_url("HTTP://127.0.0.1:8790/mcp-local123"),
+            Some((
+                "http://127.0.0.1:8790".to_string(),
+                "/mcp-local123".to_string()
+            ))
+        );
+
+        // Unsafe capability URLs (query, fragment, backslash, bad port, dot/reserved secret seg) rejected
+        for bad_url in [
+            "https://mcp.example.com/mcp-abc?x=1",
+            "https://mcp.example.com/mcp-abc?a=1/2",
+            "https://mcp.example.com/mcp-abc#frag",
+            "https://mcp.example.com//mcp-abc",
+            "https://user:pass@mcp.example.com/mcp-abc",
+            "ftp://mcp.example.com/mcp-abc",
+            "https://mcp.example.com/",
+            "https://mcp.example.com/mcp-abc\r\nfoo",
+            "https://mcp.example.com/prefix/../mcp-abc",
+            "https://mcp.example.com:0/mcp-abc",
+            "https://mcp.example.com/..",
+            "https://mcp.example.com/ui",
+            "https://mcp.example.com/health",
+            "https://mcp.example.com/a\\b/mcp-abc",
+        ] {
+            assert_eq!(
+                split_capability_url(bad_url),
+                None,
+                "expected split_capability_url('{bad_url}') to return None"
+            );
+        }
+    }
 }

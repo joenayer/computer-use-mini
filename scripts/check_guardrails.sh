@@ -4675,9 +4675,51 @@ else
   fail "82/82: SSRF hardening & policy validate_for_save parity check failed"
 fi
 
+# ── 83. Secret path/capability URL hardening & doctor semantic policy validation (Beta 38) ────
+if SECRET_DOC_83_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+secret_io = pathlib.Path("src/secret_io.rs").read_text(encoding="utf-8")
+doctor_checks = pathlib.Path("src/cli_doctor_checks.rs").read_text(encoding="utf-8")
+doctor_tests = pathlib.Path("src/cli_doctor_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "crate::policy::is_valid_secret_path(&candidate)",
+    "rest_after_scheme.contains(\"//\")",
+    "crate::admin_ui::normalize_public_base_url(raw_base)",
+    "crate::policy::is_valid_secret_path(&seg_path)",
+    "fn normalize_secret_path_and_split_capability_url_reject_unsafe_inputs()",
+):
+    if needle not in secret_io:
+        errors.append(f"src/secret_io.rs missing `{needle}`")
+
+for needle in (
+    "cfg.validate_for_save(None)",
+    "redact_secret_paths_in_error(&err, &cfg)",
+    "DoctorStatus::Fail",
+):
+    if needle not in doctor_checks:
+        errors.append(f"src/cli_doctor_checks.rs missing `{needle}`")
+
+if "fn doctor_policy_check_fails_on_semantic_policy_validation_errors()" not in doctor_tests:
+    errors.append("src/cli_doctor_tests.rs missing `doctor_policy_check_fails_on_semantic_policy_validation_errors`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Secret path/capability URL hardening & doctor semantic policy validation verified")
+PY
+)"; then
+  pass "83/83: secret_io hardening & doctor semantic policy validation ($SECRET_DOC_83_OUT)"
+else
+  fail "83/83: secret_io hardening & doctor semantic policy validation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 82 guardrails PASSED."
+echo "All 83 guardrails PASSED."
 
