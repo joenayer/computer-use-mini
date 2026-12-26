@@ -735,3 +735,116 @@ fn codex_toml_preserves_array_of_tables_and_rejects_control_char_injection() {
         );
     }
 }
+
+#[test]
+fn codex_toml_handles_quoted_single_bracket_headers_and_validates_all_entrypoints() {
+    // 1. Quoted single-bracket table headers containing `]` (basic, escaped, literal) must act as
+    //    table boundaries in both merge_codex_toml and remove_codex_toml.
+    let existing = concat!(
+        "[mcp_servers.computer-use-mini]\n",
+        "timeout = 30\n",
+        "\n",
+        "[other.\"a]b\"] # basic quoted bracket\n",
+        "url = \"https://keep-basic.example.com\"\n",
+        "\n",
+        "[other.\"a\\\"b]c\"]\n",
+        "url = \"https://keep-escaped.example.com\"\n",
+        "\n",
+        "[other.'x]y'] # literal quoted bracket\n",
+        "url = \"https://keep-literal.example.com\"\n",
+    );
+
+    let (merged, changed) = merge_codex_toml(
+        Some(existing),
+        DEFAULT_MCP_SERVER_NAME,
+        "https://mcp.example.com/mcp-b40",
+    )
+    .expect("merge_codex_toml should preserve quoted single-bracket sibling tables");
+    assert!(changed);
+    assert!(
+        merged.contains(
+            "[mcp_servers.computer-use-mini]\ntimeout = 30\nurl = \"https://mcp.example.com/mcp-b40\"\n\n[other.\"a]b\"] # basic quoted bracket\nurl = \"https://keep-basic.example.com\""
+        ),
+        "merge_codex_toml corrupted [other.\"a]b\"]:\n{merged}"
+    );
+    assert!(merged.contains("url = \"https://keep-escaped.example.com\""));
+    assert!(merged.contains("url = \"https://keep-literal.example.com\""));
+
+    let (removed, rem_changed) =
+        remove_codex_toml(Some(&merged), DEFAULT_MCP_SERVER_NAME).expect("remove_codex_toml");
+    assert!(rem_changed);
+    assert!(!removed.contains("[mcp_servers.computer-use-mini]"));
+    assert!(
+        removed.contains(
+            "[other.\"a]b\"] # basic quoted bracket\nurl = \"https://keep-basic.example.com\""
+        ),
+        "remove_codex_toml deleted [other.\"a]b\"]:\n{removed}"
+    );
+    assert!(removed.contains("[other.\"a\\\"b]c\"]\nurl = \"https://keep-escaped.example.com\""));
+    assert!(removed.contains(
+        "[other.'x]y'] # literal quoted bracket\nurl = \"https://keep-literal.example.com\""
+    ));
+
+    // 2. A Codex server name containing `]` must round-trip cleanly across merge, inspect, remove.
+    let bracket_name = "my]server";
+    let (m1, c1) = merge_codex_toml(
+        Some("[mcp_servers.keep]\nurl = \"https://keep.example.com\"\n"),
+        bracket_name,
+        "https://mcp.example.com/v1",
+    )
+    .expect("merge bracket server_name");
+    assert!(c1);
+    assert!(
+        inspect_toml_config(&m1, bracket_name).expect("inspect bracket server_name"),
+        "inspect_toml_config failed to detect quoted server name containing `]`:\n{m1}"
+    );
+    let (m2, c2) = merge_codex_toml(Some(&m1), bracket_name, "https://mcp.example.com/v2")
+        .expect("update bracket server_name");
+    assert!(c2);
+    assert!(m2.contains("url = \"https://mcp.example.com/v2\""));
+    assert!(!m2.contains("url = \"https://mcp.example.com/v1\""));
+    assert!(m2.contains("[mcp_servers.keep]\nurl = \"https://keep.example.com\""));
+
+    let (m3, c3) = remove_codex_toml(Some(&m2), bracket_name).expect("remove bracket server_name");
+    assert!(c3);
+    assert!(!inspect_toml_config(&m3, bracket_name).expect("inspect after remove"));
+    assert!(m3.contains("[mcp_servers.keep]\nurl = \"https://keep.example.com\""));
+
+    // 3. Literal-quote matching must not match malformed unescaped single-quote headers.
+    assert!(
+        !inspect_toml_config("[mcp_servers.'a'b']\nurl = \"https://x.test\"\n", "a'b")
+            .expect("inspect malformed single-quote header"),
+        "must not match malformed single-quote literal header for server name containing apostrophe"
+    );
+
+    // 4. remove_codex_toml and inspect_toml_config must reject invalid server_name symmetrically.
+    for bad_name in ["", "   ", "foo\nbar", "foo\rbar", "foo\x00bar"] {
+        assert!(
+            remove_codex_toml(None, bad_name).is_err(),
+            "expected remove_codex_toml(None, {bad_name:?}) to fail"
+        );
+        assert!(
+            remove_codex_toml(Some(""), bad_name).is_err(),
+            "expected remove_codex_toml(Some(\"\"), {bad_name:?}) to fail"
+        );
+        assert!(
+            inspect_toml_config("", bad_name).is_err(),
+            "expected inspect_toml_config(\"\", {bad_name:?}) to fail"
+        );
+    }
+
+    // 5. Empty, malformed, comment-before-bracket, and double-bracket headers return None.
+    for bad_header in [
+        "[]",
+        "[   ]",
+        "[   ] # comment",
+        "[foo]]",
+        "[foo # ]",
+        "[[foo]]",
+    ] {
+        assert!(
+            crate::cli::cli_mcp_toml::parse_toml_header_name(bad_header).is_none(),
+            "expected parse_toml_header_name({bad_header:?}) to return None"
+        );
+    }
+}

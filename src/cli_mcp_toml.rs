@@ -20,9 +20,16 @@ fn toml_section_header(server_name: &str) -> String {
     if bare_ok {
         format!("[mcp_servers.{server_name}]")
     } else {
-        let escaped = server_name.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = toml_escape_basic_string(server_name);
         format!("[mcp_servers.\"{escaped}\"]")
     }
+}
+
+fn validate_toml_server_name(server_name: &str) -> Result<()> {
+    if server_name.trim().is_empty() || server_name.chars().any(char::is_control) {
+        bail!("invalid TOML MCP server name: must be non-empty and contain no control characters");
+    }
+    Ok(())
 }
 
 fn toml_escape_basic_string(val: &str) -> String {
@@ -44,7 +51,7 @@ fn toml_escape_basic_string(val: &str) -> String {
     out
 }
 
-fn find_closing_double_bracket(s: &str) -> Option<usize> {
+fn find_closing_bracket(s: &str, double: bool) -> Option<usize> {
     let mut in_basic = false;
     let mut in_literal = false;
     let mut escaped = false;
@@ -69,13 +76,22 @@ fn find_closing_double_bracket(s: &str) -> Option<usize> {
                 b'"' => in_basic = true,
                 b'\'' => in_literal = true,
                 b'#' => return None,
-                b']' if i + 1 < bytes.len() && bytes[i + 1] == b']' => return Some(i),
+                b']' if double && i + 1 < bytes.len() && bytes[i + 1] == b']' => return Some(i),
+                b']' if !double => return Some(i),
                 _ => {}
             }
         }
         i += 1;
     }
     None
+}
+
+fn find_closing_double_bracket(s: &str) -> Option<usize> {
+    find_closing_bracket(s, true)
+}
+
+fn find_closing_single_bracket(s: &str) -> Option<usize> {
+    find_closing_bracket(s, false)
 }
 
 fn is_toml_table_boundary(line: &str) -> bool {
@@ -91,17 +107,22 @@ fn is_toml_table_boundary(line: &str) -> bool {
     parse_toml_header_name(trimmed).is_some()
 }
 
-fn parse_toml_header_name(line: &str) -> Option<&str> {
+pub(super) fn parse_toml_header_name(line: &str) -> Option<&str> {
     let trimmed = line.trim();
     if !trimmed.starts_with('[') || trimmed.starts_with("[[") {
         return None;
     }
-    let end = trimmed.find(']')?;
-    let trailing = trimmed[end + 1..].trim();
+    let rest = &trimmed[1..];
+    let end = find_closing_single_bracket(rest)?;
+    let inner = rest[..end].trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let trailing = rest[end + 1..].trim();
     if !trailing.is_empty() && !trailing.starts_with('#') {
         return None;
     }
-    Some(trimmed[..=end].trim())
+    Some(trimmed[..=end + 1].trim())
 }
 
 pub(crate) fn validate_toml_basic(raw: &str) -> Result<()> {
@@ -142,9 +163,11 @@ fn section_matches_codex_server(header: &str, server_name: &str) -> bool {
     if header == canonical {
         return true;
     }
-    let escaped = server_name.replace('\\', "\\\\").replace('"', "\\\"");
-    header == format!("[mcp_servers.\"{escaped}\"]")
-        || header == format!("[mcp_servers.'{server_name}']")
+    let escaped = toml_escape_basic_string(server_name);
+    if header == format!("[mcp_servers.\"{escaped}\"]") {
+        return true;
+    }
+    !server_name.contains('\'') && header == format!("[mcp_servers.'{server_name}']")
 }
 
 pub(crate) fn merge_codex_toml(
@@ -152,9 +175,7 @@ pub(crate) fn merge_codex_toml(
     server_name: &str,
     url: &str,
 ) -> Result<(String, bool)> {
-    if server_name.trim().is_empty() || server_name.chars().any(char::is_control) {
-        bail!("invalid TOML MCP server name: must be non-empty and contain no control characters");
-    }
+    validate_toml_server_name(server_name)?;
     if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         bail!(
             "invalid TOML MCP server url: must be non-empty and contain no whitespace or control characters"
@@ -245,6 +266,7 @@ pub(crate) fn remove_codex_toml(
     existing: Option<&str>,
     server_name: &str,
 ) -> Result<(String, bool)> {
+    validate_toml_server_name(server_name)?;
     let Some(raw) = existing else {
         return Ok((String::new(), false));
     };
@@ -293,6 +315,7 @@ pub(crate) fn remove_codex_toml(
 }
 
 pub(crate) fn inspect_toml_config(raw: &str, server_name: &str) -> Result<bool> {
+    validate_toml_server_name(server_name)?;
     validate_toml_basic(raw)?;
     Ok(raw
         .lines()
