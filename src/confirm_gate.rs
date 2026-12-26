@@ -160,7 +160,8 @@ fn is_read_only_desktop_advanced_op(op: &str) -> bool {
 /// Returns `true` if `tool` + `args` injects synthetic desktop input and must
 /// arm the `SYNTHETIC_INPUT_COOLDOWN_MS` cooldown window.
 pub fn is_synthetic_desktop_input(tool: &str, args: &Value) -> bool {
-    match tool {
+    let tool_norm = tool.trim().to_ascii_lowercase();
+    match tool_norm.as_str() {
         "desktop_act" => true,
         "desktop_clipboard" => args
             .get("action")
@@ -188,19 +189,34 @@ pub fn is_synthetic_desktop_input(tool: &str, args: &Value) -> bool {
     }
 }
 
+fn is_read_only_action_or_default(args: &Value, allowed_action: &str) -> bool {
+    let Some(obj) = args.as_object() else {
+        return args.is_null();
+    };
+    match obj.get("action") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case(allowed_action),
+        Some(_) => false,
+    }
+}
+
 /// Returns `true` if `tool` must be locked out while ANY Confirm Gate prompt is
 /// pending, preventing concurrent synthetic clicks, browser script injection,
-/// filesystem tampering, or local admin API probing across all permission levels.
+/// tab hijacking, clipboard mutation, filesystem tampering, or local admin API
+/// probing across all permission levels.
 pub fn is_locked_during_confirm_gate(tool: &str, args: &Value, _level: ToolLevel) -> bool {
     if is_synthetic_desktop_input(tool, args) {
         return true;
     }
-    match tool {
+    let tool_norm = tool.trim().to_ascii_lowercase();
+    match tool_norm.as_str() {
         "desktop_advanced" => !args
             .get("op")
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase())
             .is_some_and(|op| is_read_only_desktop_advanced_op(&op)),
+        "browser_tabs" => !is_read_only_action_or_default(args, "list"),
+        "desktop_clipboard" => !is_read_only_action_or_default(args, "read"),
         "browser_act" | "browser_eval" | "shell_exec" | "pty_start" | "pty_io" | "fs_write"
         | "fs_edit" => true,
         "pty_manage" => !args
@@ -208,6 +224,29 @@ pub fn is_locked_during_confirm_gate(tool: &str, args: &Value, _level: ToolLevel
             .and_then(Value::as_str)
             .map(str::trim)
             .is_some_and(|a| a.eq_ignore_ascii_case("list")),
+        "batch" => {
+            let Some(calls) = args.get("calls").and_then(Value::as_array) else {
+                return true;
+            };
+            calls.iter().any(|call| {
+                let Some(obj) = call.as_object() else {
+                    return true;
+                };
+                let Some(sub_tool) = obj
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return true;
+                };
+                if sub_tool.eq_ignore_ascii_case("batch") {
+                    return true;
+                }
+                let sub_args = obj.get("args").unwrap_or(&Value::Null);
+                is_locked_during_confirm_gate(sub_tool, sub_args, _level)
+            })
+        }
         _ => false,
     }
 }

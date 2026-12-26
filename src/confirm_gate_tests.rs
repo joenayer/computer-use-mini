@@ -401,3 +401,150 @@ fn admin_api_access_matches_root_query_and_encoded_paths() {
         "non-admin /api/health endpoint should not trigger admin_api_access"
     );
 }
+
+#[test]
+fn confirm_gate_locks_mutating_browser_tabs_clipboard_and_batch_fail_closed() {
+    // 1. Mutating or malformed browser_tabs calls must be locked during active Confirm Gate
+    for args in [
+        json!({"action": "open", "url": "http://127.0.0.1:8787/ui"}),
+        json!({"action": "close", "tab_id": 1}),
+        json!({"action": "activate", "tab_id": 1}),
+        json!({"action": "focus", "tab_id": 1}),
+        json!({"action": "navigate", "url": "https://example.com"}),
+        json!({"action": "release", "tab_id": 1}),
+        json!({"action": "finish"}),
+        json!({"action": ""}),
+        json!({"action": 123}),
+    ] {
+        assert!(
+            is_locked_during_confirm_gate("browser_tabs", &args, ToolLevel::Full),
+            "expected browser_tabs({args}) to be locked during active Confirm Gate"
+        );
+    }
+
+    // Read-only browser_tabs list (explicit or default) remains unlocked
+    for args in [
+        json!({}),
+        json!({"action": null}),
+        json!({"action": "list"}),
+        json!({"action": " LIST "}),
+    ] {
+        assert!(
+            !is_locked_during_confirm_gate("browser_tabs", &args, ToolLevel::Full),
+            "expected read-only browser_tabs({args}) to stay unlocked"
+        );
+    }
+
+    // 2. Non-read or malformed desktop_clipboard actions fail closed during Confirm Gate
+    for args in [
+        json!({"action": "write", "text": "x"}),
+        json!({"action": "set", "text": "x"}),
+        json!({"action": "clear"}),
+        json!({"action": ""}),
+        json!({"action": 42}),
+    ] {
+        assert!(
+            is_locked_during_confirm_gate("desktop_clipboard", &args, ToolLevel::Full),
+            "expected desktop_clipboard({args}) to be locked during active Confirm Gate"
+        );
+    }
+    for args in [
+        json!({}),
+        json!({"action": null}),
+        json!({"action": "read"}),
+        json!({"action": " READ "}),
+    ] {
+        assert!(
+            !is_locked_during_confirm_gate("desktop_clipboard", &args, ToolLevel::Full),
+            "expected read-only desktop_clipboard({args}) to stay unlocked"
+        );
+    }
+
+    // 3. Batch calls containing any locked sub-tool, nested batch, or malformed calls fail closed
+    for args in [
+        json!({}),
+        json!({"calls": "not-an-array"}),
+        json!({"calls": [{"tool": ""}]}),
+        json!({"calls": [{"tool": "batch", "args": {"calls": []}}]}),
+        json!({"calls": [
+            {"tool": "fs_read", "args": {"path": "/tmp/a"}},
+            {"tool": "browser_tabs", "args": {"action": "close", "tab_id": 1}}
+        ]}),
+        json!({"calls": [
+            {"tool": "browser_tabs", "args": {"action": "list"}},
+            {"tool": "shell_exec", "args": {"command": "echo hi"}}
+        ]}),
+        json!({"calls": [
+            {"tool": "desktop_clipboard", "args": {"action": "clear"}}
+        ]}),
+    ] {
+        assert!(
+            is_locked_during_confirm_gate("batch", &args, ToolLevel::Full),
+            "expected batch({args}) to be locked during active Confirm Gate"
+        );
+    }
+
+    // Purely read-only batch remains unlocked
+    let ro_batch = json!({
+        "calls": [
+            {"tool": "fs_read", "args": {"path": "/tmp/a"}},
+            {"tool": "browser_tabs", "args": {"action": "list"}},
+            {"tool": "desktop_clipboard", "args": {"action": "read"}}
+        ]
+    });
+    assert!(
+        !is_locked_during_confirm_gate("batch", &ro_batch, ToolLevel::Full),
+        "expected purely read-only batch to stay unlocked"
+    );
+
+    // 4. Case-insensitive tool/sub_tool normalization, non-object args, and null-args edge cases
+    for bad_args in [json!([]), json!("list"), json!(123)] {
+        assert!(
+            is_locked_during_confirm_gate("browser_tabs", &bad_args, ToolLevel::Full),
+            "expected non-object browser_tabs({bad_args}) to fail closed"
+        );
+        assert!(
+            is_locked_during_confirm_gate("desktop_clipboard", &bad_args, ToolLevel::Full),
+            "expected non-object desktop_clipboard({bad_args}) to fail closed"
+        );
+    }
+    assert!(!is_locked_during_confirm_gate(
+        "browser_tabs",
+        &Value::Null,
+        ToolLevel::Full
+    ));
+    assert!(!is_locked_during_confirm_gate(
+        "desktop_clipboard",
+        &Value::Null,
+        ToolLevel::Full
+    ));
+    assert!(is_locked_during_confirm_gate(
+        "Browser_Tabs",
+        &json!({"action": "close", "tab_id": 1}),
+        ToolLevel::Full
+    ));
+    assert!(is_locked_during_confirm_gate(
+        "SHELL_EXEC",
+        &json!({"command": "echo hi"}),
+        ToolLevel::Full
+    ));
+    assert!(is_locked_during_confirm_gate(
+        "DESKTOP_ACT",
+        &json!({}),
+        ToolLevel::Full
+    ));
+    for adversarial_batch in [
+        json!({"calls": ["bad"]}),
+        json!({"calls": [{}]}),
+        json!({"calls": [{"tool": "   "}]}),
+        json!({"calls": [{"tool": " batch ", "args": {"calls": []}}]}),
+        json!({"calls": [{"tool": "BATCH", "args": {"calls": []}}]}),
+        json!({"calls": [{"tool": "SHELL_EXEC"}]}),
+        json!({"calls": [{"tool": "Browser_Tabs", "args": {"action": "open"}}]}),
+    ] {
+        assert!(
+            is_locked_during_confirm_gate("BATCH", &adversarial_batch, ToolLevel::Full),
+            "expected adversarial batch({adversarial_batch}) to fail closed"
+        );
+    }
+}
