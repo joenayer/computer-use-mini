@@ -367,9 +367,66 @@ const WEBMCP_INSPECT_JS: &str = r#"(async () => {
   return { ok: true, supported: true, source, url, title, count: tools.length, tools };
 })()"#;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EvalRequest {
+    Fetch {
+        url: String,
+        method: String,
+        body: Option<String>,
+    },
+    Expression {
+        expression: String,
+    },
+}
+
+pub(super) fn validate_eval_request(args: &Value) -> Result<EvalRequest> {
+    let Some(obj) = args.as_object() else {
+        return Err(anyhow!("eval params must be an object"));
+    };
+    if let Some(raw_url) = obj.get("fetch_url").filter(|v| !v.is_null()) {
+        let Some(url) = raw_url.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(anyhow!("eval 'fetch_url' must be a non-empty string"));
+        };
+        let method = match obj.get("method").filter(|v| !v.is_null()) {
+            None => "GET".to_string(),
+            Some(v) => v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| anyhow!("eval 'method' must be a non-empty string"))?,
+        };
+        let body = match obj.get("body").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow!("eval 'body' must be a string"))?,
+            ),
+        };
+        return Ok(EvalRequest::Fetch {
+            url: url.to_string(),
+            method,
+            body,
+        });
+    }
+    let Some(raw_expr) = obj.get("expression").filter(|v| !v.is_null()) else {
+        return Err(anyhow!(
+            "eval requires a non-empty 'expression' or 'fetch_url'"
+        ));
+    };
+    let Some(expr) = raw_expr.as_str().filter(|s| !s.trim().is_empty()) else {
+        return Err(anyhow!("eval 'expression' must be a non-empty string"));
+    };
+    Ok(EvalRequest::Expression {
+        expression: expr.to_string(),
+    })
+}
+
 impl BrowserEngine {
     /// Tool: browser_eval
     pub async fn eval(&self, args: &Value) -> Result<Value> {
+        let req = validate_eval_request(args)?;
         if self.transport.select(args).is_extension() {
             return self
                 .transport
@@ -381,59 +438,55 @@ impl BrowserEngine {
             .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
             .await?;
 
-        if let Some(fetch_url) = args.get("fetch_url").and_then(|v| v.as_str()) {
-            let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
-            let body = args.get("body").and_then(|v| v.as_str());
-            let expr = dom_js::eval_fetch_js(fetch_url, method, body)?;
-            let res = self
-                .call_tab_cdp(
-                    &profile,
-                    &tab_id,
-                    &mut sess,
-                    "Runtime.evaluate",
-                    json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
-                )
-                .await?;
-            return Ok(json!({
-                "profile": profile.kind,
-                "attach_mode": profile.attach_mode,
-                "cdp_port": profile.cdp_port,
-                "tab_id": tab_id,
-                "fetch": res.pointer("/result/value")
-            }));
+        match req {
+            EvalRequest::Fetch { url, method, body } => {
+                let expr = dom_js::eval_fetch_js(&url, &method, body.as_deref())?;
+                let res = self
+                    .call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Runtime.evaluate",
+                        json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
+                    )
+                    .await?;
+                Ok(json!({
+                    "profile": profile.kind,
+                    "attach_mode": profile.attach_mode,
+                    "cdp_port": profile.cdp_port,
+                    "tab_id": tab_id,
+                    "fetch": res.pointer("/result/value")
+                }))
+            }
+            EvalRequest::Expression { expression } => {
+                let res = self
+                    .call_tab_cdp(
+                        &profile,
+                        &tab_id,
+                        &mut sess,
+                        "Runtime.evaluate",
+                        json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
+                    )
+                    .await?;
+
+                if let Some(exc) = res.get("exceptionDetails") {
+                    return Ok(json!({
+                        "profile": profile.kind,
+                        "attach_mode": profile.attach_mode,
+                        "cdp_port": profile.cdp_port,
+                        "tab_id": tab_id,
+                        "exception": exc
+                    }));
+                }
+                Ok(json!({
+                    "profile": profile.kind,
+                    "attach_mode": profile.attach_mode,
+                    "cdp_port": profile.cdp_port,
+                    "tab_id": tab_id,
+                    "result": res.pointer("/result/value")
+                }))
+            }
         }
-
-        let expression = args
-            .get("expression")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("provide 'expression' or 'fetch_url'"))?;
-
-        let res = self
-            .call_tab_cdp(
-                &profile,
-                &tab_id,
-                &mut sess,
-                "Runtime.evaluate",
-                json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
-            )
-            .await?;
-
-        if let Some(exc) = res.get("exceptionDetails") {
-            return Ok(json!({
-                "profile": profile.kind,
-                "attach_mode": profile.attach_mode,
-                "cdp_port": profile.cdp_port,
-                "tab_id": tab_id,
-                "exception": exc
-            }));
-        }
-        Ok(json!({
-            "profile": profile.kind,
-            "attach_mode": profile.attach_mode,
-            "cdp_port": profile.cdp_port,
-            "tab_id": tab_id,
-            "result": res.pointer("/result/value")
-        }))
     }
 
     /// Tool: browser_inspect
@@ -805,109 +858,5 @@ impl BrowserEngine {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fast_path_extractors_generate_valid_js_expressions() {
-        let yt = youtube_transcript_js(12_000, "en").expect("yt js");
-        assert!(yt.contains("ytInitialPlayerResponse"));
-        assert!(yt.contains("playerCaptionsTracklistRenderer"));
-        assert!(yt.contains("const limit = 12000;"));
-
-        let ws = workspace_export_js(8_000);
-        assert!(ws.contains("docs.google.com"));
-        assert!(ws.contains("const limit = 8000;"));
-
-        assert!(WEBMCP_INSPECT_JS.contains("navigator.modelContext"));
-    }
-
-    fn make_temp_dl_dir(label: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("cum_dl_test_{}_{}", label, uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
-    }
-
-    #[test]
-    fn resolve_downloads_dir_blocks_protected_and_traversal_paths() {
-        assert!(resolve_downloads_dir(Some("/etc")).is_err());
-        assert!(resolve_downloads_dir(Some("/tmp/../etc")).is_err());
-        assert!(resolve_downloads_dir(Some("~/../../etc")).is_err());
-    }
-
-    #[tokio::test]
-    async fn wait_download_does_not_settle_immediately_on_empty_dir() {
-        let dir = make_temp_dl_dir("empty_wait");
-        let res = inspect_downloads(
-            "wait_download",
-            &json!({ "dir": dir.to_string_lossy(), "timeout_ms": 150 }),
-        )
-        .await
-        .expect("wait_download empty dir");
-        assert_eq!(res["settled"], false);
-        assert_eq!(res["timed_out"], true);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn downloads_detects_crdownload_and_filters_filename_contains() {
-        let dir = make_temp_dl_dir("filter");
-        std::fs::write(dir.join("invoice_2026.pdf"), b"pdf-bytes").unwrap();
-        std::fs::write(dir.join("notes.txt"), b"notes").unwrap();
-        std::fs::write(dir.join("big.zip.crdownload"), b"partial").unwrap();
-
-        let res = inspect_downloads(
-            "downloads",
-            &json!({ "dir": dir.to_string_lossy(), "filename_contains": "INVOICE" }),
-        )
-        .await
-        .expect("inspect downloads");
-        assert_eq!(res["settled"], false);
-        assert_eq!(res["in_progress_count"], 1);
-        assert_eq!(res["in_progress"][0]["name"], "big.zip.crdownload");
-        assert_eq!(res["in_progress"][0]["in_progress"], true);
-        assert_eq!(res["count"], 1);
-        assert_eq!(res["files"][0]["name"], "invoice_2026.pdf");
-        assert_eq!(res["files"][0]["in_progress"], false);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn wait_download_settles_after_crdownload_rename_and_returns_sha256() {
-        let dir = make_temp_dl_dir("settle");
-        let partial = dir.join("export.csv.crdownload");
-        let final_path = dir.join("export.csv");
-        let payload = b"id,name\n1,alpha\n";
-        std::fs::write(&partial, payload).unwrap();
-
-        let p_clone = partial.clone();
-        let f_clone = final_path.clone();
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            let _ = std::fs::rename(&p_clone, &f_clone);
-        });
-
-        let res = inspect_downloads(
-            "wait_download",
-            &json!({
-                "dir": dir.to_string_lossy(),
-                "timeout_ms": 5000,
-                "filename_contains": "export.csv"
-            }),
-        )
-        .await
-        .expect("wait_download");
-        let _ = handle.await;
-
-        assert_eq!(res["settled"], true);
-        assert_eq!(res["timed_out"], false);
-        assert_eq!(res["in_progress_count"], 0);
-        assert_eq!(res["count"], 1);
-        assert_eq!(res["files"][0]["name"], "export.csv");
-        assert_eq!(res["sha256"], crate::updater::github::sha256_hex(payload));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "inspect_tests.rs"]
+mod tests;

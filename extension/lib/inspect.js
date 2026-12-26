@@ -552,11 +552,50 @@ async function rpcInspect(params = {}) {
   throw new Error(`Unsupported inspect mode: ${mode}`);
 }
 
+function validateEvalParams(params) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("eval params must be an object");
+  }
+  if (params.fetch_url !== undefined && params.fetch_url !== null) {
+    if (typeof params.fetch_url !== "string" || params.fetch_url.trim() === "") {
+      throw new Error("eval 'fetch_url' must be a non-empty string");
+    }
+    let method = "GET";
+    if (params.method !== undefined && params.method !== null) {
+      if (typeof params.method !== "string" || params.method.trim() === "") {
+        throw new Error("eval 'method' must be a non-empty string");
+      }
+      method = params.method.trim();
+    }
+    let body = null;
+    if (params.body !== undefined && params.body !== null) {
+      if (typeof params.body !== "string") {
+        throw new Error("eval 'body' must be a string");
+      }
+      body = params.body;
+    }
+    return {
+      kind: "fetch",
+      url: params.fetch_url.trim(),
+      method,
+      body,
+    };
+  }
+  if (params.expression === undefined || params.expression === null) {
+    throw new Error("eval requires a non-empty 'expression' or 'fetch_url'");
+  }
+  if (typeof params.expression !== "string" || params.expression.trim() === "") {
+    throw new Error("eval 'expression' must be a non-empty string");
+  }
+  return {
+    kind: "expression",
+    expression: params.expression,
+  };
+}
+
 async function rpcEval(params = {}) {
-  const fetchUrl = typeof params.fetch_url === "string" ? params.fetch_url.trim() : "";
-  if (fetchUrl) {
-    const method = typeof params.method === "string" && params.method.trim() ? params.method.trim() : "GET";
-    const body = typeof params.body === "string" ? params.body : null;
+  const req = validateEvalParams(params);
+  if (req.kind === "fetch") {
     const tab = await resolveTab(params);
     await waitIfTabPaused(tab.id);
     const [{ result }] = await chrome.scripting.executeScript({
@@ -569,7 +608,7 @@ async function rpcEval(params = {}) {
         const txt = await r.text();
         return { status: r.status, ok: r.ok, body: txt.slice(0, 24000) };
       },
-      args: [fetchUrl, method, body],
+      args: [req.url, req.method, req.body],
     });
     return {
       tab_id: String(tab.id),
@@ -578,10 +617,7 @@ async function rpcEval(params = {}) {
     };
   }
 
-  const expression = typeof params.expression === "string" ? params.expression : "";
-  if (!expression.trim()) {
-    throw new Error("eval requires a non-empty 'expression' or 'fetch_url'");
-  }
+  const expression = req.expression;
   const tab = await resolveTab(params);
   await waitIfTabPaused(tab.id);
 
@@ -631,4 +667,4 @@ async function rpcEval(params = {}) {
   throw new Error(result?.error || "eval failed");
 }
 
-export { rpcInspect, rpcEval };
+export { rpcInspect, rpcEval, validateEvalParams };

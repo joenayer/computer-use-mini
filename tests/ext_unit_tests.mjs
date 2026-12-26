@@ -3841,6 +3841,77 @@ await testAsync("actions_nav + actions.js: rpcAct strictly validates steps[], ac
   }
 });
 
+await testAsync("inspect.js: rpcEval strictly validates params, fetch_url, method, body, and expression fail-fast", async () => {
+  const { validateEvalParams, rpcEval } = await import("../extension/lib/inspect.js");
+  const prevChrome = globalThis.chrome;
+  try {
+    let tabGetCalls = 0;
+    let execCalls = 0;
+    const fakeTab = { id: 821, url: "https://example.com/beta21", title: "Beta21", status: "complete" };
+    globalThis.chrome = {
+      tabs: {
+        get: async () => {
+          tabGetCalls += 1;
+          return fakeTab;
+        },
+        query: async () => {
+          tabGetCalls += 1;
+          return [fakeTab];
+        },
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          return [{ result: { ok: true, value: "Beta21" } }];
+        },
+      },
+    };
+
+    assert.throws(() => validateEvalParams(undefined), /eval params must be an object/);
+    await assert.rejects(() => rpcEval(undefined), /eval requires a non-empty 'expression' or 'fetch_url'/);
+
+    for (const [badParams, pattern] of [
+      [null, /eval params must be an object/],
+      [["1 + 1"], /eval params must be an object/],
+      ["1 + 1", /eval params must be an object/],
+      [{ fetch_url: "" }, /eval 'fetch_url' must be a non-empty string/],
+      [{ fetch_url: "   " }, /eval 'fetch_url' must be a non-empty string/],
+      [{ fetch_url: 123 }, /eval 'fetch_url' must be a non-empty string/],
+      [{ fetch_url: "https://example.com/api", method: "" }, /eval 'method' must be a non-empty string/],
+      [{ fetch_url: "https://example.com/api", method: "   " }, /eval 'method' must be a non-empty string/],
+      [{ fetch_url: "https://example.com/api", method: 42 }, /eval 'method' must be a non-empty string/],
+      [{ fetch_url: "https://example.com/api", body: { a: 1 } }, /eval 'body' must be a string/],
+      [{ fetch_url: "https://example.com/api", body: 123 }, /eval 'body' must be a string/],
+      [{}, /eval requires a non-empty 'expression' or 'fetch_url'/],
+      [{ fetch_url: null, expression: null }, /eval requires a non-empty 'expression' or 'fetch_url'/],
+      [{ expression: "" }, /eval 'expression' must be a non-empty string/],
+      [{ expression: "   \n\t  " }, /eval 'expression' must be a non-empty string/],
+      [{ expression: 123 }, /eval 'expression' must be a non-empty string/],
+    ]) {
+      assert.throws(() => validateEvalParams(badParams), pattern);
+      await assert.rejects(() => rpcEval(badParams), pattern);
+    }
+
+    assert.equal(tabGetCalls, 0, "invalid rpcEval params must fail fast before resolveTab");
+    assert.equal(execCalls, 0, "invalid rpcEval params must fail fast before executeScript");
+
+    assert.deepEqual(
+      validateEvalParams({ fetch_url: "  https://example.com/api  ", method: null, body: null }),
+      { kind: "fetch", url: "https://example.com/api", method: "GET", body: null }
+    );
+    assert.deepEqual(
+      validateEvalParams({ fetch_url: "https://example.com/api", method: " POST ", body: "" }),
+      { kind: "fetch", url: "https://example.com/api", method: "POST", body: "" }
+    );
+    assert.deepEqual(
+      validateEvalParams({ fetch_url: null, expression: "  document.title  " }),
+      { kind: "expression", expression: "  document.title  " }
+    );
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

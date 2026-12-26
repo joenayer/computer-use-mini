@@ -3279,9 +3279,69 @@ else
   fail "65/65: CDP/MV3 browser_act fail-fast steps/action/stop_on_error validation parity check failed"
 fi
 
+if ACT17_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+inspect_rs = (root / "src/browser/inspect.rs").read_text()
+inspect_js = (root / "extension/lib/inspect.js").read_text()
+
+errors = []
+for needle in (
+    "pub(super) enum EvalRequest",
+    "pub(super) fn validate_eval_request(",
+    "eval params must be an object",
+    "eval 'fetch_url' must be a non-empty string",
+    "eval 'method' must be a non-empty string",
+    "eval 'body' must be a string",
+    "eval requires a non-empty 'expression' or 'fetch_url'",
+    "eval 'expression' must be a non-empty string",
+    "let req = validate_eval_request(args)?;",
+):
+    if needle not in inspect_rs:
+        errors.append(f"src/browser/inspect.rs missing `{needle}`")
+
+eval_fn_idx = inspect_rs.find("pub async fn eval(&self, args: &Value)")
+validate_rs_idx = inspect_rs.find("let req = validate_eval_request(args)?;", eval_fn_idx if eval_fn_idx >= 0 else 0)
+ext_rs_idx = inspect_rs.find("ExtensionCommand::eval(args)", eval_fn_idx if eval_fn_idx >= 0 else 0)
+if eval_fn_idx < 0 or validate_rs_idx < 0 or ext_rs_idx < 0 or validate_rs_idx > ext_rs_idx:
+    errors.append("src/browser/inspect.rs eval() must call validate_eval_request(args)? before ExtensionCommand::eval / resolve_profile")
+
+for needle in (
+    "function validateEvalParams(",
+    "eval params must be an object",
+    "eval 'fetch_url' must be a non-empty string",
+    "eval 'method' must be a non-empty string",
+    "eval 'body' must be a string",
+    "eval requires a non-empty 'expression' or 'fetch_url'",
+    "eval 'expression' must be a non-empty string",
+    "const req = validateEvalParams(params);",
+):
+    if needle not in inspect_js:
+        errors.append(f"extension/lib/inspect.js missing `{needle}`")
+
+rpc_eval_idx = inspect_js.find("async function rpcEval(")
+validate_js_idx = inspect_js.find("const req = validateEvalParams(params);", rpc_eval_idx if rpc_eval_idx >= 0 else 0)
+resolve_js_idx = inspect_js.find("resolveTab(params)", rpc_eval_idx if rpc_eval_idx >= 0 else 0)
+if rpc_eval_idx < 0 or validate_js_idx < 0 or resolve_js_idx < 0 or validate_js_idx > resolve_js_idx:
+    errors.append("extension/lib/inspect.js rpcEval() must call validateEvalParams(params) before resolveTab(params)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 browser_eval fail-fast params/fetch_url/method/body/expression validation parity verified")
+PY
+)"; then
+  pass "66/66: CDP/MV3 browser_eval fail-fast validation parity ($ACT17_OUT)"
+else
+  fail "66/66: CDP/MV3 browser_eval fail-fast validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 65 guardrails PASSED."
+echo "All 66 guardrails PASSED."
 
