@@ -387,6 +387,8 @@ pub(super) fn validate_eval_request(args: &Value) -> Result<EvalRequest> {
     let Some(obj) = args.as_object() else {
         return Err(anyhow!("eval params must be an object"));
     };
+    let _ = super::validate_optional_tab_id(args, "eval")?;
+    super::validate_optional_agent_id(args, "eval")?;
     if let Some(raw_url) = obj.get("fetch_url").filter(|v| !v.is_null()) {
         let Some(url) = raw_url.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(anyhow!("eval 'fetch_url' must be a non-empty string"));
@@ -438,8 +440,9 @@ impl BrowserEngine {
                 .await;
         }
         let profile = self.resolve_profile(args).await?;
+        let tab_id_arg = super::validate_optional_tab_id(args, "eval")?;
         let (tab_id, mut sess) = self
-            .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
+            .get_tab_session(&profile, tab_id_arg.as_deref())
             .await?;
 
         match req {
@@ -561,8 +564,9 @@ impl BrowserEngine {
         }
 
         let profile = self.resolve_profile(args).await?;
+        let tab_id_arg = super::validate_optional_tab_id(args, "inspect")?;
         let (tab_id, mut sess) = self
-            .get_tab_session(&profile, args.get("tab_id").and_then(|v| v.as_str()))
+            .get_tab_session(&profile, tab_id_arg.as_deref())
             .await?;
         let clear = req.clear;
         let filter_lc = req.filter_lc.as_str();

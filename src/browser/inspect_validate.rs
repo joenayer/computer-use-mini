@@ -47,6 +47,8 @@ pub(super) fn validate_inspect_request(args: &Value) -> Result<InspectRequest> {
     let Some(obj) = args.as_object() else {
         return Err(anyhow!("inspect params must be an object"));
     };
+    let _ = super::super::validate_optional_tab_id(args, "inspect")?;
+    super::super::validate_optional_agent_id(args, "inspect")?;
 
     let mode = match obj.get("mode") {
         None | Some(Value::Null) => "text".to_string(),
