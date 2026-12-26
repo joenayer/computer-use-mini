@@ -4826,7 +4826,11 @@ fi
 if WRAP_SHELL_87_OUT="$(python3 - <<'PY'
 import pathlib, sys
 
-classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+classifier = (
+    pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+)
 confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -4839,7 +4843,7 @@ for needle in (
     "fn is_high_risk_shell_command_depth(",
     "if depth > MAX_SHELL_SUBSTITUTION_DEPTH {",
     "let segments = match split_shell_segments_depth(cmd, depth)",
-    "for wrapped in extract_wrapped_shell_payloads(&base, args)",
+    "extract_wrapped_shell_payloads(&base, args)",
     "is_high_risk_shell_command_depth(&wrapped, depth + 1)",
     "let tool_norm = tool.trim().to_ascii_lowercase();",
 ):
@@ -4903,7 +4907,11 @@ fi
 if XARGS_FIND_89_OUT="$(python3 - <<'PY'
 import pathlib, sys
 
-classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+classifier = (
+    pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+)
 confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -4937,7 +4945,11 @@ fi
 if FIND_XARGS_90_OUT="$(python3 - <<'PY'
 import pathlib, sys
 
-classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+classifier = (
+    pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+)
 confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -4946,7 +4958,7 @@ for needle in (
     "fn find_primary_arity(",
     "fn find_exec_clause_end(",
     "fn find_has_delete_primary(",
-    'if cmd == "find" && find_has_delete_primary(args)',
+    'if cmd == "find" && super::wrappers::find_has_delete_primary(args)',
     'allows_plus && tok == "+" && j > start && args[j - 1] == "{}"',
 ):
     if needle not in classifier:
@@ -4967,9 +4979,47 @@ else
   fail "90/90: find -delete, strict {} + termination & GNU xargs prefixes check failed"
 fi
 
+# ── 91. Modular confirm_gate_wrappers + find `--` & strict `-newerXY` hardening (Beta 46) ─
+if FIND_MOD_91_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+classifier_lines = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8").splitlines()
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+if '#[path = "confirm_gate_wrappers.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_wrappers.rs"]`')
+if len(classifier_lines) > 800:
+    errors.append(f"src/confirm_gate_classifier.rs exceeded 800 LOC modular ceiling ({len(classifier_lines)} LOC)")
+for needle in (
+    "fn find_skip_leading_options(",
+    "fn is_valid_newer_xy(",
+    "matches!(bytes[0], b'a' | b'B' | b'c' | b'm')",
+    "matches!(bytes[1], b'a' | b'B' | b'c' | b'm' | b't')",
+    'if tok == "--" {',
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+if "fn classifies_find_leading_options_strict_newerxy_and_edge_cases()" not in confirm_tests:
+    errors.append("src/confirm_gate_tests.rs missing `classifies_find_leading_options_strict_newerxy_and_edge_cases`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"confirm_gate_wrappers split ({len(classifier_lines)}L classifier), find -- & strict -newerXY verified")
+PY
+)"; then
+  pass "91/91: Modular confirm_gate_wrappers, find -- & strict -newerXY ($FIND_MOD_91_OUT)"
+else
+  fail "91/91: Modular confirm_gate_wrappers, find -- & strict -newerXY check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 90 guardrails PASSED."
+echo "All 91 guardrails PASSED."
 
