@@ -548,3 +548,144 @@ fn confirm_gate_locks_mutating_browser_tabs_clipboard_and_batch_fail_closed() {
         );
     }
 }
+
+#[test]
+fn classifies_wrapped_shell_and_eval_commands_recursively() {
+    // Wrapped destructive commands across POSIX shells, eval, PowerShell, and Windows cmd
+    // must be recursively inspected and classified as high-risk.
+    for (cmd, expected_cat) in [
+        ("bash -c 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("sh -c 'git push --force origin main'", "git_force_push"),
+        ("zsh -lc 'git reset --hard HEAD~1'", "git_reset_hard"),
+        ("dash -eu -c 'pkill -9 node'", "destructive_system_command"),
+        (
+            "bash -o pipefail -c 'chmod -R 777 ./app'",
+            "recursive_permission_change",
+        ),
+        // POSIX -c boolean option followed by --, short flags, or -o/-O option pairs
+        ("bash -c -- 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("bash -c -e 'rm -rf ./tmp/demo'", "recursive_delete"),
+        (
+            "bash -c -o pipefail 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        ("bash -O extglob -c 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("bash +O extglob -c 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("bash -Oextglob -c 'rm -rf ./tmp/demo'", "recursive_delete"),
+        // Combined short-flag clusters ending in o/O
+        (
+            "bash -euo pipefail -c 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        ("bash -co pipefail 'rm -rf ./tmp/demo'", "recursive_delete"),
+        (
+            "bash -eO extglob -c 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "bash +euo pipefail -c 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "sudo -u root bash -c 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        ("fish --command='git clean -fd'", "git_clean_force"),
+        (
+            "fish -C 'rm -rf ./tmp/demo' -c 'echo ok'",
+            "recursive_delete",
+        ),
+        ("fish -C'rm -rf ./tmp/demo' -c'echo ok'", "recursive_delete"),
+        ("fish -c'git push --force origin main'", "git_force_push"),
+        (
+            "fish --init-command='git reset --hard HEAD~1' -c 'echo ok'",
+            "git_reset_hard",
+        ),
+        ("eval 'rm -rf ./tmp/demo'", "recursive_delete"),
+        ("eval -- git push --force origin main", "git_force_push"),
+        (
+            "pwsh -NoProfile -Command 'Remove-Item -Recurse ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "pwsh -NoProfile -Co 'Remove-Item -Recurse ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "pwsh -NoProfile -Com 'Remove-Item -Recurse ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "pwsh -NoProfile -Comm 'Remove-Item -Recurse ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "powershell -ExecutionPolicy Bypass -c 'Stop-Process -Name foo'",
+            "destructive_system_command",
+        ),
+        ("cmd /c 'rmdir /s /q C:\\temp\\demo'", "recursive_delete"),
+        (
+            "cmd.exe /d /s /k 'del /f C:\\temp\\demo.txt'",
+            "recursive_delete",
+        ),
+        ("cmd /crmdir /s /q C:\\temp\\demo", "recursive_delete"),
+        // Nested shell wrappers within depth limit still detect inner high-risk payload
+        (
+            "sh -c \"bash -c 'git branch -D release'\"",
+            "git_destructive_ref",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for wrapped cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for wrapped cmd: {cmd}"
+        );
+    }
+
+    // Depth boundary: depth 4 safe nesting is allowed; depth 5 (> MAX_SHELL_SUBSTITUTION_DEPTH = 4) fails closed
+    assert!(
+        classify_scoped_high_risk(
+            "shell_exec",
+            &json!({"command": "eval eval eval eval echo hi"})
+        )
+        .is_none(),
+        "depth-4 safe eval nesting should remain allowed"
+    );
+    for deep_wrapped in [
+        "eval eval eval eval eval echo hi",
+        r#"sh -c "sh -c \"sh -c \\\"sh -c \\\\\\\"sh -c \\\\\\\\\\\\\\\"echo hi\\\\\\\\\\\\\\\"\\\\\\\"\\\"\"" "#,
+    ] {
+        let deep_hit = classify_scoped_high_risk("shell_exec", &json!({"command": deep_wrapped}))
+            .unwrap_or_else(|| panic!("deeply nested wrapper must fail closed: {deep_wrapped}"));
+        assert_eq!(deep_hit.category, "excessive_shell_nesting");
+    }
+
+    // Case-insensitive and whitespace-trimmed tool normalization in classify_scoped_high_risk
+    for tool_name in ["SHELL_EXEC", "  SHELL_EXEC  "] {
+        assert!(classify_scoped_high_risk(
+            tool_name,
+            &json!({"command": "bash -c 'rm -rf ./tmp/demo'"})
+        )
+        .is_some());
+    }
+
+    // Safe wrapped commands and non-inline script invocations must NOT false-positive
+    for safe_cmd in [
+        "bash -c 'ls -la'",
+        "sh -lc 'echo \"rm -rf /tmp/demo\"'",
+        "bash -o noclobber -c 'echo ok'",
+        "bash -eonoclobber script.sh",
+        "bash script.sh -c 'rm -rf ./tmp/demo'",
+        "bash -- -c 'rm -rf ./tmp/demo'",
+        "eval 'echo hello'",
+        "pwsh -NoProfile -Command 'Get-ChildItem'",
+        "pwsh -File deploy.ps1 -Command 'Remove-Item -Recurse ./tmp'",
+        "cmd /c 'dir'",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe wrapped cmd: {safe_cmd}"
+        );
+    }
+}

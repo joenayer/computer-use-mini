@@ -4822,9 +4822,48 @@ else
   fail "86/86: Confirm Gate lockout parity check failed"
 fi
 
+# ── 87. Recursive wrapped-shell & eval classification in Confirm Gate (Beta 42) ────
+if WRAP_SHELL_87_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "fn extract_wrapped_shell_payloads(",
+    "let mut saw_c = false;",
+    "ch == 'o' || ch == 'O'",
+    "let mut takes_next = false;",
+    "--init-command",
+    "fn is_high_risk_shell_command_depth(",
+    "if depth > MAX_SHELL_SUBSTITUTION_DEPTH {",
+    "let segments = match split_shell_segments_depth(cmd, depth)",
+    "for wrapped in extract_wrapped_shell_payloads(&base, args)",
+    "is_high_risk_shell_command_depth(&wrapped, depth + 1)",
+    "let tool_norm = tool.trim().to_ascii_lowercase();",
+):
+    if needle not in classifier:
+        errors.append(f"src/confirm_gate_classifier.rs missing `{needle}`")
+
+if "fn classifies_wrapped_shell_and_eval_commands_recursively()" not in confirm_tests:
+    errors.append("src/confirm_gate_tests.rs missing `classifies_wrapped_shell_and_eval_commands_recursively`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Recursive wrapped-shell & eval classification verified")
+PY
+)"; then
+  pass "87/87: Recursive wrapped-shell & eval classification ($WRAP_SHELL_87_OUT)"
+else
+  fail "87/87: Recursive wrapped-shell & eval classification check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 86 guardrails PASSED."
+echo "All 87 guardrails PASSED."
 
