@@ -11,6 +11,7 @@ mod frame_fence;
 mod observe;
 mod steps;
 mod takeover;
+mod validate;
 #[cfg(any(windows, test))]
 mod win_dialog;
 mod win_ps;
@@ -418,5 +419,7 @@ impl CuaClient {
 mod safety_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod validate_tests;
 #[cfg(test)]
 mod win_tab_tests;

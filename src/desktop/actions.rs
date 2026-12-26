@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 
 use super::steps::*;
 use super::takeover::extract_target_cursor_coords;
+use super::validate;
 
 fn pick_u64(w: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter().find_map(|k| {
@@ -392,44 +393,26 @@ impl CuaClient {
 
     /// Tool: desktop_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
-        let single_action_hint = args
-            .get("action")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let has_non_empty_steps = args
-            .get("steps")
-            .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty());
+        let confirm = validate::opt_bool(args, "confirm_destructive", false, "desktop_act")?;
+        let raw_top_action = validate::opt_str(args, "action", "desktop_act")?;
+        let single_action_hint = raw_top_action.map(str::trim).filter(|s| !s.is_empty());
+        let raw_steps = match args.get("steps").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(v.as_array().ok_or_else(|| {
+                anyhow!(
+                    "'steps' must be an array of step objects; supported actions: {SUPPORTED_DESKTOP_ACTIONS}"
+                )
+            })?),
+        };
+        let has_non_empty_steps = raw_steps.is_some_and(|a| !a.is_empty());
         if !has_non_empty_steps
             && single_action_hint.is_some_and(|a| a.eq_ignore_ascii_case("resume"))
         {
             return Ok(self.takeover.resume());
         }
-        if let Some(paused) = self
-            .check_foreground_takeover(args, single_action_hint)
-            .await
-        {
-            return Ok(paused);
-        }
-        if let Some(stale) = self.check_expected_frame(args).await {
-            return Ok(stale);
-        }
-        if let Some(mismatch) = self.check_expected_title(args).await {
-            return Ok(mismatch);
-        }
-        let confirm = args
-            .get("confirm_destructive")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
 
-        if let Some(steps_val) = args.get("steps").filter(|v| !v.is_null()) {
-            let raw_steps = steps_val.as_array().ok_or_else(|| {
-                anyhow!(
-                    "'steps' must be an array of step objects; supported actions: {SUPPORTED_DESKTOP_ACTIONS}"
-                )
-            })?;
-            if let Some(top_act) = args.get("action").and_then(|v| v.as_str()) {
+        if let Some(raw_steps) = raw_steps {
+            if let Some(top_act) = raw_top_action {
                 if !is_batch_action_alias(top_act) {
                     return Err(anyhow!(
                         "invalid top-level action '{top_act}' when 'steps' array is provided; omit 'action' or set it to 'batch'/'steps'/'sequence'"
@@ -437,17 +420,35 @@ impl CuaClient {
                 }
             }
             let steps = normalize_and_validate_steps(args, raw_steps)?;
+            let mut step_confirms: Vec<bool> = Vec::with_capacity(steps.len());
+            for (idx, step) in steps.iter().enumerate() {
+                let ctx = format!("desktop_act steps[{idx}]");
+                let sc = validate::opt_bool(step, "confirm_destructive", confirm, &ctx)?;
+                if step.get("action").and_then(|v| v.as_str()) == Some("wait_ms") {
+                    validate::opt_u64(step, "ms", 250, &ctx)?;
+                }
+                step_confirms.push(sc);
+            }
+
+            if let Some(paused) = self
+                .check_foreground_takeover(args, single_action_hint)
+                .await
+            {
+                return Ok(paused);
+            }
+            if let Some(stale) = self.check_expected_frame(args).await {
+                return Ok(stale);
+            }
+            if let Some(mismatch) = self.check_expected_title(args).await {
+                return Ok(mismatch);
+            }
             if steps.is_empty() {
                 return Ok(json!({"ok": true, "steps_executed": 0}));
             }
 
             let mut pending_audits: Vec<Value> = Vec::new();
-            for step in &steps {
+            for (step, &step_confirm) in steps.iter().zip(step_confirms.iter()) {
                 if step.get("action").and_then(|v| v.as_str()) == Some("kill_app") {
-                    let step_confirm = step
-                        .get("confirm_destructive")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(confirm);
                     if let Some(reason) = check_kill_app_guard(step, step_confirm).await {
                         return Ok(json!({"blocked": true, "reason": reason}));
                     }
@@ -463,9 +464,6 @@ impl CuaClient {
                         "confirm_destructive": step_confirm
                     }));
                 }
-            }
-            for details in pending_audits {
-                guard::log_audit("desktop_kill_app", details);
             }
 
             let top_ctx = extract_top_level_context(args);
@@ -497,8 +495,14 @@ impl CuaClient {
                         return Ok(stale);
                     }
                 }
+                for details in pending_audits {
+                    guard::log_audit("desktop_kill_app", details);
+                }
                 let base = build_clean_run_steps_base();
                 return self.run_steps_chunk(base, steps, None).await;
+            }
+            for details in pending_audits {
+                guard::log_audit("desktop_kill_app", details);
             }
             // Split around native wait_ms / select_tab steps so multi-step GUI workflows stay 1 call.
             let mut base_args = build_clean_run_steps_base();
@@ -636,12 +640,55 @@ impl CuaClient {
                     "provide 'action' or 'steps' array; supported actions: {SUPPORTED_DESKTOP_ACTIONS}"
                 )
             })?;
-        if action == "wait_ms" || action == "wait" {
-            let ms = normalized
-                .get("ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(250)
-                .min(MAX_SINGLE_WAIT_MS);
+        let prevalidated_wait_ms = if action == "wait_ms" || action == "wait" {
+            Some(validate::opt_u64(&normalized, "ms", 250, "desktop_act")?.min(MAX_SINGLE_WAIT_MS))
+        } else {
+            None
+        };
+        let tool_name = match action {
+            "wait_ms" | "wait" | "select_tab" => "",
+            "click" => "click",
+            "double_click" => "double_click",
+            "right_click" => "right_click",
+            "type_text" | "type" => "type_text",
+            "press_key" => "press_key",
+            "hotkey" => "hotkey",
+            "scroll" => "scroll",
+            "drag" => "drag",
+            "parallel_drag" => "parallel_mouse_drag",
+            "mouse_down" => "mouse_button_down",
+            "mouse_drag" => "mouse_drag",
+            "mouse_up" => "mouse_button_up",
+            "move_cursor" => "move_cursor",
+            "set_value" => "set_value",
+            "invoke_menu" => "invoke_menu",
+            "launch_app" | "launch" => "launch_app",
+            "kill_app" => "kill_app",
+            "set_window_frame" => "set_window_frame",
+            "bring_to_front" => "bring_to_front",
+            "verify_state" => "verify_state",
+            other => {
+                let hint = unsupported_action_hint(other)
+                    .map(|h| format!(" ({h})"))
+                    .unwrap_or_default();
+                return Err(anyhow!(
+                    "unknown desktop action '{other}'{hint}; supported: {SUPPORTED_DESKTOP_ACTIONS}"
+                ));
+            }
+        };
+        if let Some(paused) = self
+            .check_foreground_takeover(args, single_action_hint)
+            .await
+        {
+            return Ok(paused);
+        }
+        if let Some(stale) = self.check_expected_frame(args).await {
+            return Ok(stale);
+        }
+        if let Some(mismatch) = self.check_expected_title(args).await {
+            return Ok(mismatch);
+        }
+        if let Some(ms) = prevalidated_wait_ms {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
             return Ok(json!({"action": "wait_ms", "ms": ms, "ok": true}));
         }
@@ -672,36 +719,6 @@ impl CuaClient {
                 }),
             );
         }
-        let tool_name = match action {
-            "click" => "click",
-            "double_click" => "double_click",
-            "right_click" => "right_click",
-            "type_text" | "type" => "type_text",
-            "press_key" => "press_key",
-            "hotkey" => "hotkey",
-            "scroll" => "scroll",
-            "drag" => "drag",
-            "parallel_drag" => "parallel_mouse_drag",
-            "mouse_down" => "mouse_button_down",
-            "mouse_drag" => "mouse_drag",
-            "mouse_up" => "mouse_button_up",
-            "move_cursor" => "move_cursor",
-            "set_value" => "set_value",
-            "invoke_menu" => "invoke_menu",
-            "launch_app" | "launch" => "launch_app",
-            "kill_app" => "kill_app",
-            "set_window_frame" => "set_window_frame",
-            "bring_to_front" => "bring_to_front",
-            "verify_state" => "verify_state",
-            other => {
-                let hint = unsupported_action_hint(other)
-                    .map(|h| format!(" ({h})"))
-                    .unwrap_or_default();
-                return Err(anyhow!(
-                    "unknown desktop action '{other}'{hint}; supported: {SUPPORTED_DESKTOP_ACTIONS}"
-                ));
-            }
-        };
         self.takeover.track_action_modifiers(tool_name, &normalized);
         let target_coords = extract_target_cursor_coords(&normalized);
         if tool_name == "set_value" {
@@ -771,28 +788,39 @@ impl CuaClient {
 
     /// Tool: desktop_clipboard
     pub async fn clipboard(&self, args: &Value) -> Result<Value> {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("read");
-        match action {
+        let action = match validate::opt_str(args, "action", "desktop_clipboard")? {
+            None => "read".to_string(),
+            Some(s) => s.trim().to_ascii_lowercase(),
+        };
+        match action.as_str() {
             "read" => {
-                let include_text = args
-                    .get("include_text")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
+                let include_text =
+                    validate::opt_bool(args, "include_text", true, "desktop_clipboard")?;
                 self.call_tool("clipboard_read", json!({"include_text": include_text}))
                     .await
             }
             "write" => {
+                let text = validate::opt_str(args, "text", "desktop_clipboard")?;
+                let image_path =
+                    validate::opt_nonempty_str(args, "image_path", "desktop_clipboard")?;
+                let file_path = validate::opt_nonempty_str(args, "file_path", "desktop_clipboard")?;
+                if text.is_none() && image_path.is_none() && file_path.is_none() {
+                    return Err(anyhow!(
+                        "desktop_clipboard action='write' requires at least one of 'text', 'image_path', or 'file_path'"
+                    ));
+                }
                 if self.takeover.is_paused() {
                     return Ok(self.takeover.paused_payload(&[]));
                 }
                 let mut p = serde_json::Map::new();
-                for k in ["text", "image_path", "file_path"] {
-                    if let Some(v) = args.get(k) {
-                        p.insert(k.into(), v.clone());
-                    }
+                if let Some(v) = text {
+                    p.insert("text".into(), Value::String(v.to_string()));
+                }
+                if let Some(v) = image_path {
+                    p.insert("image_path".into(), Value::String(v.to_string()));
+                }
+                if let Some(v) = file_path {
+                    p.insert("file_path".into(), Value::String(v.to_string()));
                 }
                 self.call_tool("clipboard_write", Value::Object(p)).await
             }
@@ -804,16 +832,15 @@ impl CuaClient {
 
     /// Tool: desktop_advanced (full passthrough for every remaining cua-driver capability)
     pub async fn advanced(&self, args: &Value) -> Result<Value> {
-        let op = args
-            .get("op")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("missing 'op'"))?;
-        let mut params = args.get("params").cloned().unwrap_or_else(|| json!({}));
-        let confirm = args
-            .get("confirm_destructive")
-            .or_else(|| params.get("confirm_destructive"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let op_owned = validate::req_nonempty_str(args, "op", "desktop_advanced")?
+            .trim()
+            .to_ascii_lowercase();
+        let op = op_owned.as_str();
+        let mut params = validate::opt_object(args, "params", "desktop_advanced")?;
+        let top_confirm = validate::opt_bool_opt(args, "confirm_destructive", "desktop_advanced")?;
+        let param_confirm =
+            validate::opt_bool_opt(&params, "confirm_destructive", "desktop_advanced")?;
+        let confirm = top_confirm.or(param_confirm).unwrap_or(false);
         let allowed = [
             "run_script",
             "parse_visual_regions",
@@ -860,6 +887,23 @@ impl CuaClient {
                 allowed.join(", ")
             ));
         }
+        let run_script_body = if op == "run_script" {
+            let s = validate::opt_str(&params, "script", "desktop_advanced")?;
+            let c = validate::opt_str(&params, "code", "desktop_advanced")?;
+            let cmd = validate::opt_str(&params, "command", "desktop_advanced")?;
+            let chosen = s
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| c.filter(|v| !v.trim().is_empty()))
+                .or_else(|| cmd.filter(|v| !v.trim().is_empty()))
+                .ok_or_else(|| {
+                    anyhow!(
+                        "desktop_advanced op='run_script' requires a non-empty 'script', 'code', or 'command'"
+                    )
+                })?;
+            Some(chosen.to_string())
+        } else {
+            None
+        };
         if let Some(handled) = self.handle_takeover_advanced_op(op, &params).await {
             return handled;
         }
@@ -882,13 +926,7 @@ impl CuaClient {
         if !is_read_only_op && self.takeover.is_paused() {
             return Ok(self.takeover.paused_payload(&[]));
         }
-        if op == "run_script" {
-            let script = params
-                .get("script")
-                .or_else(|| params.get("code"))
-                .or_else(|| params.get("command"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+        if let Some(script) = run_script_body.as_deref() {
             if let Some(reason) = guard::check_command_guard(script, confirm) {
                 return Ok(json!({"blocked": true, "reason": reason}));
             }

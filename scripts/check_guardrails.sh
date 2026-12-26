@@ -4195,9 +4195,200 @@ else
   fail "75/75: fs_ops fail-fast parameter validation check failed"
 fi
 
+if DESKTOP_VALIDATION_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def strip_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    in_str, esc, block, raw_hashes = False, False, 0, None
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if block:
+            if c == "/" and nxt == "*":
+                block += 1; i += 2
+            elif c == "*" and nxt == "/":
+                block -= 1; i += 2
+            else:
+                if c == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if raw_hashes is not None:
+            out.append(c)
+            if c == '"' and src[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                out.append("#" * raw_hashes)
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                i += 1
+            continue
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and nxt == "*":
+            block = 1; i += 2; continue
+        if c == "r" and i + 1 < n and src[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                raw_hashes = j - (i + 1)
+                out.append(src[i : j + 1])
+                i = j + 1
+                continue
+        if c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                out.append(src[i : i + 4]); i += 4; continue
+            if src[i + 1] != "'" and src[i + 2] == "'":
+                out.append(src[i : i + 3]); i += 3; continue
+        if c == '"':
+            in_str = True
+        out.append(c); i += 1
+    return "".join(out)
+
+def extract_brace_block_at(src: str, idx: int) -> str:
+    start = src.find("{", idx)
+    if start < 0:
+        return ""
+    depth, i, n = 0, start, len(src)
+    in_str, esc = False, False
+    while i < n:
+        c = src[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                i += 4; continue
+            if src[i + 1] != "'" and src[i + 2] == "'":
+                i += 3; continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : i + 1]
+        i += 1
+    return ""
+
+val_rs = strip_comments(pathlib.Path("src/desktop/validate.rs").read_text())
+act_rs = strip_comments(pathlib.Path("src/desktop/actions.rs").read_text())
+obs_rs = strip_comments(pathlib.Path("src/desktop/observe.rs").read_text())
+pol_rs = strip_comments(pathlib.Path("src/policy/eval.rs").read_text())
+
+errors = []
+
+for fn_name in (
+    "fn opt_bool(",
+    "fn opt_bool_opt(",
+    "fn opt_u64(",
+    "fn opt_u64_opt(",
+    "fn opt_str<",
+    "fn opt_nonempty_str<",
+    "fn req_nonempty_str<",
+    "fn opt_object(",
+    "fn opt_finite_number(",
+    "fn opt_window_id(",
+):
+    if fn_name not in val_rs:
+        errors.append(f"src/desktop/validate.rs missing `{fn_name}`")
+
+for needle in (
+    'validate::opt_bool(args, "confirm_destructive", false, "desktop_act")?',
+    'validate::opt_str(args, "action", "desktop_act")?',
+    'validate::opt_bool(step, "confirm_destructive", confirm, &ctx)?',
+    'validate::opt_u64(step, "ms", 250, &ctx)?',
+    'validate::opt_u64(&normalized, "ms", 250, "desktop_act")?',
+    'validate::opt_str(args, "action", "desktop_clipboard")?',
+    'validate::opt_bool(args, "include_text", true, "desktop_clipboard")?',
+    'validate::opt_str(args, "text", "desktop_clipboard")?',
+    'validate::opt_nonempty_str(args, "image_path", "desktop_clipboard")?',
+    'validate::opt_nonempty_str(args, "file_path", "desktop_clipboard")?',
+    'validate::req_nonempty_str(args, "op", "desktop_advanced")?',
+    'validate::opt_object(args, "params", "desktop_advanced")?',
+    'validate::opt_bool_opt(args, "confirm_destructive", "desktop_advanced")?',
+    'validate::opt_bool_opt(&params, "confirm_destructive", "desktop_advanced")?',
+    'validate::opt_str(&params, "script", "desktop_advanced")?',
+    'validate::opt_str(&params, "code", "desktop_advanced")?',
+    'validate::opt_str(&params, "command", "desktop_advanced")?',
+):
+    if needle not in act_rs:
+        errors.append(f"src/desktop/actions.rs missing `{needle}`")
+
+for needle in (
+    "Some(Value::String(s)) => s.trim().to_ascii_lowercase()",
+    'validate::opt_str(args, "filter", "desktop_observe")?',
+    'validate::opt_u64(args, "limit", 50, "desktop_observe")?.min(10_000) as usize',
+    'validate::opt_bool_opt(args, "on_screen_only", "desktop_observe")?',
+    'validate::opt_u64_opt(args, "limit", "desktop_observe")?',
+    ".map(|n| n.min(10_000) as usize)",
+    'validate::opt_u64_opt(args, "pid", "desktop_observe")?',
+    'validate::opt_window_id(args, "window_id", "desktop_observe")?',
+    'validate::opt_finite_number(args, "timeout_ms", "desktop_observe")?',
+    'validate::opt_bool_opt(args, "include_screenshot", "desktop_observe")?',
+    'validate::opt_bool_opt(args, "include_accessibility_tree", "desktop_observe")?',
+):
+    if needle not in obs_rs:
+        errors.append(f"src/desktop/observe.rs missing `{needle}`")
+
+adv_sudo_ok = False
+pos = 0
+marker = 'if tool == "desktop_advanced"'
+while True:
+    idx = pol_rs.find(marker, pos)
+    if idx < 0:
+        break
+    brace = pol_rs.find("{", idx)
+    cond = pol_rs[idx:brace] if brace > idx else ""
+    blk = extract_brace_block_at(pol_rs, idx)
+    if (
+        ".map(|s| s.trim().to_ascii_lowercase())" in cond
+        and '== Some("run_script")' in cond
+        and '["script", "code", "command"]' in blk
+        and "contains_sudo_word" in blk
+        and "!perms.allow_sudo || level == ToolLevel::Scoped" in blk
+    ):
+        adv_sudo_ok = True
+        break
+    pos = idx + len(marker)
+if not adv_sudo_ok:
+    errors.append('src/policy/eval.rs `if tool == "desktop_advanced"` run_script block must trim+lowercase op and enforce allow_sudo on script/code/command')
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("all-4 desktop tools fail-fast param validation & run_script sudo policy parity verified")
+PY
+)"; then
+  pass "76/76: desktop tools fail-fast parameter validation & policy parity ($DESKTOP_VALIDATION_OUT)"
+else
+  fail "76/76: desktop tools fail-fast parameter validation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 75 guardrails PASSED."
+echo "All 76 guardrails PASSED."
 
