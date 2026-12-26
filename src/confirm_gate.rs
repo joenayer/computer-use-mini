@@ -401,6 +401,8 @@ pub fn record_gate_locked(
 
 #[path = "confirm_gate_classifier.rs"]
 mod classifier;
+#[path = "confirm_gate_desktop.rs"]
+mod desktop;
 pub use classifier::classify_scoped_high_risk;
 
 #[cfg(test)]

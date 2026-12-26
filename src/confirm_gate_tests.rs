@@ -689,3 +689,73 @@ fn classifies_wrapped_shell_and_eval_commands_recursively() {
         );
     }
 }
+
+#[test]
+fn classifies_xargs_and_find_exec_commands_recursively() {
+    for (cmd, expected_cat) in [
+        ("echo ./tmp/demo | xargs rm -rf", "recursive_delete"),
+        (
+            "echo ./tmp/demo | xargs -0 -n 1 -P 4 -r -- rm -rf",
+            "recursive_delete",
+        ),
+        ("echo ./tmp/demo | xargs -0r rm -rf", "recursive_delete"),
+        ("echo ./tmp/demo | xargs -0n 1 rm -rf", "recursive_delete"),
+        (
+            "echo main | xargs -I {} git push --force origin {}",
+            "git_force_push",
+        ),
+        (
+            "echo main | xargs -I{} bash -c 'rm -rf ./tmp/demo'",
+            "recursive_delete",
+        ),
+        (
+            "echo foo | xargs --max-args 1 --no-run-if-empty chmod -R 777",
+            "recursive_permission_change",
+        ),
+        (
+            "echo foo | xargs --max-args=1 git reset --hard",
+            "git_reset_hard",
+        ),
+        ("find ./tmp -type f -exec rm -rf {} +", "recursive_delete"),
+        (
+            "find . -exec echo ok \\; -exec chmod -R 777 {} \\;",
+            "recursive_permission_change",
+        ),
+        (
+            "find . -exec bash -c 'rm -rf ./tmp/demo' \\;",
+            "recursive_delete",
+        ),
+        ("find . -execdir git reset --hard \\;", "git_reset_hard"),
+        ("find . -ok rm -rf {} \\;", "recursive_delete"),
+        ("find . -okdir rm -rf {} \\;", "recursive_delete"),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Excessive xargs nesting (> MAX_SHELL_SUBSTITUTION_DEPTH = 4) fails closed
+    let deep = classify_scoped_high_risk(
+        "shell_exec",
+        &json!({"command": "xargs xargs xargs xargs xargs echo hi"}),
+    )
+    .expect("deeply nested xargs must fail closed");
+    assert_eq!(deep.category, "excessive_shell_nesting");
+
+    // Safe xargs and find -exec invocations must NOT false-positive
+    for safe_cmd in [
+        "echo foo | xargs -0",
+        "echo foo | xargs echo 'rm -rf ./tmp/demo'",
+        "echo foo | xargs ls -la",
+        "find . -name '*.log' -exec ls -la {} +",
+        "find . -name '*.log' -exec echo 'rm -rf ./tmp/demo' \\;",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

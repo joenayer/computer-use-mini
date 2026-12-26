@@ -4899,9 +4899,43 @@ else
   fail "88/88: Top-level batch Confirm Gate lockout enforcement check failed"
 fi
 
+# ── 89. Recursive xargs & find -exec/-execdir/-ok/-okdir classification (Beta 44) ─
+if XARGS_FIND_89_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+confirm_tests = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "fn quote_shell_argv(",
+    '"xargs" =>',
+    '"find" =>',
+    '"-exec" | "-execdir" | "-ok" | "-okdir"',
+    "quote_shell_argv(&args[i..])",
+    "quote_shell_argv(&args[start..j])",
+):
+    if needle not in classifier:
+        errors.append(f"src/confirm_gate_classifier.rs missing `{needle}`")
+
+if "fn classifies_xargs_and_find_exec_commands_recursively()" not in confirm_tests:
+    errors.append("src/confirm_gate_tests.rs missing `classifies_xargs_and_find_exec_commands_recursively`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Recursive xargs & find -exec classification verified")
+PY
+)"; then
+  pass "89/89: Recursive xargs & find -exec classification ($XARGS_FIND_89_OUT)"
+else
+  fail "89/89: Recursive xargs & find -exec classification check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 88 guardrails PASSED."
+echo "All 89 guardrails PASSED."
 

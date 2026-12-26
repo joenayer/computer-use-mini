@@ -92,7 +92,7 @@ fn contains_admin_api_path(lc_arg: &str) -> bool {
     false
 }
 
-fn preview_text(s: &str) -> String {
+pub(super) fn preview_text(s: &str) -> String {
     let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if clean.chars().count() <= MAX_SUMMARY_PREVIEW_CHARS {
         return clean;
@@ -524,6 +524,14 @@ fn is_high_risk_shell_segment(cmd: &str, args: &[String]) -> Option<&'static str
     None
 }
 
+fn quote_shell_argv(tokens: &[String]) -> String {
+    tokens
+        .iter()
+        .map(|t| format!("'{}'", t.replace('\'', "'\"'\"'")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<String> {
     let mut payloads = Vec::new();
     match cmd {
@@ -612,31 +620,29 @@ fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<String> {
             }
         }
         "pwsh" | "powershell" => {
+            const VALUE_FLAGS: &[&str] = &[
+                "executionpolicy",
+                "ep",
+                "windowstyle",
+                "w",
+                "inputformat",
+                "if",
+                "outputformat",
+                "of",
+                "version",
+                "v",
+                "workingdirectory",
+                "wd",
+                "configurationname",
+                "config",
+                "settingsfile",
+            ];
             let mut i = 0usize;
             while i < args.len() {
                 let lc = args[i].to_ascii_lowercase();
                 let is_flag = lc.starts_with('-') || lc.starts_with('/');
                 let flag = lc.trim_start_matches(['-', '/']);
-                if is_flag
-                    && matches!(
-                        flag,
-                        "executionpolicy"
-                            | "ep"
-                            | "windowstyle"
-                            | "w"
-                            | "inputformat"
-                            | "if"
-                            | "outputformat"
-                            | "of"
-                            | "version"
-                            | "v"
-                            | "workingdirectory"
-                            | "wd"
-                            | "configurationname"
-                            | "config"
-                            | "settingsfile"
-                    )
-                {
+                if is_flag && VALUE_FLAGS.contains(&flag) {
                     i += 2;
                     continue;
                 }
@@ -675,6 +681,69 @@ fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<String> {
                 }
             }
         }
+        "xargs" => {
+            const VALUE_LONG_OPTS: &[&str] = &[
+                "--arg-file",
+                "--delimiter",
+                "--max-args",
+                "--max-procs",
+                "--max-chars",
+                "--process-slot-var",
+            ];
+            let mut i = 0usize;
+            while i < args.len() {
+                let arg = args[i].as_str();
+                if arg == "--" {
+                    i += 1;
+                    break;
+                }
+                if VALUE_LONG_OPTS.contains(&arg) {
+                    i += 2;
+                    continue;
+                }
+                if arg.starts_with("--") {
+                    i += 1;
+                    continue;
+                }
+                if arg.starts_with('-') && arg.len() > 1 {
+                    let mut chars = arg[1..].chars().peekable();
+                    let mut takes_next = false;
+                    while let Some(ch) = chars.next() {
+                        if "ILnPsEdaJRS".contains(ch) {
+                            takes_next = chars.peek().is_none();
+                            break;
+                        }
+                        if "eil".contains(ch) {
+                            break;
+                        }
+                    }
+                    i += if takes_next { 2 } else { 1 };
+                    continue;
+                }
+                break;
+            }
+            if i < args.len() {
+                payloads.push(quote_shell_argv(&args[i..]));
+            }
+        }
+        "find" => {
+            let mut i = 0usize;
+            while i < args.len() {
+                if matches!(args[i].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                    let start = i + 1;
+                    let mut j = start;
+                    while j < args.len() && !matches!(args[j].as_str(), ";" | "+") {
+                        j += 1;
+                    }
+                    if j > start {
+                        payloads.push(quote_shell_argv(&args[start..j]));
+                    }
+                    i = if j < args.len() { j + 1 } else { j };
+                    continue;
+                }
+                i += 1;
+            }
+        }
         _ => {}
     }
     payloads
@@ -705,134 +774,6 @@ fn is_high_risk_shell_command_depth(cmd: &str, depth: usize) -> Option<&'static 
                     return Some(cat);
                 }
             }
-        }
-    }
-    None
-}
-
-fn is_modifier_key(k: &str) -> bool {
-    matches!(
-        k,
-        "alt"
-            | "opt"
-            | "option"
-            | "ctrl"
-            | "control"
-            | "shift"
-            | "cmd"
-            | "command"
-            | "meta"
-            | "super"
-            | "win"
-            | "windows"
-    )
-}
-
-fn is_destructive_desktop_action(raw_step: &Value) -> Option<String> {
-    let normalized = crate::desktop::normalize_step(raw_step);
-    let step = &normalized;
-    let action = step
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if action == "kill_app" {
-        let target = step
-            .get("app")
-            .or_else(|| step.get("name"))
-            .or_else(|| step.get("title"))
-            .and_then(Value::as_str)
-            .map(preview_text)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "target".to_string());
-        return Some(format!("kill_app ({target})"));
-    }
-    if !matches!(
-        action.as_str(),
-        "press_key" | "key_combo" | "hotkey" | "key"
-    ) {
-        return None;
-    }
-
-    let mut mods: Vec<String> = step
-        .get("modifiers")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|m| m.trim().to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut base_keys: Vec<String> = Vec::new();
-
-    if let Some(keys_arr) = step.get("keys").and_then(Value::as_array) {
-        for item in keys_arr {
-            if let Some(s) = item.as_str() {
-                let k = s.trim().to_ascii_lowercase();
-                if k.is_empty() {
-                    continue;
-                }
-                if is_modifier_key(&k) {
-                    mods.push(k);
-                } else {
-                    base_keys.push(k);
-                }
-            }
-        }
-    }
-
-    if let Some(raw_key) = step
-        .get("key")
-        .or_else(|| step.get("keys"))
-        .or_else(|| step.get("combo"))
-        .and_then(Value::as_str)
-    {
-        let key = raw_key.trim().to_ascii_lowercase();
-        if key.contains('+') {
-            let parts: Vec<&str> = key
-                .split('+')
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .collect();
-            if let Some((last, prefix)) = parts.split_last() {
-                base_keys.push((*last).to_string());
-                for p in prefix {
-                    mods.push((*p).to_string());
-                }
-            }
-        } else if !key.is_empty() {
-            base_keys.push(key);
-        }
-    }
-
-    let has_alt = mods
-        .iter()
-        .any(|m| matches!(m.as_str(), "alt" | "opt" | "option"));
-    let has_ctrl = mods
-        .iter()
-        .any(|m| matches!(m.as_str(), "ctrl" | "control"));
-    let has_shift = mods.iter().any(|m| m == "shift");
-    let has_meta = mods.iter().any(|m| {
-        matches!(
-            m.as_str(),
-            "cmd" | "command" | "meta" | "super" | "win" | "windows"
-        )
-    });
-
-    for base_key in &base_keys {
-        if has_alt && base_key == "f4" {
-            return Some("Alt+F4 (close window)".to_string());
-        }
-        if has_meta && base_key == "q" {
-            return Some("Cmd/Super+Q (quit application)".to_string());
-        }
-        if has_ctrl && has_alt && matches!(base_key.as_str(), "delete" | "del") {
-            return Some("Ctrl+Alt+Delete (system interrupt)".to_string());
-        }
-        if has_shift && matches!(base_key.as_str(), "delete" | "del") {
-            return Some("Shift+Delete (permanent delete)".to_string());
         }
     }
     None
@@ -918,7 +859,7 @@ pub fn classify_scoped_high_risk(tool: &str, args: &Value) -> Option<HighRiskAct
             None
         }
         "desktop_act" => {
-            if let Some(combo) = is_destructive_desktop_action(args) {
+            if let Some(combo) = super::desktop::is_destructive_desktop_action(args) {
                 return Some(HighRiskAction {
                     tool: tool.to_string(),
                     category: "destructive_desktop_action",
@@ -927,7 +868,7 @@ pub fn classify_scoped_high_risk(tool: &str, args: &Value) -> Option<HighRiskAct
             }
             if let Some(steps) = args.get("steps").and_then(Value::as_array) {
                 for step in steps {
-                    if let Some(combo) = is_destructive_desktop_action(step) {
+                    if let Some(combo) = super::desktop::is_destructive_desktop_action(step) {
                         return Some(HighRiskAction {
                             tool: tool.to_string(),
                             category: "destructive_desktop_action",
