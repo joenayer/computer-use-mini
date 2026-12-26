@@ -6,6 +6,8 @@ import {
   activeDialogs,
   validateOptionalTabId,
   validateOptionalAgentId,
+  validateOptionalTransport,
+  validateOptionalProfile,
 } from "./state.js";
 import {
   applyBypassServiceWorker,
@@ -43,6 +45,8 @@ function validateInspectParams(params = {}) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("inspect params must be an object");
   }
+  validateOptionalTransport(params, "inspect");
+  validateOptionalProfile(params, "inspect");
   validateOptionalTabId(params, "inspect");
   validateOptionalAgentId(params, "inspect");
   let mode = "text";
@@ -622,6 +626,8 @@ function validateEvalParams(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("eval params must be an object");
   }
+  validateOptionalTransport(params, "eval");
+  validateOptionalProfile(params, "eval");
   validateOptionalTabId(params, "eval");
   validateOptionalAgentId(params, "eval");
   if (params.fetch_url !== undefined && params.fetch_url !== null) {

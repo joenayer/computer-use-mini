@@ -246,6 +246,23 @@ function validateOptionalAgentId(params, tool) {
   }
 }
 
+const VALID_TRANSPORTS = new Set(["auto", "extension", "cdp"]);
+const VALID_PROFILES = new Set(["auto", "user", "agent"]);
+
+function validateOptionalTransport(params, tool) {
+  const value = params.transport;
+  if (value === undefined || value === null) return;
+  if (typeof value === "string" && VALID_TRANSPORTS.has(value.trim().toLowerCase())) return;
+  throw new Error(`${tool} 'transport' must be one of: auto, extension, cdp`);
+}
+
+function validateOptionalProfile(params, tool) {
+  const value = params.profile;
+  if (value === undefined || value === null) return;
+  if (typeof value === "string" && VALID_PROFILES.has(value.trim().toLowerCase())) return;
+  throw new Error(`${tool} 'profile' must be one of: auto, user, agent`);
+}
+
 export {
   DEFAULT_WS_URL,
   EXTENSION_VERSION,
@@ -282,4 +299,6 @@ export {
   restoreAgentWindows,
   validateOptionalTabId,
   validateOptionalAgentId,
+  validateOptionalTransport,
+  validateOptionalProfile,
 };

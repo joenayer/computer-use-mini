@@ -270,6 +270,46 @@ pub(super) fn validate_optional_agent_id(args: &Value, tool: &str) -> Result<()>
     Ok(())
 }
 
+pub(in crate::browser) fn validate_optional_transport(
+    args: &Value,
+    tool: &str,
+) -> Result<transport::TransportMode> {
+    let Some(v) = args.get("transport").filter(|v| !v.is_null()) else {
+        return Ok(transport::TransportMode::Auto);
+    };
+    if let Some(s) = v.as_str() {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => return Ok(transport::TransportMode::Auto),
+            "extension" => return Ok(transport::TransportMode::Extension),
+            "cdp" => return Ok(transport::TransportMode::Cdp),
+            _ => {}
+        }
+    }
+    Err(anyhow!(
+        "{tool} 'transport' must be one of: auto, extension, cdp"
+    ))
+}
+
+pub(in crate::browser) fn validate_optional_profile(
+    args: &Value,
+    tool: &str,
+) -> Result<&'static str> {
+    let Some(v) = args.get("profile").filter(|v| !v.is_null()) else {
+        return Ok("auto");
+    };
+    if let Some(s) = v.as_str() {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => return Ok("auto"),
+            "user" => return Ok("user"),
+            "agent" => return Ok("agent"),
+            _ => {}
+        }
+    }
+    Err(anyhow!(
+        "{tool} 'profile' must be one of: auto, user, agent"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +376,179 @@ mod tests {
         assert_eq!(inspect_fallback["dialog_message"], "");
         assert_eq!(inspect_fallback["hint"], DIALOG_BLOCKED_HINT);
         assert!(inspect_fallback.get("tree").is_none());
+    }
+
+    #[tokio::test]
+    async fn browser_tools_validate_transport_and_profile_fail_fast_and_normalize() {
+        let engine = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+        let bad_transports = [
+            json!(""),
+            json!("   "),
+            json!("ext"),
+            json!("ws"),
+            json!(123),
+            json!(true),
+            json!([]),
+            json!({}),
+        ];
+        let bad_profiles = [
+            json!(""),
+            json!("   "),
+            json!("admin"),
+            json!("guest"),
+            json!(123),
+            json!(false),
+            json!([]),
+            json!({}),
+        ];
+
+        for bad_t in &bad_transports {
+            let tabs_err = engine
+                .tabs(&json!({"action": "list", "transport": bad_t}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                tabs_err.contains("tabs 'transport' must be one of: auto, extension, cdp"),
+                "unexpected tabs transport err for {bad_t}: {tabs_err}"
+            );
+            let act_err = engine
+                .act(&json!({"action": "click", "ref": 1, "transport": bad_t}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                act_err.contains("act 'transport' must be one of: auto, extension, cdp"),
+                "unexpected act transport err for {bad_t}: {act_err}"
+            );
+            let eval_err = engine
+                .eval(&json!({"expression": "1+1", "transport": bad_t}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                eval_err.contains("eval 'transport' must be one of: auto, extension, cdp"),
+                "unexpected eval transport err for {bad_t}: {eval_err}"
+            );
+            let inspect_err = engine
+                .inspect(&json!({"mode": "text", "transport": bad_t}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                inspect_err.contains("inspect 'transport' must be one of: auto, extension, cdp"),
+                "unexpected inspect transport err for {bad_t}: {inspect_err}"
+            );
+            let snap_err = engine
+                .snapshot(&json!({"mode": "semantic", "transport": bad_t}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                snap_err.contains("snapshot 'transport' must be one of: auto, extension, cdp"),
+                "unexpected snapshot transport err for {bad_t}: {snap_err}"
+            );
+        }
+
+        for bad_p in &bad_profiles {
+            let tabs_err = engine
+                .tabs(&json!({"action": "list", "transport": "extension", "profile": bad_p}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                tabs_err.contains("tabs 'profile' must be one of: auto, user, agent"),
+                "unexpected tabs profile err for {bad_p}: {tabs_err}"
+            );
+            let act_err = engine
+                .act(&json!({"action": "click", "ref": 1, "transport": "extension", "profile": bad_p}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                act_err.contains("act 'profile' must be one of: auto, user, agent"),
+                "unexpected act profile err for {bad_p}: {act_err}"
+            );
+            let eval_err = engine
+                .eval(&json!({"expression": "1+1", "transport": "extension", "profile": bad_p}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                eval_err.contains("eval 'profile' must be one of: auto, user, agent"),
+                "unexpected eval profile err for {bad_p}: {eval_err}"
+            );
+            let inspect_err = engine
+                .inspect(&json!({"mode": "text", "transport": "extension", "profile": bad_p}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                inspect_err.contains("inspect 'profile' must be one of: auto, user, agent"),
+                "unexpected inspect profile err for {bad_p}: {inspect_err}"
+            );
+            let snap_err = engine
+                .snapshot(&json!({"mode": "semantic", "transport": "extension", "profile": bad_p}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                snap_err.contains("snapshot 'profile' must be one of: auto, user, agent"),
+                "unexpected snapshot profile err for {bad_p}: {snap_err}"
+            );
+        }
+
+        // Direct normalization assertions on validate_optional_transport & validate_optional_profile
+        assert_eq!(
+            validate_optional_transport(&json!({}), "tabs").unwrap(),
+            transport::TransportMode::Auto
+        );
+        assert_eq!(
+            validate_optional_transport(&json!({"transport": null}), "tabs").unwrap(),
+            transport::TransportMode::Auto
+        );
+        assert_eq!(
+            validate_optional_transport(&json!({"transport": " CDP "}), "eval").unwrap(),
+            transport::TransportMode::Cdp
+        );
+        assert_eq!(
+            validate_optional_transport(&json!({"transport": "Extension"}), "act").unwrap(),
+            transport::TransportMode::Extension
+        );
+        assert_eq!(
+            validate_optional_profile(&json!({}), "tabs").unwrap(),
+            "auto"
+        );
+        assert_eq!(
+            validate_optional_profile(&json!({"profile": null}), "tabs").unwrap(),
+            "auto"
+        );
+        assert_eq!(
+            validate_optional_profile(&json!({"profile": " User "}), "inspect").unwrap(),
+            "user"
+        );
+        assert_eq!(
+            validate_optional_profile(&json!({"profile": "AGENT"}), "snapshot").unwrap(),
+            "agent"
+        );
+
+        // Trimmed/case-insensitive transport & profile normalization + profile isolation
+        assert_eq!(
+            transport::TransportMode::from_args(&json!({"transport": " CDP "})),
+            transport::TransportMode::Cdp
+        );
+        assert_eq!(
+            transport::TransportMode::from_args(&json!({"transport": "Extension"})),
+            transport::TransportMode::Extension
+        );
+        assert_eq!(
+            transport::BrowserTransport::select_with_state(
+                transport::TransportMode::Auto,
+                " AGENT ",
+                true,
+                true
+            ),
+            transport::SelectedTransport::Cdp
+        );
     }
 }

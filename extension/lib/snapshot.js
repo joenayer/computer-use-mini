@@ -15,6 +15,8 @@ import {
   sleepMs,
   validateOptionalTabId,
   validateOptionalAgentId,
+  validateOptionalTransport,
+  validateOptionalProfile,
 } from "./state.js";
 import {
   buildDialogBlockedResponse,
@@ -222,6 +224,8 @@ function validateSnapshotParams(params) {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("snapshot params must be an object");
   }
+  validateOptionalTransport(params, "snapshot");
+  validateOptionalProfile(params, "snapshot");
   validateOptionalTabId(params, "snapshot");
   validateOptionalAgentId(params, "snapshot");
 

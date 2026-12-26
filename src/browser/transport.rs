@@ -16,7 +16,7 @@ pub(super) enum TransportMode {
 
 impl TransportMode {
     pub(super) fn parse(raw: &str) -> Self {
-        match raw {
+        match raw.trim().to_ascii_lowercase().as_str() {
             "extension" => Self::Extension,
             "cdp" => Self::Cdp,
             _ => Self::Auto,
@@ -523,7 +523,7 @@ impl BrowserTransport {
             TransportMode::Extension => SelectedTransport::Extension,
             TransportMode::Cdp => SelectedTransport::Cdp,
             TransportMode::Auto => {
-                if profile != "agent" && ext_connected {
+                if !profile.trim().eq_ignore_ascii_case("agent") && ext_connected {
                     SelectedTransport::Extension
                 } else {
                     SelectedTransport::Cdp
