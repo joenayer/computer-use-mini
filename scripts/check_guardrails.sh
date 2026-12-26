@@ -5250,9 +5250,75 @@ else
   fail "95/95: Modular confirm_gate_exec_wrappers & chroot/taskset/chrt/unshare/nsenter check failed"
 fi
 
+# Guardrail 96: GNU time flag hardening + util-linux prlimit/setpriv/setarch/linux32/linux64/uname26 wrappers
+if EXEC_WRAPPERS_96_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers = pathlib.Path("src/confirm_gate_exec_wrappers.rs").read_text(encoding="utf-8")
+exec_tests = pathlib.Path("src/confirm_gate_exec_wrapper_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_classifier.rs", classifier),
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers.rs", exec_wrappers),
+    ("src/confirm_gate_exec_wrapper_tests.rs", exec_tests),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC ceiling ({loc} LOC)")
+
+for needle in ('"prlimit"', '"setpriv"'):
+    if needle not in classifier:
+        errors.append(f"src/confirm_gate_classifier.rs missing `{needle}`")
+
+for needle in (
+    '"setarch"',
+    '"linux32" | "linux64" | "uname26"',
+    "extract_setarch_payloads(args, true, &mut payloads)",
+    "extract_setarch_payloads(args, false, &mut payloads)",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "TIME_LONG_OPTS",
+    "PRLIMIT_LONG_OPTS",
+    "SETPRIV_LONG_OPTS",
+    "SETARCH_LONG_OPTS",
+    "fn extract_setarch_payloads(",
+    "fn is_setarch_arch_name(",
+    '"--landlock-access"',
+    '"--ptracer"',
+    '"--seccomp-filter"',
+    '"--list-caps"',
+    "SetarchLongOptKind::TakesValue",
+    '"--nofile"',
+    '"--addr-no-randomize"',
+):
+    if needle not in exec_wrappers:
+        errors.append(f"src/confirm_gate_exec_wrappers.rs missing `{needle}`")
+
+if "fn beta51_time_prlimit_setpriv_setarch_wrappers_classified()" not in exec_tests:
+    errors.append("src/confirm_gate_exec_wrapper_tests.rs missing `beta51_time_prlimit_setpriv_setarch_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"time/prlimit/setpriv/setarch/linux32/linux64/uname26 hardened ({len(exec_wrappers.splitlines())}/800L exec_wrappers)")
+PY
+)"; then
+  pass "96/96: GNU time & util-linux prlimit/setpriv/setarch wrappers ($EXEC_WRAPPERS_96_OUT)"
+else
+  fail "96/96: GNU time & util-linux prlimit/setpriv/setarch wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 95 guardrails PASSED."
+echo "All 96 guardrails PASSED."
 

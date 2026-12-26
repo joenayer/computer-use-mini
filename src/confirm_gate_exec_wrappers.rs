@@ -93,7 +93,84 @@ pub(super) fn exec_wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
         ("--wd", false),
         ("--wdns", false),
     ];
+    // GNU time (`+af:o:pqvV`): -f/--format and -o/--output take required_argument.
+    const TIME_LONG_OPTS: &[(&str, bool)] = &[
+        ("--append", false),
+        ("--format", true),
+        ("--help", false),
+        ("--output", true),
+        ("--portability", false),
+        ("--quiet", false),
+        ("--verbose", false),
+        ("--version", false),
+    ];
+    // util-linux prlimit (`+c::d::e::f::i::l::m::n::q::r::s::t::u::v::x::y::p:o:vVh`):
+    // -p/--pid and -o/--output take required_argument; all resource flags take optional_argument.
+    const PRLIMIT_LONG_OPTS: &[(&str, bool)] = &[
+        ("--as", false),
+        ("--core", false),
+        ("--cpu", false),
+        ("--data", false),
+        ("--fsize", false),
+        ("--help", false),
+        ("--locks", false),
+        ("--memlock", false),
+        ("--msgqueue", false),
+        ("--nice", false),
+        ("--nofile", false),
+        ("--noheadings", false),
+        ("--nproc", false),
+        ("--output", true),
+        ("--pid", true),
+        ("--raw", false),
+        ("--rss", false),
+        ("--rtprio", false),
+        ("--rttime", false),
+        ("--sigpending", false),
+        ("--stack", false),
+        ("--verbose", false),
+        ("--version", false),
+    ];
+    // util-linux setpriv (`+dhV`, v2.39-v2.41): zero short value flags.
+    const SETPRIV_LONG_OPTS: &[(&str, bool)] = &[
+        ("--ambient-caps", true),
+        ("--apparmor-profile", true),
+        ("--bounding-set", true),
+        ("--clear-groups", false),
+        ("--dump", false),
+        ("--egid", true),
+        ("--euid", true),
+        ("--groups", true),
+        ("--help", false),
+        ("--inh-caps", true),
+        ("--init-groups", false),
+        ("--keep-groups", false),
+        ("--landlock-access", true),
+        ("--landlock-rule", true),
+        ("--list-caps", false),
+        ("--nnp", false),
+        ("--no-new-privs", false),
+        ("--pdeathsig", true),
+        ("--ptracer", true),
+        ("--regid", true),
+        ("--reset-env", false),
+        ("--reuid", true),
+        ("--rgid", true),
+        ("--ruid", true),
+        ("--seccomp-filter", true),
+        ("--securebits", true),
+        ("--selinux-label", true),
+        ("--version", false),
+    ];
     match wrapper {
+        "time" => {
+            short_flag_takes_next(flag, "fo") || match_long_opt(flag, TIME_LONG_OPTS) == Some(true)
+        }
+        "prlimit" => {
+            short_flag_takes_next(flag, "po")
+                || match_long_opt(flag, PRLIMIT_LONG_OPTS) == Some(true)
+        }
+        "setpriv" => match_long_opt(flag, SETPRIV_LONG_OPTS) == Some(true),
         "stdbuf" => {
             matches!(flag, "-i" | "-o" | "-e")
                 || match_long_opt(flag, STDBUF_LONG_OPTS) == Some(true)
@@ -609,6 +686,113 @@ pub(super) fn extract_chrt_payloads(args: &[String], payloads: &mut Vec<String>)
         i += 1;
     }
     if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn is_setarch_arch_name(tok: &str) -> bool {
+    const ARCHS: &str = "\
+        uname26 linux32 linux64 i386 i486 i586 i686 athlon x86_64 \
+        aarch64 arm64 arm armv7l armv7b armv8l armv8b armh \
+        ppc ppc32 ppc64 ppc64pseries ppc64iseries ppc64le \
+        s390 s390x sparc sparc32 sparc32bash sparc64 \
+        mips mips32 mips64 parisc parisc32 parisc64 \
+        ia64 alpha m68k sh sh64 riscv32 riscv64 loongarch64 e2k";
+    ARCHS.split_ascii_whitespace().any(|a| a == tok)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetarchLongOptKind {
+    NonExec,
+    TakesValue,
+    Other,
+}
+
+fn scan_setarch_options(args: &[String], i: &mut usize, non_exec: &mut bool) -> bool {
+    // util-linux setarch (`+hVv3BFILRSTXZp:` in v2.42+): -p/--pid takes required_argument;
+    // -h/--help, -V/--version, --list, --show exit without executing a command.
+    const SETARCH_LONG_OPTS: &[(&str, SetarchLongOptKind)] = &[
+        ("--32bit", SetarchLongOptKind::Other),
+        ("--3gb", SetarchLongOptKind::Other),
+        ("--4gb", SetarchLongOptKind::Other),
+        ("--addr-compat-layout", SetarchLongOptKind::Other),
+        ("--addr-no-randomize", SetarchLongOptKind::Other),
+        ("--fdpic-funcptrs", SetarchLongOptKind::Other),
+        ("--help", SetarchLongOptKind::NonExec),
+        ("--list", SetarchLongOptKind::NonExec),
+        ("--mmap-page-zero", SetarchLongOptKind::Other),
+        ("--pid", SetarchLongOptKind::TakesValue),
+        ("--read-implies-exec", SetarchLongOptKind::Other),
+        ("--short-inode", SetarchLongOptKind::Other),
+        ("--show", SetarchLongOptKind::NonExec),
+        ("--sticky-timeouts", SetarchLongOptKind::Other),
+        ("--uname-2.6", SetarchLongOptKind::Other),
+        ("--verbose", SetarchLongOptKind::Other),
+        ("--version", SetarchLongOptKind::NonExec),
+        ("--whole-seconds", SetarchLongOptKind::Other),
+    ];
+    while *i < args.len() {
+        let arg = args[*i].as_str();
+        if arg == "--" {
+            *i += 1;
+            return true;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, _)) = arg.split_once('=') {
+                if match_long_opt(opt, SETARCH_LONG_OPTS) == Some(SetarchLongOptKind::NonExec) {
+                    *non_exec = true;
+                }
+                *i += 1;
+            } else {
+                match match_long_opt(arg, SETARCH_LONG_OPTS) {
+                    Some(SetarchLongOptKind::NonExec) => {
+                        *non_exec = true;
+                        *i += 1;
+                    }
+                    Some(SetarchLongOptKind::TakesValue) => {
+                        *i += 2;
+                    }
+                    _ => {
+                        *i += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if ch == 'h' || ch == 'V' {
+                *non_exec = true;
+            } else if ch == 'p' {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        *i += if takes_next { 2 } else { 1 };
+    }
+    false
+}
+
+pub(super) fn extract_setarch_payloads(
+    args: &[String],
+    accept_arch_pos: bool,
+    payloads: &mut Vec<String>,
+) {
+    let mut i = 0usize;
+    let mut non_exec = false;
+    let saw_double_dash = scan_setarch_options(args, &mut i, &mut non_exec);
+    if non_exec || i >= args.len() {
+        return;
+    }
+    if accept_arch_pos && !saw_double_dash && is_setarch_arch_name(args[i].as_str()) {
+        i += 1;
+        let _ = scan_setarch_options(args, &mut i, &mut non_exec);
+    }
+    if !non_exec && i < args.len() {
         payloads.push(quote_shell_argv(&args[i..]));
     }
 }

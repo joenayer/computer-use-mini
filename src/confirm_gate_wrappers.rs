@@ -265,6 +265,12 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "chrt" => {
             super::exec_wrappers::extract_chrt_payloads(args, &mut payloads);
         }
+        "setarch" => {
+            super::exec_wrappers::extract_setarch_payloads(args, true, &mut payloads);
+        }
+        "linux32" | "linux64" | "uname26" => {
+            super::exec_wrappers::extract_setarch_payloads(args, false, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
