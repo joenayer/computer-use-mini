@@ -4861,9 +4861,47 @@ else
   fail "87/87: Recursive wrapped-shell & eval classification check failed"
 fi
 
+# ── 88. Top-level batch Confirm Gate lockout enforcement in MCP dispatch (Beta 43) ─
+if BATCH_GATE_88_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+mcp_src = pathlib.Path("src/mcp.rs").read_text(encoding="utf-8")
+main_tests = pathlib.Path("src/main_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+batch_idx = mcp_src.find('if name == "batch"')
+handle_idx = mcp_src.find("handle_batch(", batch_idx) if batch_idx != -1 else -1
+if batch_idx == -1 or handle_idx == -1:
+    errors.append("src/mcp.rs missing `if name == \"batch\"` or `handle_batch(`")
+else:
+    batch_head = mcp_src[batch_idx:handle_idx]
+    for needle in (
+        "crate::confirm_gate::enforce_dispatch_gate(",
+        'perms.level_for("batch")',
+        '"batch"',
+        "&batch_args",
+    ):
+        if needle not in batch_head:
+            errors.append(f"src/mcp.rs batch dispatch missing `{needle}` before handle_batch")
+
+if "async fn batch_tools_call_enforces_top_level_confirm_gate_lockout()" not in main_tests:
+    errors.append("src/main_tests.rs missing `batch_tools_call_enforces_top_level_confirm_gate_lockout`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Top-level batch Confirm Gate lockout wiring verified")
+PY
+)"; then
+  pass "88/88: Top-level batch Confirm Gate lockout enforcement ($BATCH_GATE_88_OUT)"
+else
+  fail "88/88: Top-level batch Confirm Gate lockout enforcement check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 87 guardrails PASSED."
+echo "All 88 guardrails PASSED."
 

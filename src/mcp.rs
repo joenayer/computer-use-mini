@@ -534,6 +534,26 @@ pub async fn handle_rpc_for_agent(
                         }
                     }));
                 }
+                if let Some(blocked) = crate::confirm_gate::enforce_dispatch_gate(
+                    state,
+                    perms.level_for("batch"),
+                    agent_id,
+                    "batch",
+                    &args,
+                    &batch_args,
+                    t0,
+                )
+                .await
+                {
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{"type": "text", "text": blocked.to_string()}],
+                            "isError": true
+                        }
+                    }));
+                }
                 let capped_batch_perms;
                 let effective_batch_perms =
                     if perms.level_for("batch") == policy::ToolLevel::ReadOnly {
