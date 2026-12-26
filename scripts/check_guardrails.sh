@@ -4386,9 +4386,61 @@ else
   fail "76/76: desktop tools fail-fast parameter validation check failed"
 fi
 
+# ── 77. MCP dispatch, system_info & prompts/get fail-fast validation (Beta 32) ─
+if MCP_VALIDATION_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+mcp_rs = pathlib.Path("src/mcp.rs").read_text(encoding="utf-8")
+prompts_rs = pathlib.Path("src/mcp/prompts.rs").read_text(encoding="utf-8")
+mcp_tests = pathlib.Path("src/mcp_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    "const MAX_SYSTEM_INFO_SECTIONS: usize = 32;",
+    "fn parse_system_info_sections(args: &Value) -> anyhow::Result<Option<Vec<String>>>",
+    "let sections = parse_system_info_sections(args)?;",
+    "fn extract_tool_call_name(params: &Value) -> Option<&str>",
+    "let Some(name) = extract_tool_call_name(&params) else {",
+    "fn negotiate_protocol_version(params: &Value) -> Result<&'static str, &'static str>",
+    "\"initialize\" => match negotiate_protocol_version(&params) {",
+    ".filter(|s| !s.trim().is_empty())",
+):
+    if needle not in mcp_rs:
+        errors.append(f"src/mcp.rs missing `{needle}`")
+
+for needle in (
+    "fn opt_arg_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String>",
+    "argument '{key}' must be a string",
+    "Invalid params: 'arguments' must be a JSON object",
+    "prompts_get_rejects_blank_name_and_non_object_or_non_string_args",
+):
+    if needle not in prompts_rs:
+        errors.append(f"src/mcp/prompts.rs missing `{needle}`")
+
+for needle in (
+    "fn system_info_sections_validation_rejects_bad_types_and_trims()",
+    "fn jsonrpc_envelope_rejects_blank_method()",
+    "fn tools_call_name_validation_rejects_whitespace_only()",
+    "fn initialize_protocol_version_rejects_non_string()",
+):
+    if needle not in mcp_tests:
+        errors.append(f"src/mcp_tests.rs missing `{needle}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("MCP envelope, initialize, tools/call, system_info & prompts/get fail-fast validation verified")
+PY
+)"; then
+  pass "77/77: MCP dispatch, system_info & prompts/get fail-fast validation ($MCP_VALIDATION_OUT)"
+else
+  fail "77/77: MCP dispatch, system_info & prompts/get fail-fast validation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 76 guardrails PASSED."
+echo "All 77 guardrails PASSED."
 

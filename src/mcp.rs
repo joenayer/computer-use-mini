@@ -139,6 +139,55 @@ fn extract_result_error(v: &Value) -> Option<String> {
     None
 }
 
+const MAX_SYSTEM_INFO_SECTIONS: usize = 32;
+
+fn parse_system_info_sections(args: &Value) -> anyhow::Result<Option<Vec<String>>> {
+    let Some(raw) = args.get("sections") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let Some(arr) = raw.as_array() else {
+        anyhow::bail!("system_info 'sections' must be an array of strings");
+    };
+    if arr.len() > MAX_SYSTEM_INFO_SECTIONS {
+        anyhow::bail!("system_info 'sections' supports at most {MAX_SYSTEM_INFO_SECTIONS} entries");
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let Some(s) = item.as_str() else {
+            anyhow::bail!("system_info 'sections[{i}]' must be a non-empty string");
+        };
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("system_info 'sections[{i}]' must be a non-empty string");
+        }
+        out.push(trimmed.to_string());
+    }
+    Ok(Some(out))
+}
+
+fn extract_tool_call_name(params: &Value) -> Option<&str> {
+    params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn negotiate_protocol_version(params: &Value) -> Result<&'static str, &'static str> {
+    match params.get("protocolVersion") {
+        None | Some(Value::Null) => Ok("2025-06-18"),
+        Some(Value::String(s)) => match s.as_str() {
+            "2025-06-18" => Ok("2025-06-18"),
+            "2025-03-26" => Ok("2025-03-26"),
+            "2024-11-05" => Ok("2024-11-05"),
+            _ => Ok("2025-06-18"),
+        },
+        Some(_) => Err("Invalid params: 'protocolVersion' must be a string"),
+    }
+}
+
 fn is_valid_jsonrpc_id(v: &Value) -> bool {
     v.is_string() || v.is_number() || v.is_null()
 }
@@ -240,11 +289,7 @@ async fn dispatch_single(
         match name {
             "about_this_machine" => Ok(Value::String(sysinfo_mod::about_text())),
             "system_info" => {
-                let sections = args.get("sections").and_then(|v| v.as_array()).map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<String>>()
-                });
+                let sections = parse_system_info_sections(args)?;
                 let want_mcp = match &sections {
                     None => true,
                     Some(list) if list.is_empty() => true,
@@ -361,7 +406,11 @@ fn parse_rpc_envelope(req: &Value) -> RpcEnvelope<'_> {
         }));
     }
 
-    let Some(method) = req.get("method").and_then(|v| v.as_str()) else {
+    let Some(method) = req
+        .get("method")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    else {
         return RpcEnvelope::Error(json!({
             "jsonrpc": "2.0",
             "id": id_for_err,
@@ -412,18 +461,8 @@ pub async fn handle_rpc_for_agent(
     };
 
     let result = match method.as_str() {
-        "initialize" => {
-            let client_ver = params
-                .get("protocolVersion")
-                .and_then(|v| v.as_str())
-                .unwrap_or("2025-06-18");
-            let supported = ["2025-06-18", "2025-03-26", "2024-11-05"];
-            let negotiated = if supported.contains(&client_ver) {
-                client_ver
-            } else {
-                "2025-06-18"
-            };
-            Ok(json!({
+        "initialize" => match negotiate_protocol_version(&params) {
+            Ok(negotiated) => Ok(json!({
                 "protocolVersion": negotiated,
                 "capabilities": {
                     "tools": {"listChanged": false},
@@ -435,8 +474,9 @@ pub async fn handle_rpc_for_agent(
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "instructions": sysinfo_mod::server_instructions()
-            }))
-        }
+            })),
+            Err(msg) => Err((-32602, msg.to_string())),
+        },
         "ping" => Ok(json!({})),
         "prompts/list" => Ok(prompts::list_prompts()),
         "prompts/get" => match prompts::handle_prompts_get(&id, &params) {
@@ -445,11 +485,7 @@ pub async fn handle_rpc_for_agent(
         },
         "tools/list" => Ok(json!({"tools": filtered_tool_definitions(perms)})),
         "tools/call" => {
-            let Some(name) = params
-                .get("name")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(name) = extract_tool_call_name(&params) else {
                 return Some(json!({
                     "jsonrpc": "2.0",
                     "id": id,

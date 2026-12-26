@@ -87,19 +87,23 @@ pub fn list_prompts() -> Value {
     })
 }
 
-fn arg_str<'a>(args: &'a Value, key: &str, default: &'a str) -> &'a str {
-    args.get(key)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default)
+fn opt_arg_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        }
+        Some(_) => Err(format!("argument '{key}' must be a string")),
+    }
 }
 
 pub fn get_prompt(name: &str, arguments: &Value) -> Result<Value, String> {
     let (description, prompt_text) = match name {
         "audit_signed_in_prs" => {
-            let repo_url = arg_str(arguments, "repo_url", "https://github.com/pulls");
-            let local_path = arg_str(arguments, "local_path", "(current workspace)");
+            let repo_url =
+                opt_arg_str(arguments, "repo_url")?.unwrap_or("https://github.com/pulls");
+            let local_path = opt_arg_str(arguments, "local_path")?.unwrap_or("(current workspace)");
             (
                 "Audit open pull requests in signed-in Chrome and verify local tests.",
                 format!(
@@ -111,10 +115,8 @@ pub fn get_prompt(name: &str, arguments: &Value) -> Result<Value, String> {
             )
         }
         "debug_local_service" => {
-            let service = arg_str(arguments, "service", "");
-            if service.is_empty() {
-                return Err("missing required argument 'service'".to_string());
-            }
+            let service = opt_arg_str(arguments, "service")?
+                .ok_or_else(|| "missing required argument 'service'".to_string())?;
             (
                 "Diagnose a failing local service and prepare a rollback-safe fix.",
                 format!(
@@ -126,10 +128,8 @@ pub fn get_prompt(name: &str, arguments: &Value) -> Result<Value, String> {
             )
         }
         "summarize_local_doc" => {
-            let path = arg_str(arguments, "path", "");
-            if path.is_empty() {
-                return Err("missing required argument 'path'".to_string());
-            }
+            let path = opt_arg_str(arguments, "path")?
+                .ok_or_else(|| "missing required argument 'path'".to_string())?;
             (
                 "Extract and summarize a local PDF, DOCX, or XLSX file.",
                 format!(
@@ -138,11 +138,11 @@ pub fn get_prompt(name: &str, arguments: &Value) -> Result<Value, String> {
             )
         }
         "safe_multifile_refactor" => {
-            let symbol = arg_str(arguments, "symbol", "");
-            let directory = arg_str(arguments, "directory", "");
-            if symbol.is_empty() || directory.is_empty() {
+            let symbol = opt_arg_str(arguments, "symbol")?;
+            let directory = opt_arg_str(arguments, "directory")?;
+            let (Some(symbol), Some(directory)) = (symbol, directory) else {
                 return Err("missing required arguments 'symbol' and 'directory'".to_string());
-            }
+            };
             (
                 "Search, preview, atomically apply, and test a multi-file refactor.",
                 format!(
@@ -154,11 +154,11 @@ pub fn get_prompt(name: &str, arguments: &Value) -> Result<Value, String> {
             )
         }
         "signed_in_browser_with_2fa" => {
-            let url = arg_str(arguments, "url", "");
-            let goal = arg_str(arguments, "goal", "");
-            if url.is_empty() || goal.is_empty() {
+            let url = opt_arg_str(arguments, "url")?;
+            let goal = opt_arg_str(arguments, "goal")?;
+            let (Some(url), Some(goal)) = (url, goal) else {
                 return Err("missing required arguments 'url' and 'goal'".to_string());
-            }
+            };
             (
                 "Run a browser workflow in signed-in Chrome with human 2FA/CAPTCHA handoff.",
                 format!(
@@ -190,6 +190,7 @@ pub fn handle_prompts_get(id: &Value, params: &Value) -> Result<Value, Value> {
     let Some(name) = params
         .get("name")
         .and_then(|v| v.as_str())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
         return Err(json!({
@@ -198,10 +199,17 @@ pub fn handle_prompts_get(id: &Value, params: &Value) -> Result<Value, Value> {
             "error": {"code": -32602, "message": "Invalid params: missing prompt 'name'"}
         }));
     };
-    let p_args = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let p_args = match params.get("arguments") {
+        None | Some(Value::Null) => json!({}),
+        Some(v) if v.is_object() => v.clone(),
+        Some(_) => {
+            return Err(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32602, "message": "Invalid params: 'arguments' must be a JSON object"}
+            }));
+        }
+    };
     get_prompt(name, &p_args).map_err(|msg| {
         json!({
             "jsonrpc": "2.0",
@@ -238,5 +246,76 @@ mod tests {
 
         let unknown = get_prompt("does_not_exist", &json!({})).unwrap_err();
         assert!(unknown.contains("unknown prompt"));
+    }
+
+    #[test]
+    fn prompts_get_rejects_blank_name_and_non_object_or_non_string_args() {
+        // Whitespace-only prompt name -> -32602 missing prompt 'name'
+        let err = handle_prompts_get(&json!(1), &json!({"name": "   "})).unwrap_err();
+        assert_eq!(err["error"]["code"], -32602);
+        assert!(err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing prompt 'name'"));
+
+        // Surrounding whitespace on valid prompt name is trimmed
+        let ok = handle_prompts_get(
+            &json!(2),
+            &json!({"name": "  debug_local_service ", "arguments": {"service": "nginx"}}),
+        )
+        .unwrap();
+        assert!(ok["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("nginx"));
+
+        // Non-object arguments -> -32602
+        for bad_args in [json!("str"), json!(123), json!(true), json!([])] {
+            let err = handle_prompts_get(
+                &json!(3),
+                &json!({"name": "audit_signed_in_prs", "arguments": bad_args}),
+            )
+            .unwrap_err();
+            assert_eq!(err["error"]["code"], -32602);
+            assert!(err["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("'arguments' must be a JSON object"));
+        }
+
+        // Non-string argument values -> explicit type error instead of silent fallback
+        let bad_opt = get_prompt("audit_signed_in_prs", &json!({"repo_url": 123})).unwrap_err();
+        assert!(bad_opt.contains("repo_url") && bad_opt.contains("string"));
+
+        let bad_req = get_prompt("debug_local_service", &json!({"service": 8080})).unwrap_err();
+        assert!(bad_req.contains("service") && bad_req.contains("string"));
+
+        let bad_path = get_prompt("summarize_local_doc", &json!({"path": true})).unwrap_err();
+        assert!(bad_path.contains("path") && bad_path.contains("string"));
+
+        let bad_refactor = get_prompt(
+            "safe_multifile_refactor",
+            &json!({"symbol": "foo", "directory": []}),
+        )
+        .unwrap_err();
+        assert!(bad_refactor.contains("directory") && bad_refactor.contains("string"));
+
+        let bad_browser = get_prompt(
+            "signed_in_browser_with_2fa",
+            &json!({"url": {}, "goal": "check"}),
+        )
+        .unwrap_err();
+        assert!(bad_browser.contains("url") && bad_browser.contains("string"));
+
+        // Null arguments still accepted as omitted/default
+        let null_args = handle_prompts_get(
+            &json!(4),
+            &json!({"name": "audit_signed_in_prs", "arguments": null}),
+        )
+        .unwrap();
+        assert!(null_args["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://github.com/pulls"));
     }
 }
