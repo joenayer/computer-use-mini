@@ -250,6 +250,12 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "watch" => {
             extract_watch_payloads(args, &mut payloads);
         }
+        "flock" => {
+            extract_flock_payloads(args, &mut payloads);
+        }
+        "runuser" => {
+            extract_runuser_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
@@ -443,6 +449,39 @@ fn extract_flag_c_wrapper_payloads(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatchLongOptKind {
+    Exec,
+    TakesValue,
+    Other,
+}
+
+fn watch_long_opt_kind(arg: &str) -> WatchLongOptKind {
+    if arg.contains('=') {
+        return WatchLongOptKind::Other;
+    }
+    const WATCH_LONG_OPTS: &[(&str, WatchLongOptKind)] = &[
+        ("--beep", WatchLongOptKind::Other),
+        ("--chgexit", WatchLongOptKind::Other),
+        ("--color", WatchLongOptKind::Other),
+        ("--differences", WatchLongOptKind::Other),
+        ("--equexit", WatchLongOptKind::TakesValue),
+        ("--errexit", WatchLongOptKind::Other),
+        ("--exec", WatchLongOptKind::Exec),
+        ("--follow", WatchLongOptKind::Other),
+        ("--help", WatchLongOptKind::Other),
+        ("--interval", WatchLongOptKind::TakesValue),
+        ("--no-color", WatchLongOptKind::Other),
+        ("--no-rerun", WatchLongOptKind::Other),
+        ("--no-title", WatchLongOptKind::Other),
+        ("--no-wrap", WatchLongOptKind::Other),
+        ("--precise", WatchLongOptKind::Other),
+        ("--shotsdir", WatchLongOptKind::TakesValue),
+        ("--version", WatchLongOptKind::Other),
+    ];
+    super::classifier::match_long_opt(arg, WATCH_LONG_OPTS).unwrap_or(WatchLongOptKind::Other)
+}
+
 fn extract_watch_payloads(args: &[String], payloads: &mut Vec<String>) {
     let mut i = 0usize;
     let mut exec_mode = false;
@@ -455,17 +494,19 @@ fn extract_watch_payloads(args: &[String], payloads: &mut Vec<String>) {
         if !arg.starts_with('-') || arg == "-" {
             break;
         }
-        if arg == "--exec" {
-            exec_mode = true;
-            i += 1;
-            continue;
-        }
-        if matches!(arg, "--interval" | "--equexit") {
-            i += 2;
-            continue;
-        }
         if arg.starts_with("--") {
-            i += 1;
+            match watch_long_opt_kind(arg) {
+                WatchLongOptKind::Exec => {
+                    exec_mode = true;
+                    i += 1;
+                }
+                WatchLongOptKind::TakesValue => {
+                    i += 2;
+                }
+                WatchLongOptKind::Other => {
+                    i += 1;
+                }
+            }
             continue;
         }
         let mut chars = arg[1..].chars().peekable();
@@ -475,7 +516,7 @@ fn extract_watch_payloads(args: &[String], payloads: &mut Vec<String>) {
                 exec_mode = true;
             } else if ch == 'd' {
                 break;
-            } else if matches!(ch, 'n' | 'q') {
+            } else if matches!(ch, 'n' | 'q' | 's') {
                 takes_next = chars.peek().is_none();
                 break;
             }
@@ -488,6 +529,227 @@ fn extract_watch_payloads(args: &[String], payloads: &mut Vec<String>) {
         } else {
             payloads.push(args[i..].join(" "));
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlockLongOptKind {
+    Command,
+    TakesValue,
+    Other,
+}
+
+fn flock_long_opt_kind(opt: &str) -> FlockLongOptKind {
+    const FLOCK_LONG_OPTS: &[(&str, FlockLongOptKind)] = &[
+        ("--close", FlockLongOptKind::Other),
+        ("--command", FlockLongOptKind::Command),
+        ("--conflict-exit-code", FlockLongOptKind::TakesValue),
+        ("--exclusive", FlockLongOptKind::Other),
+        ("--help", FlockLongOptKind::Other),
+        ("--nb", FlockLongOptKind::Other),
+        ("--no-fork", FlockLongOptKind::Other),
+        ("--nonblock", FlockLongOptKind::Other),
+        ("--shared", FlockLongOptKind::Other),
+        ("--timeout", FlockLongOptKind::TakesValue),
+        ("--unlock", FlockLongOptKind::Other),
+        ("--verbose", FlockLongOptKind::Other),
+        ("--version", FlockLongOptKind::Other),
+        ("--wait", FlockLongOptKind::TakesValue),
+    ];
+    super::classifier::match_long_opt(opt, FLOCK_LONG_OPTS).unwrap_or(FlockLongOptKind::Other)
+}
+
+fn extract_flock_payloads(args: &[String], payloads: &mut Vec<String>) {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, val)) = arg.split_once('=') {
+                if flock_long_opt_kind(opt) == FlockLongOptKind::Command && !val.is_empty() {
+                    payloads.push(val.to_string());
+                }
+                i += 1;
+                continue;
+            }
+            match flock_long_opt_kind(arg) {
+                FlockLongOptKind::Command => {
+                    if let Some(cmd_str) = args.get(i + 1) {
+                        payloads.push(cmd_str.clone());
+                    }
+                    i += 2;
+                }
+                FlockLongOptKind::TakesValue => {
+                    i += 2;
+                }
+                FlockLongOptKind::Other => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("-c") {
+            if !rest.is_empty() {
+                payloads.push(rest.to_string());
+                i += 1;
+            } else {
+                if let Some(cmd_str) = args.get(i + 1) {
+                    payloads.push(cmd_str.clone());
+                }
+                i += 2;
+            }
+            continue;
+        }
+        i += if super::classifier::short_flag_takes_next(arg, "wE") {
+            2
+        } else {
+            1
+        };
+    }
+    // Skip <file>|<directory>|<fd> positional operand.
+    if i >= args.len() {
+        return;
+    }
+    i += 1;
+    if i >= args.len() {
+        return;
+    }
+    let next = args[i].as_str();
+    if let Some(rest) = next.strip_prefix("-c") {
+        if !rest.is_empty() {
+            payloads.push(rest.to_string());
+        } else if let Some(cmd_str) = args.get(i + 1) {
+            payloads.push(cmd_str.clone());
+        }
+    } else if let Some((opt, val)) = next.split_once('=') {
+        if flock_long_opt_kind(opt) == FlockLongOptKind::Command {
+            if !val.is_empty() {
+                payloads.push(val.to_string());
+            }
+        } else {
+            payloads.push(quote_shell_argv(&args[i..]));
+        }
+    } else if flock_long_opt_kind(next) == FlockLongOptKind::Command {
+        if let Some(cmd_str) = args.get(i + 1) {
+            payloads.push(cmd_str.clone());
+        }
+    } else {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunuserLongOptKind {
+    Command,
+    User,
+    TakesValue,
+    Other,
+}
+
+fn runuser_long_opt_kind(opt: &str) -> RunuserLongOptKind {
+    const RUNUSER_LONG_OPTS: &[(&str, RunuserLongOptKind)] = &[
+        ("--command", RunuserLongOptKind::Command),
+        ("--fast", RunuserLongOptKind::Other),
+        ("--group", RunuserLongOptKind::TakesValue),
+        ("--help", RunuserLongOptKind::Other),
+        ("--login", RunuserLongOptKind::Other),
+        ("--preserve-environment", RunuserLongOptKind::Other),
+        ("--pty", RunuserLongOptKind::Other),
+        ("--session-command", RunuserLongOptKind::Command),
+        ("--shell", RunuserLongOptKind::TakesValue),
+        ("--supp-group", RunuserLongOptKind::TakesValue),
+        ("--user", RunuserLongOptKind::User),
+        ("--version", RunuserLongOptKind::Other),
+        ("--whitelist-environment", RunuserLongOptKind::TakesValue),
+    ];
+    super::classifier::match_long_opt(opt, RUNUSER_LONG_OPTS).unwrap_or(RunuserLongOptKind::Other)
+}
+
+fn extract_runuser_payloads(args: &[String], payloads: &mut Vec<String>) {
+    let mut i = 0usize;
+    let mut has_user = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            if has_user && i + 1 < args.len() {
+                payloads.push(quote_shell_argv(&args[i + 1..]));
+            }
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, val)) = arg.split_once('=') {
+                match runuser_long_opt_kind(opt) {
+                    RunuserLongOptKind::Command => {
+                        if !val.is_empty() {
+                            payloads.push(val.to_string());
+                        }
+                    }
+                    RunuserLongOptKind::User => has_user = true,
+                    RunuserLongOptKind::TakesValue | RunuserLongOptKind::Other => {}
+                }
+                i += 1;
+                continue;
+            }
+            match runuser_long_opt_kind(arg) {
+                RunuserLongOptKind::Command => {
+                    if let Some(next) = args.get(i + 1) {
+                        payloads.push(next.clone());
+                    }
+                    i += 2;
+                }
+                RunuserLongOptKind::User => {
+                    has_user = true;
+                    i += 2;
+                }
+                RunuserLongOptKind::TakesValue => {
+                    i += 2;
+                }
+                RunuserLongOptKind::Other => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if !arg.starts_with('-') || arg.len() == 1 {
+            if has_user {
+                payloads.push(quote_shell_argv(&args[i..]));
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((byte_idx, ch)) = chars.next() {
+            if ch == 'c' {
+                let rest = &arg[1 + byte_idx + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    payloads.push(rest.to_string());
+                } else {
+                    if let Some(next) = args.get(i + 1) {
+                        payloads.push(next.clone());
+                    }
+                    takes_next = true;
+                }
+                break;
+            }
+            if ch == 'u' {
+                has_user = true;
+                takes_next = chars.peek().is_none();
+                break;
+            }
+            if "sgGw".contains(ch) {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
     }
 }
 

@@ -133,7 +133,7 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
         }
         if ch == '\\'
             && !in_single
-            && (!in_double || matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\')))
+            && (!in_double || matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n')))
         {
             escaped = true;
             i += 1;
@@ -251,7 +251,62 @@ fn is_env_assignment(tok: &str) -> bool {
     !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+pub(super) fn short_flag_takes_next(flag: &str, value_chars: &str) -> bool {
+    if !flag.starts_with('-') || flag.starts_with("--") || flag.len() <= 1 {
+        return false;
+    }
+    let mut chars = flag[1..].chars().peekable();
+    while let Some(ch) = chars.next() {
+        if value_chars.contains(ch) {
+            return chars.peek().is_none();
+        }
+    }
+    false
+}
+
+pub(super) fn match_long_opt<T: Copy>(opt: &str, table: &[(&str, T)]) -> Option<T> {
+    if !opt.starts_with("--") || opt.len() <= 2 {
+        return None;
+    }
+    let mut matched = None;
+    let mut match_count = 0usize;
+    for &(name, kind) in table {
+        if name == opt {
+            return Some(kind);
+        }
+        if name.starts_with(opt) {
+            matched = Some(kind);
+            match_count += 1;
+        }
+    }
+    if match_count == 1 {
+        matched
+    } else {
+        None
+    }
+}
+
 fn wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
+    if flag.contains('=') {
+        return false;
+    }
+    const STDBUF_LONG_OPTS: &[(&str, bool)] = &[
+        ("--error", true),
+        ("--help", false),
+        ("--input", true),
+        ("--output", true),
+        ("--version", false),
+    ];
+    const IONICE_LONG_OPTS: &[(&str, bool)] = &[
+        ("--class", true),
+        ("--classdata", true),
+        ("--help", false),
+        ("--ignore", false),
+        ("--pgid", true),
+        ("--pid", true),
+        ("--uid", true),
+        ("--version", false),
+    ];
     match wrapper {
         "sudo" | "doas" => matches!(
             flag,
@@ -261,6 +316,14 @@ fn wrapper_flag_takes_value(wrapper: &str, flag: &str) -> bool {
         "env" => matches!(flag, "-u" | "--unset" | "-C" | "--chdir"),
         "exec" => flag == "-a",
         "timeout" => matches!(flag, "-k" | "--kill-after" | "-s" | "--signal"),
+        "stdbuf" => {
+            matches!(flag, "-i" | "-o" | "-e")
+                || match_long_opt(flag, STDBUF_LONG_OPTS) == Some(true)
+        }
+        "ionice" => {
+            short_flag_takes_next(flag, "cnpPu")
+                || match_long_opt(flag, IONICE_LONG_OPTS) == Some(true)
+        }
         _ => false,
     }
 }
@@ -278,7 +341,8 @@ fn unwrap_command_segment(seg: &[String]) -> Option<(String, &[String])> {
             "env" if super::wrappers::env_has_split_string(&seg[idx + 1..]) => {
                 return Some((base, &seg[idx + 1..]));
             }
-            "env" | "command" | "nohup" | "exec" | "sudo" | "doas" | "nice" | "time" => {
+            "env" | "command" | "nohup" | "exec" | "sudo" | "doas" | "nice" | "time" | "setsid"
+            | "stdbuf" | "ionice" => {
                 idx += 1;
                 while idx < seg.len() && seg[idx].starts_with('-') {
                     let flag = seg[idx].as_str();

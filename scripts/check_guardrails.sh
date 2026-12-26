@@ -5119,9 +5119,62 @@ else
   fail "93/93: Modular confirm_gate_wrapper_tests, watch & env -S escapes check failed"
 fi
 
+# ── 94. GNU watch abbreviations, POSIX \<newline> & setsid/stdbuf/ionice/flock/runuser (Beta 49) ─
+if EXEC_WRAPPERS_94_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+classifier = pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+wrapper_tests_path = pathlib.Path("src/confirm_gate_wrapper_tests.rs")
+
+errors = []
+if not wrapper_tests_path.exists():
+    errors.append("src/confirm_gate_wrapper_tests.rs is missing")
+    wrapper_tests = ""
+else:
+    wrapper_tests = wrapper_tests_path.read_text(encoding="utf-8")
+
+for needle in (
+    "Some('$' | '`' | '\"' | '\\\\' | '\\n')",
+    "pub(super) fn short_flag_takes_next(",
+    "pub(super) fn match_long_opt<",
+    '"setsid"',
+    '"stdbuf"',
+    '"ionice"',
+):
+    if needle not in classifier:
+        errors.append(f"src/confirm_gate_classifier.rs missing `{needle}`")
+
+for needle in (
+    "fn watch_long_opt_kind(",
+    "fn flock_long_opt_kind(",
+    "fn runuser_long_opt_kind(",
+    "fn extract_flock_payloads(",
+    "fn extract_runuser_payloads(",
+    '"flock" =>',
+    '"runuser" =>',
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+if "fn classifies_watch_abbrevs_env_double_quotes_and_exec_wrappers()" not in wrapper_tests:
+    errors.append("src/confirm_gate_wrapper_tests.rs missing `classifies_watch_abbrevs_env_double_quotes_and_exec_wrappers`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("POSIX \\<newline>, GNU watch abbrevs & setsid/stdbuf/ionice/flock/runuser wrappers verified")
+PY
+)"; then
+  pass "94/94: GNU watch abbrevs, POSIX \\<newline> & setsid/stdbuf/ionice/flock/runuser ($EXEC_WRAPPERS_94_OUT)"
+else
+  fail "94/94: GNU watch abbrevs, POSIX \\<newline> & exec wrapper classification check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 93 guardrails PASSED."
+echo "All 94 guardrails PASSED."
 
