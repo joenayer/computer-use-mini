@@ -15,6 +15,7 @@ import {
   isNavigationContextError,
   isRetryableActionabilityFailure,
   shouldStopOnError,
+  validateActParams,
   resolveAutoWaitMs,
   stepMayNavigate,
 } from "./actions_nav.js";
@@ -77,9 +78,9 @@ function extractVisualPoint(params, mergedResult) {
 }
 
 async function rpcAct(params = {}) {
+  const steps = validateActParams(params);
   let tab = await resolveTab(params);
   await waitIfTabPaused(tab.id);
-  const steps = Array.isArray(params.steps) && params.steps.length > 0 ? params.steps : [params];
 
   const obs = params.observe;
   const wantObserve =

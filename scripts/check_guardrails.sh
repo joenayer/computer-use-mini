@@ -3231,9 +3231,57 @@ else
   fail "64/64: CDP/MV3 wait_for & navigate strict condition/boolean validation parity check failed"
 fi
 
+if ACT16_OUT="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(".")
+act_rs = (root / "src/browser/act.rs").read_text()
+nav_js = (root / "extension/lib/actions_nav.js").read_text()
+actions_js = (root / "extension/lib/actions.js").read_text()
+
+errors = []
+for needle in (
+    "pub(super) fn validate_act_request(",
+    "act params must be an object",
+    "act 'steps' must be a non-empty array",
+    "act 'steps[{idx}]' must be an object",
+    "act 'steps[{idx}].action' must be a non-empty string",
+    "act 'action' must be a non-empty string",
+    "let steps = validate_act_request(args)?;",
+):
+    if needle not in act_rs:
+        errors.append(f"src/browser/act.rs missing `{needle}`")
+for needle in (
+    "function validateActParams(",
+    "act params must be an object",
+    "act 'steps' must be a non-empty array",
+    "act 'steps[${i}]' must be an object",
+    "act 'steps[${i}].action' must be a non-empty string",
+    "act 'steps[${i}].stop_on_error' must be a boolean",
+    "act 'stop_on_error' must be a boolean",
+    "act 'action' must be a non-empty string",
+):
+    if needle not in nav_js:
+        errors.append(f"extension/lib/actions_nav.js missing `{needle}`")
+if "const steps = validateActParams(params);" not in actions_js:
+    errors.append("extension/lib/actions.js rpcAct missing fail-fast `validateActParams(params)` call")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP/MV3 browser_act fail-fast steps/action/stop_on_error validation parity verified")
+PY
+)"; then
+  pass "65/65: CDP/MV3 browser_act fail-fast steps/action/stop_on_error validation parity ($ACT16_OUT)"
+else
+  fail "65/65: CDP/MV3 browser_act fail-fast steps/action/stop_on_error validation parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 64 guardrails PASSED."
+echo "All 65 guardrails PASSED."
 
