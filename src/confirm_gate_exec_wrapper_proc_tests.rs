@@ -180,3 +180,90 @@ fn guardrail_120_s6_ipcclient_sudod_and_notifyoncheck_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_121_s6_ipcserver_family_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-ipcserverd(8): `s6-ipcserverd [-1] [-v verbosity] [-P|-p] [-c maxconn] [-C localmaxconn] prog...`
+        ("s6-ipcserverd rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-ipcserverd -1 -v 2 -P -c 100 -C 10 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-ipcserverd -1pv2 -c50 -C5 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-ipcserverd -p -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-ipcserver-socketbinder(8): `s6-ipcserver-socketbinder [-d|-D] [-b backlog] [-M|-m] [-a perms] [-B] path prog...`
+        (
+            "s6-ipcserver-socketbinder /run/app.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-ipcserver-socketbinder -d -b 128 -M -a 0700 -B /run/app.sock chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-ipcserver-socketbinder -DBb64 -ma0755 /run/app.sock git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-ipcserver-socketbinder -d -- -weird.sock sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-ipcserver-access(8): `s6-ipcserver-access [-v verbosity] [-E|-e] [-l localname] [-i rulesdir | -x rulesfile] prog...`
+        ("s6-ipcserver-access rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-ipcserver-access -v 2 -E -l local -i /etc/rules chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-ipcserver-access -ev2 -x/etc/rules.cdb -llocal git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-ipcserver-access -e -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested skarnet s6 super-server chain (socketbinder -> ipcserverd -> access -> payload)
+        (
+            "s6-ipcserver-socketbinder -d -a 0700 /run/app.sock s6-ipcserverd -1 -c 40 s6-ipcserver-access -i /etc/rules rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "s6-ipcserverd",
+        "s6-ipcserverd -v",
+        "s6-ipcserverd -c",
+        "s6-ipcserverd -C",
+        "s6-ipcserverd -1 -c 40 ls -la",
+        "s6-ipcserver-socketbinder",
+        "s6-ipcserver-socketbinder -b",
+        "s6-ipcserver-socketbinder -a",
+        "s6-ipcserver-socketbinder /run/app.sock",
+        "s6-ipcserver-socketbinder -d -a 0700 /run/app.sock ls -la",
+        "s6-ipcserver-access",
+        "s6-ipcserver-access -v",
+        "s6-ipcserver-access -l",
+        "s6-ipcserver-access -i",
+        "s6-ipcserver-access -x",
+        "s6-ipcserver-access -v 1 -i /etc/rules ls -la",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

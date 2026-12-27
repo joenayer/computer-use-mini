@@ -6886,9 +6886,80 @@ else
   fail "120/120: Confirm Gate s6-ipcclient, s6-sudod & s6-notifyoncheck wrappers check failed"
 fi
 
+# 121. Confirm Gate: s6-ipcserverd, s6-ipcserver-socketbinder & s6-ipcserver-access exec wrappers
+if EXEC_WRAPPERS_121_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 720:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 720 LOC post-consolidation ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("s6-ipcserverd" | "s6-ipcserver-socketbinder" | "s6-ipcserver-access") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-ipcserverd` / `s6-ipcserver-socketbinder` / `s6-ipcserver-access` arm")
+
+for needle in (
+    '"s6-ipcserverd" => extract_s6_ipcserverd_payloads(args, payloads),',
+    '"s6-ipcserver-socketbinder" => extract_s6_ipcserver_socketbinder_payloads(args, payloads),',
+    '"s6-ipcserver-access" => extract_s6_ipcserver_access_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn extract_s6_ipcserverd_payloads(", ('scan_posix_wrapper_payloads(args, &[], "vcC", "", None, None, payloads);',)),
+    ("fn extract_s6_ipcserver_socketbinder_payloads(", ("if matches!(ch, 'b' | 'a') {",)),
+    ("fn extract_s6_ipcserver_access_payloads(", ('scan_posix_wrapper_payloads(args, &[], "vlix", "", None, None, payloads);',)),
+):
+    body = fn_body(exec_wrappers_proc, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_proc.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_121_s6_ipcserver_family_wrappers_classified()" not in exec_tests_proc:
+    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_121_s6_ipcserver_family_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_proc ({wrappers_loc}/720L wrappers / "
+    f"{len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_proc.splitlines())}/800L proc_tests) + s6-ipcserverd/socketbinder/access hardened"
+)
+PY
+)"; then
+  pass "121/121: Confirm Gate s6-ipcserverd, s6-ipcserver-socketbinder & s6-ipcserver-access wrappers ($EXEC_WRAPPERS_121_OUT)"
+else
+  fail "121/121: Confirm Gate s6-ipcserverd, s6-ipcserver-socketbinder & s6-ipcserver-access wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 120 guardrails PASSED."
+echo "All 121 guardrails PASSED."
 

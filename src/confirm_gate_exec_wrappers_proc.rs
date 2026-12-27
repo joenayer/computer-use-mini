@@ -31,6 +31,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "s6-ipcclient" => extract_s6_ipcclient_payloads(args, payloads),
         "s6-sudod" => extract_s6_sudod_payloads(args, payloads),
         "s6-notifyoncheck" => extract_s6_notifyoncheck_payloads(args, payloads),
+        "s6-ipcserverd" => extract_s6_ipcserverd_payloads(args, payloads),
+        "s6-ipcserver-socketbinder" => extract_s6_ipcserver_socketbinder_payloads(args, payloads),
+        "s6-ipcserver-access" => extract_s6_ipcserver_access_payloads(args, payloads),
         _ => {}
     }
 }
@@ -607,4 +610,50 @@ fn extract_s6_notifyoncheck_payloads(args: &[String], payloads: &mut Vec<String>
     if i < args.len() {
         payloads.push(quote_shell_argv(&args[i..]));
     }
+}
+
+fn extract_s6_ipcserverd_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ipcserverd(8): `s6-ipcserverd [-1] [-v verbosity] [-P|-p] [-c maxconn] [-C localmaxconn] prog...`
+    // `-v`, `-c`, and `-C` take an option argument; remaining tokens are `prog...`.
+    scan_posix_wrapper_payloads(args, &[], "vcC", "", None, None, payloads);
+}
+
+fn extract_s6_ipcserver_socketbinder_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ipcserver-socketbinder(8):
+    // `s6-ipcserver-socketbinder [-d|-D] [-b backlog] [-M|-m] [-a perms] [-B] path prog...`
+    // `-b` and `-a` take an option argument; first positional is `path`, rest is `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if matches!(ch, 'b' | 'a') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i + 1 < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_s6_ipcserver_access_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ipcserver-access(8):
+    // `s6-ipcserver-access [-v verbosity] [-E|-e] [-l localname] [-i rulesdir | -x rulesfile] prog...`
+    // `-v`, `-l`, `-i`, and `-x` take an option argument; remaining tokens are `prog...`.
+    scan_posix_wrapper_payloads(args, &[], "vlix", "", None, None, payloads);
 }
