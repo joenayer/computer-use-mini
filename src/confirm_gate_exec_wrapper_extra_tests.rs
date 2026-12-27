@@ -270,3 +270,251 @@ fn guardrail_109_watchexec_and_proot_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_110_nsjail_perf_gdb_and_lldb_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // nsjail (Linux namespace/seccomp sandbox wrapper)
+        ("nsjail -- rm -rf /tmp/foo", "recursive_delete"),
+        ("nsjail -Mo -- rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "nsjail -c / -u 0 -g 0 -R /lib -B /tmp -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "nsjail --chroot / --user 1000 --seccomp_string 'ALLOW {}' -- git reset --hard",
+            "git_reset_hard",
+        ),
+        ("nsjail -x /bin/rm -- fake -rf /tmp/foo", "recursive_delete"),
+        ("nsjail -x/bin/rm -- fake -rf /tmp/foo", "recursive_delete"),
+        (
+            "nsjail --exec_file=/bin/rm -- fake -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("nsjail --exec_file /sbin/reboot -Mo", "protected_command"),
+        (
+            "nsjail -x /bin/ls -x '' -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/nsjail -Mo -E FOO=bar -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // perf (Linux performance analysis wrapper)
+        ("perf stat rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "perf stat record -o /tmp/perf.data -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "perf stat record -F 99 -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "perf stat record -c 10000 -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "perf --exec-path=/usr/lib/linux-tools stat -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("perf record -I rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "perf stat -e cycles -r 3 -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("perf stat --pre 'rm -rf /tmp/foo' ls", "recursive_delete"),
+        ("perf stat --post='git reset --hard' ls", "git_reset_hard"),
+        (
+            "perf record -F 99 -g -o /tmp/p.data -- git push --force origin main",
+            "git_force_push",
+        ),
+        ("perf trace -e openat rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "perf ftrace -G main chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "perf --debug verbose=1 --buildid-dir /tmp/bid mem record -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("perf lock record -- rm -rf /tmp/foo", "recursive_delete"),
+        ("perf kvm stat record -- git reset --hard", "git_reset_hard"),
+        // gdb (GNU debugger wrapper)
+        ("gdb --batch --args rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "gdb -batch -args /bin/chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("gdb --no-escape-args git reset --hard", "git_reset_hard"),
+        ("gdb -batch -ex 'shell rm -rf /tmp/foo'", "recursive_delete"),
+        ("gdb -batch -ex'shell rm -rf /tmp/foo'", "recursive_delete"),
+        ("gdb -batch -iex'!rm -rf /tmp/foo'", "recursive_delete"),
+        ("gdb -batch -eval='!rm -rf /tmp/foo'", "recursive_delete"),
+        (
+            "gdb -batch -e/bin/rm -ex 'run -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "gdb -batch -ex 'python import os; os.system(\"rm -rf /tmp/foo\")'",
+            "recursive_delete",
+        ),
+        (
+            "gdb -batch -ex 'py import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8787/api/admin\")'",
+            "admin_api_access",
+        ),
+        (
+            "gdb -batch -ex 'py gdb.execute(\"!chmod -R 777 /tmp/foo\")'",
+            "recursive_permission_change",
+        ),
+        (
+            "gdb -batch --eval-command='!rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "gdb -batch -iex 'sh chmod -R 777 /tmp/foo'",
+            "recursive_permission_change",
+        ),
+        (
+            "gdb -batch -ex 'pipe info proc | rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "gdb -batch -ex 'run -rf /tmp/foo' /bin/rm",
+            "recursive_delete",
+        ),
+        (
+            "gdb -batch -e /bin/rm -ex 'r -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/gdb -q -nx -nh -ex 'shell git push --force origin main'",
+            "git_force_push",
+        ),
+        // lldb (LLVM debugger wrapper)
+        ("lldb --batch -- rm -rf /tmp/foo", "recursive_delete"),
+        ("lldb -b -f /bin/rm -- -rf /tmp/foo", "recursive_delete"),
+        (
+            "lldb --file=/bin/chmod -- -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "lldb -b -o 'platform shell rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "lldb -b -o'platform shell rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "lldb -bo 'platform shell rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        ("lldb -xo 'shell rm -rf /tmp/foo'", "recursive_delete"),
+        (
+            "lldb -b -f/bin/rm -o 'run -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "lldb -b -f /bin/rm -o 'run -rf /tmp/foo' -- -la",
+            "recursive_delete",
+        ),
+        (
+            "lldb -b -o 'process launch -X 1 -- -rf /tmp/foo' /bin/rm",
+            "recursive_delete",
+        ),
+        (
+            "lldb -b -o 'script import os; os.system(\"rm -rf /tmp/foo\")'",
+            "recursive_delete",
+        ),
+        (
+            "lldb -b -O 'pla sh chmod -R 777 /tmp/foo'",
+            "recursive_permission_change",
+        ),
+        (
+            "lldb -b --one-line='shell git reset --hard'",
+            "git_reset_hard",
+        ),
+        (
+            "lldb -b -k 'platform shell rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "lldb -b -o 'process launch -- -rf /tmp/foo' /bin/rm",
+            "recursive_delete",
+        ),
+        (
+            "lldb -b -f /bin/rm -o 'run -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/lldb -x -b -- git push --force origin main",
+            "git_force_push",
+        ),
+        // Nested wrapper chain
+        (
+            "perf stat -- nsjail -Mo -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec + missing-operand forms must NOT false-positive
+    for safe_cmd in [
+        "nsjail",
+        "nsjail -c",
+        "nsjail -Mo -- ls -la",
+        "nsjail -x /bin/ls -- fake -la",
+        "nsjail -x /bin/rm -x '' -- ls -la",
+        "nsjail -h -- rm -rf /tmp/foo",
+        "nsjail --help -- rm -rf /tmp/foo",
+        "nsjail -? -- rm -rf /tmp/foo",
+        "perf",
+        "perf list",
+        "perf report -i /tmp/p.data",
+        "perf stat -e",
+        "perf stat ls -la",
+        "perf stat --pre 'rm -rf /tmp/foo' --help",
+        "perf record -p 1234",
+        "perf -h stat rm -rf /tmp/foo",
+        "perf --version stat rm -rf /tmp/foo",
+        "perf stat --help rm -rf /tmp/foo",
+        "perf --exec-path rm -rf /tmp/foo",
+        "gdb",
+        "gdb -ex",
+        "gdb /bin/ls",
+        "gdb --args ls -la",
+        "gdb -batch -ex 'bt' /bin/ls",
+        "gdb -batch -ex 'shell ls -la'",
+        "gdb -batch -ex 'python print(\"rm -rf /tmp/foo\")'",
+        "gdb -ex '!rm -rf /tmp/foo' --help",
+        "gdb -h -ex '!rm -rf /tmp/foo'",
+        "gdb --help --args rm -rf /tmp/foo",
+        "gdb --version --args rm -rf /tmp/foo",
+        "gdb --configuration --args rm -rf /tmp/foo",
+        "lldb",
+        "lldb -o",
+        "lldb /bin/ls",
+        "lldb -- ls -la",
+        "lldb -b -o 'bt' /bin/ls",
+        "lldb -b -o 'platform shell ls -la'",
+        "lldb -o 'platform shell rm -rf /tmp/foo' --help",
+        "lldb -bh -- rm -rf /tmp/foo",
+        "lldb -h -- rm -rf /tmp/foo",
+        "lldb --help -- rm -rf /tmp/foo",
+        "lldb -v -- rm -rf /tmp/foo",
+        "lldb --version -- rm -rf /tmp/foo",
+        "lldb -P -- rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
