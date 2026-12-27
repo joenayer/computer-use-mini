@@ -328,3 +328,158 @@ fn beta51_time_prlimit_setpriv_setarch_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta52_strace_systemd_run_and_busybox_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // strace wrappers (spaced, attached, '=', abbreviated long opts, optional-arg flags, -p + PROG, --)
+        ("strace rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "strace -f -o /tmp/trace.log -e trace=execve rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "strace -fo/tmp/trace.log -s 128 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "strace --output /tmp/trace.log --trace execve git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "strace --output=/tmp/trace.log --env FOO=1 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "strace --output /tmp/trace.log --argv fake -O 10 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "strace --quiet --daemonize --decode-fds --strings-in-hex rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("strace -p 1234 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "strace -p1234 git push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "strace --attach 1234 --user root rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "strace --decode-pids comm -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/strace -E PATH=/usr/bin -- bash -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        // strace -o / --output pipe-command execution (`|` and `!` prefixes) + short -u
+        ("strace -o '|rm -rf /tmp/foo' true", "recursive_delete"),
+        ("strace -o'!rm -rf /tmp/foo' -p 1", "recursive_delete"),
+        (
+            "strace -fo'|chmod -R 777 /tmp/foo' true",
+            "recursive_permission_change",
+        ),
+        (
+            "strace --output '|git reset --hard' -p 1",
+            "git_reset_hard",
+        ),
+        (
+            "strace --output='|rm -rf /tmp/foo' -p 1",
+            "recursive_delete",
+        ),
+        ("strace -u root rm -rf /tmp/foo", "recursive_delete"),
+        // systemd-run wrappers (short value flags, long required-arg flags, '=', abbreviated long opts, --)
+        ("systemd-run rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "systemd-run --user --scope --unit myjob --property MemoryMax=1G rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-run -u myjob -p MemoryMax=1G -E FOO=1 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "systemd-run -umyjob -H root@host -M box git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "systemd-run --working-directory /tmp --uid 1000 --gid 1000 --nice 5 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-run --work /tmp --desc 'clean' --slice app.slice -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-run --user --wait --collect --pipe --quiet -- sh -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "systemd-run --on-active 5s --timer-property AccuracySec=1s rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-run --unit=myjob --property=CPUQuota=50% rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-run --root-directory /tmp/rootfs --job-mode replace --background 44 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-run --setenv=FOO=1 --working-directory=/tmp --host=root@box rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // busybox multi-call wrappers
+        ("busybox rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/busybox chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("busybox sh -c 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("busybox ash -c 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("busybox env -S 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("busybox find /tmp/foo -delete", "recursive_delete"),
+        ("busybox xargs rm -rf /tmp/foo", "recursive_delete"),
+        ("busybox nice rm -rf /tmp/foo", "recursive_delete"),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + non-exec inspection modes must NOT false-positive
+    for safe_cmd in [
+        "strace -p 1234",
+        "strace -e trace=execve -o /tmp/t.log",
+        "strace -f -o /tmp/t.log ls -la",
+        "strace -o '|ls -la' -p 1",
+        "strace -o '|rm -rf /tmp/foo' -h",
+        "strace -h rm -rf /tmp/foo",
+        "strace -V rm -rf /tmp/foo",
+        "strace --help rm -rf /tmp/foo",
+        "strace --version rm -rf /tmp/foo",
+        "systemd-run --user --scope ls -la",
+        "systemd-run -h rm -rf /tmp/foo",
+        "systemd-run --help rm -rf /tmp/foo",
+        "systemd-run --version rm -rf /tmp/foo",
+        "busybox ls -la",
+        "busybox --list",
+        "busybox --list-full",
+        "busybox --install -s /tmp/bin",
+        "busybox --help rm -rf /tmp/foo",
+        // Real BusyBox rejects `--` as an unknown applet rather than executing subsequent args.
+        "busybox -- rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

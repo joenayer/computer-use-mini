@@ -5088,6 +5088,8 @@ wrappers = (
     pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
     + "\n"
     + pathlib.Path("src/confirm_gate_exec_wrappers.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
 )
 core_test_lines = pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8").splitlines()
 wrapper_tests_path = pathlib.Path("src/confirm_gate_wrapper_tests.rs")
@@ -5132,6 +5134,8 @@ wrappers = (
     pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
     + "\n"
     + pathlib.Path("src/confirm_gate_exec_wrappers.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
 )
 wrapper_tests_path = pathlib.Path("src/confirm_gate_wrapper_tests.rs")
 
@@ -5316,9 +5320,87 @@ else
   fail "96/96: GNU time & util-linux prlimit/setpriv/setarch wrappers check failed"
 fi
 
+# Guardrail 97: Modular confirm_gate_exec_wrappers_ext split + strace/systemd-run/busybox wrappers (Beta 52)
+if EXEC_WRAPPERS_97_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers = pathlib.Path("src/confirm_gate_exec_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_ext_path = pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs")
+exec_tests = pathlib.Path("src/confirm_gate_exec_wrapper_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+if '#[path = "confirm_gate_exec_wrappers_ext.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_exec_wrappers_ext.rs"]`')
+if not exec_wrappers_ext_path.exists():
+    errors.append("src/confirm_gate_exec_wrappers_ext.rs is missing")
+    exec_wrappers_ext = ""
+else:
+    exec_wrappers_ext = exec_wrappers_ext_path.read_text(encoding="utf-8")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers.rs", exec_wrappers),
+    ("src/confirm_gate_exec_wrappers_ext.rs", exec_wrappers_ext),
+    ("src/confirm_gate_exec_wrapper_tests.rs", exec_tests),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"strace" =>',
+    '"systemd-run" =>',
+    '"busybox" =>',
+    "super::exec_wrappers_ext::extract_strace_payloads(",
+    "super::exec_wrappers_ext::extract_systemd_run_payloads(",
+    "super::exec_wrappers_ext::extract_busybox_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn push_pipe_payload(",
+    "PosixWrapperLongOptKind::OutputPipe",
+    "fn scan_posix_wrapper_payloads(",
+    "fn extract_strace_payloads(",
+    "fn extract_systemd_run_payloads(",
+    "fn extract_busybox_payloads(",
+    "STRACE_LONG_OPTS",
+    "SYSTEMD_RUN_LONG_OPTS",
+    '"--attach"',
+    '"--decode-pids"',
+    '"--on-active"',
+    '"--working-directory"',
+    '"--background"',
+    '"--job-mode"',
+    '"--root-directory"',
+):
+    if needle not in exec_wrappers_ext:
+        errors.append(f"src/confirm_gate_exec_wrappers_ext.rs missing `{needle}`")
+
+if "fn beta52_strace_systemd_run_and_busybox_wrappers_classified()" not in exec_tests:
+    errors.append("src/confirm_gate_exec_wrapper_tests.rs missing `beta52_strace_systemd_run_and_busybox_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"confirm_gate_exec_wrappers split ({len(exec_wrappers.splitlines())}/800L core / "
+    f"{len(exec_wrappers_ext.splitlines())}/800L ext) + strace/systemd-run/busybox verified"
+)
+PY
+)"; then
+  pass "97/97: Modular confirm_gate_exec_wrappers_ext & strace/systemd-run/busybox wrappers ($EXEC_WRAPPERS_97_OUT)"
+else
+  fail "97/97: Modular confirm_gate_exec_wrappers_ext & strace/systemd-run/busybox wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 96 guardrails PASSED."
+echo "All 97 guardrails PASSED."
 
