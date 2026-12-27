@@ -22,6 +22,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "direnv" => extract_direnv_payloads(args, payloads),
         "lockf" => extract_lockf_payloads(args, payloads),
         "s6-applyuidgid" => extract_s6_applyuidgid_payloads(args, payloads),
+        "s6-softlimit" => extract_s6_softlimit_payloads(args, payloads),
+        "s6-setlock" => extract_s6_setlock_payloads(args, payloads),
+        "s6-setuidgid" => extract_s6_setuidgid_payloads(args, payloads),
         _ => {}
     }
 }
@@ -342,8 +345,9 @@ fn extract_abduco_payloads(args: &[String], payloads: &mut Vec<String>) {
 
 fn extract_direnv_payloads(args: &[String], payloads: &mut Vec<String>) {
     // direnv(1): `direnv exec DIR COMMAND [...ARGS]`
-    // Only the `exec` subcommand executes a command; `allow`, `deny`, `status`,
-    // `export`, `dump`, `version`, and `help` do not exec.
+    // Only `exec` runs an argv command; `allow`, `deny`, `status`, `export`, `dump`,
+    // `edit` (`$EDITOR`), `fetchurl`, `hook`, `prune`, `reload`, `stdlib`, `version`,
+    // and `help` do not exec argv. Post-DIR `--` stripping is defensive fail-closed.
     if args.first().map(String::as_str) != Some("exec") {
         return;
     }
@@ -364,7 +368,7 @@ fn extract_direnv_payloads(args: &[String], payloads: &mut Vec<String>) {
 
 fn extract_lockf_payloads(args: &[String], payloads: &mut Vec<String>) {
     // FreeBSD/macOS lockf(1): `lockf [-knpsTw] [-t seconds] file command [arguments ...]`
-    // Only `-t` takes an option argument; first positional token is `file`, remaining tokens are `command`.
+    // Only `-t` takes an option argument; first positional is `file`, rest is `command` (post-file `--` strip is defensive).
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -400,4 +404,46 @@ fn extract_lockf_payloads(args: &[String], payloads: &mut Vec<String>) {
 fn extract_s6_applyuidgid_payloads(args: &[String], payloads: &mut Vec<String>) {
     // skarnet s6-applyuidgid(8): `s6-applyuidgid [-z] [-u uid] [-g gid] [-G gidlist] [-U] prog...`
     scan_posix_wrapper_payloads(args, &[], "ugG", "", None, None, payloads);
+}
+
+fn extract_s6_softlimit_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-softlimit(8): `s6-softlimit [-H|-h] [-a|-c|-d|-f|-l|-m|-o|-P|-p|-r|-s|-t val] prog...`
+    // Note: `-H` and `-h` set hard limits (NOT help/NonExec).
+    scan_posix_wrapper_payloads(args, &[], "acdflmoPprst", "", None, None, payloads);
+}
+
+fn extract_s6_setlock_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-setlock(8): `s6-setlock [-n|-N] [-t timeout] [-d fd] [-r|-w] file prog...`
+    // `-t` and `-d` take an option argument; first positional is `file`, rest is `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if matches!(ch, 't' | 'd') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i + 1 < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_s6_setuidgid_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-setuidgid(8): `s6-setuidgid account prog...`
+    // Takes no options; `args[0]` is `account` (may be empty string `""`), `args[1..]` is `prog...`.
+    if args.len() >= 2 {
+        payloads.push(quote_shell_argv(&args[1..]));
+    }
 }

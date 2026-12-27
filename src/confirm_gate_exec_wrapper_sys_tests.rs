@@ -589,6 +589,10 @@ fn guardrail_117_direnv_lockf_and_s6_applyuidgid_wrappers_classified() {
             "lockf -t 10 /tmp/a.lock -- rm -rf /tmp/foo",
             "recursive_delete",
         ),
+        (
+            "lockf -- -weird.lock -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
         // s6-applyuidgid(8): `s6-applyuidgid [-z] [-u uid] [-g gid] [-G gidlist] [-U] prog...`
         (
             "s6-applyuidgid -u 1000 -g 1000 rm -rf /tmp/foo",
@@ -634,12 +638,93 @@ fn guardrail_117_direnv_lockf_and_s6_applyuidgid_wrappers_classified() {
         "lockf",
         "lockf /tmp/a.lock",
         "lockf -s -t 5 9",
+        "lockf -s -t 5 /tmp/a.lock",
         "lockf -t 5 /tmp/a.lock ls -la",
         "lockf -t",
         "s6-applyuidgid",
         "s6-applyuidgid -u 1000",
         "s6-applyuidgid -u 1000 ls -la",
         "s6-applyuidgid -z -U",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
+
+#[test]
+fn guardrail_118_s6_softlimit_setlock_and_setuidgid_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-softlimit(8): `s6-softlimit [-H|-h] [-a|-c|-d|-f|-l|-m|-o|-P|-p|-r|-s|-t val] prog...`
+        ("s6-softlimit -m 1048576 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-softlimit -H -a 2097152 -c 0 -d 1024 -f 1024 -l 1024 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-softlimit -h -o 64 -P 10 -p 32 -r 1024 -s 65536 -t 30 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-softlimit -Hm= -t30 -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        ("s6-softlimit -h rm -rf /tmp/foo", "recursive_delete"),
+        // s6-setlock(8): `s6-setlock [-n|-N] [-t timeout] [-d fd] [-r|-w] file prog...`
+        ("s6-setlock /tmp/a.lock rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-setlock -n -t 500 -d 3 -w /tmp/a.lock chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-setlock -Nrt500 -d4 /tmp/a.lock git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-setlock -n -- -weird.lock sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-setuidgid(8): `s6-setuidgid account prog...`
+        ("s6-setuidgid root rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-setuidgid 1000:1000 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("s6-setuidgid '' git reset --hard", "git_reset_hard"),
+        (
+            "s6-setuidgid nobody sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested skarnet s6 wrapper chain
+        (
+            "s6-setuidgid nobody s6-softlimit -m 1048576 s6-setlock -n -t 500 /tmp/a.lock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "s6-softlimit",
+        "s6-softlimit -m 1048576",
+        "s6-softlimit -H -m 1048576 ls -la",
+        "s6-softlimit -h -t 10 ls -la",
+        "s6-setlock",
+        "s6-setlock /tmp/a.lock",
+        "s6-setlock -n -t 500 /tmp/a.lock",
+        "s6-setlock -n -t 500 /tmp/a.lock ls -la",
+        "s6-setlock -t",
+        "s6-setlock -d",
+        "s6-setuidgid",
+        "s6-setuidgid root",
+        "s6-setuidgid ''",
+        "s6-setuidgid root ls -la",
     ] {
         assert!(
             classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
