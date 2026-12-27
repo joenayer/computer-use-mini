@@ -2,9 +2,10 @@
 //! `start-stop-daemon`, `ltrace`, `sshpass`, `gosu`/`su-exec`,
 //! `proxychains`/`proxychains4`, `eatmydata`, `torsocks`, `chpst`,
 //! `chronic`, `unbuffer`, `softlimit`, `setlock`, `setuidgid`/`envuidgid`/
-//! `envdir`, `pgrphack`, `runcon`, `caffeinate`, `dumb-init`, and `tini`)
-//! split out from `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every
-//! Confirm Gate module well below the 800-LOC modular ceiling.
+//! `envdir`, `pgrphack`, `runcon`, `caffeinate`, `dumb-init`, `tini`, `ifne`,
+//! `entr`, `sandbox-exec`, and `arch`) split out from
+//! `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every Confirm Gate
+//! module well below the 800-LOC modular ceiling.
 
 use super::classifier::match_long_opt;
 use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
@@ -502,4 +503,78 @@ pub(super) fn extract_tini_payloads(args: &[String], payloads: &mut Vec<String>)
         return;
     }
     scan_posix_wrapper_payloads(args, &[], "pe", "hl", None, None, payloads);
+}
+
+pub(super) fn extract_ifne_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // moreutils ifne(1): `ifne [-n] command [args...]`
+    scan_posix_wrapper_payloads(args, &[], "", "", None, None, payloads);
+}
+
+pub(super) fn extract_entr_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // entr(1): `entr [-acdhnprsxz] utility [argument /_ ...]`
+    // All options are boolean; `-h` prints usage and exits; `-s` evaluates the
+    // first positional operand via `$SHELL -c`.
+    let mut i = 0usize;
+    let mut shell_mode = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if !arg.starts_with("--") {
+            if arg[1..].contains('h') {
+                return;
+            }
+            if arg[1..].contains('s') {
+                shell_mode = true;
+            }
+        }
+        i += 1;
+    }
+    if i < args.len() {
+        if shell_mode {
+            payloads.push(args[i].clone());
+        } else {
+            push_quoted_payload(&args[i..], payloads);
+        }
+    }
+}
+
+pub(super) fn extract_sandbox_exec_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // macOS sandbox-exec(1):
+    // `sandbox-exec [-f profile-file] [-n profile-name] [-p profile-string] [-D key=value ...] [-t trace-path] command [args...]`
+    scan_posix_wrapper_payloads(args, &[], "fnpDt", "", None, None, payloads);
+}
+
+pub(super) fn extract_arch_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // macOS arch(1):
+    // `arch [-32] [-64] [[-arch_name | -arch arch_name]...] [-c] [-d envname]... [-e envname=value]... [-h] prog [args ...]`
+    // GNU coreutils arch(1): `arch [--help | --version]` (never executes).
+    // Exact-token matching avoids treating `-x86_64h` as `-h`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if matches!(arg, "-h" | "--help" | "--version") {
+            return;
+        }
+        if matches!(arg, "-arch" | "-d" | "-e") {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if i < args.len() {
+        push_quoted_payload(&args[i..], payloads);
+    }
 }

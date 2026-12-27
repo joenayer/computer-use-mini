@@ -367,6 +367,18 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "tini" => {
             super::exec_wrappers_extra::extract_tini_payloads(args, &mut payloads);
         }
+        "ifne" => {
+            super::exec_wrappers_extra::extract_ifne_payloads(args, &mut payloads);
+        }
+        "entr" => {
+            super::exec_wrappers_extra::extract_entr_payloads(args, &mut payloads);
+        }
+        "sandbox-exec" => {
+            super::exec_wrappers_extra::extract_sandbox_exec_payloads(args, &mut payloads);
+        }
+        "arch" => {
+            super::exec_wrappers_extra::extract_arch_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

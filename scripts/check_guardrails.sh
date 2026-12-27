@@ -5988,9 +5988,71 @@ else
   fail "106/106: runcon, caffeinate, dumb-init & tini wrappers check failed"
 fi
 
+# 107. Confirm Gate: ifne, entr, sandbox-exec & arch exec wrappers
+if EXEC_WRAPPERS_107_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_extra = pathlib.Path("src/confirm_gate_exec_wrappers_extra.rs").read_text(encoding="utf-8")
+exec_tests_ext = pathlib.Path("src/confirm_gate_exec_wrapper_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_extra.rs", exec_wrappers_extra),
+    ("src/confirm_gate_exec_wrapper_ext_tests.rs", exec_tests_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"ifne" =>',
+    "super::exec_wrappers_extra::extract_ifne_payloads(",
+    '"entr" =>',
+    "super::exec_wrappers_extra::extract_entr_payloads(",
+    '"sandbox-exec" =>',
+    "super::exec_wrappers_extra::extract_sandbox_exec_payloads(",
+    '"arch" =>',
+    "super::exec_wrappers_extra::extract_arch_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_ifne_payloads(",
+    "fn extract_entr_payloads(",
+    "fn extract_sandbox_exec_payloads(",
+    "fn extract_arch_payloads(",
+    "shell_mode",
+    '"fnpDt"',
+    '"-arch" | "-d" | "-e"',
+):
+    if needle not in exec_wrappers_extra:
+        errors.append(f"src/confirm_gate_exec_wrappers_extra.rs missing `{needle}`")
+
+if "fn beta62_ifne_entr_sandbox_exec_and_arch_wrappers_classified()" not in exec_tests_ext:
+    errors.append("src/confirm_gate_exec_wrapper_ext_tests.rs missing `beta62_ifne_entr_sandbox_exec_and_arch_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"ifne/entr/sandbox-exec/arch hardened ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_extra.splitlines())}/800L extra / "
+    f"{len(exec_tests_ext.splitlines())}/800L ext_tests)"
+)
+PY
+)"; then
+  pass "107/107: ifne, entr, sandbox-exec & arch wrappers ($EXEC_WRAPPERS_107_OUT)"
+else
+  fail "107/107: ifne, entr, sandbox-exec & arch wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 106 guardrails PASSED."
+echo "All 107 guardrails PASSED."
 
