@@ -301,6 +301,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "ssh-agent" => {
             super::exec_wrappers_ext::extract_ssh_agent_payloads(args, &mut payloads);
         }
+        "xvfb-run" => {
+            super::exec_wrappers_ext::extract_xvfb_run_payloads(args, &mut payloads);
+        }
+        "numactl" => {
+            super::exec_wrappers_ext::extract_numactl_payloads(args, &mut payloads);
+        }
+        "sg" => {
+            super::exec_wrappers_ext::extract_sg_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

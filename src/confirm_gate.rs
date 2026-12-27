@@ -412,6 +412,9 @@ mod wrappers;
 pub use classifier::classify_scoped_high_risk;
 
 #[cfg(test)]
+#[path = "confirm_gate_exec_wrapper_ext_tests.rs"]
+mod exec_wrapper_ext_tests;
+#[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_tests.rs"]
 mod exec_wrapper_tests;
 #[cfg(test)]
