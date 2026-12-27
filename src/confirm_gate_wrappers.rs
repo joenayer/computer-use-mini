@@ -289,6 +289,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "fakeroot" => {
             super::exec_wrappers_ext::extract_fakeroot_payloads(args, &mut payloads);
         }
+        "bwrap" => {
+            super::exec_wrappers_ext::extract_bwrap_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

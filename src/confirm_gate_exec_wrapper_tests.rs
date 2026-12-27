@@ -592,3 +592,69 @@ fn beta53_systemd_inhibit_aa_exec_and_fakeroot_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta54_bwrap_wrapper_classified() {
+    for (cmd, expected_cat) in [
+        // 0-arg, 1-arg, 2-arg, and 3-arg bubblewrap (v0.9–v0.11) options + `--` + absolute path
+        ("bwrap --ro-bind / / rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "bwrap --unshare-all --share-net --die-with-parent --new-session --bind / / rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "bwrap --dev-bind / / --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "bwrap --ro-bind-try /usr /usr --symlink usr/bin /bin --setenv PATH /bin --unsetenv HOME -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "bwrap --uid 0 --gid 0 --hostname box --cap-add ALL --perms 0755 --chmod 0755 /tmp --file 3 /tmp/f rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "bwrap --overlay-src /lower --overlay /upper /work /merged --ro-overlay /ro --tmp-overlay /rw sh -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/bwrap --bind-fd 3 /mnt --ro-bind-fd 4 /ro --bind-data 5 /f --ro-bind-data 6 /g --argv0 fake -- git push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "bwrap --seccomp 7 --add-seccomp-fd 8 --info-fd 9 --json-status-fd 10 --sync-fd 11 --lock-file /tmp/l --size 65536 --tmpfs /tmp rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "bwrap --umask 0022 --ro-bind / / rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "bwrap --args 3 --userns 4 --pidns 5 --block-fd 6 --remount-ro / --cap-drop ALL --dir /var/tmp --mqueue /dev/mqueue chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + non-exec inspection modes must NOT false-positive
+    for safe_cmd in [
+        "bwrap --ro-bind / / ls -la",
+        "bwrap --unshare-all --bind / / -- echo hello",
+        "bwrap --help rm -rf /tmp/foo",
+        "bwrap --version rm -rf /tmp/foo",
+        "bwrap --ro-bind / / --help rm -rf /tmp/foo",
+        "bwrap --ro-bind / /",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
