@@ -6679,7 +6679,7 @@ if 'wrapper @ ("direnv" | "lockf" | "s6-applyuidgid") =>' not in wrappers:
 
 for needle in (
     "fn extract_direnv_payloads(",
-    'Some("exec")',
+    'args.first().map(String::as_str) != Some("exec")',
     "fn extract_lockf_payloads(",
     "if ch == 't' {",
     "fn extract_s6_applyuidgid_payloads(",
@@ -6707,9 +6707,63 @@ else
   fail "117/117: Confirm Gate direnv, lockf & s6-applyuidgid wrappers check failed"
 fi
 
+# 118. Confirm Gate: s6-softlimit, s6-setlock & s6-setuidgid exec wrappers
+if EXEC_WRAPPERS_118_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 720:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 720 LOC post-consolidation ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_sys_tests.rs", exec_tests_sys),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("s6-softlimit" | "s6-setlock" | "s6-setuidgid") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-softlimit` / `s6-setlock` / `s6-setuidgid` arm")
+
+for needle in (
+    "fn extract_s6_softlimit_payloads(",
+    '"acdflmoPprst"',
+    "fn extract_s6_setlock_payloads(",
+    "if matches!(ch, 't' | 'd') {",
+    "fn extract_s6_setuidgid_payloads(",
+    "if args.len() >= 2 {",
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
+
+if "fn guardrail_118_s6_softlimit_setlock_and_setuidgid_wrappers_classified()" not in exec_tests_sys:
+    errors.append("src/confirm_gate_exec_wrapper_sys_tests.rs missing `guardrail_118_s6_softlimit_setlock_and_setuidgid_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_proc ({wrappers_loc}/720L wrappers / "
+    f"{len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_sys.splitlines())}/800L sys_tests) + s6-softlimit/s6-setlock/s6-setuidgid hardened"
+)
+PY
+)"; then
+  pass "118/118: Confirm Gate s6-softlimit, s6-setlock & s6-setuidgid wrappers ($EXEC_WRAPPERS_118_OUT)"
+else
+  fail "118/118: Confirm Gate s6-softlimit, s6-setlock & s6-setuidgid wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 117 guardrails PASSED."
+echo "All 118 guardrails PASSED."
 
