@@ -310,6 +310,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "sg" => {
             super::exec_wrappers_ext::extract_sg_payloads(args, &mut payloads);
         }
+        "capsh" => {
+            super::exec_wrappers_extra::extract_capsh_payloads(args, &mut payloads);
+        }
+        "start-stop-daemon" => {
+            super::exec_wrappers_extra::extract_start_stop_daemon_payloads(args, &mut payloads);
+        }
+        "ltrace" => {
+            super::exec_wrappers_extra::extract_ltrace_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

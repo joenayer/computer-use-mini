@@ -1,0 +1,219 @@
+//! Additional POSIX/Linux exec-wrapper payload extractors (`capsh`,
+//! `start-stop-daemon`, and `ltrace`) split out from
+//! `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every Confirm Gate
+//! module well below the 800-LOC modular ceiling.
+
+use super::classifier::match_long_opt;
+use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
+use super::wrappers::quote_shell_argv;
+
+pub(super) fn extract_capsh_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // libcap capsh scans argv left-to-right (`--help`/`-h` exits immediately;
+    // `--shell=/path` overrides default `/bin/bash`; `==`/`=+` re-execs capsh;
+    // `--`/`-+` passes remaining arguments to the configured shell).
+    let mut shell = "/bin/bash";
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if matches!(arg, "--help" | "-h") {
+            return;
+        }
+        if let Some(sh) = arg.strip_prefix("--shell=") {
+            if !sh.is_empty() {
+                shell = sh;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(arg, "==" | "=+") {
+            i += 1;
+            continue;
+        }
+        if matches!(arg, "--" | "-+") {
+            let mut argv = Vec::with_capacity(1 + args.len().saturating_sub(i + 1));
+            argv.push(shell.to_string());
+            argv.extend(args[i + 1..].iter().cloned());
+            let payload = quote_shell_argv(&argv);
+            if !payload.is_empty() {
+                payloads.push(payload);
+            }
+            return;
+        }
+        i += 1;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartStopOptKind {
+    Start,
+    Startas,
+    Exec,
+    TakesValue,
+    NonExec,
+    Other,
+}
+
+pub(super) fn extract_start_stop_daemon_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // dpkg start-stop-daemon: launches `--startas`/`-a` (or `--exec`/`-x`) with
+    // arguments after `--` when `--start`/`-S` is set and no NonExec mode
+    // (`-K`/`--stop`, `-T`/`--status`, `-H`/`--help`, `-V`/`--version`, `-t`/`--test`) is given.
+    const SSD_LONG_OPTS: &[(&str, StartStopOptKind)] = &[
+        ("--background", StartStopOptKind::Other),
+        ("--chdir", StartStopOptKind::TakesValue),
+        ("--chroot", StartStopOptKind::TakesValue),
+        ("--chuid", StartStopOptKind::TakesValue),
+        ("--exec", StartStopOptKind::Exec),
+        ("--group", StartStopOptKind::TakesValue),
+        ("--help", StartStopOptKind::NonExec),
+        ("--iosched", StartStopOptKind::TakesValue),
+        ("--make-pidfile", StartStopOptKind::Other),
+        ("--name", StartStopOptKind::TakesValue),
+        ("--nicelevel", StartStopOptKind::TakesValue),
+        ("--no-close", StartStopOptKind::Other),
+        ("--notify-await", StartStopOptKind::Other),
+        ("--notify-timeout", StartStopOptKind::TakesValue),
+        ("--oknodo", StartStopOptKind::Other),
+        ("--output", StartStopOptKind::TakesValue),
+        ("--pid", StartStopOptKind::TakesValue),
+        ("--pidfile", StartStopOptKind::TakesValue),
+        ("--pidof", StartStopOptKind::NonExec),
+        ("--ppid", StartStopOptKind::TakesValue),
+        ("--procsched", StartStopOptKind::TakesValue),
+        ("--quiet", StartStopOptKind::Other),
+        ("--remove-pidfile", StartStopOptKind::Other),
+        ("--retry", StartStopOptKind::TakesValue),
+        ("--signal", StartStopOptKind::TakesValue),
+        ("--start", StartStopOptKind::Start),
+        ("--startas", StartStopOptKind::Startas),
+        ("--status", StartStopOptKind::NonExec),
+        ("--stop", StartStopOptKind::NonExec),
+        ("--test", StartStopOptKind::NonExec),
+        ("--umask", StartStopOptKind::TakesValue),
+        ("--user", StartStopOptKind::TakesValue),
+        ("--verbose", StartStopOptKind::Other),
+        ("--version", StartStopOptKind::NonExec),
+    ];
+    let mut has_start = false;
+    let mut startas: Option<&str> = None;
+    let mut exec_bin: Option<&str> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, val)) = arg.split_once('=') {
+                match match_long_opt(opt, SSD_LONG_OPTS) {
+                    Some(StartStopOptKind::NonExec) => return,
+                    Some(StartStopOptKind::Start) => has_start = true,
+                    Some(StartStopOptKind::Startas) => startas = Some(val),
+                    Some(StartStopOptKind::Exec) => exec_bin = Some(val),
+                    _ => {}
+                }
+                i += 1;
+            } else {
+                match match_long_opt(arg, SSD_LONG_OPTS) {
+                    Some(StartStopOptKind::NonExec) => return,
+                    Some(StartStopOptKind::Start) => {
+                        has_start = true;
+                        i += 1;
+                    }
+                    Some(StartStopOptKind::Startas) => {
+                        startas = args.get(i + 1).map(String::as_str);
+                        i += 2;
+                    }
+                    Some(StartStopOptKind::Exec) => {
+                        exec_bin = args.get(i + 1).map(String::as_str);
+                        i += 2;
+                    }
+                    Some(StartStopOptKind::TakesValue) => i += 2,
+                    _ => i += 1,
+                }
+            }
+            continue;
+        }
+        let short_str = &arg[1..];
+        let mut takes_next = false;
+        for (idx, ch) in short_str.char_indices() {
+            let rest = &short_str[idx + ch.len_utf8()..];
+            match ch {
+                'K' | 'T' | 'H' | 'V' | 't' => return,
+                'S' => has_start = true,
+                'a' => {
+                    if !rest.is_empty() {
+                        startas = Some(rest);
+                    } else {
+                        startas = args.get(i + 1).map(String::as_str);
+                        takes_next = true;
+                    }
+                    break;
+                }
+                'x' => {
+                    if !rest.is_empty() {
+                        exec_bin = Some(rest);
+                    } else {
+                        exec_bin = args.get(i + 1).map(String::as_str);
+                        takes_next = true;
+                    }
+                    break;
+                }
+                c if "pnugcsrdNPIkOR".contains(c) => {
+                    if rest.is_empty() {
+                        takes_next = true;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if !has_start {
+        return;
+    }
+    let Some(prog) = startas
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| exec_bin.filter(|s| !s.trim().is_empty()))
+    else {
+        return;
+    };
+    let mut argv = Vec::with_capacity(1 + args.len().saturating_sub(i));
+    argv.push(prog.to_string());
+    argv.extend(args[i..].iter().cloned());
+    let payload = quote_shell_argv(&argv);
+    if !payload.is_empty() {
+        payloads.push(payload);
+    }
+}
+
+pub(super) fn extract_ltrace_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Linux ltrace(1) getopt_long (`-h`/`--help` and `-V`/`--version` exit without exec).
+    const LTRACE_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--align", PosixWrapperLongOptKind::TakesValue),
+        ("--config", PosixWrapperLongOptKind::TakesValue),
+        ("--debug", PosixWrapperLongOptKind::TakesValue),
+        ("--demangle", PosixWrapperLongOptKind::Other),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--indent", PosixWrapperLongOptKind::TakesValue),
+        ("--library", PosixWrapperLongOptKind::TakesValue),
+        ("--max-depth", PosixWrapperLongOptKind::TakesValue),
+        ("--no-signals", PosixWrapperLongOptKind::Other),
+        ("--output", PosixWrapperLongOptKind::TakesValue),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+        ("--where", PosixWrapperLongOptKind::TakesValue),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        LTRACE_LONG_OPTS,
+        "aAdDeFlnopsuwx",
+        "hV",
+        None,
+        None,
+        payloads,
+    );
+}

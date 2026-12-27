@@ -87,3 +87,94 @@ fn beta56_xvfb_run_numactl_and_sg_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta57_capsh_start_stop_daemon_and_ltrace_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // libcap capsh
+        ("capsh -- -c 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("capsh --gid=0 --uid=0 -- -c 'chmod -R 777 /tmp/foo'", "recursive_permission_change"),
+        ("capsh -+ -c 'git reset --hard'", "git_reset_hard"),
+        ("capsh == -- -c 'git push --force origin main'", "git_force_push"),
+        ("capsh =+ --shell=/bin/sh -- -c 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("/usr/sbin/capsh --shell=/bin/rm -- -rf /tmp/foo", "recursive_delete"),
+        ("capsh --shell=/sbin/reboot --", "protected_command"),
+        // dpkg start-stop-daemon
+        ("start-stop-daemon -S -x /bin/rm -- -rf /tmp/foo", "recursive_delete"),
+        (
+            "start-stop-daemon --start --background --startas /bin/sh -- -c 'chmod -R 777 /tmp/foo'",
+            "recursive_permission_change",
+        ),
+        (
+            "start-stop-daemon -Sbx /bin/true -a /bin/sh -- -c 'git reset --hard'",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/sbin/start-stop-daemon --start --pidfile /tmp/p.pid --chdir /tmp --exec /usr/bin/git -- push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "start-stop-daemon -S -u root -O /tmp/out.log -a /sbin/reboot",
+            "protected_command",
+        ),
+        (
+            "start-stop-daemon -S --startas='' --exec /bin/rm -- -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "start-stop-daemon -S -a ' ' -x /bin/rm -- -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // Linux ltrace
+        ("ltrace rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "ltrace -f -S -e malloc -o /tmp/ltrace.out -s 128 -u root chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "ltrace --config /tmp/l.conf --library libc.so.6 --output=/tmp/out -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/ltrace -fo/tmp/out -p 1234 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec modes must NOT false-positive
+    for safe_cmd in [
+        "capsh --print",
+        "capsh --help -- -c 'rm -rf /tmp/foo'",
+        "capsh -h -- -c 'rm -rf /tmp/foo'",
+        "capsh -- -c 'ls -la'",
+        "capsh --",
+        "start-stop-daemon -K -x /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon --stop --exec /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon -T -x /bin/rm",
+        "start-stop-daemon --pidof -x /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon -S --pidof -x /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon -S -t -x /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon -S --test -x /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon -H -S -x /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon -V -S -x /bin/rm -- -rf /tmp/foo",
+        "start-stop-daemon -S -x /bin/ls -- -la",
+        "ltrace ls -la",
+        "ltrace -p 1234",
+        "ltrace -h rm -rf /tmp/foo",
+        "ltrace --help rm -rf /tmp/foo",
+        "ltrace -V rm -rf /tmp/foo",
+        "ltrace --version rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
