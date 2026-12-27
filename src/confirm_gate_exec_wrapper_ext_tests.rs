@@ -343,3 +343,126 @@ fn beta59_eatmydata_torsocks_and_chpst_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta60_chronic_unbuffer_and_daemontools_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // chronic (moreutils)
+        ("chronic rm -rf /tmp/foo", "recursive_delete"),
+        ("chronic -e -v rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "chronic -ev -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/chronic sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // unbuffer (expect)
+        ("unbuffer rm -rf /tmp/foo", "recursive_delete"),
+        ("unbuffer -p rm -rf /tmp/foo", "recursive_delete"),
+        ("unbuffer -p -- git reset --hard", "git_reset_hard"),
+        (
+            "/usr/bin/unbuffer chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        // softlimit (daemontools / BusyBox)
+        ("softlimit -m 1048576 rm -rf /tmp/foo", "recursive_delete"),
+        ("softlimit -m = rm -rf /tmp/foo", "recursive_delete"),
+        ("softlimit -u nobody rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "softlimit -U nobody chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "softlimit -e /etc/app/env git reset --hard",
+            "git_reset_hard",
+        ),
+        ("softlimit -/ /jail reboot", "protected_command"),
+        ("softlimit -n 10 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "softlimit -a1048576 -s 65536 -t 30 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/softlimit -d 10000 -o 64 -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "softlimit -p 10 -f 1024 -c 0 -r 1024 -l 1024 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // setlock (daemontools / BusyBox)
+        ("setlock /tmp/app.lock rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "setlock -nX /tmp/app.lock chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/setlock -N -- -weird.lock git reset --hard",
+            "git_reset_hard",
+        ),
+        // setuidgid / envuidgid / envdir (daemontools / BusyBox)
+        ("setuidgid root rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "setuidgid -- nobody chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("envuidgid www-data git reset --hard", "git_reset_hard"),
+        (
+            "/usr/bin/envdir /etc/app/env sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // pgrphack (daemontools)
+        ("pgrphack rm -rf /tmp/foo", "recursive_delete"),
+        ("/usr/bin/pgrphack -- reboot", "protected_command"),
+        // Nested wrapper chains
+        (
+            "chronic unbuffer softlimit -m 1048576 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "setlock -n /tmp/app.lock envdir /etc/app/env rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec + missing-operand forms must NOT false-positive
+    for safe_cmd in [
+        "chronic ls -la",
+        "chronic -ev -- ls -la",
+        "chronic -e",
+        "chronic --help rm -rf /tmp/foo",
+        "chronic --version rm -rf /tmp/foo",
+        "unbuffer ls -la",
+        "unbuffer -p ls -la",
+        "unbuffer -p",
+        "softlimit -m 1048576 ls -la",
+        "softlimit -m 1048576",
+        "softlimit -u nobody ls -la",
+        "setlock -n /tmp/app.lock ls -la",
+        "setlock -n /tmp/app.lock",
+        "setlock -- /tmp/app.lock",
+        "setlock /tmp/rm",
+        "setuidgid root ls -la",
+        "setuidgid root",
+        "envuidgid www-data ls -la",
+        "envuidgid www-data",
+        "envdir /etc/app/env ls -la",
+        "envdir /etc/app/env",
+        "pgrphack ls -la",
+        "pgrphack --",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

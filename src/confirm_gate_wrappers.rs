@@ -337,6 +337,24 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "chpst" => {
             super::exec_wrappers_extra::extract_chpst_payloads(args, &mut payloads);
         }
+        "chronic" => {
+            super::exec_wrappers_extra::extract_chronic_payloads(args, &mut payloads);
+        }
+        "unbuffer" => {
+            super::exec_wrappers_extra::extract_unbuffer_payloads(args, &mut payloads);
+        }
+        "softlimit" => {
+            super::exec_wrappers_extra::extract_softlimit_payloads(args, &mut payloads);
+        }
+        "setlock" => {
+            super::exec_wrappers_extra::extract_setlock_payloads(args, &mut payloads);
+        }
+        "setuidgid" | "envuidgid" | "envdir" => {
+            super::exec_wrappers_extra::extract_daemontools_one_arg_payloads(args, &mut payloads);
+        }
+        "pgrphack" => {
+            super::exec_wrappers_extra::extract_pgrphack_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

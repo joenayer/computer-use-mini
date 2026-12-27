@@ -1,12 +1,23 @@
 //! Additional POSIX/Linux exec-wrapper payload extractors (`capsh`,
 //! `start-stop-daemon`, `ltrace`, `sshpass`, `gosu`/`su-exec`,
-//! `proxychains`/`proxychains4`, `eatmydata`, `torsocks`, and `chpst`) split
-//! out from `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every
-//! Confirm Gate module well below the 800-LOC modular ceiling.
+//! `proxychains`/`proxychains4`, `eatmydata`, `torsocks`, `chpst`,
+//! `chronic`, `unbuffer`, `softlimit`, `setlock`, `setuidgid`/`envuidgid`/
+//! `envdir`, and `pgrphack`) split out from `confirm_gate_exec_wrappers_ext.rs`
+//! (Beta 57+) to keep every Confirm Gate module well below the 800-LOC modular
+//! ceiling.
 
 use super::classifier::match_long_opt;
 use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
 use super::wrappers::quote_shell_argv;
+
+fn push_quoted_payload(args: &[String], payloads: &mut Vec<String>) {
+    if !args.is_empty() {
+        let payload = quote_shell_argv(args);
+        if !payload.is_empty() {
+            payloads.push(payload);
+        }
+    }
+}
 
 pub(super) fn extract_capsh_payloads(args: &[String], payloads: &mut Vec<String>) {
     // libcap capsh scans argv left-to-right (`--help`/`-h` exits immediately;
@@ -301,12 +312,7 @@ pub(super) fn extract_eatmydata_payloads(args: &[String], payloads: &mut Vec<Str
     } else {
         args
     };
-    if !rest.is_empty() {
-        let payload = quote_shell_argv(rest);
-        if !payload.is_empty() {
-            payloads.push(payload);
-        }
-    }
+    push_quoted_payload(rest, payloads);
 }
 
 pub(super) fn extract_torsocks_payloads(args: &[String], payloads: &mut Vec<String>) {
@@ -332,4 +338,75 @@ pub(super) fn extract_chpst_payloads(args: &[String], payloads: &mut Vec<String>
     // plus BusyBox `softlimit`-shared `-a BYTES` (`RLIMIT_AS`) and `-s BYTES`
     // (`RLIMIT_STACK`); `-V` prints version and exits without exec.
     scan_posix_wrapper_payloads(args, &[], "uUbeC/nlLmdopfcrtas", "V", None, None, payloads);
+}
+
+pub(super) fn extract_chronic_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // moreutils chronic(1): `chronic [-ev] [--] COMMAND...` (Perl `Getopt::Std`
+    // supports `--help`/`--version` NonExec exit; no value-taking short flags).
+    const CHRONIC_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(args, CHRONIC_LONG_OPTS, "", "", None, None, payloads);
+}
+
+pub(super) fn extract_unbuffer_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // expect unbuffer(1): `unbuffer [-p] [--] program [args...]`
+    // (`-p` enables pipeline stdin mode; `spawn -noecho` honors leading `--`).
+    let rest = if args.first().map(String::as_str) == Some("-p") {
+        &args[1..]
+    } else {
+        args
+    };
+    let rest = if rest.first().map(String::as_str) == Some("--") {
+        &rest[1..]
+    } else {
+        rest
+    };
+    push_quoted_payload(rest, payloads);
+}
+
+pub(super) fn extract_softlimit_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // daemontools / BusyBox softlimit(8):
+    // `softlimit [-m|-d|-s|-l|-a|-o|-p|-f|-c|-r|-t n] [--] child [args...]`
+    // plus BusyBox shared `chpst_main` value-taking flags `-u`, `-U`, `-e`, `-/`, `-n`.
+    scan_posix_wrapper_payloads(args, &[], "mdslaopfcrtuUe/n", "", None, None, payloads);
+}
+
+pub(super) fn extract_setlock_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // daemontools / BusyBox setlock(8): `setlock [-nNxX] [--] fn child [args...]`
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        i += 1;
+    }
+    if i + 1 < args.len() {
+        push_quoted_payload(&args[i + 1..], payloads);
+    }
+}
+
+pub(super) fn extract_daemontools_one_arg_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // daemontools / BusyBox `setuidgid account child`, `envuidgid account child`,
+    // and `envdir dir child`. Stripping a single leading `--` is conservative for
+    // `subgetopt`/POSIX callers (BusyBox treats `--` literally as the operand).
+    let rest = if args.first().map(String::as_str) == Some("--") {
+        &args[1..]
+    } else {
+        args
+    };
+    if rest.len() >= 2 {
+        push_quoted_payload(&rest[1..], payloads);
+    }
+}
+
+pub(super) fn extract_pgrphack_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // daemontools pgrphack(8): `pgrphack [--] child [args...]`
+    extract_eatmydata_payloads(args, payloads);
 }
