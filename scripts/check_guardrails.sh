@@ -6050,9 +6050,81 @@ else
   fail "107/107: ifne, entr, sandbox-exec & arch wrappers check failed"
 fi
 
+# 108. Confirm Gate: flatpak-spawn, valgrind & firejail exec wrappers + modular test split
+if EXEC_WRAPPERS_108_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_extra = pathlib.Path("src/confirm_gate_exec_wrappers_extra.rs").read_text(encoding="utf-8")
+exec_tests_ext = pathlib.Path("src/confirm_gate_exec_wrapper_ext_tests.rs").read_text(encoding="utf-8")
+exec_tests_extra = pathlib.Path("src/confirm_gate_exec_wrapper_extra_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    '#[path = "confirm_gate_exec_wrapper_extra_tests.rs"]',
+    "mod exec_wrapper_extra_tests;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_extra.rs", exec_wrappers_extra),
+    ("src/confirm_gate_exec_wrapper_ext_tests.rs", exec_tests_ext),
+    ("src/confirm_gate_exec_wrapper_extra_tests.rs", exec_tests_extra),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"flatpak-spawn" =>',
+    "super::exec_wrappers_extra::extract_flatpak_spawn_payloads(",
+    '"valgrind" =>',
+    "super::exec_wrappers_extra::extract_valgrind_payloads(",
+    '"firejail" =>',
+    "super::exec_wrappers_extra::extract_firejail_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_flatpak_spawn_payloads(",
+    "fn extract_valgrind_payloads(",
+    "fn extract_firejail_payloads(",
+    "FLATPAK_SPAWN_LONG_OPTS",
+    "VALGRIND_LONG_OPTS",
+    '"--shell=none"',
+    'arg.starts_with("--shell=")',
+    '"--debug-syscall-groups"',
+):
+    if needle not in exec_wrappers_extra:
+        errors.append(f"src/confirm_gate_exec_wrappers_extra.rs missing `{needle}`")
+
+if "fn guardrail_108_flatpak_spawn_valgrind_and_firejail_wrappers_classified()" not in exec_tests_extra:
+    errors.append("src/confirm_gate_exec_wrapper_extra_tests.rs missing `guardrail_108_flatpak_spawn_valgrind_and_firejail_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"flatpak-spawn/valgrind/firejail hardened ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_extra.splitlines())}/800L extra / "
+    f"{len(exec_tests_ext.splitlines())}/800L ext_tests / "
+    f"{len(exec_tests_extra.splitlines())}/800L extra_tests)"
+)
+PY
+)"; then
+  pass "108/108: flatpak-spawn, valgrind & firejail wrappers ($EXEC_WRAPPERS_108_OUT)"
+else
+  fail "108/108: flatpak-spawn, valgrind & firejail wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 107 guardrails PASSED."
+echo "All 108 guardrails PASSED."
 

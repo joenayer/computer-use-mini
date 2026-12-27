@@ -3,9 +3,9 @@
 //! `proxychains`/`proxychains4`, `eatmydata`, `torsocks`, `chpst`,
 //! `chronic`, `unbuffer`, `softlimit`, `setlock`, `setuidgid`/`envuidgid`/
 //! `envdir`, `pgrphack`, `runcon`, `caffeinate`, `dumb-init`, `tini`, `ifne`,
-//! `entr`, `sandbox-exec`, and `arch`) split out from
-//! `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every Confirm Gate
-//! module well below the 800-LOC modular ceiling.
+//! `entr`, `sandbox-exec`, `arch`, `flatpak-spawn`, `valgrind`, and `firejail`)
+//! split out from `confirm_gate_exec_wrappers_ext.rs` to keep every Confirm
+//! Gate module well below the 800-LOC modular ceiling.
 
 use super::classifier::match_long_opt;
 use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
@@ -576,5 +576,122 @@ pub(super) fn extract_arch_payloads(args: &[String], payloads: &mut Vec<String>)
     }
     if i < args.len() {
         push_quoted_payload(&args[i..], payloads);
+    }
+}
+
+pub(super) fn extract_flatpak_spawn_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // flatpak-spawn(1) uses GLib GOptionContext (`strict_posix = TRUE`):
+    // supports `--`, `-h`/`-?`/`--help`/`--help-all` (NonExec), `-v`/`--verbose`
+    // and boolean flags, plus 13 value-taking long options (`--opt=val` or `--opt val`).
+    const FLATPAK_SPAWN_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--app-path", PosixWrapperLongOptKind::TakesValue),
+        ("--clear-env", PosixWrapperLongOptKind::Other),
+        ("--directory", PosixWrapperLongOptKind::TakesValue),
+        ("--env", PosixWrapperLongOptKind::TakesValue),
+        ("--env-fd", PosixWrapperLongOptKind::TakesValue),
+        ("--expose-pids", PosixWrapperLongOptKind::Other),
+        ("--forward-fd", PosixWrapperLongOptKind::TakesValue),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--help-all", PosixWrapperLongOptKind::NonExec),
+        ("--host", PosixWrapperLongOptKind::Other),
+        ("--latest-version", PosixWrapperLongOptKind::Other),
+        ("--no-network", PosixWrapperLongOptKind::Other),
+        ("--sandbox", PosixWrapperLongOptKind::Other),
+        (
+            "--sandbox-a11y-own-name",
+            PosixWrapperLongOptKind::TakesValue,
+        ),
+        ("--sandbox-expose", PosixWrapperLongOptKind::TakesValue),
+        ("--sandbox-expose-path", PosixWrapperLongOptKind::TakesValue),
+        (
+            "--sandbox-expose-path-ro",
+            PosixWrapperLongOptKind::TakesValue,
+        ),
+        ("--sandbox-expose-ro", PosixWrapperLongOptKind::TakesValue),
+        ("--sandbox-flag", PosixWrapperLongOptKind::TakesValue),
+        ("--share-pids", PosixWrapperLongOptKind::Other),
+        ("--unset-env", PosixWrapperLongOptKind::TakesValue),
+        ("--usr-path", PosixWrapperLongOptKind::TakesValue),
+        ("--verbose", PosixWrapperLongOptKind::Other),
+        ("--watch-bus", PosixWrapperLongOptKind::Other),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        FLATPAK_SPAWN_LONG_OPTS,
+        "",
+        "h?",
+        None,
+        None,
+        payloads,
+    );
+}
+
+pub(super) fn extract_valgrind_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // valgrind(1): all value-taking options require `--opt=val` (no space-separated
+    // value flags); `-q`/`-v`/`-d`/`-s` are boolean; `-h`/`--help`/`--help-debug`/
+    // `--help-dyn-options`/`--version` exit without executing the target program.
+    const VALGRIND_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--help-debug", PosixWrapperLongOptKind::NonExec),
+        ("--help-dyn-options", PosixWrapperLongOptKind::NonExec),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(args, VALGRIND_LONG_OPTS, "", "h", None, None, payloads);
+}
+
+pub(super) fn extract_firejail_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // firejail(1): `firejail [OPTIONS] [--] [program and arguments]`
+    // All value-taking options use `--opt=val`. Treating omitted `--shell=` as
+    // shell-executed is intentionally conservative/fail-closed for pre-0.9.72
+    // environments (Firejail 0.9.72+ defaults to direct `execve`); last `--shell=`
+    // flag wins; monitoring/file-transfer/debug flags exit without exec.
+    let mut i = 0usize;
+    let mut shell_none = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if matches!(
+            arg,
+            "-?" | "--help"
+                | "--version"
+                | "--list"
+                | "--tree"
+                | "--top"
+                | "--netstats"
+                | "--debug-caps"
+                | "--debug-errnos"
+                | "--debug-syscalls"
+                | "--debug-syscalls32"
+                | "--debug-syscall-groups"
+                | "--debug-protocols"
+        ) || arg.starts_with("--debug-syscall-groups=")
+            || arg.starts_with("--ls=")
+            || arg.starts_with("--get=")
+            || arg.starts_with("--put=")
+            || arg.starts_with("--cat=")
+            || arg.starts_with("--shutdown=")
+            || arg.starts_with("--bandwidth=")
+        {
+            return;
+        }
+        if arg == "--shell=none" {
+            shell_none = true;
+        } else if arg.starts_with("--shell=") {
+            shell_none = false;
+        }
+        i += 1;
+    }
+    if i < args.len() {
+        if shell_none {
+            push_quoted_payload(&args[i..], payloads);
+        } else {
+            payloads.push(args[i..].join(" "));
+        }
     }
 }
