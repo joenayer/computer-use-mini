@@ -1,8 +1,8 @@
 //! Additional POSIX/Linux exec-wrapper payload extractors (`capsh`,
-//! `start-stop-daemon`, `ltrace`, `sshpass`, `gosu`/`su-exec`, and
-//! `proxychains`/`proxychains4`) split out from
-//! `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every Confirm Gate
-//! module well below the 800-LOC modular ceiling.
+//! `start-stop-daemon`, `ltrace`, `sshpass`, `gosu`/`su-exec`,
+//! `proxychains`/`proxychains4`, `eatmydata`, `torsocks`, and `chpst`) split
+//! out from `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every
+//! Confirm Gate module well below the 800-LOC modular ceiling.
 
 use super::classifier::match_long_opt;
 use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
@@ -292,4 +292,44 @@ pub(super) fn extract_proxychains_payloads(args: &[String], payloads: &mut Vec<S
     const PROXYCHAINS_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] =
         &[("--help", PosixWrapperLongOptKind::NonExec)];
     scan_posix_wrapper_payloads(args, PROXYCHAINS_LONG_OPTS, "f", "h", None, None, payloads);
+}
+
+pub(super) fn extract_eatmydata_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Debian eatmydata(1): `eatmydata [--] command [args...]` (strips at most one leading `--`).
+    let rest = if args.first().map(String::as_str) == Some("--") {
+        &args[1..]
+    } else {
+        args
+    };
+    if !rest.is_empty() {
+        let payload = quote_shell_argv(rest);
+        if !payload.is_empty() {
+            payloads.push(payload);
+        }
+    }
+}
+
+pub(super) fn extract_torsocks_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // torsocks(1): `torsocks [OPTIONS] [COMMAND [ARG ...]]`
+    // (`-h`/`--help`, `--version`, `--shell` do not execute positional commands).
+    const TORSOCKS_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--address", PosixWrapperLongOptKind::TakesValue),
+        ("--debug", PosixWrapperLongOptKind::Other),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--isolate", PosixWrapperLongOptKind::Other),
+        ("--pass", PosixWrapperLongOptKind::TakesValue),
+        ("--port", PosixWrapperLongOptKind::TakesValue),
+        ("--quiet", PosixWrapperLongOptKind::Other),
+        ("--shell", PosixWrapperLongOptKind::NonExec),
+        ("--user", PosixWrapperLongOptKind::TakesValue),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(args, TORSOCKS_LONG_OPTS, "upaP", "h", None, None, payloads);
+}
+
+pub(super) fn extract_chpst_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // runit / BusyBox chpst(8): `getopt("u:U:b:e:m:d:o:p:f:c:r:t:/:C:n:l:L:vP012V")`
+    // plus BusyBox `softlimit`-shared `-a BYTES` (`RLIMIT_AS`) and `-s BYTES`
+    // (`RLIMIT_STACK`); `-V` prints version and exits without exec.
+    scan_posix_wrapper_payloads(args, &[], "uUbeC/nlLmdopfcrtas", "V", None, None, payloads);
 }

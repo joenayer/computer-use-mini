@@ -5785,9 +5785,75 @@ else
   fail "103/103: sshpass, gosu/su-exec & proxychains/proxychains4 wrappers check failed"
 fi
 
+# 104. Beta 59: eatmydata, torsocks & chpst exec wrappers
+if EXEC_WRAPPERS_104_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_extra = pathlib.Path("src/confirm_gate_exec_wrappers_extra.rs").read_text(encoding="utf-8")
+exec_tests_ext = pathlib.Path("src/confirm_gate_exec_wrapper_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_extra.rs", exec_wrappers_extra),
+    ("src/confirm_gate_exec_wrapper_ext_tests.rs", exec_tests_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"eatmydata" =>',
+    "super::exec_wrappers_extra::extract_eatmydata_payloads(",
+    '"torsocks" =>',
+    "super::exec_wrappers_extra::extract_torsocks_payloads(",
+    '"chpst" =>',
+    "super::exec_wrappers_extra::extract_chpst_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_eatmydata_payloads(",
+    "fn extract_torsocks_payloads(",
+    "fn extract_chpst_payloads(",
+    'Some("--")',
+    "TORSOCKS_LONG_OPTS",
+    '"--address"',
+    '"--pass"',
+    '"--port"',
+    '"--user"',
+    '"--shell"',
+    '"upaP", "h"',
+    '"uUbeC/nlLmdopfcrtas"',
+    '"V"',
+):
+    if needle not in exec_wrappers_extra:
+        errors.append(f"src/confirm_gate_exec_wrappers_extra.rs missing `{needle}`")
+
+if "fn beta59_eatmydata_torsocks_and_chpst_wrappers_classified()" not in exec_tests_ext:
+    errors.append("src/confirm_gate_exec_wrapper_ext_tests.rs missing `beta59_eatmydata_torsocks_and_chpst_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"eatmydata/torsocks/chpst hardened ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_extra.splitlines())}/800L extra / "
+    f"{len(exec_tests_ext.splitlines())}/800L ext_tests)"
+)
+PY
+)"; then
+  pass "104/104: eatmydata, torsocks & chpst wrappers ($EXEC_WRAPPERS_104_OUT)"
+else
+  fail "104/104: eatmydata, torsocks & chpst wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 103 guardrails PASSED."
+echo "All 104 guardrails PASSED."
 
