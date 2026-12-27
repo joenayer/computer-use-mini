@@ -1,0 +1,426 @@
+//! Extended exec-wrapper payload extractors (`watch`, `runuser`, `strace`,
+//! `systemd-run`, and `busybox`) split from `confirm_gate_exec_wrappers.rs`
+//! to keep every Confirm Gate module compact and well below the 800-LOC ceiling.
+
+use super::classifier::match_long_opt;
+use super::wrappers::quote_shell_argv;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatchLongOptKind {
+    Exec,
+    TakesValue,
+    Other,
+}
+
+fn watch_long_opt_kind(arg: &str) -> WatchLongOptKind {
+    if arg.contains('=') {
+        return WatchLongOptKind::Other;
+    }
+    const WATCH_LONG_OPTS: &[(&str, WatchLongOptKind)] = &[
+        ("--beep", WatchLongOptKind::Other),
+        ("--chgexit", WatchLongOptKind::Other),
+        ("--color", WatchLongOptKind::Other),
+        ("--differences", WatchLongOptKind::Other),
+        ("--equexit", WatchLongOptKind::TakesValue),
+        ("--errexit", WatchLongOptKind::Other),
+        ("--exec", WatchLongOptKind::Exec),
+        ("--follow", WatchLongOptKind::Other),
+        ("--help", WatchLongOptKind::Other),
+        ("--interval", WatchLongOptKind::TakesValue),
+        ("--no-color", WatchLongOptKind::Other),
+        ("--no-rerun", WatchLongOptKind::Other),
+        ("--no-title", WatchLongOptKind::Other),
+        ("--no-wrap", WatchLongOptKind::Other),
+        ("--precise", WatchLongOptKind::Other),
+        ("--shotsdir", WatchLongOptKind::TakesValue),
+        ("--version", WatchLongOptKind::Other),
+    ];
+    match_long_opt(arg, WATCH_LONG_OPTS).unwrap_or(WatchLongOptKind::Other)
+}
+
+pub(super) fn extract_watch_payloads(args: &[String], payloads: &mut Vec<String>) {
+    let mut i = 0usize;
+    let mut exec_mode = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            match watch_long_opt_kind(arg) {
+                WatchLongOptKind::Exec => {
+                    exec_mode = true;
+                    i += 1;
+                }
+                WatchLongOptKind::TakesValue => {
+                    i += 2;
+                }
+                WatchLongOptKind::Other => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if ch == 'x' {
+                exec_mode = true;
+            } else if ch == 'd' {
+                break;
+            } else if matches!(ch, 'n' | 'q' | 's') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i < args.len() {
+        if exec_mode {
+            payloads.push(quote_shell_argv(&args[i..]));
+        } else {
+            payloads.push(args[i..].join(" "));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunuserLongOptKind {
+    Command,
+    User,
+    TakesValue,
+    Other,
+}
+
+fn runuser_long_opt_kind(opt: &str) -> RunuserLongOptKind {
+    if opt.contains('=') {
+        return RunuserLongOptKind::Other;
+    }
+    const RUNUSER_LONG_OPTS: &[(&str, RunuserLongOptKind)] = &[
+        ("--command", RunuserLongOptKind::Command),
+        ("--fast", RunuserLongOptKind::Other),
+        ("--group", RunuserLongOptKind::TakesValue),
+        ("--help", RunuserLongOptKind::Other),
+        ("--login", RunuserLongOptKind::Other),
+        ("--preserve-environment", RunuserLongOptKind::Other),
+        ("--pty", RunuserLongOptKind::Other),
+        ("--session-command", RunuserLongOptKind::Command),
+        ("--shell", RunuserLongOptKind::TakesValue),
+        ("--supp-group", RunuserLongOptKind::TakesValue),
+        ("--user", RunuserLongOptKind::User),
+        ("--version", RunuserLongOptKind::Other),
+        ("--whitelist-environment", RunuserLongOptKind::TakesValue),
+    ];
+    match_long_opt(opt, RUNUSER_LONG_OPTS).unwrap_or(RunuserLongOptKind::Other)
+}
+
+pub(super) fn extract_runuser_payloads(args: &[String], payloads: &mut Vec<String>) {
+    let mut i = 0usize;
+    let mut has_user = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            if has_user && i + 1 < args.len() {
+                payloads.push(quote_shell_argv(&args[i + 1..]));
+            }
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, val)) = arg.split_once('=') {
+                match runuser_long_opt_kind(opt) {
+                    RunuserLongOptKind::Command => {
+                        if !val.is_empty() {
+                            payloads.push(val.to_string());
+                        }
+                    }
+                    RunuserLongOptKind::User => has_user = true,
+                    RunuserLongOptKind::TakesValue | RunuserLongOptKind::Other => {}
+                }
+                i += 1;
+                continue;
+            }
+            match runuser_long_opt_kind(arg) {
+                RunuserLongOptKind::Command => {
+                    if let Some(next) = args.get(i + 1) {
+                        payloads.push(next.clone());
+                    }
+                    i += 2;
+                }
+                RunuserLongOptKind::User => {
+                    has_user = true;
+                    i += 2;
+                }
+                RunuserLongOptKind::TakesValue => {
+                    i += 2;
+                }
+                RunuserLongOptKind::Other => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if !arg.starts_with('-') || arg.len() == 1 {
+            if has_user {
+                payloads.push(quote_shell_argv(&args[i..]));
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((byte_idx, ch)) = chars.next() {
+            if ch == 'c' {
+                let rest = &arg[1 + byte_idx + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    payloads.push(rest.to_string());
+                } else {
+                    if let Some(next) = args.get(i + 1) {
+                        payloads.push(next.clone());
+                    }
+                    takes_next = true;
+                }
+                break;
+            }
+            if ch == 'u' {
+                has_user = true;
+                takes_next = chars.peek().is_none();
+                break;
+            }
+            if "sgGw".contains(ch) {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PosixWrapperLongOptKind {
+    TakesValue,
+    OutputPipe,
+    NonExec,
+    Other,
+}
+
+fn push_pipe_payload(val: &str, payloads: &mut Vec<String>) {
+    if let Some(cmd) = val.strip_prefix('|').or_else(|| val.strip_prefix('!')) {
+        let trimmed = cmd.trim();
+        if !trimmed.is_empty() {
+            payloads.push(trimmed.to_string());
+        }
+    }
+}
+
+fn scan_posix_wrapper_payloads(
+    args: &[String],
+    long_opts: &[(&str, PosixWrapperLongOptKind)],
+    short_value_chars: &str,
+    short_non_exec_chars: &str,
+    output_pipe_short: Option<char>,
+    payloads: &mut Vec<String>,
+) {
+    let mut i = 0usize;
+    let mut pipe_payloads = Vec::new();
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, val)) = arg.split_once('=') {
+                if match_long_opt(opt, long_opts) == Some(PosixWrapperLongOptKind::OutputPipe) {
+                    push_pipe_payload(val, &mut pipe_payloads);
+                }
+                i += 1;
+                continue;
+            }
+            match match_long_opt(arg, long_opts).unwrap_or(PosixWrapperLongOptKind::Other) {
+                PosixWrapperLongOptKind::NonExec => return,
+                PosixWrapperLongOptKind::OutputPipe => {
+                    if let Some(val) = args.get(i + 1) {
+                        push_pipe_payload(val, &mut pipe_payloads);
+                    }
+                    i += 2;
+                }
+                PosixWrapperLongOptKind::TakesValue => i += 2,
+                PosixWrapperLongOptKind::Other => i += 1,
+            }
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((byte_idx, ch)) = chars.next() {
+            if short_non_exec_chars.contains(ch) {
+                return;
+            }
+            if output_pipe_short == Some(ch) {
+                let rest = &arg[1 + byte_idx + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    push_pipe_payload(rest, &mut pipe_payloads);
+                } else {
+                    if let Some(val) = args.get(i + 1) {
+                        push_pipe_payload(val, &mut pipe_payloads);
+                    }
+                    takes_next = true;
+                }
+                break;
+            }
+            if short_value_chars.contains(ch) {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    payloads.extend(pipe_payloads);
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+pub(super) fn extract_strace_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Compiled strace v6.8 optstring:
+    // `+a:Ab:cCdDe:E:fFhiI:kno:O:p:P:qrs:S:tTu:U:vVwxX:yYzZ`
+    // Note: `-p`/`--attach` still spawns a positional PROG if provided.
+    const STRACE_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--abbrev", PosixWrapperLongOptKind::TakesValue),
+        ("--absolute-timestamps", PosixWrapperLongOptKind::Other),
+        ("--argv0", PosixWrapperLongOptKind::TakesValue),
+        ("--attach", PosixWrapperLongOptKind::TakesValue),
+        ("--columns", PosixWrapperLongOptKind::TakesValue),
+        ("--const-print-style", PosixWrapperLongOptKind::TakesValue),
+        ("--daemonize", PosixWrapperLongOptKind::Other),
+        ("--debug", PosixWrapperLongOptKind::Other),
+        ("--decode-fds", PosixWrapperLongOptKind::Other),
+        ("--decode-pids", PosixWrapperLongOptKind::TakesValue),
+        ("--detach-on", PosixWrapperLongOptKind::TakesValue),
+        ("--env", PosixWrapperLongOptKind::TakesValue),
+        ("--failed-only", PosixWrapperLongOptKind::Other),
+        ("--fault", PosixWrapperLongOptKind::TakesValue),
+        ("--follow-forks", PosixWrapperLongOptKind::Other),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--inject", PosixWrapperLongOptKind::TakesValue),
+        ("--instruction-pointer", PosixWrapperLongOptKind::Other),
+        ("--interruptible", PosixWrapperLongOptKind::TakesValue),
+        ("--kill-on-exit", PosixWrapperLongOptKind::Other),
+        ("--kvm", PosixWrapperLongOptKind::TakesValue),
+        ("--no-abbrev", PosixWrapperLongOptKind::Other),
+        ("--output", PosixWrapperLongOptKind::OutputPipe),
+        ("--output-append-mode", PosixWrapperLongOptKind::Other),
+        ("--output-separately", PosixWrapperLongOptKind::Other),
+        ("--quiet", PosixWrapperLongOptKind::Other),
+        ("--raw", PosixWrapperLongOptKind::TakesValue),
+        ("--read", PosixWrapperLongOptKind::TakesValue),
+        ("--relative-timestamps", PosixWrapperLongOptKind::Other),
+        ("--seccomp-bpf", PosixWrapperLongOptKind::Other),
+        ("--signal", PosixWrapperLongOptKind::TakesValue),
+        ("--stack-trace", PosixWrapperLongOptKind::Other),
+        (
+            "--stack-trace-frame-limit",
+            PosixWrapperLongOptKind::TakesValue,
+        ),
+        ("--status", PosixWrapperLongOptKind::TakesValue),
+        ("--string-limit", PosixWrapperLongOptKind::TakesValue),
+        ("--strings-in-hex", PosixWrapperLongOptKind::Other),
+        ("--successful-only", PosixWrapperLongOptKind::Other),
+        ("--summary", PosixWrapperLongOptKind::Other),
+        ("--summary-columns", PosixWrapperLongOptKind::TakesValue),
+        ("--summary-only", PosixWrapperLongOptKind::Other),
+        ("--summary-sort-by", PosixWrapperLongOptKind::TakesValue),
+        (
+            "--summary-syscall-overhead",
+            PosixWrapperLongOptKind::TakesValue,
+        ),
+        ("--summary-wall-clock", PosixWrapperLongOptKind::Other),
+        ("--syscall-limit", PosixWrapperLongOptKind::TakesValue),
+        ("--syscall-number", PosixWrapperLongOptKind::Other),
+        ("--syscall-times", PosixWrapperLongOptKind::Other),
+        ("--tips", PosixWrapperLongOptKind::Other),
+        ("--trace", PosixWrapperLongOptKind::TakesValue),
+        ("--trace-fds", PosixWrapperLongOptKind::TakesValue),
+        ("--trace-path", PosixWrapperLongOptKind::TakesValue),
+        ("--user", PosixWrapperLongOptKind::TakesValue),
+        ("--verbose", PosixWrapperLongOptKind::TakesValue),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+        ("--write", PosixWrapperLongOptKind::TakesValue),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        STRACE_LONG_OPTS,
+        "abeEIoOpPsSuUX",
+        "hV",
+        Some('o'),
+        payloads,
+    );
+}
+
+pub(super) fn extract_systemd_run_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Compiled systemd-run v255 optstring: `+hrH:M:E:p:tPqGdSu:`
+    // Plus v256–v259 required_argument long options (--background, --job-mode, --root-directory).
+    const SYSTEMD_RUN_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--background", PosixWrapperLongOptKind::TakesValue),
+        ("--collect", PosixWrapperLongOptKind::Other),
+        ("--description", PosixWrapperLongOptKind::TakesValue),
+        ("--expand-environment", PosixWrapperLongOptKind::TakesValue),
+        ("--gid", PosixWrapperLongOptKind::TakesValue),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--host", PosixWrapperLongOptKind::TakesValue),
+        ("--job-mode", PosixWrapperLongOptKind::TakesValue),
+        ("--machine", PosixWrapperLongOptKind::TakesValue),
+        ("--nice", PosixWrapperLongOptKind::TakesValue),
+        ("--no-ask-password", PosixWrapperLongOptKind::Other),
+        ("--no-block", PosixWrapperLongOptKind::Other),
+        ("--on-active", PosixWrapperLongOptKind::TakesValue),
+        ("--on-boot", PosixWrapperLongOptKind::TakesValue),
+        ("--on-calendar", PosixWrapperLongOptKind::TakesValue),
+        ("--on-clock-change", PosixWrapperLongOptKind::Other),
+        ("--on-startup", PosixWrapperLongOptKind::TakesValue),
+        ("--on-timezone-change", PosixWrapperLongOptKind::Other),
+        ("--on-unit-active", PosixWrapperLongOptKind::TakesValue),
+        ("--on-unit-inactive", PosixWrapperLongOptKind::TakesValue),
+        ("--path-property", PosixWrapperLongOptKind::TakesValue),
+        ("--pipe", PosixWrapperLongOptKind::Other),
+        ("--property", PosixWrapperLongOptKind::TakesValue),
+        ("--pty", PosixWrapperLongOptKind::Other),
+        ("--quiet", PosixWrapperLongOptKind::Other),
+        ("--remain-after-exit", PosixWrapperLongOptKind::Other),
+        ("--root-directory", PosixWrapperLongOptKind::TakesValue),
+        ("--same-dir", PosixWrapperLongOptKind::Other),
+        ("--same-root-dir", PosixWrapperLongOptKind::Other),
+        ("--scope", PosixWrapperLongOptKind::Other),
+        ("--send-sighup", PosixWrapperLongOptKind::Other),
+        ("--service-type", PosixWrapperLongOptKind::TakesValue),
+        ("--setenv", PosixWrapperLongOptKind::TakesValue),
+        ("--shell", PosixWrapperLongOptKind::Other),
+        ("--slice", PosixWrapperLongOptKind::TakesValue),
+        ("--slice-inherit", PosixWrapperLongOptKind::Other),
+        ("--socket-property", PosixWrapperLongOptKind::TakesValue),
+        ("--system", PosixWrapperLongOptKind::Other),
+        ("--timer-property", PosixWrapperLongOptKind::TakesValue),
+        ("--uid", PosixWrapperLongOptKind::TakesValue),
+        ("--unit", PosixWrapperLongOptKind::TakesValue),
+        ("--user", PosixWrapperLongOptKind::Other),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+        ("--wait", PosixWrapperLongOptKind::Other),
+        ("--working-directory", PosixWrapperLongOptKind::TakesValue),
+    ];
+    scan_posix_wrapper_payloads(args, SYSTEMD_RUN_LONG_OPTS, "HMEpu", "h", None, payloads);
+}
+
+pub(super) fn extract_busybox_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // BusyBox multi-call binary: `busybox <applet> [args...]`.
+    // Leading `--list`, `--list-full`, `--install`, `--help`, or `--` are not applets.
+    if args.first().is_some_and(|a| !a.starts_with('-')) {
+        payloads.push(quote_shell_argv(args));
+    }
+}

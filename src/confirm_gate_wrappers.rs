@@ -248,13 +248,13 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
             );
         }
         "watch" => {
-            super::exec_wrappers::extract_watch_payloads(args, &mut payloads);
+            super::exec_wrappers_ext::extract_watch_payloads(args, &mut payloads);
         }
         "flock" => {
             super::exec_wrappers::extract_flock_payloads(args, &mut payloads);
         }
         "runuser" => {
-            super::exec_wrappers::extract_runuser_payloads(args, &mut payloads);
+            super::exec_wrappers_ext::extract_runuser_payloads(args, &mut payloads);
         }
         "chroot" => {
             super::exec_wrappers::extract_chroot_payloads(args, &mut payloads);
@@ -270,6 +270,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         }
         "linux32" | "linux64" | "uname26" => {
             super::exec_wrappers::extract_setarch_payloads(args, false, &mut payloads);
+        }
+        "strace" => {
+            super::exec_wrappers_ext::extract_strace_payloads(args, &mut payloads);
+        }
+        "systemd-run" => {
+            super::exec_wrappers_ext::extract_systemd_run_payloads(args, &mut payloads);
+        }
+        "busybox" => {
+            super::exec_wrappers_ext::extract_busybox_payloads(args, &mut payloads);
         }
         "find" => {
             let mut i = find_skip_leading_options(args);
