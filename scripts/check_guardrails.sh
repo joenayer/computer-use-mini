@@ -6483,6 +6483,7 @@ import pathlib, sys
 
 confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_ext = pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
 exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
 
@@ -6496,12 +6497,16 @@ for needle in (
 
 for name, text in (
     ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_ext.rs", exec_wrappers_ext),
     ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
     ("src/confirm_gate_exec_wrapper_sys_tests.rs", exec_tests_sys),
 ):
     loc = len(text.splitlines())
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if "Some(PosixWrapperLongOptKind::NonExec) => return," not in exec_wrappers_ext:
+    errors.append("src/confirm_gate_exec_wrappers_ext.rs missing `Some(PosixWrapperLongOptKind::NonExec) => return,`")
 
 if 'wrapper @ ("cpulimit" | "trickle" | "authbind") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `cpulimit` / `trickle` / `authbind` arm")
@@ -6538,9 +6543,63 @@ else
   fail "114/114: Modular confirm_gate_exec_wrappers_proc & cpulimit/trickle/authbind wrappers check failed"
 fi
 
+# 115. Confirm Gate: run0, choom & uclampset exec wrappers
+if EXEC_WRAPPERS_115_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_sys_tests.rs", exec_tests_sys),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("run0" | "choom" | "uclampset") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `run0` / `choom` / `uclampset` arm")
+
+for needle in (
+    "fn extract_run0_payloads(",
+    "RUN0_LONG_OPTS",
+    '"--via-shell"',
+    "fn extract_choom_payloads(",
+    "CHOOM_LONG_OPTS",
+    '"phV"',
+    "fn extract_uclampset_payloads(",
+    "UCLAMPSET_LONG_OPTS",
+    '"pshV"',
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
+
+if "fn guardrail_115_run0_choom_and_uclampset_wrappers_classified()" not in exec_tests_sys:
+    errors.append("src/confirm_gate_exec_wrapper_sys_tests.rs missing `guardrail_115_run0_choom_and_uclampset_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_proc ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_sys.splitlines())}/800L sys_tests) + run0/choom/uclampset hardened"
+)
+PY
+)"; then
+  pass "115/115: Confirm Gate run0, choom & uclampset wrappers ($EXEC_WRAPPERS_115_OUT)"
+else
+  fail "115/115: Confirm Gate run0, choom & uclampset wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 114 guardrails PASSED."
+echo "All 115 guardrails PASSED."
 
