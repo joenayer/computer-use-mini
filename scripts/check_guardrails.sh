@@ -6354,9 +6354,75 @@ else
   fail "111/111: Modular confirm_gate_exec_wrappers_sys & ip/tmux/cgexec wrappers check failed"
 fi
 
+# 112. Confirm Gate: screen, gpg-agent & dbus-launch wrappers in confirm_gate_exec_wrappers_sys
+if EXEC_WRAPPERS_112_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_sys = pathlib.Path("src/confirm_gate_exec_wrappers_sys.rs").read_text(encoding="utf-8")
+exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    '#[path = "confirm_gate_exec_wrapper_sys_tests.rs"]',
+    "mod exec_wrapper_sys_tests;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_sys.rs", exec_wrappers_sys),
+    ("src/confirm_gate_exec_wrapper_sys_tests.rs", exec_tests_sys),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    'wrapper @ ("screen" | "gpg-agent" | "dbus-launch") =>',
+    "super::exec_wrappers_sys::extract_sys_session_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_sys_session_payloads(",
+    "fn extract_screen_payloads(",
+    "fn push_screen_x_payload(",
+    '"at" =>',
+    "saw_query",
+    "fn extract_gpg_agent_payloads(",
+    "GPG_AGENT_VALUE_OPTS",
+    "fn extract_dbus_launch_payloads(",
+    "DBUS_LAUNCH_LONG_OPTS",
+):
+    if needle not in exec_wrappers_sys:
+        errors.append(f"src/confirm_gate_exec_wrappers_sys.rs missing `{needle}`")
+
+if "fn guardrail_112_screen_gpg_agent_and_dbus_launch_wrappers_classified()" not in exec_tests_sys:
+    errors.append("src/confirm_gate_exec_wrapper_sys_tests.rs missing `guardrail_112_screen_gpg_agent_and_dbus_launch_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_sys ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_sys.splitlines())}/800L sys / "
+    f"{len(exec_tests_sys.splitlines())}/800L sys_tests) + screen/gpg-agent/dbus-launch hardened"
+)
+PY
+)"; then
+  pass "112/112: Confirm Gate screen, gpg-agent & dbus-launch wrappers ($EXEC_WRAPPERS_112_OUT)"
+else
+  fail "112/112: Confirm Gate screen, gpg-agent & dbus-launch wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 111 guardrails PASSED."
+echo "All 112 guardrails PASSED."
 

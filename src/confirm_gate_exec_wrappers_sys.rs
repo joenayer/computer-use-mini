@@ -322,3 +322,279 @@ pub(super) fn extract_cgexec_payloads(args: &[String], payloads: &mut Vec<String
     ];
     scan_posix_wrapper_payloads(args, CGEXEC_LONG_OPTS, "g", "h", None, None, payloads);
 }
+
+pub(super) fn extract_sys_session_payloads(bin: &str, args: &[String], payloads: &mut Vec<String>) {
+    match bin {
+        "screen" => extract_screen_payloads(args, payloads),
+        "gpg-agent" => extract_gpg_agent_payloads(args, payloads),
+        "dbus-launch" => extract_dbus_launch_payloads(args, payloads),
+        _ => {}
+    }
+}
+
+const MAX_SCREEN_EVAL_DEPTH: usize = 4;
+
+fn push_screen_x_payload(cmd_args: &[String], depth: usize, payloads: &mut Vec<String>) {
+    if depth >= MAX_SCREEN_EVAL_DEPTH || cmd_args.is_empty() {
+        return;
+    }
+    match cmd_args[0].as_str() {
+        "screen" => {
+            let mut j = 1usize;
+            while j < cmd_args.len() {
+                let tok = cmd_args[j].as_str();
+                if tok == "--" {
+                    j += 1;
+                    break;
+                }
+                if tok == "-t" || tok == "-h" || tok == "-Logfile" {
+                    j += 2;
+                    continue;
+                }
+                if tok.starts_with('-') && tok.len() > 1 {
+                    j += 1;
+                    continue;
+                }
+                if !tok.is_empty()
+                    && tok.chars().all(|c| c.is_ascii_digit())
+                    && j + 1 < cmd_args.len()
+                {
+                    j += 1;
+                    continue;
+                }
+                break;
+            }
+            if j < cmd_args.len() {
+                payloads.push(quote_shell_argv(&cmd_args[j..]));
+            }
+        }
+        "exec" => {
+            let mut j = 1usize;
+            if let Some(fdpat) = cmd_args.get(j) {
+                if !fdpat.is_empty()
+                    && fdpat.chars().all(|c| matches!(c, '.' | '!' | ':' | '|'))
+                    && j + 1 < cmd_args.len()
+                {
+                    j += 1;
+                }
+            }
+            if j < cmd_args.len() {
+                payloads.push(quote_shell_argv(&cmd_args[j..]));
+            }
+        }
+        "at" => {
+            if cmd_args.len() > 2 {
+                push_screen_x_payload(&cmd_args[2..], depth + 1, payloads);
+            }
+        }
+        "eval" => {
+            for raw in &cmd_args[1..] {
+                for parts in split_tmux_command_string(raw) {
+                    if !parts.is_empty() {
+                        push_screen_x_payload(&parts, depth + 1, payloads);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn extract_screen_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // GNU screen(1): `screen [options] [cmd [args]]`
+    // `-v`/`--version`/`-?`/`--help`/`-ls`/`-list`/`-wipe` are NonExec;
+    // `-h <num>` is scrollback history (NOT help); `-r`/`-x` and `-d`/`-D`
+    // without `-m` attach/detach an existing session rather than launching cmd;
+    // `-X <cmd>` sends a screen command (`screen`, `exec`, `eval`).
+    let mut i = 0usize;
+    let mut saw_m = false;
+    let mut saw_detach = false;
+    let mut saw_attach_only = false;
+    let mut saw_reattach_or_create = false;
+    let mut saw_send_cmd = false;
+    let mut saw_query = false;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if matches!(
+            arg,
+            "-v" | "--version" | "-?" | "--help" | "-ls" | "-list" | "-wipe"
+        ) {
+            return;
+        }
+        if arg == "-Logfile" {
+            i += 2;
+            continue;
+        }
+        if matches!(arg, "-ln" | "-fn" | "-fa") {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((_, ch)) = chars.next() {
+            match ch {
+                'v' | '?' => return,
+                'm' => saw_m = true,
+                'd' | 'D' => saw_detach = true,
+                'r' | 'x' => saw_attach_only = true,
+                'R' => saw_reattach_or_create = true,
+                'X' => saw_send_cmd = true,
+                'Q' => saw_query = true,
+                'c' | 'e' | 'h' | 'p' | 'S' | 's' | 't' | 'T' => {
+                    takes_next = chars.peek().is_none();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+
+    if i >= args.len() {
+        return;
+    }
+    if saw_send_cmd {
+        push_screen_x_payload(&args[i..], 0, payloads);
+        return;
+    }
+    if saw_query {
+        return;
+    }
+    if (saw_attach_only || (saw_detach && !saw_m)) && !saw_reattach_or_create {
+        return;
+    }
+    payloads.push(quote_shell_argv(&args[i..]));
+}
+
+pub(super) fn extract_gpg_agent_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // GnuPG gpg-agent(1): `gpg-agent [options] --daemon [command [args]]`
+    // Only executes `command [args]` when `--daemon` is specified and no
+    // NonExec/server/supervised command flag is present.
+    const GPG_AGENT_NON_EXEC_OPTS: &[&str] = &[
+        "-h",
+        "--help",
+        "--version",
+        "--warranty",
+        "--dump-options",
+        "--dump-option-table",
+        "--gpgconf-list",
+        "--gpgconf-test",
+        "--use-standard-socket-p",
+        "--server",
+        "--supervised",
+    ];
+    const GPG_AGENT_VALUE_OPTS: &[&str] = &[
+        "--display",
+        "--ttyname",
+        "--ttytype",
+        "--lc-ctype",
+        "--lc-messages",
+        "--xauthority",
+        "--homedir",
+        "--options",
+        "--inactivity-timeout",
+        "--debug",
+        "--debug-level",
+        "--debug-wait",
+        "--log-file",
+        "--scdaemon-program",
+        "--tpm2daemon-program",
+        "--extra-socket",
+        "--browser-socket",
+        "--ssh-fingerprint-digest",
+        "--listen-backlog",
+        "--faked-system-time",
+        "--default-cache-ttl",
+        "--default-cache-ttl-ssh",
+        "--max-cache-ttl",
+        "--max-cache-ttl-ssh",
+        "--sys-trustlist-name",
+        "--s2k-count",
+        "--s2k-calibration",
+        "--min-passphrase-len",
+        "--min-passphrase-nonalpha",
+        "--check-passphrase-pattern",
+        "--check-sym-passphrase-pattern",
+        "--max-passphrase-days",
+        "--pinentry-program",
+        "--pinentry-touch-file",
+        "--pinentry-invisible-char",
+        "--pinentry-timeout",
+    ];
+
+    let mut i = 0usize;
+    let mut saw_daemon = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if GPG_AGENT_NON_EXEC_OPTS.contains(&arg) {
+            return;
+        }
+        if arg == "--daemon" {
+            saw_daemon = true;
+            i += 1;
+            continue;
+        }
+        if GPG_AGENT_VALUE_OPTS.contains(&arg) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--") && arg.len() >= 4 && !arg.contains('=') {
+            let non_exec_cnt = GPG_AGENT_NON_EXEC_OPTS
+                .iter()
+                .filter(|o| o.starts_with("--") && o.starts_with(arg))
+                .count();
+            let daemon_cnt = usize::from("--daemon".starts_with(arg));
+            let value_cnt = GPG_AGENT_VALUE_OPTS
+                .iter()
+                .filter(|o| o.starts_with(arg))
+                .count();
+            if non_exec_cnt + daemon_cnt + value_cnt == 1 {
+                if non_exec_cnt == 1 {
+                    return;
+                }
+                if daemon_cnt == 1 {
+                    saw_daemon = true;
+                    i += 1;
+                    continue;
+                }
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if saw_daemon && i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+pub(super) fn extract_dbus_launch_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // dbus-launch(1): `dbus-launch [options] [--] [PROGRAM] [ARGS...]`
+    const DBUS_LAUNCH_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--autolaunch", PosixWrapperLongOptKind::TakesValue),
+        ("--config-file", PosixWrapperLongOptKind::TakesValue),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(args, DBUS_LAUNCH_LONG_OPTS, "", "h?", None, None, payloads);
+}
