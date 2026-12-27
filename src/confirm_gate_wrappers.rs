@@ -388,6 +388,12 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "firejail" => {
             super::exec_wrappers_extra::extract_firejail_payloads(args, &mut payloads);
         }
+        "watchexec" => {
+            super::exec_wrappers_more::extract_watchexec_payloads(args, &mut payloads);
+        }
+        "proot" => {
+            super::exec_wrappers_more::extract_proot_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

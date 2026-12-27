@@ -409,6 +409,8 @@ mod exec_wrappers;
 mod exec_wrappers_ext;
 #[path = "confirm_gate_exec_wrappers_extra.rs"]
 mod exec_wrappers_extra;
+#[path = "confirm_gate_exec_wrappers_more.rs"]
+mod exec_wrappers_more;
 #[path = "confirm_gate_wrappers.rs"]
 mod wrappers;
 pub use classifier::classify_scoped_high_risk;
