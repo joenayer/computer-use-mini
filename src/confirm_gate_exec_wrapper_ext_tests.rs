@@ -607,3 +607,111 @@ fn beta61_runcon_caffeinate_dumb_init_and_tini_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta62_ifne_entr_sandbox_exec_and_arch_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // ifne (moreutils conditional exec wrapper)
+        ("ifne rm -rf /tmp/foo", "recursive_delete"),
+        ("ifne -n rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/ifne -n -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        // entr (file-watcher exec wrapper; -s evaluates first arg via $SHELL -c)
+        ("entr rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "entr -acdnprxz -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("entr -s 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("entr -r -s 'rm -rf /tmp/foo'", "recursive_delete"),
+        (
+            "/usr/bin/entr -cs -- 'echo ok && git push --force origin main'",
+            "git_force_push",
+        ),
+        // sandbox-exec (macOS Seatbelt sandbox exec wrapper, incl. macOS 11+ -t trace-path)
+        (
+            "sandbox-exec -p '(version 1)(allow default)' rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "sandbox-exec -t /tmp/trace.out rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "sandbox-exec -t /tmp/trace.out -p '(version 1)(allow default)' chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "sandbox-exec -f /tmp/profile.sb -D HOME=/tmp -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/sandbox-exec -n no-network -DKEY=VAL git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "sandbox-exec -f/tmp/profile.sb sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // arch (macOS universal-binary architecture exec wrapper)
+        ("arch -x86_64 rm -rf /tmp/foo", "recursive_delete"),
+        ("arch -x86_64h rm -rf /tmp/foo", "recursive_delete"),
+        ("arch -arm64 -c rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "arch -arch x86_64 -d PATH -e FOO=bar -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/arch -64 -arm64e git reset --hard",
+            "git_reset_hard",
+        ),
+        // Nested wrapper chain
+        (
+            "ifne -n sandbox-exec -n no-network arch -x86_64h entr -r rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec + missing-operand forms must NOT false-positive
+    for safe_cmd in [
+        "ifne",
+        "ifne -n",
+        "ifne -n ls -la",
+        "entr",
+        "entr -s",
+        "entr -h rm -rf /tmp/foo",
+        "entr -ch rm -rf /tmp/foo",
+        "entr -r ls -la",
+        "entr -cs 'ls -la | head -n 5'",
+        "sandbox-exec",
+        "sandbox-exec -f",
+        "sandbox-exec -n",
+        "sandbox-exec -p",
+        "sandbox-exec -D",
+        "sandbox-exec -t",
+        "sandbox-exec -f /tmp/profile.sb ls -la",
+        "arch",
+        "arch -x86_64",
+        "arch -arch",
+        "arch -d",
+        "arch -e",
+        "arch -arm64 ls -la",
+        "arch -h rm -rf /tmp/foo",
+        "arch --help rm -rf /tmp/foo",
+        "arch --version rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
