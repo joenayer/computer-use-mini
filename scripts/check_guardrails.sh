@@ -5922,9 +5922,75 @@ else
   fail "105/105: chronic, unbuffer & daemontools wrappers check failed"
 fi
 
+# 106. Beta 61: runcon, caffeinate, dumb-init & tini exec wrappers
+if EXEC_WRAPPERS_106_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_extra = pathlib.Path("src/confirm_gate_exec_wrappers_extra.rs").read_text(encoding="utf-8")
+exec_tests_ext = pathlib.Path("src/confirm_gate_exec_wrapper_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_extra.rs", exec_wrappers_extra),
+    ("src/confirm_gate_exec_wrapper_ext_tests.rs", exec_tests_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"runcon" =>',
+    "super::exec_wrappers_extra::extract_runcon_payloads(",
+    '"caffeinate" =>',
+    "super::exec_wrappers_extra::extract_caffeinate_payloads(",
+    '"dumb-init" =>',
+    "super::exec_wrappers_extra::extract_dumb_init_payloads(",
+    '"tini" =>',
+    "super::exec_wrappers_extra::extract_tini_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_runcon_payloads(",
+    "fn extract_caffeinate_payloads(",
+    "fn extract_dumb_init_payloads(",
+    "fn extract_tini_payloads(",
+    "RUNCON_LONG_OPTS",
+    "DUMB_INIT_LONG_OPTS",
+    "has_context_opt",
+    '"tw", "h"',
+    '"r", "hV"',
+    '"pe", "hl"',
+    '"--version"',
+):
+    if needle not in exec_wrappers_extra:
+        errors.append(f"src/confirm_gate_exec_wrappers_extra.rs missing `{needle}`")
+
+if "fn beta61_runcon_caffeinate_dumb_init_and_tini_wrappers_classified()" not in exec_tests_ext:
+    errors.append("src/confirm_gate_exec_wrapper_ext_tests.rs missing `beta61_runcon_caffeinate_dumb_init_and_tini_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"runcon/caffeinate/dumb-init/tini hardened ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_extra.splitlines())}/800L extra / "
+    f"{len(exec_tests_ext.splitlines())}/800L ext_tests)"
+)
+PY
+)"; then
+  pass "106/106: runcon, caffeinate, dumb-init & tini wrappers ($EXEC_WRAPPERS_106_OUT)"
+else
+  fail "106/106: runcon, caffeinate, dumb-init & tini wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 105 guardrails PASSED."
+echo "All 106 guardrails PASSED."
 

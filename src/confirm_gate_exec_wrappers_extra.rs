@@ -2,9 +2,9 @@
 //! `start-stop-daemon`, `ltrace`, `sshpass`, `gosu`/`su-exec`,
 //! `proxychains`/`proxychains4`, `eatmydata`, `torsocks`, `chpst`,
 //! `chronic`, `unbuffer`, `softlimit`, `setlock`, `setuidgid`/`envuidgid`/
-//! `envdir`, and `pgrphack`) split out from `confirm_gate_exec_wrappers_ext.rs`
-//! (Beta 57+) to keep every Confirm Gate module well below the 800-LOC modular
-//! ceiling.
+//! `envdir`, `pgrphack`, `runcon`, `caffeinate`, `dumb-init`, and `tini`)
+//! split out from `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every
+//! Confirm Gate module well below the 800-LOC modular ceiling.
 
 use super::classifier::match_long_opt;
 use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
@@ -409,4 +409,97 @@ pub(super) fn extract_daemontools_one_arg_payloads(args: &[String], payloads: &m
 pub(super) fn extract_pgrphack_payloads(args: &[String], payloads: &mut Vec<String>) {
     // daemontools pgrphack(8): `pgrphack [--] child [args...]`
     extract_eatmydata_payloads(args, payloads);
+}
+
+pub(super) fn extract_runcon_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // GNU coreutils runcon(1):
+    // `runcon CONTEXT COMMAND [args]`
+    // `runcon [-c] [-u USER] [-r ROLE] [-t TYPE] [-l RANGE] COMMAND [args]`
+    // When none of `-c`/`-u`/`-r`/`-t`/`-l` (or long equivalents) are set, the
+    // first positional argument is CONTEXT and COMMAND starts at the second.
+    const RUNCON_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--compute", PosixWrapperLongOptKind::Other),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--range", PosixWrapperLongOptKind::TakesValue),
+        ("--role", PosixWrapperLongOptKind::TakesValue),
+        ("--type", PosixWrapperLongOptKind::TakesValue),
+        ("--user", PosixWrapperLongOptKind::TakesValue),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    let mut i = 0usize;
+    let mut has_context_opt = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            let (opt, has_eq) = match arg.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (arg, false),
+            };
+            match match_long_opt(opt, RUNCON_LONG_OPTS) {
+                Some(PosixWrapperLongOptKind::NonExec) if !has_eq => return,
+                Some(PosixWrapperLongOptKind::TakesValue) => {
+                    has_context_opt = true;
+                    i += if has_eq { 1 } else { 2 };
+                }
+                Some(PosixWrapperLongOptKind::Other) => {
+                    has_context_opt = true;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if ch == 'c' {
+                has_context_opt = true;
+            } else if matches!(ch, 'u' | 'r' | 't' | 'l') {
+                has_context_opt = true;
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if !has_context_opt {
+        i = i.saturating_add(1);
+    }
+    if i < args.len() {
+        push_quoted_payload(&args[i..], payloads);
+    }
+}
+
+pub(super) fn extract_caffeinate_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // macOS caffeinate(8) (`getopt` `"mdhisut:w:"`):
+    // `caffeinate [-mdhisu] [-t timeout] [-w pid] [utility [arguments...]]`
+    scan_posix_wrapper_payloads(args, &[], "tw", "h", None, None, payloads);
+}
+
+pub(super) fn extract_dumb_init_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Yelp dumb-init(1): `dumb-init [-cvhV] [-r s:r] [--] command [args...]`
+    const DUMB_INIT_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--rewrite", PosixWrapperLongOptKind::TakesValue),
+        ("--single-child", PosixWrapperLongOptKind::Other),
+        ("--verbose", PosixWrapperLongOptKind::Other),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(args, DUMB_INIT_LONG_OPTS, "r", "hV", None, None, payloads);
+}
+
+pub(super) fn extract_tini_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // krallin/tini (Docker `--init`): `tini [-sgvwlh] [-p SIGNAL] [-e EXIT_CODE] [--] PROGRAM [ARGS]`
+    // Upstream `tini.c` only honors `--version` when `argc == 2`.
+    if args.len() == 1 && args[0] == "--version" {
+        return;
+    }
+    scan_posix_wrapper_payloads(args, &[], "pe", "hl", None, None, payloads);
 }
