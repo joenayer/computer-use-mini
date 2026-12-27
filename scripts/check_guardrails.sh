@@ -5653,9 +5653,84 @@ else
   fail "101/101: xvfb-run, numactl & sg wrappers check failed"
 fi
 
+# 102. Beta 57: Modular confirm_gate_exec_wrappers_extra split + capsh/start-stop-daemon/ltrace wrappers
+if EXEC_WRAPPERS_102_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_ext = pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
+exec_wrappers_extra_path = pathlib.Path("src/confirm_gate_exec_wrappers_extra.rs")
+exec_tests_ext = pathlib.Path("src/confirm_gate_exec_wrapper_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+if not exec_wrappers_extra_path.exists():
+    errors.append("src/confirm_gate_exec_wrappers_extra.rs is missing")
+    exec_wrappers_extra = ""
+else:
+    exec_wrappers_extra = exec_wrappers_extra_path.read_text(encoding="utf-8")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_ext.rs", exec_wrappers_ext),
+    ("src/confirm_gate_exec_wrappers_extra.rs", exec_wrappers_extra),
+    ("src/confirm_gate_exec_wrapper_ext_tests.rs", exec_tests_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if '#[path = "confirm_gate_exec_wrappers_extra.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_exec_wrappers_extra.rs"]`')
+
+for needle in (
+    '"capsh" =>',
+    "super::exec_wrappers_extra::extract_capsh_payloads(",
+    '"start-stop-daemon" =>',
+    "super::exec_wrappers_extra::extract_start_stop_daemon_payloads(",
+    '"ltrace" =>',
+    "super::exec_wrappers_extra::extract_ltrace_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_capsh_payloads(",
+    "fn extract_start_stop_daemon_payloads(",
+    "fn extract_ltrace_payloads(",
+    '"--shell="',
+    '"--startas"',
+    '"--pidof"',
+    "StartStopOptKind::NonExec",
+    '"pnugcsrdNPIkOR"',
+    '"aAdDeFlnopsuwx"',
+    '"hV"',
+):
+    if needle not in exec_wrappers_extra:
+        errors.append(f"src/confirm_gate_exec_wrappers_extra.rs missing `{needle}`")
+
+if "fn beta57_capsh_start_stop_daemon_and_ltrace_wrappers_classified()" not in exec_tests_ext:
+    errors.append("src/confirm_gate_exec_wrapper_ext_tests.rs missing `beta57_capsh_start_stop_daemon_and_ltrace_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_extra split ({len(exec_wrappers_ext.splitlines())}/800L ext / "
+    f"{len(exec_wrappers_extra.splitlines())}/800L extra / "
+    f"{len(exec_tests_ext.splitlines())}/800L ext_tests) + capsh/start-stop-daemon/ltrace hardened"
+)
+PY
+)"; then
+  pass "102/102: Modular confirm_gate_exec_wrappers_extra & capsh/start-stop-daemon/ltrace ($EXEC_WRAPPERS_102_OUT)"
+else
+  fail "102/102: Modular confirm_gate_exec_wrappers_extra & capsh/start-stop-daemon/ltrace check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 101 guardrails PASSED."
+echo "All 102 guardrails PASSED."
 

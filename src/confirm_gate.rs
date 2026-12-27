@@ -407,6 +407,8 @@ mod desktop;
 mod exec_wrappers;
 #[path = "confirm_gate_exec_wrappers_ext.rs"]
 mod exec_wrappers_ext;
+#[path = "confirm_gate_exec_wrappers_extra.rs"]
+mod exec_wrappers_extra;
 #[path = "confirm_gate_wrappers.rs"]
 mod wrappers;
 pub use classifier::classify_scoped_high_risk;

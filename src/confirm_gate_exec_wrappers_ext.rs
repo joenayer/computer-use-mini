@@ -203,7 +203,7 @@ pub(super) fn extract_runuser_payloads(args: &[String], payloads: &mut Vec<Strin
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PosixWrapperLongOptKind {
+pub(super) enum PosixWrapperLongOptKind {
     TakesValue,
     OutputPipe,
     ExecValue,
@@ -227,7 +227,7 @@ fn push_exec_value_payload(val: &str, payloads: &mut Vec<String>) {
     }
 }
 
-fn scan_posix_wrapper_payloads(
+pub(super) fn scan_posix_wrapper_payloads(
     args: &[String],
     long_opts: &[(&str, PosixWrapperLongOptKind)],
     short_value_chars: &str,
