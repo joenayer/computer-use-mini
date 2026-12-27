@@ -379,6 +379,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "arch" => {
             super::exec_wrappers_extra::extract_arch_payloads(args, &mut payloads);
         }
+        "flatpak-spawn" => {
+            super::exec_wrappers_extra::extract_flatpak_spawn_payloads(args, &mut payloads);
+        }
+        "valgrind" => {
+            super::exec_wrappers_extra::extract_valgrind_payloads(args, &mut payloads);
+        }
+        "firejail" => {
+            super::exec_wrappers_extra::extract_firejail_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
