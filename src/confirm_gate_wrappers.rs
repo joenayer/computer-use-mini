@@ -280,6 +280,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "busybox" => {
             super::exec_wrappers_ext::extract_busybox_payloads(args, &mut payloads);
         }
+        "systemd-inhibit" => {
+            super::exec_wrappers_ext::extract_systemd_inhibit_payloads(args, &mut payloads);
+        }
+        "aa-exec" => {
+            super::exec_wrappers_ext::extract_aa_exec_payloads(args, &mut payloads);
+        }
+        "fakeroot" => {
+            super::exec_wrappers_ext::extract_fakeroot_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

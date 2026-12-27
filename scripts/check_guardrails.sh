@@ -5398,9 +5398,78 @@ else
   fail "97/97: Modular confirm_gate_exec_wrappers_ext & strace/systemd-run/busybox wrappers check failed"
 fi
 
+# 98. Beta 53: systemd-inhibit, aa-exec & fakeroot wrapper hardening + 800 LOC ceiling
+if EXEC_WRAPPERS_98_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_ext = pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
+exec_tests = pathlib.Path("src/confirm_gate_exec_wrapper_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_ext.rs", exec_wrappers_ext),
+    ("src/confirm_gate_exec_wrapper_tests.rs", exec_tests),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"systemd-inhibit" =>',
+    '"aa-exec" =>',
+    '"fakeroot" =>',
+    "super::exec_wrappers_ext::extract_systemd_inhibit_payloads(",
+    "super::exec_wrappers_ext::extract_aa_exec_payloads(",
+    "super::exec_wrappers_ext::extract_fakeroot_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_systemd_inhibit_payloads(",
+    "fn extract_aa_exec_payloads(",
+    "fn extract_fakeroot_payloads(",
+    "fn push_exec_value_payload(",
+    "PosixWrapperLongOptKind::ExecValue",
+    "SYSTEMD_INHIBIT_LONG_OPTS",
+    "AA_EXEC_LONG_OPTS",
+    "FAKEROOT_LONG_OPTS",
+    '"--json"',
+    '"--no-ask-password"',
+    '"--signal"',
+    '"--what"',
+    '"--mode"',
+    '"--profile"',
+    '"--namespace"',
+    '"--faked"',
+    '"--fd-base"',
+):
+    if needle not in exec_wrappers_ext:
+        errors.append(f"src/confirm_gate_exec_wrappers_ext.rs missing `{needle}`")
+
+if "fn beta53_systemd_inhibit_aa_exec_and_fakeroot_wrappers_classified()" not in exec_tests:
+    errors.append("src/confirm_gate_exec_wrapper_tests.rs missing `beta53_systemd_inhibit_aa_exec_and_fakeroot_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"systemd-inhibit/aa-exec/fakeroot hardened "
+    f"({len(exec_wrappers_ext.splitlines())}/800L ext / {len(exec_tests.splitlines())}/800L tests)"
+)
+PY
+)"; then
+  pass "98/98: systemd-inhibit, aa-exec & fakeroot wrappers ($EXEC_WRAPPERS_98_OUT)"
+else
+  fail "98/98: systemd-inhibit, aa-exec & fakeroot wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 97 guardrails PASSED."
+echo "All 98 guardrails PASSED."
 

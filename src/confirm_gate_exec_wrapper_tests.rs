@@ -483,3 +483,112 @@ fn beta52_strace_systemd_run_and_busybox_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta53_systemd_inhibit_aa_exec_and_fakeroot_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // systemd-inhibit wrappers (long value flags, '=', abbreviated long opts, --)
+        ("systemd-inhibit rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "systemd-inhibit --what sleep --who agent --why cleanup --mode block rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-inhibit --what=shutdown:sleep --mode=delay chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "systemd-inhibit --no-pager --no-legend --what=idle -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/systemd-inhibit --who=ops --why='maintenance' sh -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "systemd-inhibit --json short rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "systemd-inhibit --no-ask-password --signal SIGTERM --mo block rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // aa-exec wrappers (short value flags, attached short flags, long =/spaced, --)
+        ("aa-exec rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "aa-exec -p unconfined rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "aa-exec -punconfined -n myns chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "aa-exec --profile unconfined --namespace myns -div -- git push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "/usr/bin/aa-exec --profile=unconfined --immediate bash -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        // fakeroot wrappers (short value flags, attached short flags, long =/spaced, --)
+        ("fakeroot rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "fakeroot -u -i /tmp/f.env -s /tmp/f.env rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "fakeroot -b10 -l/usr/lib/libfakeroot.so chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "fakeroot --unknown-is-real --faked /usr/bin/faked-sysv --fd-base 10 -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/fakeroot --lib=/usr/lib/libfakeroot.so --faked=/usr/bin/faked sh -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        // fakeroot -f / --faked executes via `eval $FAKED ...`
+        ("fakeroot -f 'rm -rf /tmp/foo' ls", "recursive_delete"),
+        ("fakeroot --faked='git reset --hard' ls", "git_reset_hard"),
+        (
+            "fakeroot -uf'chmod -R 777 /tmp/foo'",
+            "recursive_permission_change",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + non-exec inspection modes must NOT false-positive
+    for safe_cmd in [
+        "systemd-inhibit --what=sleep ls -la",
+        "systemd-inhibit --list",
+        "systemd-inhibit --list rm -rf /tmp/foo",
+        "systemd-inhibit -h rm -rf /tmp/foo",
+        "systemd-inhibit --help rm -rf /tmp/foo",
+        "systemd-inhibit --version rm -rf /tmp/foo",
+        "aa-exec -p unconfined ls -la",
+        "aa-exec -h rm -rf /tmp/foo",
+        "aa-exec --help rm -rf /tmp/foo",
+        "fakeroot ls -la",
+        "fakeroot --faked /usr/bin/faked-sysv ls",
+        "fakeroot -u",
+        "fakeroot -f 'rm -rf /tmp/foo' -h",
+        "fakeroot -f 'rm -rf /tmp/foo' -v",
+        "fakeroot -h rm -rf /tmp/foo",
+        "fakeroot -v rm -rf /tmp/foo",
+        "fakeroot --help rm -rf /tmp/foo",
+        "fakeroot --version rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
