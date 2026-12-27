@@ -6122,9 +6122,82 @@ else
   fail "108/108: flatpak-spawn, valgrind & firejail wrappers check failed"
 fi
 
+# 109. Confirm Gate: modular confirm_gate_exec_wrappers_more split + watchexec & proot wrappers
+if EXEC_WRAPPERS_109_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_extra = pathlib.Path("src/confirm_gate_exec_wrappers_extra.rs").read_text(encoding="utf-8")
+exec_wrappers_more = pathlib.Path("src/confirm_gate_exec_wrappers_more.rs").read_text(encoding="utf-8")
+exec_tests_extra = pathlib.Path("src/confirm_gate_exec_wrapper_extra_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_more.rs"]',
+    "mod exec_wrappers_more;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_extra.rs", exec_wrappers_extra),
+    ("src/confirm_gate_exec_wrappers_more.rs", exec_wrappers_more),
+    ("src/confirm_gate_exec_wrapper_extra_tests.rs", exec_tests_extra),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"watchexec" =>',
+    "super::exec_wrappers_more::extract_watchexec_payloads(",
+    '"proot" =>',
+    "super::exec_wrappers_more::extract_proot_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_watchexec_payloads(",
+    "fn scan_watchexec_from(",
+    "fn extract_proot_payloads(",
+    "OPTIONAL_VALUE_LONG_OPTS",
+    "PROOT_LONG_OPTS",
+    '"rbmqwvkipRS"',
+    "args.first().is_some_and(|a| a.starts_with('@'))",
+    'strip_prefix("--shell=")',
+    'arg == "--shell"',
+    'shell_val == "none"',
+    '"--only-emit-events"',
+):
+    if needle not in exec_wrappers_more:
+        errors.append(f"src/confirm_gate_exec_wrappers_more.rs missing `{needle}`")
+
+if "fn guardrail_109_watchexec_and_proot_wrappers_classified()" not in exec_tests_extra:
+    errors.append("src/confirm_gate_exec_wrapper_extra_tests.rs missing `guardrail_109_watchexec_and_proot_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_more split ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_extra.splitlines())}/800L extra / "
+    f"{len(exec_wrappers_more.splitlines())}/800L more / "
+    f"{len(exec_tests_extra.splitlines())}/800L extra_tests) + watchexec/proot hardened"
+)
+PY
+)"; then
+  pass "109/109: Modular confirm_gate_exec_wrappers_more & watchexec/proot wrappers ($EXEC_WRAPPERS_109_OUT)"
+else
+  fail "109/109: Modular confirm_gate_exec_wrappers_more & watchexec/proot wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 108 guardrails PASSED."
+echo "All 109 guardrails PASSED."
 

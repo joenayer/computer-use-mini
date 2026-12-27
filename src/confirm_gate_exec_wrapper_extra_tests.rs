@@ -133,3 +133,140 @@ fn guardrail_108_flatpak_spawn_valgrind_and_firejail_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_109_watchexec_and_proot_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // watchexec (file-watch exec wrapper; shell-by-default unless -n / --shell=none)
+        ("watchexec rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "watchexec -w src -e rs -d 500ms -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "watchexec -r -c -p 'echo ok && rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "watchexec -n -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "watchexec -rn --shell bash 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "watchexec --shell=none --shell=/bin/sh 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "watchexec --shell none --shell /bin/sh 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        // Strict lowercase "none" fails closed on uppercase/mixed-case --shell values
+        ("watchexec --shell=NONE 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("watchexec --shell None 'rm -rf /tmp/foo'", "recursive_delete"),
+        // @argfile, attached short values, optional-value = and space-separated flags
+        ("watchexec @/tmp/watch.args rm -rf /tmp/foo", "recursive_delete"),
+        ("watchexec -wsrc -ers rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "watchexec -c=reset --poll=100ms --log-file=/tmp/x rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "watchexec -n --poll 500ms rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "watchexec -n --force-poll 500ms -w src chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "watchexec -n --log-file /tmp/wx.log rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("watchexec -n -c reset rm -rf /tmp/foo", "recursive_delete"),
+        ("watchexec -n -N start git reset --hard", "git_reset_hard"),
+        ("watchexec -n -c rm -rf /tmp/foo", "recursive_delete"),
+        ("watchexec -n --poll rm -rf /tmp/foo", "recursive_delete"),
+        ("watchexec -n -N rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/watchexec -E FOO=bar --workdir /tmp --timeout 10s --delay-run 1s --stop-signal TERM --stop-timeout 5s --wrap-process=group --emit-events-to stdio --fs-events create -f '*.rs' -i target -F /tmp/watch.list -W /tmp/dir -o restart -s HUP --color never -- git push --force origin main",
+            "git_force_push",
+        ),
+        // proot (rootless chroot/bind-mount exec wrapper)
+        ("proot rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "proot -r/mnt/rootfs -b/tmp:/tmp rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "proot -r /mnt/rootfs -b /tmp:/tmp -w / -0 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "proot -v 1 -k 5.15.0 -i 0:0 -p 8080:80 -q qemu-arm -n git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/proot -R /mnt/rootfs --pwd=/tmp --bind=/var:/var -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "proot -S /mnt/rootfs --kernel-release=6.1.0 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // Nested wrapper chain
+        (
+            "watchexec -w src proot -0 -r /mnt/rootfs rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec + missing-operand forms must NOT false-positive
+    for safe_cmd in [
+        "watchexec",
+        "watchexec -w",
+        "watchexec --shell",
+        "watchexec -w src",
+        "watchexec -w src ls -la",
+        "watchexec -n --poll 500ms ls -la",
+        "watchexec -n -c reset ls -la",
+        "watchexec -n 'rm -rf /tmp/foo'",
+        "watchexec -nEFOO=bar 'rm -rf /tmp/foo'",
+        "watchexec --shell=none 'rm -rf /tmp/foo'",
+        "watchexec --shell none 'rm -rf /tmp/foo'",
+        "watchexec --shell=/bin/sh -n 'rm -rf /tmp/foo'",
+        "watchexec -h rm -rf /tmp/foo",
+        "watchexec --help rm -rf /tmp/foo",
+        "watchexec -V rm -rf /tmp/foo",
+        "watchexec --version rm -rf /tmp/foo",
+        "watchexec --manual rm -rf /tmp/foo",
+        "watchexec --completions bash rm -rf /tmp/foo",
+        "watchexec --completions=zsh rm -rf /tmp/foo",
+        "watchexec --only-emit-events rm -rf /tmp/foo",
+        "proot",
+        "proot -r",
+        "proot -r /mnt/rootfs",
+        "proot -r /mnt/rootfs ls -la",
+        "proot -v 1 ls -la",
+        "proot -h rm -rf /tmp/foo",
+        "proot --help rm -rf /tmp/foo",
+        "proot --usage rm -rf /tmp/foo",
+        "proot -V rm -rf /tmp/foo",
+        "proot --version rm -rf /tmp/foo",
+        "proot --about rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
