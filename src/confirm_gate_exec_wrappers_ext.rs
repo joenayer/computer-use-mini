@@ -1,6 +1,7 @@
-//! Extended exec-wrapper payload extractors (`watch`, `runuser`, `strace`,
-//! `systemd-run`, and `busybox`) split from `confirm_gate_exec_wrappers.rs`
-//! to keep every Confirm Gate module compact and well below the 800-LOC ceiling.
+//! Extended POSIX exec-wrapper payload extractors (`watch`, `runuser`, `strace`,
+//! `systemd-run`, `busybox`, `systemd-inhibit`, `aa-exec`, and `fakeroot`) split
+//! from `confirm_gate_exec_wrappers.rs` to keep every Confirm Gate module compact
+//! and well below the 800-LOC ceiling.
 
 use super::classifier::match_long_opt;
 use super::wrappers::quote_shell_argv;
@@ -204,6 +205,7 @@ pub(super) fn extract_runuser_payloads(args: &[String], payloads: &mut Vec<Strin
 enum PosixWrapperLongOptKind {
     TakesValue,
     OutputPipe,
+    ExecValue,
     NonExec,
     Other,
 }
@@ -217,16 +219,24 @@ fn push_pipe_payload(val: &str, payloads: &mut Vec<String>) {
     }
 }
 
+fn push_exec_value_payload(val: &str, payloads: &mut Vec<String>) {
+    let trimmed = val.trim();
+    if !trimmed.is_empty() {
+        payloads.push(trimmed.to_string());
+    }
+}
+
 fn scan_posix_wrapper_payloads(
     args: &[String],
     long_opts: &[(&str, PosixWrapperLongOptKind)],
     short_value_chars: &str,
     short_non_exec_chars: &str,
     output_pipe_short: Option<char>,
+    exec_value_short: Option<char>,
     payloads: &mut Vec<String>,
 ) {
     let mut i = 0usize;
-    let mut pipe_payloads = Vec::new();
+    let mut extra_payloads = Vec::new();
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "--" {
@@ -238,8 +248,14 @@ fn scan_posix_wrapper_payloads(
         }
         if arg.starts_with("--") {
             if let Some((opt, val)) = arg.split_once('=') {
-                if match_long_opt(opt, long_opts) == Some(PosixWrapperLongOptKind::OutputPipe) {
-                    push_pipe_payload(val, &mut pipe_payloads);
+                match match_long_opt(opt, long_opts) {
+                    Some(PosixWrapperLongOptKind::OutputPipe) => {
+                        push_pipe_payload(val, &mut extra_payloads);
+                    }
+                    Some(PosixWrapperLongOptKind::ExecValue) => {
+                        push_exec_value_payload(val, &mut extra_payloads);
+                    }
+                    _ => {}
                 }
                 i += 1;
                 continue;
@@ -248,7 +264,13 @@ fn scan_posix_wrapper_payloads(
                 PosixWrapperLongOptKind::NonExec => return,
                 PosixWrapperLongOptKind::OutputPipe => {
                     if let Some(val) = args.get(i + 1) {
-                        push_pipe_payload(val, &mut pipe_payloads);
+                        push_pipe_payload(val, &mut extra_payloads);
+                    }
+                    i += 2;
+                }
+                PosixWrapperLongOptKind::ExecValue => {
+                    if let Some(val) = args.get(i + 1) {
+                        push_exec_value_payload(val, &mut extra_payloads);
                     }
                     i += 2;
                 }
@@ -266,10 +288,22 @@ fn scan_posix_wrapper_payloads(
             if output_pipe_short == Some(ch) {
                 let rest = &arg[1 + byte_idx + ch.len_utf8()..];
                 if !rest.is_empty() {
-                    push_pipe_payload(rest, &mut pipe_payloads);
+                    push_pipe_payload(rest, &mut extra_payloads);
                 } else {
                     if let Some(val) = args.get(i + 1) {
-                        push_pipe_payload(val, &mut pipe_payloads);
+                        push_pipe_payload(val, &mut extra_payloads);
+                    }
+                    takes_next = true;
+                }
+                break;
+            }
+            if exec_value_short == Some(ch) {
+                let rest = &arg[1 + byte_idx + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    push_exec_value_payload(rest, &mut extra_payloads);
+                } else {
+                    if let Some(val) = args.get(i + 1) {
+                        push_exec_value_payload(val, &mut extra_payloads);
                     }
                     takes_next = true;
                 }
@@ -282,7 +316,7 @@ fn scan_posix_wrapper_payloads(
         }
         i += if takes_next { 2 } else { 1 };
     }
-    payloads.extend(pipe_payloads);
+    payloads.extend(extra_payloads);
     if i < args.len() {
         payloads.push(quote_shell_argv(&args[i..]));
     }
@@ -360,6 +394,7 @@ pub(super) fn extract_strace_payloads(args: &[String], payloads: &mut Vec<String
         "abeEIoOpPsSuUX",
         "hV",
         Some('o'),
+        None,
         payloads,
     );
 }
@@ -414,7 +449,15 @@ pub(super) fn extract_systemd_run_payloads(args: &[String], payloads: &mut Vec<S
         ("--wait", PosixWrapperLongOptKind::Other),
         ("--working-directory", PosixWrapperLongOptKind::TakesValue),
     ];
-    scan_posix_wrapper_payloads(args, SYSTEMD_RUN_LONG_OPTS, "HMEpu", "h", None, payloads);
+    scan_posix_wrapper_payloads(
+        args,
+        SYSTEMD_RUN_LONG_OPTS,
+        "HMEpu",
+        "h",
+        None,
+        None,
+        payloads,
+    );
 }
 
 pub(super) fn extract_busybox_payloads(args: &[String], payloads: &mut Vec<String>) {
@@ -423,4 +466,67 @@ pub(super) fn extract_busybox_payloads(args: &[String], payloads: &mut Vec<Strin
     if args.first().is_some_and(|a| !a.starts_with('-')) {
         payloads.push(quote_shell_argv(args));
     }
+}
+
+pub(super) fn extract_systemd_inhibit_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Compiled systemd-inhibit v255–v263 optstring: `+h`
+    // `--list` prints active inhibitors and does not execute COMMAND.
+    const SYSTEMD_INHIBIT_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--json", PosixWrapperLongOptKind::TakesValue),
+        ("--list", PosixWrapperLongOptKind::NonExec),
+        ("--mode", PosixWrapperLongOptKind::TakesValue),
+        ("--no-ask-password", PosixWrapperLongOptKind::Other),
+        ("--no-legend", PosixWrapperLongOptKind::Other),
+        ("--no-pager", PosixWrapperLongOptKind::Other),
+        ("--signal", PosixWrapperLongOptKind::TakesValue),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+        ("--what", PosixWrapperLongOptKind::TakesValue),
+        ("--who", PosixWrapperLongOptKind::TakesValue),
+        ("--why", PosixWrapperLongOptKind::TakesValue),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        SYSTEMD_INHIBIT_LONG_OPTS,
+        "",
+        "h",
+        None,
+        None,
+        payloads,
+    );
+}
+
+pub(super) fn extract_aa_exec_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // AppArmor aa-exec optstring: `+p:n:divh`
+    const AA_EXEC_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--debug", PosixWrapperLongOptKind::Other),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--immediate", PosixWrapperLongOptKind::Other),
+        ("--namespace", PosixWrapperLongOptKind::TakesValue),
+        ("--profile", PosixWrapperLongOptKind::TakesValue),
+        ("--verbose", PosixWrapperLongOptKind::Other),
+    ];
+    scan_posix_wrapper_payloads(args, AA_EXEC_LONG_OPTS, "pn", "h", None, None, payloads);
+}
+
+pub(super) fn extract_fakeroot_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // GNU/Debian fakeroot getopt: `+l:f:i:s:ub:vh`
+    // `-f`/`--faked` is executed via `eval $FAKED ...` in /usr/bin/fakeroot.
+    const FAKEROOT_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--faked", PosixWrapperLongOptKind::ExecValue),
+        ("--fd-base", PosixWrapperLongOptKind::TakesValue),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--lib", PosixWrapperLongOptKind::TakesValue),
+        ("--unknown-is-real", PosixWrapperLongOptKind::Other),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        FAKEROOT_LONG_OPTS,
+        "lisb",
+        "hv",
+        None,
+        Some('f'),
+        payloads,
+    );
 }
