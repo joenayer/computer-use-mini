@@ -28,6 +28,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "s6-envdir" => extract_s6_envdir_payloads(args, payloads),
         "s6-envuidgid" => extract_s6_envuidgid_payloads(args, payloads),
         "s6-fghack" => extract_s6_fghack_payloads(args, payloads),
+        "s6-ipcclient" => extract_s6_ipcclient_payloads(args, payloads),
+        "s6-sudod" => extract_s6_sudod_payloads(args, payloads),
+        "s6-notifyoncheck" => extract_s6_notifyoncheck_payloads(args, payloads),
         _ => {}
     }
 }
@@ -464,6 +467,10 @@ fn extract_s6_envdir_payloads(args: &[String], payloads: &mut Vec<String>) {
         if !arg.starts_with('-') || arg == "-" {
             break;
         }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
         let mut chars = arg[1..].chars().peekable();
         let mut takes_next = false;
         while let Some(ch) = chars.next() {
@@ -492,6 +499,10 @@ fn extract_s6_envuidgid_payloads(args: &[String], payloads: &mut Vec<String>) {
         if !arg.starts_with('-') || arg == "-" {
             break;
         }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
         let mut chars = arg[1..].chars().peekable();
         let mut takes_next = false;
         while let Some(ch) = chars.next() {
@@ -512,5 +523,88 @@ fn extract_s6_fghack_payloads(args: &[String], payloads: &mut Vec<String>) {
     // Takes no options; `args[0..]` is `prog...`.
     if !args.is_empty() {
         payloads.push(quote_shell_argv(args));
+    }
+}
+
+fn extract_s6_ipcclient_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ipcclient(8): `s6-ipcclient [-q|-Q|-v] [-p localpath] [-l localname] path prog...`
+    // `-p` and `-l` take an option argument; first positional is `path`, rest is `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if matches!(ch, 'p' | 'l') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i + 1 < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_s6_sudod_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-sudod(8): `s6-sudod [-0] [-1] [-2] [-d] [-t timeout] [sargv...]`
+    // Only `-t` takes an option argument; remaining tokens are `sargv...`.
+    scan_posix_wrapper_payloads(args, &[], "t", "", None, None, payloads);
+}
+
+fn extract_s6_notifyoncheck_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-notifyoncheck(8):
+    // `s6-notifyoncheck [-d] [-3 notiffd] [-s ms] [-T ms] [-t ms] [-w ms] [-n n] [-c checkprog] prog...`
+    // `-c` passes an execlineb command string to run as the readiness probe; classify both `-c` and `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((byte_idx, ch)) = chars.next() {
+            if ch == 'c' {
+                let rest = &arg[1 + byte_idx + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    payloads.push(rest.to_string());
+                } else {
+                    if let Some(next) = args.get(i + 1) {
+                        payloads.push(next.clone());
+                    }
+                    takes_next = true;
+                }
+                break;
+            }
+            if matches!(ch, '3' | 's' | 'T' | 't' | 'w' | 'n') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
     }
 }
