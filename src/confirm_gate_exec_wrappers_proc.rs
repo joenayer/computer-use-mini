@@ -34,6 +34,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "s6-ipcserverd" => extract_s6_ipcserverd_payloads(args, payloads),
         "s6-ipcserver-socketbinder" => extract_s6_ipcserver_socketbinder_payloads(args, payloads),
         "s6-ipcserver-access" => extract_s6_ipcserver_access_payloads(args, payloads),
+        "s6-ipcserver" => extract_s6_ipcserver_payloads(args, payloads),
+        "s6-svlisten1" => extract_s6_svlisten1_payloads(args, payloads),
+        "s6-ftrig-listen1" => extract_s6_ftrig_listen1_payloads(args, payloads),
         _ => {}
     }
 }
@@ -656,4 +659,55 @@ fn extract_s6_ipcserver_access_payloads(args: &[String], payloads: &mut Vec<Stri
     // `s6-ipcserver-access [-v verbosity] [-E|-e] [-l localname] [-i rulesdir | -x rulesfile] prog...`
     // `-v`, `-l`, `-i`, and `-x` take an option argument; remaining tokens are `prog...`.
     scan_posix_wrapper_payloads(args, &[], "vlix", "", None, None, payloads);
+}
+
+fn scan_s6_positional_wrapper_payloads(
+    args: &[String],
+    arg_opts: &str,
+    skip_positionals: usize,
+    payloads: &mut Vec<String>,
+) {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if arg_opts.contains(ch) {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i.saturating_add(skip_positionals) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + skip_positionals..]));
+    }
+}
+
+fn extract_s6_ipcserver_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ipcserver(8):
+    // `s6-ipcserver [-1] [-q|-Q|-v] [-d|-D] [-P|-p] [-a perms] [-c maxconn] [-C localmaxconn] [-b backlog] [-G gidlist] [-g gid] [-u uid] [-U] path prog...`
+    scan_s6_positional_wrapper_payloads(args, "acCbGgu", 1, payloads);
+}
+
+fn extract_s6_svlisten1_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-svlisten1(8): `s6-svlisten1 [-U|-u|-D|-d|-r|-R] [-t timeout] servicedir prog...`
+    scan_s6_positional_wrapper_payloads(args, "t", 1, payloads);
+}
+
+fn extract_s6_ftrig_listen1_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ftrig-listen1(8): `s6-ftrig-listen1 [-t timeout] fifodir regexp prog...`
+    scan_s6_positional_wrapper_payloads(args, "t", 2, payloads);
 }

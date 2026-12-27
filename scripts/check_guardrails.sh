@@ -4919,6 +4919,8 @@ classifier = (
     pathlib.Path("src/confirm_gate_classifier.rs").read_text(encoding="utf-8")
     + "\n"
     + pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+    + "\n"
+    + pathlib.Path("src/confirm_gate_shell_helpers.rs").read_text(encoding="utf-8")
 )
 confirm_tests = (
     pathlib.Path("src/confirm_gate_tests.rs").read_text(encoding="utf-8")
@@ -6957,9 +6959,90 @@ else
   fail "121/121: Confirm Gate s6-ipcserverd, s6-ipcserver-socketbinder & s6-ipcserver-access wrappers check failed"
 fi
 
+# 122. Confirm Gate: modular shell_helpers split + s6-ipcserver, s6-svlisten1 & s6-ftrig-listen1 wrappers
+if EXEC_WRAPPERS_122_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+shell_helpers = pathlib.Path("src/confirm_gate_shell_helpers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+if '#[path = "confirm_gate_shell_helpers.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_shell_helpers.rs"]`')
+
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 640:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 640 LOC post-split ceiling ({wrappers_loc} LOC)")
+
+shell_helpers_loc = len(shell_helpers.splitlines())
+if shell_helpers_loc > 200:
+    errors.append(f"src/confirm_gate_shell_helpers.rs exceeded 200 LOC ceiling ({shell_helpers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("s6-ipcserver" | "s6-svlisten1" | "s6-ftrig-listen1") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-ipcserver` / `s6-svlisten1` / `s6-ftrig-listen1` arm")
+
+for needle in (
+    '"s6-ipcserver" => extract_s6_ipcserver_payloads(args, payloads),',
+    '"s6-svlisten1" => extract_s6_svlisten1_payloads(args, payloads),',
+    '"s6-ftrig-listen1" => extract_s6_ftrig_listen1_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn scan_s6_positional_wrapper_payloads(", ("if i.saturating_add(skip_positionals) < args.len() {",)),
+    ("fn extract_s6_ipcserver_payloads(", ('scan_s6_positional_wrapper_payloads(args, "acCbGgu", 1, payloads);',)),
+    ("fn extract_s6_svlisten1_payloads(", ('scan_s6_positional_wrapper_payloads(args, "t", 1, payloads);',)),
+    ("fn extract_s6_ftrig_listen1_payloads(", ('scan_s6_positional_wrapper_payloads(args, "t", 2, payloads);',)),
+):
+    body = fn_body(exec_wrappers_proc, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_proc.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_122_s6_ipcserver_svlisten1_and_ftrig_listen1_wrappers_classified()" not in exec_tests_proc:
+    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_122_s6_ipcserver_svlisten1_and_ftrig_listen1_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"shell_helpers split ({wrappers_loc}/640L wrappers / {shell_helpers_loc}/200L shell_helpers / "
+    f"{len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_proc.splitlines())}/800L proc_tests) + s6-ipcserver/svlisten1/ftrig-listen1 hardened"
+)
+PY
+)"; then
+  pass "122/122: Confirm Gate shell_helpers split + s6-ipcserver/svlisten1/ftrig-listen1 ($EXEC_WRAPPERS_122_OUT)"
+else
+  fail "122/122: Confirm Gate shell_helpers split + s6-ipcserver/svlisten1/ftrig-listen1 check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 121 guardrails PASSED."
+echo "All 122 guardrails PASSED."
 

@@ -102,103 +102,13 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
             }
         }
         "pwsh" | "powershell" => {
-            const VALUE_FLAGS: &[&str] = &[
-                "executionpolicy",
-                "ep",
-                "windowstyle",
-                "w",
-                "inputformat",
-                "if",
-                "outputformat",
-                "of",
-                "version",
-                "v",
-                "workingdirectory",
-                "wd",
-                "configurationname",
-                "config",
-                "settingsfile",
-            ];
-            let mut i = 0usize;
-            while i < args.len() {
-                let lc = args[i].to_ascii_lowercase();
-                let is_flag = lc.starts_with('-') || lc.starts_with('/');
-                let flag = lc.trim_start_matches(['-', '/']);
-                if is_flag && VALUE_FLAGS.contains(&flag) {
-                    i += 2;
-                    continue;
-                }
-                if is_flag && matches!(flag, "f" | "file") {
-                    break;
-                }
-                if is_flag
-                    && (flag == "c"
-                        || flag == "cmd"
-                        || (flag.len() >= 2 && "command".starts_with(flag)))
-                {
-                    let rest = &args[i + 1..];
-                    if !rest.is_empty() {
-                        payloads.push(rest.join(" "));
-                    }
-                    break;
-                }
-                i += 1;
-            }
+            super::shell_helpers::extract_pwsh_payloads(args, &mut payloads);
         }
         "cmd" => {
-            for (i, arg) in args.iter().enumerate() {
-                let lc = arg.to_ascii_lowercase();
-                if matches!(lc.as_str(), "/c" | "/k" | "-c" | "-k") {
-                    let rest = &args[i + 1..];
-                    if !rest.is_empty() {
-                        payloads.push(rest.join(" "));
-                    }
-                    break;
-                }
-                if (lc.starts_with("/c") || lc.starts_with("/k")) && arg.len() > 2 {
-                    let mut parts = vec![arg[2..].to_string()];
-                    parts.extend(args[i + 1..].iter().cloned());
-                    payloads.push(parts.join(" "));
-                    break;
-                }
-            }
+            super::shell_helpers::extract_cmd_payloads(args, &mut payloads);
         }
         "xargs" => {
-            let mut i = 0usize;
-            while i < args.len() {
-                let arg = args[i].as_str();
-                if arg == "--" {
-                    i += 1;
-                    break;
-                }
-                if xargs_long_opt_takes_value(arg) {
-                    i += 2;
-                    continue;
-                }
-                if arg.starts_with("--") {
-                    i += 1;
-                    continue;
-                }
-                if arg.starts_with('-') && arg.len() > 1 {
-                    let mut chars = arg[1..].chars().peekable();
-                    let mut takes_next = false;
-                    while let Some(ch) = chars.next() {
-                        if "ILnPsEdaJRS".contains(ch) {
-                            takes_next = chars.peek().is_none();
-                            break;
-                        }
-                        if "eil".contains(ch) {
-                            break;
-                        }
-                    }
-                    i += if takes_next { 2 } else { 1 };
-                    continue;
-                }
-                break;
-            }
-            if i < args.len() {
-                payloads.push(quote_shell_argv(&args[i..]));
-            }
+            super::shell_helpers::extract_xargs_payloads(args, &mut payloads);
         }
         "env" => {
             extract_env_split_string_payloads(args, &mut payloads);
@@ -353,6 +263,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
             super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
         }
         wrapper @ ("s6-ipcserverd" | "s6-ipcserver-socketbinder" | "s6-ipcserver-access") => {
+            super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
+        }
+        wrapper @ ("s6-ipcserver" | "s6-svlisten1" | "s6-ftrig-listen1") => {
             super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
         }
         "find" => {
@@ -548,7 +461,7 @@ fn extract_flag_c_wrapper_payloads(
     }
 }
 
-fn xargs_long_opt_takes_value(arg: &str) -> bool {
+pub(super) fn xargs_long_opt_takes_value(arg: &str) -> bool {
     if !arg.starts_with("--") || arg.len() <= 2 || arg.contains('=') {
         return false;
     }

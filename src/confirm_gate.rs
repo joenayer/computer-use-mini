@@ -417,6 +417,8 @@ mod exec_wrappers_more;
 mod exec_wrappers_proc;
 #[path = "confirm_gate_exec_wrappers_sys.rs"]
 mod exec_wrappers_sys;
+#[path = "confirm_gate_shell_helpers.rs"]
+mod shell_helpers;
 #[path = "confirm_gate_wrappers.rs"]
 mod wrappers;
 pub use classifier::classify_scoped_high_risk;
