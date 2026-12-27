@@ -6761,9 +6761,63 @@ else
   fail "118/118: Confirm Gate s6-softlimit, s6-setlock & s6-setuidgid wrappers check failed"
 fi
 
+# 119. Confirm Gate: s6-envdir, s6-envuidgid & s6-fghack exec wrappers
+if EXEC_WRAPPERS_119_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 720:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 720 LOC post-consolidation ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("s6-envdir" | "s6-envuidgid" | "s6-fghack") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-envdir` / `s6-envuidgid` / `s6-fghack` arm")
+
+for needle in (
+    "fn extract_s6_envdir_payloads(",
+    "if ch == 'c' {",
+    "fn extract_s6_envuidgid_payloads(",
+    "if ch == 'D' {",
+    "fn extract_s6_fghack_payloads(",
+    "if !args.is_empty() {",
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
+
+if "fn guardrail_119_s6_envdir_envuidgid_and_fghack_wrappers_classified()" not in exec_tests_proc:
+    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_119_s6_envdir_envuidgid_and_fghack_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_proc ({wrappers_loc}/720L wrappers / "
+    f"{len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_proc.splitlines())}/800L proc_tests) + s6-envdir/s6-envuidgid/s6-fghack hardened"
+)
+PY
+)"; then
+  pass "119/119: Confirm Gate s6-envdir, s6-envuidgid & s6-fghack wrappers ($EXEC_WRAPPERS_119_OUT)"
+else
+  fail "119/119: Confirm Gate s6-envdir, s6-envuidgid & s6-fghack wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 118 guardrails PASSED."
+echo "All 119 guardrails PASSED."
 

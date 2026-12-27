@@ -712,6 +712,7 @@ fn guardrail_118_s6_softlimit_setlock_and_setuidgid_wrappers_classified() {
 
     for safe_cmd in [
         "s6-softlimit",
+        "s6-softlimit -m",
         "s6-softlimit -m 1048576",
         "s6-softlimit -H -m 1048576 ls -la",
         "s6-softlimit -h -t 10 ls -la",
@@ -720,6 +721,7 @@ fn guardrail_118_s6_softlimit_setlock_and_setuidgid_wrappers_classified() {
         "s6-setlock -n -t 500 /tmp/a.lock",
         "s6-setlock -n -t 500 /tmp/a.lock ls -la",
         "s6-setlock -t",
+        "s6-setlock -t 500",
         "s6-setlock -d",
         "s6-setuidgid",
         "s6-setuidgid root",
