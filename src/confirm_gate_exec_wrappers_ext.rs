@@ -1,7 +1,7 @@
 //! Extended POSIX exec-wrapper payload extractors (`watch`, `runuser`, `strace`,
-//! `systemd-run`, `busybox`, `systemd-inhibit`, `aa-exec`, and `fakeroot`) split
-//! from `confirm_gate_exec_wrappers.rs` to keep every Confirm Gate module compact
-//! and well below the 800-LOC ceiling.
+//! `systemd-run`, `busybox`, `systemd-inhibit`, `aa-exec`, `fakeroot`, and
+//! `bwrap`) split from `confirm_gate_exec_wrappers.rs` to keep every Confirm
+//! Gate module compact and well below the 800-LOC ceiling.
 
 use super::classifier::match_long_opt;
 use super::wrappers::quote_shell_argv;
@@ -529,4 +529,44 @@ pub(super) fn extract_fakeroot_payloads(args: &[String], payloads: &mut Vec<Stri
         Some('f'),
         payloads,
     );
+}
+
+pub(super) fn extract_bwrap_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Bubblewrap (bwrap v0.9–v0.13+/main) uses exact `strcmp` option matching with
+    // 0-, 1-, 2-, and 3-argument long options (no short flags or `--opt=val`).
+    // Note: `--args FD` reads NUL-separated argv from an open file descriptor at
+    // runtime, so static argv inspection parses its 1-arg arity for trailing argv
+    // commands but cannot observe commands injected solely through `FD`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if matches!(arg, "--help" | "--version") {
+            return;
+        }
+        let arity = match arg {
+            "--overlay" => 3,
+            "--bind" | "--bind-try" | "--dev-bind" | "--dev-bind-try" | "--ro-bind"
+            | "--ro-bind-try" | "--bind-fd" | "--ro-bind-fd" | "--file" | "--bind-data"
+            | "--ro-bind-data" | "--symlink" | "--setenv" | "--chmod" => 2,
+            "--args" | "--argv0" | "--userns" | "--userns2" | "--pidns" | "--uid" | "--gid"
+            | "--hostname" | "--chdir" | "--unsetenv" | "--lock-file" | "--sync-fd"
+            | "--remount-ro" | "--exec-label" | "--file-label" | "--proc" | "--dev" | "--tmpfs"
+            | "--mqueue" | "--dir" | "--seccomp" | "--add-seccomp-fd" | "--block-fd"
+            | "--userns-block-fd" | "--info-fd" | "--json-status-fd" | "--cap-add"
+            | "--cap-drop" | "--perms" | "--size" | "--overlay-src" | "--tmp-overlay"
+            | "--ro-overlay" | "--umask" => 1,
+            _ => 0,
+        };
+        i += 1 + arity;
+    }
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
 }

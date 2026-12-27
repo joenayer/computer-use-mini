@@ -5467,9 +5467,67 @@ else
   fail "98/98: systemd-inhibit, aa-exec & fakeroot wrappers check failed"
 fi
 
+# 99. Beta 54: bubblewrap (bwrap) sandbox wrapper hardening + 800 LOC ceiling
+if EXEC_WRAPPERS_99_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_ext = pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
+exec_tests = pathlib.Path("src/confirm_gate_exec_wrapper_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_ext.rs", exec_wrappers_ext),
+    ("src/confirm_gate_exec_wrapper_tests.rs", exec_tests),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"bwrap" =>',
+    "super::exec_wrappers_ext::extract_bwrap_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_bwrap_payloads(",
+    '"--overlay"',
+    '"--ro-bind"',
+    '"--dev-bind"',
+    '"--setenv"',
+    '"--chmod"',
+    '"--overlay-src"',
+    '"--tmp-overlay"',
+    '"--ro-overlay"',
+    '"--umask"',
+):
+    if needle not in exec_wrappers_ext:
+        errors.append(f"src/confirm_gate_exec_wrappers_ext.rs missing `{needle}`")
+
+if "fn beta54_bwrap_wrapper_classified()" not in exec_tests:
+    errors.append("src/confirm_gate_exec_wrapper_tests.rs missing `beta54_bwrap_wrapper_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"bwrap hardened ({len(exec_wrappers_ext.splitlines())}/800L ext / "
+    f"{len(exec_tests.splitlines())}/800L tests)"
+)
+PY
+)"; then
+  pass "99/99: bubblewrap (bwrap) sandbox wrapper ($EXEC_WRAPPERS_99_OUT)"
+else
+  fail "99/99: bubblewrap (bwrap) sandbox wrapper check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 98 guardrails PASSED."
+echo "All 99 guardrails PASSED."
 
