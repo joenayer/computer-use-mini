@@ -2,6 +2,7 @@
 //! extractors (`ip netns/vrf exec`, `tmux`, `cgexec`, and future Guardrail
 //! #111+ wrappers) kept modularly below the 800-LOC Confirm Gate ceiling.
 
+use super::classifier::match_long_opt;
 use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
 use super::wrappers::quote_shell_argv;
 
@@ -328,6 +329,9 @@ pub(super) fn extract_sys_session_payloads(bin: &str, args: &[String], payloads:
         "screen" => extract_screen_payloads(args, payloads),
         "gpg-agent" => extract_gpg_agent_payloads(args, payloads),
         "dbus-launch" => extract_dbus_launch_payloads(args, payloads),
+        "systemd-cat" => extract_systemd_cat_payloads(args, payloads),
+        "dtach" => extract_dtach_payloads(args, payloads),
+        "rlwrap" => extract_rlwrap_payloads(args, payloads),
         _ => {}
     }
 }
@@ -597,4 +601,186 @@ pub(super) fn extract_dbus_launch_payloads(args: &[String], payloads: &mut Vec<S
         ("--version", PosixWrapperLongOptKind::NonExec),
     ];
     scan_posix_wrapper_payloads(args, DBUS_LAUNCH_LONG_OPTS, "", "h?", None, None, payloads);
+}
+
+pub(super) fn extract_systemd_cat_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // systemd-cat(1): `systemd-cat [OPTIONS...] [--] [COMMAND ...]`
+    const SYSTEMD_CAT_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--identifier", PosixWrapperLongOptKind::TakesValue),
+        ("--level-prefix", PosixWrapperLongOptKind::TakesValue),
+        ("--namespace", PosixWrapperLongOptKind::TakesValue),
+        ("--priority", PosixWrapperLongOptKind::TakesValue),
+        ("--stderr-priority", PosixWrapperLongOptKind::TakesValue),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(args, SYSTEMD_CAT_LONG_OPTS, "tp", "h", None, None, payloads);
+}
+
+pub(super) fn extract_dtach_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // dtach(1): `dtach -A|-c|-n|-N <socket> [options] [--] <command> [args...]`
+    // `-a <socket>` (attach) and `-p <socket>` (push) do NOT execute a command.
+    let mut i = 0usize;
+    let mut saw_exec_mode = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if matches!(arg, "-h" | "--help" | "-v" | "--version") {
+            return;
+        }
+        if arg.starts_with("--") {
+            i += 1;
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((_, ch)) = chars.next() {
+            match ch {
+                'h' | 'v' => return,
+                'a' | 'p' if !saw_exec_mode => return,
+                'A' | 'c' | 'n' | 'N' => {
+                    saw_exec_mode = true;
+                    takes_next = chars.peek().is_none();
+                    break;
+                }
+                'e' | 'r' => {
+                    takes_next = chars.peek().is_none();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+
+    if saw_exec_mode && i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+pub(super) fn extract_rlwrap_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // rlwrap(1): `rlwrap [options] [--] command [args...]`
+    // `-z`/`--filter` runs a filter command; `-a`/`-A`/`-m`/`-p` take optional
+    // attached args only (terminate short-option cluster without consuming next).
+    const RLWRAP_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--always-readline", PosixWrapperLongOptKind::Other),
+        ("--ansi-colour-aware", PosixWrapperLongOptKind::Other),
+        ("--break-chars", PosixWrapperLongOptKind::TakesValue),
+        ("--command-name", PosixWrapperLongOptKind::TakesValue),
+        ("--complete-filenames", PosixWrapperLongOptKind::Other),
+        (
+            "--extra-char-after-completion",
+            PosixWrapperLongOptKind::TakesValue,
+        ),
+        ("--file", PosixWrapperLongOptKind::TakesValue),
+        ("--filter", PosixWrapperLongOptKind::ExecValue),
+        ("--forget-matching", PosixWrapperLongOptKind::TakesValue),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--history-filename", PosixWrapperLongOptKind::TakesValue),
+        ("--history-no-dupes", PosixWrapperLongOptKind::TakesValue),
+        ("--histsize", PosixWrapperLongOptKind::TakesValue),
+        ("--logfile", PosixWrapperLongOptKind::TakesValue),
+        ("--multi-line", PosixWrapperLongOptKind::Other),
+        ("--multi-line-ext", PosixWrapperLongOptKind::TakesValue),
+        ("--no-warnings", PosixWrapperLongOptKind::Other),
+        ("--one-shot", PosixWrapperLongOptKind::Other),
+        ("--only-cook", PosixWrapperLongOptKind::TakesValue),
+        ("--pass-through", PosixWrapperLongOptKind::Other),
+        ("--polling", PosixWrapperLongOptKind::Other),
+        ("--pre-given", PosixWrapperLongOptKind::TakesValue),
+        ("--prompt-colour", PosixWrapperLongOptKind::Other),
+        ("--quote-characters", PosixWrapperLongOptKind::TakesValue),
+        ("--remember", PosixWrapperLongOptKind::Other),
+        ("--set-term-name", PosixWrapperLongOptKind::TakesValue),
+        ("--substitute-prompt", PosixWrapperLongOptKind::TakesValue),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+        ("--wait-before-prompt", PosixWrapperLongOptKind::TakesValue),
+    ];
+
+    let start_len = payloads.len();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, val)) = arg.split_once('=') {
+                match match_long_opt(opt, RLWRAP_LONG_OPTS) {
+                    Some(PosixWrapperLongOptKind::NonExec) => {
+                        payloads.truncate(start_len);
+                        return;
+                    }
+                    Some(PosixWrapperLongOptKind::ExecValue) if !val.trim().is_empty() => {
+                        payloads.push(val.to_string());
+                    }
+                    _ => {}
+                }
+                i += 1;
+                continue;
+            }
+            match match_long_opt(arg, RLWRAP_LONG_OPTS) {
+                Some(PosixWrapperLongOptKind::NonExec) => {
+                    payloads.truncate(start_len);
+                    return;
+                }
+                Some(PosixWrapperLongOptKind::ExecValue) => {
+                    if let Some(val) = args.get(i + 1) {
+                        if !val.trim().is_empty() {
+                            payloads.push(val.clone());
+                        }
+                    }
+                    i += 2;
+                }
+                Some(PosixWrapperLongOptKind::TakesValue) => i += 2,
+                _ => i += 1,
+            }
+            continue;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((byte_idx, ch)) = chars.next() {
+            match ch {
+                'h' | 'v' => {
+                    payloads.truncate(start_len);
+                    return;
+                }
+                'z' => {
+                    let rest = &arg[1 + byte_idx + ch.len_utf8()..];
+                    if !rest.is_empty() {
+                        payloads.push(rest.to_string());
+                    } else {
+                        if let Some(val) = args.get(i + 1) {
+                            if !val.trim().is_empty() {
+                                payloads.push(val.clone());
+                            }
+                        }
+                        takes_next = true;
+                    }
+                    break;
+                }
+                'a' | 'A' | 'm' | 'p' => break,
+                _ if "bCDefgHlMOPqsStw".contains(ch) => {
+                    takes_next = chars.peek().is_none();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
 }

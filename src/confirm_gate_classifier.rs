@@ -118,6 +118,7 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
     let mut segments: Vec<Vec<String>> = Vec::new();
     let mut current_seg: Vec<String> = Vec::new();
     let mut current_tok = String::new();
+    let mut has_tok = false;
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
@@ -127,6 +128,7 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
         let ch = chars[i];
         if escaped {
             current_tok.push(ch);
+            has_tok = true;
             escaped = false;
             i += 1;
             continue;
@@ -141,11 +143,13 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
         }
         if ch == '\'' && !in_double {
             in_single = !in_single;
+            has_tok = true;
             i += 1;
             continue;
         }
         if ch == '"' && !in_single {
             in_double = !in_double;
+            has_tok = true;
             i += 1;
             continue;
         }
@@ -205,8 +209,9 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
         }
         if !in_single && !in_double {
             if matches!(ch, ';' | '|' | '&' | '\n' | '\r' | '(' | ')') {
-                if !current_tok.is_empty() {
+                if has_tok {
                     current_seg.push(std::mem::take(&mut current_tok));
+                    has_tok = false;
                 }
                 if !current_seg.is_empty() {
                     segments.push(std::mem::take(&mut current_seg));
@@ -215,17 +220,19 @@ fn split_shell_segments_depth(cmd: &str, depth: usize) -> Result<Vec<Vec<String>
                 continue;
             }
             if ch.is_whitespace() {
-                if !current_tok.is_empty() {
+                if has_tok {
                     current_seg.push(std::mem::take(&mut current_tok));
+                    has_tok = false;
                 }
                 i += 1;
                 continue;
             }
         }
         current_tok.push(ch);
+        has_tok = true;
         i += 1;
     }
-    if !current_tok.is_empty() {
+    if has_tok {
         current_seg.push(current_tok);
     }
     if !current_seg.is_empty() {
