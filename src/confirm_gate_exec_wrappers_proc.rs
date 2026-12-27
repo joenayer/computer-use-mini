@@ -25,6 +25,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "s6-softlimit" => extract_s6_softlimit_payloads(args, payloads),
         "s6-setlock" => extract_s6_setlock_payloads(args, payloads),
         "s6-setuidgid" => extract_s6_setuidgid_payloads(args, payloads),
+        "s6-envdir" => extract_s6_envdir_payloads(args, payloads),
+        "s6-envuidgid" => extract_s6_envuidgid_payloads(args, payloads),
+        "s6-fghack" => extract_s6_fghack_payloads(args, payloads),
         _ => {}
     }
 }
@@ -445,5 +448,69 @@ fn extract_s6_setuidgid_payloads(args: &[String], payloads: &mut Vec<String>) {
     // Takes no options; `args[0]` is `account` (may be empty string `""`), `args[1..]` is `prog...`.
     if args.len() >= 2 {
         payloads.push(quote_shell_argv(&args[1..]));
+    }
+}
+
+fn extract_s6_envdir_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-envdir(8): `s6-envdir [-I|-i] [-n] [-f] [-L] [-c nullis] dir prog...`
+    // Only `-c` takes an option argument; first positional is `dir`, rest is `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if ch == 'c' {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i + 1 < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_s6_envuidgid_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-envuidgid(8): `s6-envuidgid [-u|-g|-B] [-n] [-i|-D uid:gid:gidlist] account prog...`
+    // Only `-D` takes an option argument; first positional is `account`, rest is `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if ch == 'D' {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i + 1 < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_s6_fghack_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-fghack(8): `s6-fghack prog...`
+    // Takes no options; `args[0..]` is `prog...`.
+    if !args.is_empty() {
+        payloads.push(quote_shell_argv(args));
     }
 }
