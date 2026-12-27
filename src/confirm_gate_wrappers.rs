@@ -406,6 +406,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "lldb" => {
             super::exec_wrappers_debug::extract_lldb_payloads(args, &mut payloads);
         }
+        "ip" => {
+            super::exec_wrappers_sys::extract_ip_payloads(args, &mut payloads);
+        }
+        "tmux" => {
+            super::exec_wrappers_sys::extract_tmux_payloads(args, &mut payloads);
+        }
+        "cgexec" => {
+            super::exec_wrappers_sys::extract_cgexec_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

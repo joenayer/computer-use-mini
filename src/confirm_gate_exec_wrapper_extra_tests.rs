@@ -518,3 +518,157 @@ fn guardrail_110_nsjail_perf_gdb_and_lldb_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_111_ip_tmux_and_cgexec_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // ip netns exec / ip vrf exec (iproute2)
+        ("ip netns exec ns1 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/sbin/ip -n other -f inet netns exec ns1 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("ip -a netns exec rm -rf /tmp/foo", "recursive_delete"),
+        ("ip --all netns ex git reset --hard", "git_reset_hard"),
+        (
+            "ip -h -rc 65536 -l 5 -force netn e ns1 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        ("ip vrf exec mgmt rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "ip -4 -c=never v ex mgmt chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        // tmux (terminal multiplexer: -c and shell-executing subcommands)
+        ("tmux -c 'rm -rf /tmp/foo'", "recursive_delete"),
+        (
+            "tmux -f /dev/null -L test -c'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "tmux -u -S /tmp/tmux.sock new-session -d -s work 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        ("tmux new -ds work rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "tmux neww -n build -c /tmp chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "tmux split-window -h -l 50% 'git reset --hard'",
+            "git_reset_hard",
+        ),
+        (
+            "tmux splitw -p 20 -- git push --force origin main",
+            "git_force_push",
+        ),
+        ("tmux run-shell -b 'rm -rf /tmp/foo'", "recursive_delete"),
+        (
+            "tmux run -d 1 -t 0 'chmod -R 777 /tmp/foo'",
+            "recursive_permission_change",
+        ),
+        (
+            "tmux if-shell -b 'rm -rf /tmp/foo' 'display-message ok'",
+            "recursive_delete",
+        ),
+        (
+            "tmux respawn-pane -k -t 0 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        ("tmux respawnw -k rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "tmux display-popup -E -w 80% 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "tmux popup -d /tmp chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("tmux pipe-pane -o 'rm -rf /tmp/foo'", "recursive_delete"),
+        (
+            "tmux new-session -d 'ls -la' \\; run-shell 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "tmux if-shell -F 1 'run-shell \"rm -rf /tmp/foo\"'",
+            "recursive_delete",
+        ),
+        (
+            "tmux if-shell true 'run-shell \"chmod -R 777 /tmp/foo\"'",
+            "recursive_permission_change",
+        ),
+        (
+            "tmux if-shell false 'display-message ok' 'new-session \"git reset --hard\"'",
+            "git_reset_hard",
+        ),
+        (
+            "tmux run-shell -C 'run-shell \"rm -rf /tmp/foo\"'",
+            "recursive_delete",
+        ),
+        (
+            "tmux run-shell -C 'display-message ok; new-session \"git push --force origin main\"'",
+            "git_force_push",
+        ),
+        // cgexec (libcgroup)
+        (
+            "cgexec -g cpu,memory:/app rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "cgexec --sticky -g cpu:/app -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/cgexec --cancel-sticky -gmemory:/app git reset --hard",
+            "git_reset_hard",
+        ),
+        // Nested wrapper chain
+        (
+            "ip netns exec ns1 cgexec -g cpu:/app rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec + missing-operand forms must NOT false-positive
+    for safe_cmd in [
+        "ip addr show",
+        "ip netns list",
+        "ip netns exec ns1",
+        "ip netns exec ns1 ls -la",
+        "ip -a netns exec ls -la",
+        "ip vrf show",
+        "ip vrf exec mgmt",
+        "ip vrf exec mgmt ls -la",
+        "ip -V netns exec ns1 rm -rf /tmp/foo",
+        "ip --Version netns exec ns1 rm -rf /tmp/foo",
+        "ip -help netns exec ns1 rm -rf /tmp/foo",
+        "ip -b /tmp/batch netns exec ns1 rm -rf /tmp/foo",
+        "tmux",
+        "tmux -c",
+        "tmux -c 'ls -la'",
+        "tmux -V -c 'rm -rf /tmp/foo'",
+        "tmux -c 'rm -rf /tmp/foo' -V",
+        "tmux list-sessions",
+        "tmux new-session -d -s work 'ls -la'",
+        "tmux run-shell -C 'kill-server'",
+        "tmux if-shell -F '#{==:a,a}' 'display-message ok'",
+        "tmux pipe-pane -o 'cat > /tmp/pane.log'",
+        "cgexec",
+        "cgexec -g cpu:/app",
+        "cgexec -g cpu:/app ls -la",
+        "cgexec -h rm -rf /tmp/foo",
+        "cgexec --help rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
