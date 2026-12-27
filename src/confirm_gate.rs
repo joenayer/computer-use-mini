@@ -405,6 +405,8 @@ mod classifier;
 mod desktop;
 #[path = "confirm_gate_exec_wrappers.rs"]
 mod exec_wrappers;
+#[path = "confirm_gate_exec_wrappers_debug.rs"]
+mod exec_wrappers_debug;
 #[path = "confirm_gate_exec_wrappers_ext.rs"]
 mod exec_wrappers_ext;
 #[path = "confirm_gate_exec_wrappers_extra.rs"]

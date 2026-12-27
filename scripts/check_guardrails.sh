@@ -6195,9 +6195,98 @@ else
   fail "109/109: Modular confirm_gate_exec_wrappers_more & watchexec/proot wrappers check failed"
 fi
 
+# 110. Confirm Gate: modular confirm_gate_exec_wrappers_debug split + nsjail, perf, gdb & lldb wrappers
+if EXEC_WRAPPERS_110_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_more = pathlib.Path("src/confirm_gate_exec_wrappers_more.rs").read_text(encoding="utf-8")
+exec_wrappers_debug = pathlib.Path("src/confirm_gate_exec_wrappers_debug.rs").read_text(encoding="utf-8")
+exec_tests_extra = pathlib.Path("src/confirm_gate_exec_wrapper_extra_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_debug.rs"]',
+    "mod exec_wrappers_debug;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_more.rs", exec_wrappers_more),
+    ("src/confirm_gate_exec_wrappers_debug.rs", exec_wrappers_debug),
+    ("src/confirm_gate_exec_wrapper_extra_tests.rs", exec_tests_extra),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"nsjail" =>',
+    "super::exec_wrappers_more::extract_nsjail_payloads(",
+    '"perf" =>',
+    "super::exec_wrappers_more::extract_perf_payloads(",
+    '"gdb" =>',
+    "super::exec_wrappers_debug::extract_gdb_payloads(",
+    '"lldb" =>',
+    "super::exec_wrappers_debug::extract_lldb_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_nsjail_payloads(",
+    "NSJAIL_LONG_OPTS",
+    '"--exec_file"',
+    "fn extract_perf_payloads(",
+    "PERF_VALUE_LONG_OPTS",
+    'arg == "record"',
+    "payloads.truncate(start_len)",
+    'strip_prefix("--pre=")',
+    'strip_prefix("--post=")',
+):
+    if needle not in exec_wrappers_more:
+        errors.append(f"src/confirm_gate_exec_wrappers_more.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_gdb_payloads(",
+    "fn gdb_match_opt(",
+    "fn push_python_inline_exec_payloads(",
+    "fn push_gdb_eval_payload(",
+    '"--no-escape-args"',
+    "fn extract_lldb_payloads(",
+    "fn push_lldb_one_line_payload(",
+    '"--one-line-before-file"',
+    "payloads.truncate(start_len)",
+):
+    if needle not in exec_wrappers_debug:
+        errors.append(f"src/confirm_gate_exec_wrappers_debug.rs missing `{needle}`")
+
+if "fn guardrail_110_nsjail_perf_gdb_and_lldb_wrappers_classified()" not in exec_tests_extra:
+    errors.append("src/confirm_gate_exec_wrapper_extra_tests.rs missing `guardrail_110_nsjail_perf_gdb_and_lldb_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_debug split ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_more.splitlines())}/800L more / "
+    f"{len(exec_wrappers_debug.splitlines())}/800L debug / "
+    f"{len(exec_tests_extra.splitlines())}/800L extra_tests) + nsjail/perf/gdb/lldb hardened"
+)
+PY
+)"; then
+  pass "110/110: Modular confirm_gate_exec_wrappers_debug & nsjail/perf/gdb/lldb wrappers ($EXEC_WRAPPERS_110_OUT)"
+else
+  fail "110/110: Modular confirm_gate_exec_wrappers_debug & nsjail/perf/gdb/lldb wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 109 guardrails PASSED."
+echo "All 110 guardrails PASSED."
 

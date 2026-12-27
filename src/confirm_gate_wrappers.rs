@@ -394,6 +394,18 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "proot" => {
             super::exec_wrappers_more::extract_proot_payloads(args, &mut payloads);
         }
+        "nsjail" => {
+            super::exec_wrappers_more::extract_nsjail_payloads(args, &mut payloads);
+        }
+        "perf" => {
+            super::exec_wrappers_more::extract_perf_payloads(args, &mut payloads);
+        }
+        "gdb" => {
+            super::exec_wrappers_debug::extract_gdb_payloads(args, &mut payloads);
+        }
+        "lldb" => {
+            super::exec_wrappers_debug::extract_lldb_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
