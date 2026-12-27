@@ -6420,9 +6420,66 @@ else
   fail "112/112: Confirm Gate screen, gpg-agent & dbus-launch wrappers check failed"
 fi
 
+# 113. Confirm Gate: systemd-cat, dtach & rlwrap wrappers in confirm_gate_exec_wrappers_sys
+if EXEC_WRAPPERS_113_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_sys = pathlib.Path("src/confirm_gate_exec_wrappers_sys.rs").read_text(encoding="utf-8")
+exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_sys.rs", exec_wrappers_sys),
+    ("src/confirm_gate_exec_wrapper_sys_tests.rs", exec_tests_sys),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("systemd-cat" | "dtach" | "rlwrap") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `systemd-cat` / `dtach` / `rlwrap` arm")
+
+for needle in (
+    "fn extract_systemd_cat_payloads(",
+    "SYSTEMD_CAT_LONG_OPTS",
+    '"--namespace"',
+    "fn extract_dtach_payloads(",
+    "'a' | 'p' if !saw_exec_mode => return,",
+    "fn extract_rlwrap_payloads(",
+    "RLWRAP_LONG_OPTS",
+    '"--extra-char-after-completion"',
+    '"--multi-line-ext"',
+    '"--only-cook"',
+    '"bCDefgHlMOPqsStw"',
+    "'a' | 'A' | 'm' | 'p' => break,",
+):
+    if needle not in exec_wrappers_sys:
+        errors.append(f"src/confirm_gate_exec_wrappers_sys.rs missing `{needle}`")
+
+if "fn guardrail_113_systemd_cat_dtach_and_rlwrap_wrappers_classified()" not in exec_tests_sys:
+    errors.append("src/confirm_gate_exec_wrapper_sys_tests.rs missing `guardrail_113_systemd_cat_dtach_and_rlwrap_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_sys ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_sys.splitlines())}/800L sys / "
+    f"{len(exec_tests_sys.splitlines())}/800L sys_tests) + systemd-cat/dtach/rlwrap hardened"
+)
+PY
+)"; then
+  pass "113/113: Confirm Gate systemd-cat, dtach & rlwrap wrappers ($EXEC_WRAPPERS_113_OUT)"
+else
+  fail "113/113: Confirm Gate systemd-cat, dtach & rlwrap wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 112 guardrails PASSED."
+echo "All 113 guardrails PASSED."
 

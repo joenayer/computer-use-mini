@@ -135,3 +135,124 @@ fn guardrail_112_screen_gpg_agent_and_dbus_launch_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_113_systemd_cat_dtach_and_rlwrap_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // systemd-cat (systemd journal exec wrapper)
+        ("systemd-cat rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/systemd-cat -t app -p info -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "systemd-cat --identifier=deploy --stderr-priority err --level-prefix=false git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "systemd-cat -tjob sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "systemd-cat --namespace myns rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // dtach (session wrapper: -A, -c, -n, -N execute command)
+        ("dtach -n /tmp/s.sock rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "dtach -c /tmp/s.sock -e ^D -z chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/dtach -A /tmp/s.sock -r winch -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "dtach -N/tmp/s.sock -E sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // rlwrap (GNU Readline wrapper)
+        ("rlwrap rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/rlwrap -a -c -H /dev/null -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "rlwrap --histsize 1000 --prompt-colour=blue --command-name sql git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "rlwrap -b '()' -w 100 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        ("rlwrap -e '' rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "rlwrap -M .sql -z 'chmod -R 777 /tmp/foo' cat",
+            "recursive_permission_change",
+        ),
+        ("rlwrap -O '^>' git reset --hard", "git_reset_hard"),
+        (
+            "rlwrap --extra-char-after-completion ' ' --multi-line-ext .sql --only-cook '^>' rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("rlwrap --multi-line rm -rf /tmp/foo", "recursive_delete"),
+        ("rlwrap -pwhite rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "rlwrap -aauth: chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("rlwrap -averify: git reset --hard", "git_reset_hard"),
+        ("rlwrap -m__ -A! rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "rlwrap -z 'rm -rf /tmp/foo' cat",
+            "recursive_delete",
+        ),
+        (
+            "rlwrap --filter='chmod -R 777 /tmp/foo' cat",
+            "recursive_permission_change",
+        ),
+        // Nested wrapper chain
+        (
+            "systemd-cat -t sess dtach -n /tmp/s.sock rlwrap rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "systemd-cat",
+        "systemd-cat -t app ls -la",
+        "systemd-cat --namespace myns ls -la",
+        "systemd-cat -h rm -rf /tmp/foo",
+        "systemd-cat --help rm -rf /tmp/foo",
+        "systemd-cat --version rm -rf /tmp/foo",
+        "dtach",
+        "dtach -a /tmp/s.sock",
+        "dtach -a /tmp/s.sock rm -rf /tmp/foo",
+        "dtach -p /tmp/s.sock rm -rf /tmp/foo",
+        "dtach -n /tmp/s.sock",
+        "dtach -n /tmp/s.sock ls -la",
+        "dtach --help rm -rf /tmp/foo",
+        "dtach --version rm -rf /tmp/foo",
+        "rlwrap",
+        "rlwrap -H /dev/null ls -la",
+        "rlwrap -pazure ls -la",
+        "rlwrap -z listing cat",
+        "rlwrap -z 'rm -rf /tmp/foo' --help",
+        "rlwrap -h rm -rf /tmp/foo",
+        "rlwrap --help rm -rf /tmp/foo",
+        "rlwrap -v rm -rf /tmp/foo",
+        "rlwrap --version rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
