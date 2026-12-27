@@ -319,6 +319,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "ltrace" => {
             super::exec_wrappers_extra::extract_ltrace_payloads(args, &mut payloads);
         }
+        "sshpass" => {
+            super::exec_wrappers_extra::extract_sshpass_payloads(args, &mut payloads);
+        }
+        "gosu" | "su-exec" => {
+            super::exec_wrappers_extra::extract_gosu_su_exec_payloads(args, &mut payloads);
+        }
+        "proxychains" | "proxychains4" => {
+            super::exec_wrappers_extra::extract_proxychains_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

@@ -1,5 +1,6 @@
 //! Additional POSIX/Linux exec-wrapper payload extractors (`capsh`,
-//! `start-stop-daemon`, and `ltrace`) split out from
+//! `start-stop-daemon`, `ltrace`, `sshpass`, `gosu`/`su-exec`, and
+//! `proxychains`/`proxychains4`) split out from
 //! `confirm_gate_exec_wrappers_ext.rs` (Beta 57+) to keep every Confirm Gate
 //! module well below the 800-LOC modular ceiling.
 
@@ -216,4 +217,79 @@ pub(super) fn extract_ltrace_payloads(args: &[String], payloads: &mut Vec<String
         None,
         payloads,
     );
+}
+
+pub(super) fn extract_sshpass_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // sshpass getopt: `+f:d:p:P:e::hVv` (`-h`/`-V` exit without exec; `-e[env_var]`
+    // takes an optional attached arg only, so any trailing chars in `-eVAR` belong
+    // to the env-var name rather than short flags).
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            if matches!(arg, "--help" | "--version") {
+                return;
+            }
+            i += 1;
+            continue;
+        }
+        let short_str = &arg[1..];
+        let mut takes_next = false;
+        for (idx, ch) in short_str.char_indices() {
+            let rest = &short_str[idx + ch.len_utf8()..];
+            match ch {
+                'h' | 'V' => return,
+                'e' => {
+                    // Optional attached env-var name consumes remainder of this token only.
+                    break;
+                }
+                'f' | 'd' | 'p' | 'P' => {
+                    if rest.is_empty() {
+                        takes_next = true;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i < args.len() {
+        let payload = quote_shell_argv(&args[i..]);
+        if !payload.is_empty() {
+            payloads.push(payload);
+        }
+    }
+}
+
+pub(super) fn extract_gosu_su_exec_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // tianon/gosu & Alpine su-exec: `gosu user-spec command [args]`
+    // (`--help`, `-h`, `-?`, `--version`, `-v` as first arg exit without exec).
+    let Some(first) = args.first().map(String::as_str) else {
+        return;
+    };
+    if matches!(first, "--help" | "-h" | "-?" | "--version" | "-v") {
+        return;
+    }
+    if args.len() < 2 {
+        return;
+    }
+    let payload = quote_shell_argv(&args[1..]);
+    if !payload.is_empty() {
+        payloads.push(payload);
+    }
+}
+
+pub(super) fn extract_proxychains_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // proxychains / proxychains4 (proxychains-ng): `[-q] [-f config_file] program [args]`.
+    const PROXYCHAINS_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] =
+        &[("--help", PosixWrapperLongOptKind::NonExec)];
+    scan_posix_wrapper_payloads(args, PROXYCHAINS_LONG_OPTS, "f", "h", None, None, payloads);
 }

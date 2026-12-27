@@ -5728,9 +5728,66 @@ else
   fail "102/102: Modular confirm_gate_exec_wrappers_extra & capsh/start-stop-daemon/ltrace check failed"
 fi
 
+# 103. Beta 58: sshpass, gosu/su-exec & proxychains/proxychains4 exec wrappers
+if EXEC_WRAPPERS_103_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_extra = pathlib.Path("src/confirm_gate_exec_wrappers_extra.rs").read_text(encoding="utf-8")
+exec_tests_ext = pathlib.Path("src/confirm_gate_exec_wrapper_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_extra.rs", exec_wrappers_extra),
+    ("src/confirm_gate_exec_wrapper_ext_tests.rs", exec_tests_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"sshpass" =>',
+    "super::exec_wrappers_extra::extract_sshpass_payloads(",
+    '"gosu" | "su-exec" =>',
+    "super::exec_wrappers_extra::extract_gosu_su_exec_payloads(",
+    '"proxychains" | "proxychains4" =>',
+    "super::exec_wrappers_extra::extract_proxychains_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_sshpass_payloads(",
+    "fn extract_gosu_su_exec_payloads(",
+    "fn extract_proxychains_payloads(",
+    "'f' | 'd' | 'p' | 'P'",
+    '"--help" | "-h" | "-?" | "--version" | "-v"',
+):
+    if needle not in exec_wrappers_extra:
+        errors.append(f"src/confirm_gate_exec_wrappers_extra.rs missing `{needle}`")
+
+if "fn beta58_sshpass_gosu_su_exec_and_proxychains_wrappers_classified()" not in exec_tests_ext:
+    errors.append("src/confirm_gate_exec_wrapper_ext_tests.rs missing `beta58_sshpass_gosu_su_exec_and_proxychains_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"sshpass/gosu/su-exec/proxychains hardened ({len(exec_wrappers_extra.splitlines())}/800L extra / "
+    f"{len(exec_tests_ext.splitlines())}/800L ext_tests)"
+)
+PY
+)"; then
+  pass "103/103: sshpass, gosu/su-exec & proxychains/proxychains4 wrappers ($EXEC_WRAPPERS_103_OUT)"
+else
+  fail "103/103: sshpass, gosu/su-exec & proxychains/proxychains4 wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 102 guardrails PASSED."
+echo "All 103 guardrails PASSED."
 
