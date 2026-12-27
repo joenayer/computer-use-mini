@@ -6477,9 +6477,70 @@ else
   fail "113/113: Confirm Gate systemd-cat, dtach & rlwrap wrappers check failed"
 fi
 
+# 114. Confirm Gate: modular confirm_gate_exec_wrappers_proc split + cpulimit, trickle & authbind wrappers
+if EXEC_WRAPPERS_114_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_proc.rs"]',
+    "mod exec_wrappers_proc;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_sys_tests.rs", exec_tests_sys),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("cpulimit" | "trickle" | "authbind") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `cpulimit` / `trickle` / `authbind` arm")
+
+for needle in (
+    "fn extract_proc_limit_payloads(",
+    "fn extract_cpulimit_payloads(",
+    "CPULIMIT_LONG_OPTS",
+    '"hpeP"',
+    "fn extract_trickle_payloads(",
+    '"duwtln"',
+    "fn extract_authbind_payloads(",
+    '"--depth"',
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
+
+if "fn guardrail_114_cpulimit_trickle_and_authbind_wrappers_classified()" not in exec_tests_sys:
+    errors.append("src/confirm_gate_exec_wrapper_sys_tests.rs missing `guardrail_114_cpulimit_trickle_and_authbind_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_proc split ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_sys.splitlines())}/800L sys_tests) + cpulimit/trickle/authbind hardened"
+)
+PY
+)"; then
+  pass "114/114: Modular confirm_gate_exec_wrappers_proc & cpulimit/trickle/authbind wrappers ($EXEC_WRAPPERS_114_OUT)"
+else
+  fail "114/114: Modular confirm_gate_exec_wrappers_proc & cpulimit/trickle/authbind wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 113 guardrails PASSED."
+echo "All 114 guardrails PASSED."
 
