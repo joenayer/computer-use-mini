@@ -5525,9 +5525,73 @@ else
   fail "99/99: bubblewrap (bwrap) sandbox wrapper check failed"
 fi
 
+# 100. Beta 55: pkexec, dbus-run-session & ssh-agent wrappers + 800 LOC ceiling
+if EXEC_WRAPPERS_100_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_ext = pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
+exec_tests = pathlib.Path("src/confirm_gate_exec_wrapper_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_ext.rs", exec_wrappers_ext),
+    ("src/confirm_gate_exec_wrapper_tests.rs", exec_tests),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"pkexec" =>',
+    "super::exec_wrappers_ext::extract_pkexec_payloads(",
+    '"dbus-run-session" =>',
+    "super::exec_wrappers_ext::extract_dbus_run_session_payloads(",
+    '"ssh-agent" =>',
+    "super::exec_wrappers_ext::extract_ssh_agent_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_pkexec_payloads(",
+    "fn extract_dbus_run_session_payloads(",
+    "fn extract_ssh_agent_payloads(",
+    '"--disable-internal-agent"',
+    '"--keep-cwd"',
+    '"-u"',
+    '"--config-file"',
+    '"--dbus-daemon"',
+    '"-h"',
+    '"-?"',
+    '"AEaOPt"',
+    '"kuV"',
+):
+    if needle not in exec_wrappers_ext:
+        errors.append(f"src/confirm_gate_exec_wrappers_ext.rs missing `{needle}`")
+
+if "fn beta55_pkexec_dbus_run_session_and_ssh_agent_wrappers_classified()" not in exec_tests:
+    errors.append("src/confirm_gate_exec_wrapper_tests.rs missing `beta55_pkexec_dbus_run_session_and_ssh_agent_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"pkexec/dbus-run-session/ssh-agent hardened ({len(exec_wrappers_ext.splitlines())}/800L ext / "
+    f"{len(exec_tests.splitlines())}/800L tests)"
+)
+PY
+)"; then
+  pass "100/100: pkexec, dbus-run-session & ssh-agent wrappers ($EXEC_WRAPPERS_100_OUT)"
+else
+  fail "100/100: pkexec, dbus-run-session & ssh-agent wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 99 guardrails PASSED."
+echo "All 100 guardrails PASSED."
 

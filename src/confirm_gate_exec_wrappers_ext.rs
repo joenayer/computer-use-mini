@@ -1,7 +1,8 @@
 //! Extended POSIX exec-wrapper payload extractors (`watch`, `runuser`, `strace`,
-//! `systemd-run`, `busybox`, `systemd-inhibit`, `aa-exec`, `fakeroot`, and
-//! `bwrap`) split from `confirm_gate_exec_wrappers.rs` to keep every Confirm
-//! Gate module compact and well below the 800-LOC ceiling.
+//! `systemd-run`, `busybox`, `systemd-inhibit`, `aa-exec`, `fakeroot`,
+//! `bwrap`, `pkexec`, `dbus-run-session`, and `ssh-agent`) split from
+//! `confirm_gate_exec_wrappers.rs` to keep every Confirm Gate module compact
+//! and well below the 800-LOC ceiling.
 
 use super::classifier::match_long_opt;
 use super::wrappers::quote_shell_argv;
@@ -569,4 +570,91 @@ pub(super) fn extract_bwrap_payloads(args: &[String], payloads: &mut Vec<String>
     if i < args.len() {
         payloads.push(quote_shell_argv(&args[i..]));
     }
+}
+
+pub(super) fn extract_pkexec_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Polkit pkexec uses exact `strcmp` matching: `--help`/`--version` (NonExec),
+    // `--disable-internal-agent`/`--keep-cwd` (0-arg), `--user`/`-u <username>` (1-arg).
+    // `--` is not a pkexec flag upstream, so skipping it is a safe over-approximation.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if matches!(arg, "--help" | "--version") {
+            return;
+        }
+        if matches!(arg, "--user" | "-u") {
+            i += 2;
+            continue;
+        }
+        if matches!(arg, "--disable-internal-agent" | "--keep-cwd") {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+pub(super) fn extract_dbus_run_session_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // D-Bus dbus-run-session accepts `--help`/`-h`/`-?`/`--version` (NonExec),
+    // `--config-file[=FILENAME]`, `--dbus-daemon[=BINARY]` (executed via execlp), and `--`.
+    let mut i = 0usize;
+    let mut daemon_bin: Option<&str> = None;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if matches!(arg, "--help" | "-h" | "-?" | "--version") {
+            return;
+        }
+        if arg == "--config-file" {
+            i += 2;
+            continue;
+        }
+        if arg == "--dbus-daemon" {
+            if let Some(bin) = args
+                .get(i + 1)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                daemon_bin = Some(bin);
+            }
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--config-file=") {
+            i += 1;
+            continue;
+        }
+        if let Some(bin) = arg.strip_prefix("--dbus-daemon=") {
+            if !bin.is_empty() {
+                daemon_bin = Some(bin);
+            }
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i < args.len() {
+        if let Some(bin) = daemon_bin {
+            payloads.push(quote_shell_argv(&[bin.to_string()]));
+        }
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+pub(super) fn extract_ssh_agent_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // OpenSSH ssh-agent getopt: `cDdksTuUVA:E:a:O:P:t:` (`-k`/`-u`/`-V` exit without exec).
+    scan_posix_wrapper_payloads(args, &[], "AEaOPt", "kuV", None, None, payloads);
 }
