@@ -178,3 +178,86 @@ fn beta57_capsh_start_stop_daemon_and_ltrace_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta58_sshpass_gosu_su_exec_and_proxychains_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // sshpass
+        ("sshpass -p secret rm -rf /tmp/foo", "recursive_delete"),
+        ("sshpass -pMY_V_PASS rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "sshpass -eMY_VALUE chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "sshpass -e -v -P 'Enter pass:' -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/sshpass -f /tmp/pw -d 3 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // gosu & su-exec
+        ("gosu root rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "gosu 1000:1000 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/local/bin/gosu nobody:root bash -c 'git reset --hard'",
+            "git_reset_hard",
+        ),
+        (
+            "su-exec root git push --force origin main",
+            "git_force_push",
+        ),
+        ("su-exec 0:0 reboot", "protected_command"),
+        // proxychains / proxychains4
+        ("proxychains rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "proxychains4 -q -f /etc/proxychains4.conf chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "proxychains4 -qf/tmp/pc.conf -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/proxychains4 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec modes must NOT false-positive
+    for safe_cmd in [
+        "sshpass -p secret ls -la",
+        "sshpass -h rm -rf /tmp/foo",
+        "sshpass -V rm -rf /tmp/foo",
+        "sshpass -e -V rm -rf /tmp/foo",
+        "gosu root ls -la",
+        "gosu --help rm -rf /tmp/foo",
+        "gosu -h rm -rf /tmp/foo",
+        "gosu -? rm -rf /tmp/foo",
+        "gosu --version rm -rf /tmp/foo",
+        "gosu -v rm -rf /tmp/foo",
+        "gosu root",
+        "su-exec root ls -la",
+        "su-exec root",
+        "proxychains ls -la",
+        "proxychains4 -q -f /etc/proxychains4.conf ls -la",
+        "proxychains4 --help rm -rf /tmp/foo",
+        "proxychains4 -h rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
