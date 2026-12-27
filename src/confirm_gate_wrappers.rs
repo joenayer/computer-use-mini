@@ -349,6 +349,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         wrapper @ ("s6-envdir" | "s6-envuidgid" | "s6-fghack") => {
             super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
         }
+        wrapper @ ("s6-ipcclient" | "s6-sudod" | "s6-notifyoncheck") => {
+            super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
