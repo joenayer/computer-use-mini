@@ -376,6 +376,9 @@ fn guardrail_115_run0_choom_and_uclampset_wrappers_classified() {
             "recursive_permission_change",
         ),
         ("run0 -k rm -rf /tmp/foo", "recursive_delete"),
+        ("run0 -n rm -rf /tmp/foo", "recursive_delete"),
+        ("run0 --nice -10 rm -rf /tmp/foo", "recursive_delete"),
+        ("run0 -iu root 'rm -rf /tmp/foo'", "recursive_delete"),
         // choom (util-linux OOM-killer score wrapper)
         ("choom -n 500 rm -rf /tmp/foo", "recursive_delete"),
         (
@@ -449,6 +452,103 @@ fn guardrail_115_run0_choom_and_uclampset_wrappers_classified() {
         "uclampset --help rm -rf /tmp/foo",
         "uclampset -V rm -rf /tmp/foo",
         "uclampset --version rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
+
+#[test]
+fn guardrail_116_schedtool_daemonize_and_abduco_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // schedtool(8) CPU scheduler/affinity wrapper (`-e command [arg ...]`)
+        ("schedtool -e rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/schedtool -B -a 0,1 -n -5 -e chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("schedtool -3e git reset --hard", "git_reset_hard"),
+        ("schedtool -M 2 -p 50 -erm -rf /tmp/foo", "recursive_delete"),
+        (
+            "schedtool -n -10 -e sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // daemonize(1) POSIX daemonizer (`daemonize [opts] path [arg ...]`)
+        ("daemonize /bin/rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/sbin/daemonize -a -c /tmp -e /tmp/err -o /tmp/out -p /tmp/p.pid -l /tmp/p.lock -u root -E FOO=bar -v -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "daemonize -c/tmp -EFOO=bar git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "daemonize -avc /tmp sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // abduco(1) terminal session manager (`-c|-n|-A name command [args ...]`)
+        ("abduco -c sess rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/abduco -n sess chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("abduco -A sess git reset --hard", "git_reset_hard"),
+        (
+            "abduco -r -f -l -e ^] -c sess -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        ("abduco -fc sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -csess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -c -f sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -c -r sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -c -e '^]' sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -ce '^]' sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -ce'^]' sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -cfe'^]' sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -a -c sess rm -rf /tmp/foo", "recursive_delete"),
+        ("abduco -c -- -sess rm -rf /tmp/foo", "recursive_delete"),
+        // Nested wrapper chain
+        (
+            "daemonize -c /tmp schedtool -B -e abduco -n sess rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "schedtool",
+        "schedtool 1234",
+        "schedtool -3 1234",
+        "schedtool -a 0x1 1234",
+        "schedtool -B -n -5 -- rm -rf /tmp/foo",
+        "schedtool -e ls -la",
+        "schedtool -h -e rm -rf /tmp/foo",
+        "schedtool -e",
+        "daemonize",
+        "daemonize -c /tmp ls -la",
+        "daemonize -h rm -rf /tmp/foo",
+        "daemonize -? rm -rf /tmp/foo",
+        "daemonize -c",
+        "abduco",
+        "abduco -v rm -rf /tmp/foo",
+        "abduco -v -c sess rm -rf /tmp/foo",
+        "abduco -cv sess rm -rf /tmp/foo",
+        "abduco -c -a sess rm -rf /tmp/foo",
+        "abduco -a sess",
+        "abduco -a sess rm -rf /tmp/foo",
+        "abduco -c sess ls -la",
+        "abduco -c sess",
+        "abduco -c",
+        "abduco sess rm -rf /tmp/foo",
     ] {
         assert!(
             classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),

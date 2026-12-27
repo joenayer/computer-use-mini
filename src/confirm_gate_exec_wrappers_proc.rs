@@ -16,6 +16,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "run0" => extract_run0_payloads(args, payloads),
         "choom" => extract_choom_payloads(args, payloads),
         "uclampset" => extract_uclampset_payloads(args, payloads),
+        "schedtool" => extract_schedtool_payloads(args, payloads),
+        "daemonize" => extract_daemonize_payloads(args, payloads),
+        "abduco" => extract_abduco_payloads(args, payloads),
         _ => {}
     }
 }
@@ -218,4 +221,118 @@ fn extract_uclampset_payloads(args: &[String], payloads: &mut Vec<String>) {
         None,
         payloads,
     );
+}
+
+fn extract_schedtool_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // schedtool(8): `schedtool [-0|-N] [-1|-F] [-2|-R] [-3|-B] [-4|-I] [-5|-D]
+    // [-M policy] [-a affinity] [-p prio] [-n nice] [-e command [arg ...]] [-r] [-v] [-h] [PIDs]`
+    // Only `-e` executes a command; without `-e` (or with `-h`), schedtool only inspects/modifies PIDs.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" || !arg.starts_with('-') || arg == "-" {
+            return;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                'h' => return,
+                'e' => {
+                    let rest = &arg[1 + idx + ch.len_utf8()..];
+                    if !rest.is_empty() {
+                        let mut argv = Vec::with_capacity(1 + args.len().saturating_sub(i + 1));
+                        argv.push(rest.to_string());
+                        argv.extend_from_slice(&args[i + 1..]);
+                        payloads.push(quote_shell_argv(&argv));
+                    } else if i + 1 < args.len() {
+                        payloads.push(quote_shell_argv(&args[i + 1..]));
+                    }
+                    return;
+                }
+                'M' | 'a' | 'p' | 'n' => {
+                    takes_next = chars.peek().is_none();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+}
+
+fn extract_daemonize_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // daemonize(1): `daemonize [-a] [-c dir] [-e stderr] [-o stdout] [-p pidfile]
+    // [-l lockfile] [-u user] [-E name=value] [-v] path [arg ...]`
+    scan_posix_wrapper_payloads(args, &[], "ceopluE", "h?", None, None, payloads);
+}
+
+fn extract_abduco_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // abduco(1): `abduco [-e detachkey] [-r] [-f] [-l] [-p] [-q] (-c|-n|-A|-a) name [command [args ...]]`
+    // `-v` prints version and exits; `-a` attaches to an existing session without exec;
+    // only `-c`, `-n`, and `-A` spawn `[command [args ...]]`. Session `name` is the first
+    // positional argument after options (unless attached directly to `-c`/`-n`/`-A`).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum AbducoAction {
+        None,
+        Attach,
+        Exec,
+    }
+
+    let mut i = 0usize;
+    let mut action = AbducoAction::None;
+    let mut attached_name = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        let mut chars = arg[1..].char_indices().peekable();
+        let mut takes_next = false;
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                'v' => return,
+                'a' => action = AbducoAction::Attach,
+                'c' | 'n' | 'A' => {
+                    action = AbducoAction::Exec;
+                    let rest = &arg[1 + idx + ch.len_utf8()..];
+                    let has_bundled_e = rest
+                        .find('e')
+                        .is_some_and(|pos| rest[..pos].chars().all(|c| "rflpqvacnA".contains(c)));
+                    if !rest.is_empty()
+                        && !has_bundled_e
+                        && rest.chars().any(|c| !"rflpqvacnAe".contains(c))
+                    {
+                        attached_name = true;
+                        break;
+                    }
+                }
+                'e' => {
+                    takes_next = chars.peek().is_none();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if action != AbducoAction::Exec {
+        return;
+    }
+    if !attached_name {
+        if i >= args.len() {
+            return;
+        }
+        i += 1;
+        if args.get(i).map(String::as_str) == Some("--") {
+            i += 1;
+        }
+    }
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
 }
