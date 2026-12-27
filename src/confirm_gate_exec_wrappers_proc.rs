@@ -19,6 +19,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "schedtool" => extract_schedtool_payloads(args, payloads),
         "daemonize" => extract_daemonize_payloads(args, payloads),
         "abduco" => extract_abduco_payloads(args, payloads),
+        "direnv" => extract_direnv_payloads(args, payloads),
+        "lockf" => extract_lockf_payloads(args, payloads),
+        "s6-applyuidgid" => extract_s6_applyuidgid_payloads(args, payloads),
         _ => {}
     }
 }
@@ -335,4 +338,66 @@ fn extract_abduco_payloads(args: &[String], payloads: &mut Vec<String>) {
     if i < args.len() {
         payloads.push(quote_shell_argv(&args[i..]));
     }
+}
+
+fn extract_direnv_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // direnv(1): `direnv exec DIR COMMAND [...ARGS]`
+    // Only the `exec` subcommand executes a command; `allow`, `deny`, `status`,
+    // `export`, `dump`, `version`, and `help` do not exec.
+    if args.first().map(String::as_str) != Some("exec") {
+        return;
+    }
+    let Some(dir) = args.get(1) else {
+        return;
+    };
+    if matches!(dir.as_str(), "-h" | "--help") {
+        return;
+    }
+    let mut i = 2usize;
+    if args.get(i).map(String::as_str) == Some("--") {
+        i += 1;
+    }
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_lockf_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // FreeBSD/macOS lockf(1): `lockf [-knpsTw] [-t seconds] file command [arguments ...]`
+    // Only `-t` takes an option argument; first positional token is `file`, remaining tokens are `command`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if ch == 't' {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i >= args.len() {
+        return;
+    }
+    i += 1;
+    if args.get(i).map(String::as_str) == Some("--") {
+        i += 1;
+    }
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_s6_applyuidgid_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-applyuidgid(8): `s6-applyuidgid [-z] [-u uid] [-g gid] [-G gidlist] [-U] prog...`
+    scan_posix_wrapper_payloads(args, &[], "ugG", "", None, None, payloads);
 }

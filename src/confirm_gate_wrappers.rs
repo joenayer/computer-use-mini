@@ -340,6 +340,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         wrapper @ ("schedtool" | "daemonize" | "abduco") => {
             super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
         }
+        wrapper @ ("direnv" | "lockf" | "s6-applyuidgid") => {
+            super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
