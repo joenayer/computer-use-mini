@@ -1,8 +1,10 @@
-//! Process-throttling, bandwidth-shaping, and privilege-bind exec-wrapper
-//! payload extractors (`cpulimit`, `trickle`, `authbind`, and future Guardrail
-//! #114+ wrappers) split out from `confirm_gate_exec_wrappers_sys.rs` (frozen
-//! at 786/800 LOC) to keep every Confirm Gate module well below 800 LOC.
+//! Process-throttling, bandwidth-shaping, privilege-bind, and scheduling
+//! exec-wrapper payload extractors (`cpulimit`, `trickle`, `authbind`, `run0`,
+//! `choom`, `uclampset`, and future Guardrail #114+ wrappers) split out from
+//! `confirm_gate_exec_wrappers_sys.rs` (frozen at 786/800 LOC) to keep every
+//! Confirm Gate module well below 800 LOC.
 
+use super::classifier::match_long_opt;
 use super::exec_wrappers_ext::{scan_posix_wrapper_payloads, PosixWrapperLongOptKind};
 use super::wrappers::quote_shell_argv;
 
@@ -11,11 +13,14 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "cpulimit" => extract_cpulimit_payloads(args, payloads),
         "trickle" => extract_trickle_payloads(args, payloads),
         "authbind" => extract_authbind_payloads(args, payloads),
+        "run0" => extract_run0_payloads(args, payloads),
+        "choom" => extract_choom_payloads(args, payloads),
+        "uclampset" => extract_uclampset_payloads(args, payloads),
         _ => {}
     }
 }
 
-pub(super) fn extract_cpulimit_payloads(args: &[String], payloads: &mut Vec<String>) {
+fn extract_cpulimit_payloads(args: &[String], payloads: &mut Vec<String>) {
     // cpulimit(1) / LimitCPU: `cpulimit [TARGET] [OPTIONS...] [--] [PROGRAM [ARGS...]]`
     // Target flags `-p`/`--pid`, `-e`/`--exe`, `-P`/`--path` attach to an existing
     // process without launching a new command; `-h`/`--help` prints usage and exits.
@@ -48,13 +53,13 @@ pub(super) fn extract_cpulimit_payloads(args: &[String], payloads: &mut Vec<Stri
     );
 }
 
-pub(super) fn extract_trickle_payloads(args: &[String], payloads: &mut Vec<String>) {
+fn extract_trickle_payloads(args: &[String], payloads: &mut Vec<String>) {
     // trickle(1): `trickle [-h] [-v] [-V] [-s] [-d rate] [-u rate] [-w len] [-t sec] [-l len] [-n path] [--] command ...`
     // POSIX getopt short options only; `-h` and `-V` exit without executing command.
     scan_posix_wrapper_payloads(args, &[], "duwtln", "hV", None, None, payloads);
 }
 
-pub(super) fn extract_authbind_payloads(args: &[String], payloads: &mut Vec<String>) {
+fn extract_authbind_payloads(args: &[String], payloads: &mut Vec<String>) {
     // authbind(1): `authbind [--deep] [--depth levels] [--] program [argument ...]`
     // Unknown leading `-...` options print usage and exit without executing program.
     let mut i = 0usize;
@@ -76,4 +81,141 @@ pub(super) fn extract_authbind_payloads(args: &[String], payloads: &mut Vec<Stri
     if i < args.len() {
         payloads.push(quote_shell_argv(&args[i..]));
     }
+}
+
+fn extract_run0_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // systemd run0(1) (v256–v263): `run0 [OPTIONS...] [COMMAND...]`
+    // Implemented as a multi-call invocation of systemd-run(1); `-h`/`--help` and
+    // `-V`/`--version` exit without executing COMMAND. `-i`/`--via-shell` invokes
+    // COMMAND through the target user's login shell.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Run0LongOptKind {
+        NonExec,
+        TakesValue,
+        ViaShell,
+        Other,
+    }
+
+    const RUN0_LONG_OPTS: &[(&str, Run0LongOptKind)] = &[
+        ("--area", Run0LongOptKind::TakesValue),
+        ("--background", Run0LongOptKind::TakesValue),
+        ("--chdir", Run0LongOptKind::TakesValue),
+        ("--description", Run0LongOptKind::TakesValue),
+        ("--empower", Run0LongOptKind::Other),
+        ("--group", Run0LongOptKind::TakesValue),
+        ("--help", Run0LongOptKind::NonExec),
+        ("--lightweight", Run0LongOptKind::TakesValue),
+        ("--machine", Run0LongOptKind::TakesValue),
+        ("--nice", Run0LongOptKind::TakesValue),
+        ("--no-ask-password", Run0LongOptKind::Other),
+        ("--no-pager", Run0LongOptKind::Other),
+        ("--non-interactive", Run0LongOptKind::Other),
+        ("--pipe", Run0LongOptKind::Other),
+        ("--property", Run0LongOptKind::TakesValue),
+        ("--pty", Run0LongOptKind::Other),
+        ("--pty-late", Run0LongOptKind::Other),
+        ("--remove-timestamp", Run0LongOptKind::Other),
+        ("--reset-timestamp", Run0LongOptKind::Other),
+        ("--same-root-dir", Run0LongOptKind::Other),
+        ("--setenv", Run0LongOptKind::TakesValue),
+        ("--shell-prompt-prefix", Run0LongOptKind::TakesValue),
+        ("--slice", Run0LongOptKind::TakesValue),
+        ("--slice-inherit", Run0LongOptKind::Other),
+        ("--unit", Run0LongOptKind::TakesValue),
+        ("--user", Run0LongOptKind::TakesValue),
+        ("--validate", Run0LongOptKind::Other),
+        ("--version", Run0LongOptKind::NonExec),
+        ("--via-shell", Run0LongOptKind::ViaShell),
+    ];
+
+    let mut i = 0usize;
+    let mut via_shell = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if arg.starts_with("--") {
+            if let Some((opt, _)) = arg.split_once('=') {
+                if match_long_opt(opt, RUN0_LONG_OPTS) == Some(Run0LongOptKind::NonExec) {
+                    return;
+                }
+                i += 1;
+                continue;
+            }
+            match match_long_opt(arg, RUN0_LONG_OPTS).unwrap_or(Run0LongOptKind::Other) {
+                Run0LongOptKind::NonExec => return,
+                Run0LongOptKind::TakesValue => i += 2,
+                Run0LongOptKind::ViaShell => {
+                    via_shell = true;
+                    i += 1;
+                }
+                Run0LongOptKind::Other => i += 1,
+            }
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                'h' | 'V' => return,
+                'i' => via_shell = true,
+                'u' | 'g' | 'D' => {
+                    takes_next = chars.peek().is_none();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+
+    if i < args.len() {
+        if via_shell && i + 1 == args.len() {
+            payloads.push(args[i].clone());
+        } else {
+            payloads.push(quote_shell_argv(&args[i..]));
+        }
+    }
+}
+
+fn extract_choom_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // util-linux choom(1): `choom [options] -n number [--] command [args...]`
+    // `-p`/`--pid` targets an existing process without executing a command;
+    // `-h`/`--help` and `-V`/`--version` exit without exec.
+    const CHOOM_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--adjust", PosixWrapperLongOptKind::TakesValue),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--pid", PosixWrapperLongOptKind::NonExec),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(args, CHOOM_LONG_OPTS, "n", "phV", None, None, payloads);
+}
+
+fn extract_uclampset_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // util-linux uclampset(1): `uclampset [options] --pid <pid> | --system | <command> <arg>...`
+    // `-p`/`--pid` and `-s`/`--system` modify existing tasks/system without exec;
+    // `-h`/`--help` and `-V`/`--version` exit without exec.
+    const UCLAMPSET_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--all-tasks", PosixWrapperLongOptKind::Other),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--pid", PosixWrapperLongOptKind::NonExec),
+        ("--reset-on-fork", PosixWrapperLongOptKind::Other),
+        ("--system", PosixWrapperLongOptKind::NonExec),
+        ("--verbose", PosixWrapperLongOptKind::Other),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        UCLAMPSET_LONG_OPTS,
+        "mM",
+        "pshV",
+        None,
+        None,
+        payloads,
+    );
 }

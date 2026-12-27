@@ -331,8 +331,124 @@ fn guardrail_114_cpulimit_trickle_and_authbind_wrappers_classified() {
         "trickle -V rm -rf /tmp/foo",
         "authbind",
         "authbind --deep ls -la",
+        "authbind --depth",
         "authbind --depth 2 ls -la",
         "authbind --help rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
+
+#[test]
+fn guardrail_115_run0_choom_and_uclampset_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // run0 (systemd v256+ privilege elevation wrapper)
+        ("run0 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/run0 -u root -g root -D /tmp -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "run0 --user=root --slice=ops.slice --property=MemoryMax=1G --setenv=FOO=bar git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "run0 --unit deploy --description 'cleanup' --nice 10 --background 44 --machine box1 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "run0 --empower --no-ask-password --pty-late --same-root-dir rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "run0 --via-shell 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        (
+            "run0 -i 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "run0 --via-shell sh -c 'chmod -R 777 /tmp/foo'",
+            "recursive_permission_change",
+        ),
+        ("run0 -k rm -rf /tmp/foo", "recursive_delete"),
+        // choom (util-linux OOM-killer score wrapper)
+        ("choom -n 500 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/choom -n -500 -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "choom --adjust=100 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "choom --adjust -200 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // uclampset (util-linux utilization clamping wrapper)
+        ("uclampset -m 100 -M 512 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/uclampset -m -1 -M -1 -R -v -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "uclampset -m100 -M512 --reset-on-fork git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "uclampset -m 256 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested wrapper chain
+        (
+            "run0 -u root choom -n 100 uclampset -m 256 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "run0",
+        "run0 -u root ls -la",
+        "run0 -i 'ls -la'",
+        "run0 -k",
+        "run0 -K",
+        "run0 -v",
+        "run0 -h rm -rf /tmp/foo",
+        "run0 --help rm -rf /tmp/foo",
+        "run0 -V rm -rf /tmp/foo",
+        "run0 --version rm -rf /tmp/foo",
+        "choom",
+        "choom -n 100 ls -la",
+        "choom -p 1234",
+        "choom -p 1234 rm -rf /tmp/foo",
+        "choom --pid=1234 rm -rf /tmp/foo",
+        "choom -n 100 --pid 1234 rm -rf /tmp/foo",
+        "choom -h rm -rf /tmp/foo",
+        "choom --help rm -rf /tmp/foo",
+        "choom -V rm -rf /tmp/foo",
+        "choom --version rm -rf /tmp/foo",
+        "uclampset",
+        "uclampset -m 100 ls -la",
+        "uclampset -p 1234 rm -rf /tmp/foo",
+        "uclampset --pid=1234 rm -rf /tmp/foo",
+        "uclampset -s rm -rf /tmp/foo",
+        "uclampset --system rm -rf /tmp/foo",
+        "uclampset -h rm -rf /tmp/foo",
+        "uclampset --help rm -rf /tmp/foo",
+        "uclampset -V rm -rf /tmp/foo",
+        "uclampset --version rm -rf /tmp/foo",
     ] {
         assert!(
             classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
