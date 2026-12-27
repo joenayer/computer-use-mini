@@ -1,0 +1,89 @@
+//! Extended unit tests for Confirm Gate exec-wrapper classification (Beta 56+).
+
+use super::classify_scoped_high_risk;
+use serde_json::json;
+
+#[test]
+fn beta56_xvfb_run_numactl_and_sg_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // Xvfb xvfb-run
+        ("xvfb-run rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "xvfb-run -a -e /tmp/err.log -f /tmp/auth -n 99 -l -p MIT-MAGIC-COOKIE-1 -s '-screen 0 1280x720x24' -w 2 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' --error-file /tmp/err -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "xvfb-run -d --auto-display rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/xvfb-run -ae/tmp/err.log sh -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        // Linux numactl
+        ("numactl rm -rf /tmp/foo", "recursive_delete"),
+        ("numactl -w all rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "numactl --interleave=all --physcpubind 0-3 --membind=0 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "numactl -a -b -i all -C 0-1 -N 0 -m 0 -p 0 -P 0,1 -w all -- git push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "numactl -l -c 0 -- sh -c 'git reset --hard'",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/numactl --weighted-interleave=0,1 --cpunodebind=0 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // shadow-utils sg
+        ("sg staff -c 'rm -rf /tmp/foo'", "recursive_delete"),
+        ("sg staff 'chmod -R 777 /tmp/foo'", "recursive_permission_change"),
+        ("sg - wheel -c 'git reset --hard'", "git_reset_hard"),
+        ("/usr/bin/sg - sudo 'git push --force origin main'", "git_force_push"),
+        ("sg staff -c reboot", "protected_command"),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec inspection modes must NOT false-positive
+    for safe_cmd in [
+        "xvfb-run -a ls -la",
+        "xvfb-run -h rm -rf /tmp/foo",
+        "xvfb-run --help rm -rf /tmp/foo",
+        "xvfb-run -a --help rm -rf /tmp/foo",
+        "xvfb-run -a",
+        "numactl --interleave=all ls -la",
+        "numactl --show rm -rf /tmp/foo",
+        "numactl -s rm -rf /tmp/foo",
+        "numactl --hardware rm -rf /tmp/foo",
+        "numactl -H rm -rf /tmp/foo",
+        "numactl --version rm -rf /tmp/foo",
+        "numactl --verify rm -rf /tmp/foo",
+        "numactl -V rm -rf /tmp/foo",
+        "numactl --show",
+        "sg staff -c 'ls -la'",
+        "sg staff 'ls -la'",
+        "sg - staff",
+        "sg staff",
+        "sg --help rm -rf /tmp/foo",
+        "sg -h rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

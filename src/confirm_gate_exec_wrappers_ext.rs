@@ -1,8 +1,8 @@
 //! Extended POSIX exec-wrapper payload extractors (`watch`, `runuser`, `strace`,
 //! `systemd-run`, `busybox`, `systemd-inhibit`, `aa-exec`, `fakeroot`,
-//! `bwrap`, `pkexec`, `dbus-run-session`, and `ssh-agent`) split from
-//! `confirm_gate_exec_wrappers.rs` to keep every Confirm Gate module compact
-//! and well below the 800-LOC ceiling.
+//! `bwrap`, `pkexec`, `dbus-run-session`, `ssh-agent`, `xvfb-run`, `numactl`,
+//! and `sg`) split from `confirm_gate_exec_wrappers.rs` to keep every Confirm
+//! Gate module compact and well below the 800-LOC ceiling.
 
 use super::classifier::match_long_opt;
 use super::wrappers::quote_shell_argv;
@@ -657,4 +657,97 @@ pub(super) fn extract_dbus_run_session_payloads(args: &[String], payloads: &mut 
 pub(super) fn extract_ssh_agent_payloads(args: &[String], payloads: &mut Vec<String>) {
     // OpenSSH ssh-agent getopt: `cDdksTuUVA:E:a:O:P:t:` (`-k`/`-u`/`-V` exit without exec).
     scan_posix_wrapper_payloads(args, &[], "AEaOPt", "kuV", None, None, payloads);
+}
+
+pub(super) fn extract_xvfb_run_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Debian/xorg-server & Fedora/Arch xvfb-run uses GNU `getopt --options +ade:f:hn:lp:s:w:`
+    // (`-h`/`--help` prints usage without executing command; `-d`/`--auto-display` is 0-arg).
+    const XVFB_RUN_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--auto-display", PosixWrapperLongOptKind::Other),
+        ("--auto-servernum", PosixWrapperLongOptKind::Other),
+        ("--error-file", PosixWrapperLongOptKind::TakesValue),
+        ("--auth-file", PosixWrapperLongOptKind::TakesValue),
+        ("--help", PosixWrapperLongOptKind::NonExec),
+        ("--server-num", PosixWrapperLongOptKind::TakesValue),
+        ("--listen-tcp", PosixWrapperLongOptKind::Other),
+        ("--xauth-protocol", PosixWrapperLongOptKind::TakesValue),
+        ("--server-args", PosixWrapperLongOptKind::TakesValue),
+        ("--wait", PosixWrapperLongOptKind::TakesValue),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        XVFB_RUN_LONG_OPTS,
+        "efnpsw",
+        "h",
+        None,
+        None,
+        payloads,
+    );
+}
+
+pub(super) fn extract_numactl_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // Linux numactl v2 getopt_long (`--show`/`-s`, `--hardware`/`-H`, `--verify`/`-V`,
+    // and `--version` exit without exec; `-w`/`--weighted-interleave` takes 1 arg).
+    const NUMACTL_LONG_OPTS: &[(&str, PosixWrapperLongOptKind)] = &[
+        ("--all", PosixWrapperLongOptKind::Other),
+        ("--balancing", PosixWrapperLongOptKind::Other),
+        ("--cpu-compress", PosixWrapperLongOptKind::Other),
+        ("--cpubind", PosixWrapperLongOptKind::TakesValue),
+        ("--cpunodebind", PosixWrapperLongOptKind::TakesValue),
+        ("--dump", PosixWrapperLongOptKind::Other),
+        ("--dump-nodes", PosixWrapperLongOptKind::Other),
+        ("--file", PosixWrapperLongOptKind::TakesValue),
+        ("--hardware", PosixWrapperLongOptKind::NonExec),
+        ("--huge", PosixWrapperLongOptKind::Other),
+        ("--interleave", PosixWrapperLongOptKind::TakesValue),
+        ("--length", PosixWrapperLongOptKind::TakesValue),
+        ("--localalloc", PosixWrapperLongOptKind::Other),
+        ("--membind", PosixWrapperLongOptKind::TakesValue),
+        ("--offset", PosixWrapperLongOptKind::TakesValue),
+        ("--physcpubind", PosixWrapperLongOptKind::TakesValue),
+        ("--preferred", PosixWrapperLongOptKind::TakesValue),
+        ("--preferred-many", PosixWrapperLongOptKind::TakesValue),
+        ("--shm", PosixWrapperLongOptKind::TakesValue),
+        ("--shmid", PosixWrapperLongOptKind::TakesValue),
+        ("--shmmode", PosixWrapperLongOptKind::TakesValue),
+        ("--show", PosixWrapperLongOptKind::NonExec),
+        ("--strict", PosixWrapperLongOptKind::Other),
+        ("--touch", PosixWrapperLongOptKind::Other),
+        ("--verify", PosixWrapperLongOptKind::NonExec),
+        ("--version", PosixWrapperLongOptKind::NonExec),
+        ("--weighted-interleave", PosixWrapperLongOptKind::TakesValue),
+    ];
+    scan_posix_wrapper_payloads(
+        args,
+        NUMACTL_LONG_OPTS,
+        "iwpPCNcmLoMISf",
+        "sHV",
+        None,
+        None,
+        payloads,
+    );
+}
+
+pub(super) fn extract_sg_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // shadow-utils sg: `sg [-] [group [-c] command]` executes `command` via `/bin/sh -c`.
+    let Some(first) = args.first().map(String::as_str) else {
+        return;
+    };
+    if matches!(first, "--help" | "-h") {
+        return;
+    }
+    let mut i = usize::from(first == "-");
+    if i >= args.len() {
+        return;
+    }
+    // Skip target group name.
+    i += 1;
+    if args.get(i).map(String::as_str) == Some("-c") {
+        i += 1;
+    }
+    if let Some(cmd) = args.get(i) {
+        if !cmd.trim().is_empty() {
+            payloads.push(cmd.clone());
+        }
+    }
 }

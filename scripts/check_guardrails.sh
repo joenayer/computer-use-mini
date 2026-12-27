@@ -5589,9 +5589,73 @@ else
   fail "100/100: pkexec, dbus-run-session & ssh-agent wrappers check failed"
 fi
 
+# 101. Beta 56: xvfb-run, numactl & sg exec wrappers + modular exec_wrapper_ext_tests split
+if EXEC_WRAPPERS_101_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_ext = pathlib.Path("src/confirm_gate_exec_wrappers_ext.rs").read_text(encoding="utf-8")
+exec_tests_ext = pathlib.Path("src/confirm_gate_exec_wrapper_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_ext.rs", exec_wrappers_ext),
+    ("src/confirm_gate_exec_wrapper_ext_tests.rs", exec_tests_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if "mod exec_wrapper_ext_tests;" not in confirm_gate:
+    errors.append("src/confirm_gate.rs missing `mod exec_wrapper_ext_tests;`")
+
+for needle in (
+    '"xvfb-run" =>',
+    "super::exec_wrappers_ext::extract_xvfb_run_payloads(",
+    '"numactl" =>',
+    "super::exec_wrappers_ext::extract_numactl_payloads(",
+    '"sg" =>',
+    "super::exec_wrappers_ext::extract_sg_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_xvfb_run_payloads(",
+    "fn extract_numactl_payloads(",
+    "fn extract_sg_payloads(",
+    '"--auto-display"',
+    '"efnpsw"',
+    '"--weighted-interleave"',
+    '"iwpPCNcmLoMISf"',
+    '"sHV"',
+):
+    if needle not in exec_wrappers_ext:
+        errors.append(f"src/confirm_gate_exec_wrappers_ext.rs missing `{needle}`")
+
+if "fn beta56_xvfb_run_numactl_and_sg_wrappers_classified()" not in exec_tests_ext:
+    errors.append("src/confirm_gate_exec_wrapper_ext_tests.rs missing `beta56_xvfb_run_numactl_and_sg_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"xvfb-run/numactl/sg hardened ({len(exec_wrappers_ext.splitlines())}/800L ext / "
+    f"{len(exec_tests_ext.splitlines())}/800L ext_tests)"
+)
+PY
+)"; then
+  pass "101/101: xvfb-run, numactl & sg wrappers ($EXEC_WRAPPERS_101_OUT)"
+else
+  fail "101/101: xvfb-run, numactl & sg wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 100 guardrails PASSED."
+echo "All 101 guardrails PASSED."
 
