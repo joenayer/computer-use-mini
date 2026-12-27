@@ -292,6 +292,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "bwrap" => {
             super::exec_wrappers_ext::extract_bwrap_payloads(args, &mut payloads);
         }
+        "pkexec" => {
+            super::exec_wrappers_ext::extract_pkexec_payloads(args, &mut payloads);
+        }
+        "dbus-run-session" => {
+            super::exec_wrappers_ext::extract_dbus_run_session_payloads(args, &mut payloads);
+        }
+        "ssh-agent" => {
+            super::exec_wrappers_ext::extract_ssh_agent_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

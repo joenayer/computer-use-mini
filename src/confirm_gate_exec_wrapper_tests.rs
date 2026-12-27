@@ -658,3 +658,108 @@ fn beta54_bwrap_wrapper_classified() {
         );
     }
 }
+
+#[test]
+fn beta55_pkexec_dbus_run_session_and_ssh_agent_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // Polkit pkexec
+        ("pkexec rm -rf /tmp/foo", "recursive_delete"),
+        ("pkexec -u root rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "pkexec --user root --keep-cwd --disable-internal-agent chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/pkexec --user alice -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "pkexec --keep-cwd sh -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+        // D-Bus dbus-run-session
+        ("dbus-run-session rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "dbus-run-session --dbus-daemon=reboot true",
+            "protected_command",
+        ),
+        (
+            "dbus-run-session --dbus-daemon /sbin/reboot ls",
+            "protected_command",
+        ),
+        (
+            "dbus-run-session --config-file /etc/dbus-1/session.conf --dbus-daemon /usr/bin/dbus-daemon chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "dbus-run-session --config-file=/etc/dbus-1/session.conf --dbus-daemon=/usr/bin/dbus-daemon -- git push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "/usr/bin/dbus-run-session -- sh -c 'git reset --hard'",
+            "git_reset_hard",
+        ),
+        // OpenSSH ssh-agent
+        ("ssh-agent rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "ssh-agent -A /tmp/sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "ssh-agent -sA /tmp/sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "ssh-agent -A/tmp/key.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "ssh-agent -t 60 -a /tmp/agent.sock -E sha256 -O no-restrict-websafe -P /usr/lib/openssh chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "ssh-agent -s -D -t60 -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/ssh-agent -c -d sh -c 'rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + non-exec inspection/kill modes must NOT false-positive
+    for safe_cmd in [
+        "pkexec --user root ls -la",
+        "pkexec -u root ls -la",
+        "pkexec --help rm -rf /tmp/foo",
+        "pkexec --version rm -rf /tmp/foo",
+        "pkexec --keep-cwd --help rm -rf /tmp/foo",
+        "pkexec --user root",
+        "dbus-run-session -- ls -la",
+        "dbus-run-session --help rm -rf /tmp/foo",
+        "dbus-run-session -h rm -rf /tmp/foo",
+        "dbus-run-session -? rm -rf /tmp/foo",
+        "dbus-run-session --version rm -rf /tmp/foo",
+        "dbus-run-session --dbus-daemon=reboot --help true",
+        "dbus-run-session --config-file /etc/dbus-1/session.conf --help rm -rf /tmp/foo",
+        "dbus-run-session",
+        "ssh-agent -t 60 ls -la",
+        "ssh-agent -s",
+        "ssh-agent -k rm -rf /tmp/foo",
+        "ssh-agent -sk rm -rf /tmp/foo",
+        "ssh-agent -u rm -rf /tmp/foo",
+        "ssh-agent -V rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
