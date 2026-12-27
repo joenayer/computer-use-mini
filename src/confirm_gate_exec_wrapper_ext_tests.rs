@@ -466,3 +466,144 @@ fn beta60_chronic_unbuffer_and_daemontools_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta61_runcon_caffeinate_dumb_init_and_tini_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // runcon (GNU coreutils SELinux context wrapper: positional CONTEXT vs -c/-u/-r/-t/-l)
+        (
+            "runcon unconfined_u:unconfined_r:unconfined_t:s0 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "runcon -- unconfined_u:unconfined_r:unconfined_t:s0 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("runcon -c rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "runcon --compute git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "runcon -u unconfined_u -r unconfined_r -t unconfined_t -l s0 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/runcon --type=unconfined_t --user=unconfined_u -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "runcon -c -t unconfined_t reboot",
+            "protected_command",
+        ),
+        (
+            "runcon -ct unconfined_t -uunconfined_u -ls0 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "runcon -tunconfined_t --role=unconfined_r --range=s0 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        // caffeinate (macOS power-assertion exec wrapper)
+        ("caffeinate rm -rf /tmp/foo", "recursive_delete"),
+        ("caffeinate -dimsu rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "caffeinate -i -t 60 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/usr/bin/caffeinate -w 1234 -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "caffeinate -t60 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "caffeinate -dit 60 -w1234 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "caffeinate -iw 1234 git reset --hard",
+            "git_reset_hard",
+        ),
+        // dumb-init (container PID 1 init wrapper)
+        ("dumb-init rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "dumb-init --single-child --rewrite 15:2 -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "dumb-init -cv -r 15:0 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "dumb-init -r15:0 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/dumb-init --rewrite=15:0 --verbose git reset --hard",
+            "git_reset_hard",
+        ),
+        // tini (Docker --init PID 1 wrapper)
+        ("tini -- rm -rf /tmp/foo", "recursive_delete"),
+        ("tini -s -g -v rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "tini -p SIGKILL -e 143 -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "/sbin/tini -vvgw -e143 -pSIGTERM git reset --hard",
+            "git_reset_hard",
+        ),
+        // Nested container/macOS/SELinux wrapper chain
+        (
+            "dumb-init -c tini -s -- runcon -t unconfined_t caffeinate -i rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec + missing-operand forms must NOT false-positive
+    for safe_cmd in [
+        "runcon",
+        "runcon -c",
+        "runcon -t unconfined_t",
+        "runcon unconfined_u:unconfined_r:unconfined_t:s0",
+        "runcon unconfined_u:unconfined_r:unconfined_t:s0 ls -la",
+        "runcon -t unconfined_t ls -la",
+        "runcon --help rm -rf /tmp/foo",
+        "runcon --version rm -rf /tmp/foo",
+        "caffeinate",
+        "caffeinate -t",
+        "caffeinate -w",
+        "caffeinate -dimsu -t 30",
+        "caffeinate -i ls -la",
+        "caffeinate -h rm -rf /tmp/foo",
+        "caffeinate -ih rm -rf /tmp/foo",
+        "dumb-init",
+        "dumb-init ls -la",
+        "dumb-init -h rm -rf /tmp/foo",
+        "dumb-init --help rm -rf /tmp/foo",
+        "dumb-init -V rm -rf /tmp/foo",
+        "dumb-init --version rm -rf /tmp/foo",
+        "tini",
+        "tini -e 143",
+        "tini -p SIGTERM",
+        "tini -- ls -la",
+        "tini -h rm -rf /tmp/foo",
+        "tini -l rm -rf /tmp/foo",
+        "tini --version",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

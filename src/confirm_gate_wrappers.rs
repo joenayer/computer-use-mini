@@ -355,6 +355,18 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "pgrphack" => {
             super::exec_wrappers_extra::extract_pgrphack_payloads(args, &mut payloads);
         }
+        "runcon" => {
+            super::exec_wrappers_extra::extract_runcon_payloads(args, &mut payloads);
+        }
+        "caffeinate" => {
+            super::exec_wrappers_extra::extract_caffeinate_payloads(args, &mut payloads);
+        }
+        "dumb-init" => {
+            super::exec_wrappers_extra::extract_dumb_init_payloads(args, &mut payloads);
+        }
+        "tini" => {
+            super::exec_wrappers_extra::extract_tini_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
