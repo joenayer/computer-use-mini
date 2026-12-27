@@ -261,3 +261,85 @@ fn beta58_sshpass_gosu_su_exec_and_proxychains_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn beta59_eatmydata_torsocks_and_chpst_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // eatmydata
+        ("eatmydata rm -rf /tmp/foo", "recursive_delete"),
+        ("eatmydata -- rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/eatmydata chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "eatmydata -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // torsocks
+        ("torsocks rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "torsocks -q -a 127.0.0.1 -P 9050 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "torsocks -u alice -p secret -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "/usr/bin/torsocks --address=127.0.0.1 --port=9050 -i bash -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "torsocks --debug --user alice --pass secret --quiet rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // chpst (runit / BusyBox)
+        ("chpst -u nobody rm -rf /tmp/foo", "recursive_delete"),
+        ("chpst -a 1048576 rm -rf /tmp/foo", "recursive_delete"),
+        ("chpst -s 65536 rm -rf /tmp/foo", "recursive_delete"),
+        ("chpst -n -5 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "chpst -vP012 -C /tmp -e /etc/envdir -n 10 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "chpst -/ /mnt/root -m 1048576 -- git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "chpst -/mnt/root -l /tmp/lock -b custom0 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        ("/usr/bin/chpst -U www-data reboot", "protected_command"),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    // Safe invocations + NonExec modes must NOT false-positive
+    for safe_cmd in [
+        "eatmydata ls -la",
+        "eatmydata -- ls -la",
+        "eatmydata --",
+        "eatmydata -- -- rm -rf /tmp/foo",
+        "torsocks ls -la",
+        "torsocks -q -a 127.0.0.1 -P 9050 ls -la",
+        "torsocks -h rm -rf /tmp/foo",
+        "torsocks --help rm -rf /tmp/foo",
+        "torsocks --version rm -rf /tmp/foo",
+        "torsocks --shell rm -rf /tmp/foo",
+        "chpst -u nobody ls -la",
+        "chpst -V rm -rf /tmp/foo",
+        "chpst -v -V rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

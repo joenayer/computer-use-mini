@@ -328,6 +328,15 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         "proxychains" | "proxychains4" => {
             super::exec_wrappers_extra::extract_proxychains_payloads(args, &mut payloads);
         }
+        "eatmydata" => {
+            super::exec_wrappers_extra::extract_eatmydata_payloads(args, &mut payloads);
+        }
+        "torsocks" => {
+            super::exec_wrappers_extra::extract_torsocks_payloads(args, &mut payloads);
+        }
+        "chpst" => {
+            super::exec_wrappers_extra::extract_chpst_payloads(args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
