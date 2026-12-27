@@ -556,3 +556,94 @@ fn guardrail_116_schedtool_daemonize_and_abduco_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_117_direnv_lockf_and_s6_applyuidgid_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // direnv(1): `direnv exec DIR COMMAND [...ARGS]`
+        ("direnv exec /tmp/proj rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/direnv exec . chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("direnv exec /app -- git reset --hard", "git_reset_hard"),
+        (
+            "direnv exec ~/proj sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // lockf(1): `lockf [-knpsTw] [-t seconds] file command [arguments ...]`
+        ("lockf /tmp/a.lock rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/lockf -k -n -p -s -T -w -t 5 /tmp/a.lock chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "lockf -ksnt5 /tmp/a.lock git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "lockf -t 0 -- -weird.lock sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        (
+            "lockf -t 10 /tmp/a.lock -- rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // s6-applyuidgid(8): `s6-applyuidgid [-z] [-u uid] [-g gid] [-G gidlist] [-U] prog...`
+        (
+            "s6-applyuidgid -u 1000 -g 1000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-applyuidgid -z -U -G 10,20 -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("s6-applyuidgid -Uzu 0 git reset --hard", "git_reset_hard"),
+        (
+            "s6-applyuidgid -u1000 -g1000 -G10,20 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested wrapper chain
+        (
+            "s6-applyuidgid -u 1000 lockf -s -t 5 /tmp/a.lock direnv exec /app rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "direnv",
+        "direnv status",
+        "direnv allow /tmp/proj",
+        "direnv deny /tmp/proj",
+        "direnv export bash",
+        "direnv dump",
+        "direnv version",
+        "direnv help rm -rf /tmp/foo",
+        "direnv exec",
+        "direnv exec /tmp/proj",
+        "direnv exec /tmp/proj ls -la",
+        "direnv exec -h rm -rf /tmp/foo",
+        "direnv exec --help rm -rf /tmp/foo",
+        "lockf",
+        "lockf /tmp/a.lock",
+        "lockf -s -t 5 9",
+        "lockf -t 5 /tmp/a.lock ls -la",
+        "lockf -t",
+        "s6-applyuidgid",
+        "s6-applyuidgid -u 1000",
+        "s6-applyuidgid -u 1000 ls -la",
+        "s6-applyuidgid -z -U",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

@@ -6653,9 +6653,63 @@ else
   fail "116/116: Confirm Gate schedtool, daemonize & abduco wrappers check failed"
 fi
 
+# 117. Confirm Gate: direnv, lockf & s6-applyuidgid exec wrappers
+if EXEC_WRAPPERS_117_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 720:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 720 LOC post-consolidation ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_sys_tests.rs", exec_tests_sys),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("direnv" | "lockf" | "s6-applyuidgid") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `direnv` / `lockf` / `s6-applyuidgid` arm")
+
+for needle in (
+    "fn extract_direnv_payloads(",
+    'Some("exec")',
+    "fn extract_lockf_payloads(",
+    "if ch == 't' {",
+    "fn extract_s6_applyuidgid_payloads(",
+    '"ugG"',
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
+
+if "fn guardrail_117_direnv_lockf_and_s6_applyuidgid_wrappers_classified()" not in exec_tests_sys:
+    errors.append("src/confirm_gate_exec_wrapper_sys_tests.rs missing `guardrail_117_direnv_lockf_and_s6_applyuidgid_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_proc ({wrappers_loc}/720L wrappers / "
+    f"{len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_sys.splitlines())}/800L sys_tests) + direnv/lockf/s6-applyuidgid hardened"
+)
+PY
+)"; then
+  pass "117/117: Confirm Gate direnv, lockf & s6-applyuidgid wrappers ($EXEC_WRAPPERS_117_OUT)"
+else
+  fail "117/117: Confirm Gate direnv, lockf & s6-applyuidgid wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 116 guardrails PASSED."
+echo "All 117 guardrails PASSED."
 
