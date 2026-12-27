@@ -6284,9 +6284,79 @@ else
   fail "110/110: Modular confirm_gate_exec_wrappers_debug & nsjail/perf/gdb/lldb wrappers check failed"
 fi
 
+# 111. Confirm Gate: modular confirm_gate_exec_wrappers_sys split + ip, tmux & cgexec wrappers
+if EXEC_WRAPPERS_111_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_sys = pathlib.Path("src/confirm_gate_exec_wrappers_sys.rs").read_text(encoding="utf-8")
+exec_tests_extra = pathlib.Path("src/confirm_gate_exec_wrapper_extra_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_sys.rs"]',
+    "mod exec_wrappers_sys;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+for name, text in (
+    ("src/confirm_gate_wrappers.rs", wrappers),
+    ("src/confirm_gate_exec_wrappers_sys.rs", exec_wrappers_sys),
+    ("src/confirm_gate_exec_wrapper_extra_tests.rs", exec_tests_extra),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '"ip" =>',
+    "super::exec_wrappers_sys::extract_ip_payloads(",
+    '"tmux" =>',
+    "super::exec_wrappers_sys::extract_tmux_payloads(",
+    '"cgexec" =>',
+    "super::exec_wrappers_sys::extract_cgexec_payloads(",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+for needle in (
+    "fn extract_ip_payloads(",
+    '"netns".starts_with(obj)',
+    '"vrf".starts_with(obj)',
+    "fn extract_tmux_payloads(",
+    "fn dispatch_tmux_command_string(",
+    "fn push_tmux_subcommand_payload(",
+    "payloads.truncate(start_len)",
+    "fn extract_cgexec_payloads(",
+    "CGEXEC_LONG_OPTS",
+):
+    if needle not in exec_wrappers_sys:
+        errors.append(f"src/confirm_gate_exec_wrappers_sys.rs missing `{needle}`")
+
+if "fn guardrail_111_ip_tmux_and_cgexec_wrappers_classified()" not in exec_tests_extra:
+    errors.append("src/confirm_gate_exec_wrapper_extra_tests.rs missing `guardrail_111_ip_tmux_and_cgexec_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_sys split ({len(wrappers.splitlines())}/800L wrappers / "
+    f"{len(exec_wrappers_sys.splitlines())}/800L sys / "
+    f"{len(exec_tests_extra.splitlines())}/800L extra_tests) + ip/tmux/cgexec hardened"
+)
+PY
+)"; then
+  pass "111/111: Modular confirm_gate_exec_wrappers_sys & ip/tmux/cgexec wrappers ($EXEC_WRAPPERS_111_OUT)"
+else
+  fail "111/111: Modular confirm_gate_exec_wrappers_sys & ip/tmux/cgexec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 110 guardrails PASSED."
+echo "All 111 guardrails PASSED."
 
