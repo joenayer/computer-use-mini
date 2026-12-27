@@ -267,3 +267,95 @@ fn guardrail_121_s6_ipcserver_family_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_122_s6_ipcserver_svlisten1_and_ftrig_listen1_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-ipcserver(8): `s6-ipcserver [-1] [-q|-Q|-v] [-d|-D] [-P|-p] [-a perms] [-c maxconn] [-C localmaxconn] [-b backlog] [-G gidlist] [-g gid] [-u uid] [-U] path prog...`
+        (
+            "s6-ipcserver /run/app.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-ipcserver -1 -v -d -p -a 0700 -c 100 -C 10 -b 128 -G 10,20 -g 1000 -u 1000 -U /run/app.sock chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-ipcserver -1qda0755 -c50 -C5 -b64 -u1000 /run/app.sock git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-ipcserver -q -- -weird.sock sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-svlisten1(8): `s6-svlisten1 [-U|-u|-D|-d|-r|-R] [-t timeout] servicedir prog...`
+        (
+            "s6-svlisten1 /run/service/web rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-svlisten1 -U -t 5000 /run/service/web chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-svlisten1 -Rt3000 /run/service/web git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-svlisten1 -D -- -weird-svc sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-ftrig-listen1(8): `s6-ftrig-listen1 [-t timeout] fifodir regexp prog...`
+        (
+            "s6-ftrig-listen1 /run/fifodir 'U|u' rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-ftrig-listen1 -t 5000 /run/fifodir 'ready' chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-ftrig-listen1 -t2000 /run/fifodir '.*' git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-ftrig-listen1 -- -weird-fifo '-re' sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested skarnet s6 chain
+        (
+            "s6-svlisten1 -U -t 5000 /run/svc s6-ftrig-listen1 -t 1000 /run/fifo 'U' s6-ipcserver -1 -a 0700 /run/app.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "s6-ipcserver",
+        "s6-ipcserver -a",
+        "s6-ipcserver -c",
+        "s6-ipcserver -u",
+        "s6-ipcserver /run/app.sock",
+        "s6-ipcserver -1 -a 0700 /run/app.sock ls -la",
+        "s6-svlisten1",
+        "s6-svlisten1 -t",
+        "s6-svlisten1 /run/service/web",
+        "s6-svlisten1 -U -t 5000 /run/service/web s6-svc -u /run/service/web",
+        "s6-ftrig-listen1",
+        "s6-ftrig-listen1 -t",
+        "s6-ftrig-listen1 /run/fifodir",
+        "s6-ftrig-listen1 /run/fifodir 'U'",
+        "s6-ftrig-listen1 -t 1000 /run/fifodir 'U' s6-ftrig-notify /run/fifodir U",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
