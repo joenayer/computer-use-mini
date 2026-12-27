@@ -421,6 +421,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         wrapper @ ("systemd-cat" | "dtach" | "rlwrap") => {
             super::exec_wrappers_sys::extract_sys_session_payloads(wrapper, args, &mut payloads);
         }
+        wrapper @ ("cpulimit" | "trickle" | "authbind") => {
+            super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {

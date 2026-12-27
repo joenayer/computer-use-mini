@@ -250,6 +250,7 @@ pub(super) fn scan_posix_wrapper_payloads(
         if arg.starts_with("--") {
             if let Some((opt, val)) = arg.split_once('=') {
                 match match_long_opt(opt, long_opts) {
+                    Some(PosixWrapperLongOptKind::NonExec) => return,
                     Some(PosixWrapperLongOptKind::OutputPipe) => {
                         push_pipe_payload(val, &mut extra_payloads);
                     }

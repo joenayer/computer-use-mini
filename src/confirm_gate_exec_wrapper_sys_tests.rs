@@ -256,3 +256,87 @@ fn guardrail_113_systemd_cat_dtach_and_rlwrap_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_114_cpulimit_trickle_and_authbind_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // cpulimit (CPU throttling exec wrapper)
+        ("cpulimit -l 50 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/cpulimit -l 25 -m -b -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "cpulimit --limit=50 --cpu 2 --signal SIGTERM git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "cpulimit -l50 -c2 -k sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // trickle (userspace bandwidth shaper exec wrapper)
+        ("trickle -d 100 -u 50 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/trickle -s -d200 -u50 -- chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "trickle -v -w 512 -t 5 -l 10 -n /tmp/.trickled.sock git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "trickle -s sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // authbind (privileged-port bind exec wrapper)
+        ("authbind rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/authbind --deep chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("authbind --depth 2 -- git reset --hard", "git_reset_hard"),
+        (
+            "authbind --depth=3 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested wrapper chain
+        (
+            "cpulimit -l 50 trickle -s -d 100 authbind --deep rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "cpulimit",
+        "cpulimit -l 50 ls -la",
+        "cpulimit -l 50 -p 1234",
+        "cpulimit -l 50 -p 1234 rm -rf /tmp/foo",
+        "cpulimit -l 50 -e firefox rm -rf /tmp/foo",
+        "cpulimit -l 50 -P /usr/bin/firefox rm -rf /tmp/foo",
+        "cpulimit -l 50 --pid=1234 rm -rf /tmp/foo",
+        "cpulimit -l 50 --exe=firefox rm -rf /tmp/foo",
+        "cpulimit -l 50 --path=/usr/bin/firefox rm -rf /tmp/foo",
+        "cpulimit -h rm -rf /tmp/foo",
+        "cpulimit --help rm -rf /tmp/foo",
+        "trickle",
+        "trickle -s -d 100 ls -la",
+        "trickle -h rm -rf /tmp/foo",
+        "trickle -V rm -rf /tmp/foo",
+        "authbind",
+        "authbind --deep ls -la",
+        "authbind --depth 2 ls -la",
+        "authbind --help rm -rf /tmp/foo",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
