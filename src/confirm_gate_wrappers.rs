@@ -247,174 +247,84 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
                 &mut payloads,
             );
         }
-        "watch" => {
-            super::exec_wrappers_ext::extract_watch_payloads(args, &mut payloads);
-        }
-        "flock" => {
-            super::exec_wrappers::extract_flock_payloads(args, &mut payloads);
-        }
-        "runuser" => {
-            super::exec_wrappers_ext::extract_runuser_payloads(args, &mut payloads);
-        }
-        "chroot" => {
-            super::exec_wrappers::extract_chroot_payloads(args, &mut payloads);
-        }
-        "taskset" => {
-            super::exec_wrappers::extract_taskset_payloads(args, &mut payloads);
-        }
-        "chrt" => {
-            super::exec_wrappers::extract_chrt_payloads(args, &mut payloads);
-        }
-        "setarch" => {
-            super::exec_wrappers::extract_setarch_payloads(args, true, &mut payloads);
-        }
+        "watch" => super::exec_wrappers_ext::extract_watch_payloads(args, &mut payloads),
+        "flock" => super::exec_wrappers::extract_flock_payloads(args, &mut payloads),
+        "runuser" => super::exec_wrappers_ext::extract_runuser_payloads(args, &mut payloads),
+        "chroot" => super::exec_wrappers::extract_chroot_payloads(args, &mut payloads),
+        "taskset" => super::exec_wrappers::extract_taskset_payloads(args, &mut payloads),
+        "chrt" => super::exec_wrappers::extract_chrt_payloads(args, &mut payloads),
+        "setarch" => super::exec_wrappers::extract_setarch_payloads(args, true, &mut payloads),
         "linux32" | "linux64" | "uname26" => {
             super::exec_wrappers::extract_setarch_payloads(args, false, &mut payloads);
         }
-        "strace" => {
-            super::exec_wrappers_ext::extract_strace_payloads(args, &mut payloads);
-        }
+        "strace" => super::exec_wrappers_ext::extract_strace_payloads(args, &mut payloads),
         "systemd-run" => {
             super::exec_wrappers_ext::extract_systemd_run_payloads(args, &mut payloads);
         }
-        "busybox" => {
-            super::exec_wrappers_ext::extract_busybox_payloads(args, &mut payloads);
-        }
+        "busybox" => super::exec_wrappers_ext::extract_busybox_payloads(args, &mut payloads),
         "systemd-inhibit" => {
             super::exec_wrappers_ext::extract_systemd_inhibit_payloads(args, &mut payloads);
         }
-        "aa-exec" => {
-            super::exec_wrappers_ext::extract_aa_exec_payloads(args, &mut payloads);
-        }
-        "fakeroot" => {
-            super::exec_wrappers_ext::extract_fakeroot_payloads(args, &mut payloads);
-        }
-        "bwrap" => {
-            super::exec_wrappers_ext::extract_bwrap_payloads(args, &mut payloads);
-        }
-        "pkexec" => {
-            super::exec_wrappers_ext::extract_pkexec_payloads(args, &mut payloads);
-        }
+        "aa-exec" => super::exec_wrappers_ext::extract_aa_exec_payloads(args, &mut payloads),
+        "fakeroot" => super::exec_wrappers_ext::extract_fakeroot_payloads(args, &mut payloads),
+        "bwrap" => super::exec_wrappers_ext::extract_bwrap_payloads(args, &mut payloads),
+        "pkexec" => super::exec_wrappers_ext::extract_pkexec_payloads(args, &mut payloads),
         "dbus-run-session" => {
             super::exec_wrappers_ext::extract_dbus_run_session_payloads(args, &mut payloads);
         }
-        "ssh-agent" => {
-            super::exec_wrappers_ext::extract_ssh_agent_payloads(args, &mut payloads);
-        }
-        "xvfb-run" => {
-            super::exec_wrappers_ext::extract_xvfb_run_payloads(args, &mut payloads);
-        }
-        "numactl" => {
-            super::exec_wrappers_ext::extract_numactl_payloads(args, &mut payloads);
-        }
-        "sg" => {
-            super::exec_wrappers_ext::extract_sg_payloads(args, &mut payloads);
-        }
-        "capsh" => {
-            super::exec_wrappers_extra::extract_capsh_payloads(args, &mut payloads);
-        }
+        "ssh-agent" => super::exec_wrappers_ext::extract_ssh_agent_payloads(args, &mut payloads),
+        "xvfb-run" => super::exec_wrappers_ext::extract_xvfb_run_payloads(args, &mut payloads),
+        "numactl" => super::exec_wrappers_ext::extract_numactl_payloads(args, &mut payloads),
+        "sg" => super::exec_wrappers_ext::extract_sg_payloads(args, &mut payloads),
+        "capsh" => super::exec_wrappers_extra::extract_capsh_payloads(args, &mut payloads),
         "start-stop-daemon" => {
             super::exec_wrappers_extra::extract_start_stop_daemon_payloads(args, &mut payloads);
         }
-        "ltrace" => {
-            super::exec_wrappers_extra::extract_ltrace_payloads(args, &mut payloads);
-        }
-        "sshpass" => {
-            super::exec_wrappers_extra::extract_sshpass_payloads(args, &mut payloads);
-        }
+        "ltrace" => super::exec_wrappers_extra::extract_ltrace_payloads(args, &mut payloads),
+        "sshpass" => super::exec_wrappers_extra::extract_sshpass_payloads(args, &mut payloads),
         "gosu" | "su-exec" => {
             super::exec_wrappers_extra::extract_gosu_su_exec_payloads(args, &mut payloads);
         }
         "proxychains" | "proxychains4" => {
             super::exec_wrappers_extra::extract_proxychains_payloads(args, &mut payloads);
         }
-        "eatmydata" => {
-            super::exec_wrappers_extra::extract_eatmydata_payloads(args, &mut payloads);
-        }
-        "torsocks" => {
-            super::exec_wrappers_extra::extract_torsocks_payloads(args, &mut payloads);
-        }
-        "chpst" => {
-            super::exec_wrappers_extra::extract_chpst_payloads(args, &mut payloads);
-        }
-        "chronic" => {
-            super::exec_wrappers_extra::extract_chronic_payloads(args, &mut payloads);
-        }
-        "unbuffer" => {
-            super::exec_wrappers_extra::extract_unbuffer_payloads(args, &mut payloads);
-        }
-        "softlimit" => {
-            super::exec_wrappers_extra::extract_softlimit_payloads(args, &mut payloads);
-        }
-        "setlock" => {
-            super::exec_wrappers_extra::extract_setlock_payloads(args, &mut payloads);
-        }
+        "eatmydata" => super::exec_wrappers_extra::extract_eatmydata_payloads(args, &mut payloads),
+        "torsocks" => super::exec_wrappers_extra::extract_torsocks_payloads(args, &mut payloads),
+        "chpst" => super::exec_wrappers_extra::extract_chpst_payloads(args, &mut payloads),
+        "chronic" => super::exec_wrappers_extra::extract_chronic_payloads(args, &mut payloads),
+        "unbuffer" => super::exec_wrappers_extra::extract_unbuffer_payloads(args, &mut payloads),
+        "softlimit" => super::exec_wrappers_extra::extract_softlimit_payloads(args, &mut payloads),
+        "setlock" => super::exec_wrappers_extra::extract_setlock_payloads(args, &mut payloads),
         "setuidgid" | "envuidgid" | "envdir" => {
             super::exec_wrappers_extra::extract_daemontools_one_arg_payloads(args, &mut payloads);
         }
-        "pgrphack" => {
-            super::exec_wrappers_extra::extract_pgrphack_payloads(args, &mut payloads);
-        }
-        "runcon" => {
-            super::exec_wrappers_extra::extract_runcon_payloads(args, &mut payloads);
-        }
+        "pgrphack" => super::exec_wrappers_extra::extract_pgrphack_payloads(args, &mut payloads),
+        "runcon" => super::exec_wrappers_extra::extract_runcon_payloads(args, &mut payloads),
         "caffeinate" => {
-            super::exec_wrappers_extra::extract_caffeinate_payloads(args, &mut payloads);
+            super::exec_wrappers_extra::extract_caffeinate_payloads(args, &mut payloads)
         }
-        "dumb-init" => {
-            super::exec_wrappers_extra::extract_dumb_init_payloads(args, &mut payloads);
-        }
-        "tini" => {
-            super::exec_wrappers_extra::extract_tini_payloads(args, &mut payloads);
-        }
-        "ifne" => {
-            super::exec_wrappers_extra::extract_ifne_payloads(args, &mut payloads);
-        }
-        "entr" => {
-            super::exec_wrappers_extra::extract_entr_payloads(args, &mut payloads);
-        }
+        "dumb-init" => super::exec_wrappers_extra::extract_dumb_init_payloads(args, &mut payloads),
+        "tini" => super::exec_wrappers_extra::extract_tini_payloads(args, &mut payloads),
+        "ifne" => super::exec_wrappers_extra::extract_ifne_payloads(args, &mut payloads),
+        "entr" => super::exec_wrappers_extra::extract_entr_payloads(args, &mut payloads),
         "sandbox-exec" => {
             super::exec_wrappers_extra::extract_sandbox_exec_payloads(args, &mut payloads);
         }
-        "arch" => {
-            super::exec_wrappers_extra::extract_arch_payloads(args, &mut payloads);
-        }
+        "arch" => super::exec_wrappers_extra::extract_arch_payloads(args, &mut payloads),
         "flatpak-spawn" => {
             super::exec_wrappers_extra::extract_flatpak_spawn_payloads(args, &mut payloads);
         }
-        "valgrind" => {
-            super::exec_wrappers_extra::extract_valgrind_payloads(args, &mut payloads);
-        }
-        "firejail" => {
-            super::exec_wrappers_extra::extract_firejail_payloads(args, &mut payloads);
-        }
-        "watchexec" => {
-            super::exec_wrappers_more::extract_watchexec_payloads(args, &mut payloads);
-        }
-        "proot" => {
-            super::exec_wrappers_more::extract_proot_payloads(args, &mut payloads);
-        }
-        "nsjail" => {
-            super::exec_wrappers_more::extract_nsjail_payloads(args, &mut payloads);
-        }
-        "perf" => {
-            super::exec_wrappers_more::extract_perf_payloads(args, &mut payloads);
-        }
-        "gdb" => {
-            super::exec_wrappers_debug::extract_gdb_payloads(args, &mut payloads);
-        }
-        "lldb" => {
-            super::exec_wrappers_debug::extract_lldb_payloads(args, &mut payloads);
-        }
-        "ip" => {
-            super::exec_wrappers_sys::extract_ip_payloads(args, &mut payloads);
-        }
-        "tmux" => {
-            super::exec_wrappers_sys::extract_tmux_payloads(args, &mut payloads);
-        }
-        "cgexec" => {
-            super::exec_wrappers_sys::extract_cgexec_payloads(args, &mut payloads);
-        }
+        "valgrind" => super::exec_wrappers_extra::extract_valgrind_payloads(args, &mut payloads),
+        "firejail" => super::exec_wrappers_extra::extract_firejail_payloads(args, &mut payloads),
+        "watchexec" => super::exec_wrappers_more::extract_watchexec_payloads(args, &mut payloads),
+        "proot" => super::exec_wrappers_more::extract_proot_payloads(args, &mut payloads),
+        "nsjail" => super::exec_wrappers_more::extract_nsjail_payloads(args, &mut payloads),
+        "perf" => super::exec_wrappers_more::extract_perf_payloads(args, &mut payloads),
+        "gdb" => super::exec_wrappers_debug::extract_gdb_payloads(args, &mut payloads),
+        "lldb" => super::exec_wrappers_debug::extract_lldb_payloads(args, &mut payloads),
+        "ip" => super::exec_wrappers_sys::extract_ip_payloads(args, &mut payloads),
+        "tmux" => super::exec_wrappers_sys::extract_tmux_payloads(args, &mut payloads),
+        "cgexec" => super::exec_wrappers_sys::extract_cgexec_payloads(args, &mut payloads),
         wrapper @ ("screen" | "gpg-agent" | "dbus-launch") => {
             super::exec_wrappers_sys::extract_sys_session_payloads(wrapper, args, &mut payloads);
         }
@@ -425,6 +335,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
             super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
         }
         wrapper @ ("run0" | "choom" | "uclampset") => {
+            super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
+        }
+        wrapper @ ("schedtool" | "daemonize" | "abduco") => {
             super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
         }
         "find" => {
