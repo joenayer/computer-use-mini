@@ -15,7 +15,7 @@ pub(super) fn extract_cloud_payloads(bin: &str, args: &[String], payloads: &mut 
         "doctl" => extract_doctl_payloads(args, payloads),
         "srun" | "salloc" => extract_slurm_payloads(args, payloads),
         "mpirun" | "mpiexec" | "orterun" => extract_mpi_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_ssh::extract_ssh_payloads(bin, args, payloads),
     }
 }
 
