@@ -3,6 +3,8 @@ when:
     branch: main
   - event: pull_request
   - event: tag
+    ref: refs/tags/v*
+  - event: manual
 
 steps:
   - name: guardrails-and-extension
@@ -58,6 +60,7 @@ steps:
       - event: push
         branch: main
       - event: tag
+        ref: refs/tags/v*
     commands:
       - cargo build --release --locked
       - ./target/release/mini-mcpd --version
