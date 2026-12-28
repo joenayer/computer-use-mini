@@ -8795,5 +8795,137 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 141 guardrails PASSED."
+
+# 142. Guardrail #142: Confirm Gate Cloud/PaaS & HPC/cluster exec wrappers
+if EXEC_WRAPPERS_142_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers_path = pathlib.Path("src/confirm_gate_wrappers.rs")
+pkg_path = pathlib.Path("src/confirm_gate_exec_wrappers_pkg.rs")
+cloud_path = pathlib.Path("src/confirm_gate_exec_wrappers_cloud.rs")
+tests_path = pathlib.Path("src/confirm_gate_exec_wrapper_cloud_tests.rs")
+confirm_gate_path = pathlib.Path("src/confirm_gate.rs")
+
+errors = []
+for p in (wrappers_path, pkg_path, cloud_path, tests_path, confirm_gate_path):
+    if not p.exists():
+        errors.append(f"Missing required file: {p}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+wrappers = wrappers_path.read_text(encoding="utf-8")
+pkg = pkg_path.read_text(encoding="utf-8")
+cloud = cloud_path.read_text(encoding="utf-8")
+cloud_tests = tests_path.read_text(encoding="utf-8")
+confirm_gate = confirm_gate_path.read_text(encoding="utf-8")
+
+wrappers_loc = len(wrappers.splitlines())
+pkg_loc = len(pkg.splitlines())
+cloud_loc = len(cloud.splitlines())
+tests_loc = len(cloud_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeds 620L ceiling ({wrappers_loc}L)")
+if pkg_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_pkg.rs exceeds 450L ceiling ({pkg_loc}L)")
+if cloud_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_cloud.rs exceeds 450L ceiling ({cloud_loc}L)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_cloud_tests.rs exceeds 450L ceiling ({tests_loc}L)")
+
+if re.search(r"\bunsafe\b", cloud):
+    errors.append("src/confirm_gate_exec_wrappers_cloud.rs must not contain unsafe")
+if "#[allow(" in cloud:
+    errors.append("src/confirm_gate_exec_wrappers_cloud.rs must not contain #[allow(...)]")
+if re.search(r"\.\s*(?:unwrap|expect)\s*\(", cloud) or re.search(
+    r"\b(?:panic|todo|unimplemented|unreachable|dbg)!", cloud
+):
+    errors.append("src/confirm_gate_exec_wrappers_cloud.rs must not use panicking macros/unwrap/expect")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_cloud.rs"]',
+    "mod exec_wrappers_cloud;",
+    '#[path = "confirm_gate_exec_wrapper_cloud_tests.rs"]',
+    "mod exec_wrapper_cloud_tests;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+if 'super::exec_wrappers_cloud::extract_cloud_payloads(' not in pkg:
+    errors.append("src/confirm_gate_exec_wrappers_pkg.rs must delegate fallback to `extract_cloud_payloads`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start < 0:
+        return None
+    brace = src.find("{", start)
+    if brace < 0:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return None
+
+dispatch_body = fn_body(cloud, "pub(super) fn extract_cloud_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_cloud.rs missing `extract_cloud_payloads`")
+else:
+    for needle in (
+        '"fly" | "flyctl"',
+        '"railway"',
+        '"heroku"',
+        '"gcloud"',
+        '"doctl"',
+        '"srun" | "salloc"',
+        '"mpirun" | "mpiexec" | "orterun"',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_cloud_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_fly_payloads(", ('"ssh"', '"console"', "--command", "char_indices")),
+    ("fn extract_railway_payloads(", ('"run"', "--service", "--environment", "--project")),
+    ("fn extract_heroku_payloads(", ('"run" | "run:detached"', "--app", "--size", "--env")),
+    ("fn extract_gcloud_payloads(", ('"compute"', '"ssh"', "--command", "OPENSSH_VAL_SHORT")),
+    ("fn extract_doctl_payloads(", ('"compute"', '"ssh"', "--ssh-command", "--ssh-port")),
+    ("fn extract_slurm_payloads(", ("--partition", "--ntasks", "--cpus-per-task", "--wait", "'F'", "'W'", "(false, true)", "extract_after_flags")),
+    ("fn extract_mpi_payloads(", ('":"', '"mca"', "ONE_VAL_NAMES")),
+):
+    body = fn_body(cloud, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_cloud.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_cloud.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_142_cloud_and_cluster_wrappers_classified()" not in cloud_tests:
+    errors.append("src/confirm_gate_exec_wrapper_cloud_tests.rs missing `guardrail_142_cloud_and_cluster_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"fly/flyctl/railway/heroku/gcloud/doctl/srun/salloc/mpirun/mpiexec/orterun hardened "
+    f"({wrappers_loc}/620L wrappers / {pkg_loc}/450L pkg / {cloud_loc}/450L cloud / {tests_loc}/450L cloud_tests)"
+)
+PY
+)"; then
+  pass "142/142: Confirm Gate Cloud/PaaS & HPC/cluster exec wrappers ($EXEC_WRAPPERS_142_OUT)"
+else
+  fail "142/142: Confirm Gate Cloud/PaaS & HPC/cluster exec wrappers check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 142 guardrails PASSED."
 

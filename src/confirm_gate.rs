@@ -405,6 +405,8 @@ mod classifier;
 mod desktop;
 #[path = "confirm_gate_exec_wrappers.rs"]
 mod exec_wrappers;
+#[path = "confirm_gate_exec_wrappers_cloud.rs"]
+mod exec_wrappers_cloud;
 #[path = "confirm_gate_exec_wrappers_container.rs"]
 mod exec_wrappers_container;
 #[path = "confirm_gate_exec_wrappers_debug.rs"]
@@ -439,6 +441,9 @@ mod shell_helpers;
 mod wrappers;
 pub use classifier::classify_scoped_high_risk;
 
+#[cfg(test)]
+#[path = "confirm_gate_exec_wrapper_cloud_tests.rs"]
+mod exec_wrapper_cloud_tests;
 #[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_container_tests.rs"]
 mod exec_wrapper_container_tests;
