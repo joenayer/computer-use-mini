@@ -25,7 +25,7 @@ pub(super) fn extract_gtfo_polyglot_payloads(
 /// Find the matching closing delimiter byte in `body` (after an opening `open`),
 /// skipping single- and double-quoted literals and backslash escapes so quotes
 /// containing closing delimiters do not truncate payloads.
-fn find_balanced_delim(body: &str, open: u8, close: u8) -> Option<usize> {
+pub(super) fn find_balanced_delim(body: &str, open: u8, close: u8) -> Option<usize> {
     let bytes = body.as_bytes();
     let (mut depth, mut j, mut quote) = (1usize, 0usize, 0u8);
     while j < bytes.len() {
