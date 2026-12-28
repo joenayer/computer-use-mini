@@ -20,7 +20,7 @@ pub(super) fn extract_gtfo_polyglot_ext_payloads(
         "octave" | "octave-cli" => extract_octave_payloads(args, payloads),
         "guile" => extract_guile_payloads(args, payloads),
         "dc" => extract_dc_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_gtfo_vcs::extract_gtfo_vcs_payloads(bin, args, payloads),
     }
 }
 

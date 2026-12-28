@@ -9852,9 +9852,155 @@ else
   fail "149/149: Confirm Gate Polyglot/Scientific/Pkg/Interactive GTFOBins CLI exec wrappers check failed"
 fi
 
+# Guardrail 150: Confirm Gate VCS, Mail, Transfer, Editor, DB, Modern-Shell, Lisp & TeX GTFOBins CLI Exec Wrappers
+if EXEC_WRAPPERS_150_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+gate = pathlib.Path("src/confirm_gate.rs").read_text()
+poly_ext = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_polyglot_ext.rs").read_text()
+vcs = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_vcs.rs").read_text()
+shells = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_shells.rs").read_text()
+vcs_tests = pathlib.Path("src/confirm_gate_exec_wrapper_gtfo_vcs_tests.rs").read_text()
+
+errors = []
+for fname, src, limit in (
+    ("src/confirm_gate_exec_wrappers_gtfo_polyglot_ext.rs", poly_ext, 450),
+    ("src/confirm_gate_exec_wrappers_gtfo_vcs.rs", vcs, 450),
+    ("src/confirm_gate_exec_wrappers_gtfo_shells.rs", shells, 450),
+    ("src/confirm_gate_exec_wrapper_gtfo_vcs_tests.rs", vcs_tests, 450),
+):
+    lines = len(src.splitlines())
+    if lines > limit:
+        errors.append(f"{fname} exceeds {limit} LOC ({lines}L)")
+
+FORBIDDEN_PATTERNS = (
+    (r"#\s*!?\s*\[\s*(?:cfg_attr\s*\(.*?,\s*)?allow\s*\(", "#[allow(...)] / cfg_attr allow"),
+    (r"\.\s*(?:unwrap|expect)(?:_err|_unchecked)?\s*\(", ".unwrap/.expect/_err/_unchecked("),
+    (r"\b(?:panic|todo|unimplemented|unreachable|dbg)\s*!\s*[\(\[\{]|\bpanic_any\s*\(", "panic/debug macro"),
+    (r"\bunsafe\b", "unsafe"),
+)
+for fname, src in (
+    ("src/confirm_gate_exec_wrappers_gtfo_polyglot_ext.rs", poly_ext),
+    ("src/confirm_gate_exec_wrappers_gtfo_vcs.rs", vcs),
+    ("src/confirm_gate_exec_wrappers_gtfo_shells.rs", shells),
+):
+    for pat, label in FORBIDDEN_PATTERNS:
+        if re.search(pat, src, re.DOTALL):
+            errors.append(f"{fname} contains forbidden `{label}`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth, idx, in_str, in_chr, in_line_cmt, in_blk_cmt, raw_hashes, esc = 0, brace, False, False, False, False, -1, False
+    while idx < len(src):
+        ch = src[idx]
+        nxt = src[idx + 1] if idx + 1 < len(src) else ""
+        if in_line_cmt:
+            if ch == "\n":
+                in_line_cmt = False
+        elif in_blk_cmt:
+            if ch == "*" and nxt == "/":
+                in_blk_cmt = False
+                idx += 1
+        elif raw_hashes >= 0:
+            if ch == '"' and src[idx + 1 : idx + 1 + raw_hashes] == "#" * raw_hashes:
+                idx += raw_hashes
+                raw_hashes = -1
+        elif esc:
+            esc = False
+        elif in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif in_chr:
+            if ch == "\\":
+                esc = True
+            elif ch == "'":
+                in_chr = False
+        elif ch == "/" and nxt == "/":
+            in_line_cmt = True
+            idx += 1
+        elif ch == "/" and nxt == "*":
+            in_blk_cmt = True
+            idx += 1
+        elif ch == "r" and (nxt == '"' or nxt == "#"):
+            h = 0
+            k = idx + 1
+            while k < len(src) and src[k] == "#":
+                h += 1
+                k += 1
+            if k < len(src) and src[k] == '"':
+                raw_hashes = h
+                idx = k
+        elif ch == '"':
+            in_str = True
+        elif ch == "'" and idx + 2 < len(src) and (src[idx + 2] == "'" or (src[idx + 1] == "\\" and idx + 3 < len(src) and src[idx + 3] == "'")):
+            in_chr = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+        idx += 1
+    return None
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_gtfo_vcs.rs"]',
+    'mod exec_wrappers_gtfo_vcs;',
+    '#[path = "confirm_gate_exec_wrappers_gtfo_shells.rs"]',
+    'mod exec_wrappers_gtfo_shells;',
+    '#[cfg(test)]\n#[path = "confirm_gate_exec_wrapper_gtfo_vcs_tests.rs"]\nmod exec_wrapper_gtfo_vcs_tests;',
+):
+    if needle not in gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+poly_ext_disp = fn_body(poly_ext, "pub(super) fn extract_gtfo_polyglot_ext_payloads(")
+if not poly_ext_disp or "exec_wrappers_gtfo_vcs::extract_gtfo_vcs_payloads" not in poly_ext_disp:
+    errors.append("extract_gtfo_polyglot_ext_payloads missing delegation to exec_wrappers_gtfo_vcs::extract_gtfo_vcs_payloads")
+
+vcs_disp = fn_body(vcs, "pub(super) fn extract_gtfo_vcs_payloads(")
+for arm in ('"hg"', '"svn"', '"mutt" | "neomutt"', '"lftp"', '"ed" | "red"', '"duckdb"', "extract_gtfo_shells_payloads"):
+    if not vcs_disp or arm not in vcs_disp:
+        errors.append(f"extract_gtfo_vcs_payloads missing `{arm}`")
+
+shells_disp = fn_body(shells, "pub(super) fn extract_gtfo_shells_payloads(")
+for arm in ('"mongosh" | "mongo"', '"nu" | "nushell"', '"elvish"', '"xonsh"', '"racket"', '"sbcl"', '"pdflatex" | "latex" | "xelatex" | "lualatex"'):
+    if not shells_disp or arm not in shells_disp:
+        errors.append(f"extract_gtfo_shells_payloads missing `{arm}`")
+
+for test_fn in (
+    "#[test]\nfn guardrail_150_hg_svn_mutt_lftp_wrappers_classified()",
+    "#[test]\nfn guardrail_150_ed_duckdb_mongosh_modern_shells_classified()",
+    "#[test]\nfn guardrail_150_racket_sbcl_latex_wrappers_classified()",
+    "#[test]\nfn guardrail_150_utf8_double_dash_and_pty_start_symmetry()",
+):
+    if test_fn not in vcs_tests:
+        errors.append(f"src/confirm_gate_exec_wrapper_gtfo_vcs_tests.rs missing `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"hg/svn/mutt/lftp/ed/duckdb/mongosh/nu/elvish/xonsh/racket/sbcl/latex hardened "
+    f"({len(vcs.splitlines())}/450L gtfo_vcs / {len(shells.splitlines())}/450L gtfo_shells / {len(vcs_tests.splitlines())}/450L gtfo_vcs_tests)"
+)
+PY
+)"; then
+  pass "150/150: Confirm Gate VCS/Mail/Transfer/Editor/DB/Modern-Shell/Lisp/TeX GTFOBins CLI exec wrappers ($EXEC_WRAPPERS_150_OUT)"
+else
+  fail "150/150: Confirm Gate VCS/Mail/Transfer/Editor/DB/Modern-Shell/Lisp/TeX GTFOBins CLI exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 149 guardrails PASSED."
+echo "All 150 guardrails PASSED."
 
