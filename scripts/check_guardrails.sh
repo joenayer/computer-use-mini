@@ -9706,9 +9706,155 @@ else
   fail "148/148: Confirm Gate Classic Unix GTFOBins CLI exec wrappers check failed"
 fi
 
+# Guardrail 149: Confirm Gate Polyglot, Scientific, Package-Manager & Interactive GTFOBins CLI Exec Wrappers
+if EXEC_WRAPPERS_149_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+gate = pathlib.Path("src/confirm_gate.rs").read_text()
+unix_ext = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_unix_ext.rs").read_text()
+poly = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_polyglot.rs").read_text()
+poly_ext = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_polyglot_ext.rs").read_text()
+poly_tests = pathlib.Path("src/confirm_gate_exec_wrapper_gtfo_polyglot_tests.rs").read_text()
+
+errors = []
+for fname, src, limit in (
+    ("src/confirm_gate_exec_wrappers_gtfo_unix_ext.rs", unix_ext, 450),
+    ("src/confirm_gate_exec_wrappers_gtfo_polyglot.rs", poly, 450),
+    ("src/confirm_gate_exec_wrappers_gtfo_polyglot_ext.rs", poly_ext, 450),
+    ("src/confirm_gate_exec_wrapper_gtfo_polyglot_tests.rs", poly_tests, 450),
+):
+    lines = len(src.splitlines())
+    if lines > limit:
+        errors.append(f"{fname} exceeds {limit} LOC ({lines}L)")
+
+FORBIDDEN_PATTERNS = (
+    (r"#\s*!?\s*\[\s*(?:cfg_attr\s*\(.*,\s*)?allow\s*\(", "#[allow(...)] / cfg_attr allow"),
+    (r"\.\s*(?:unwrap|expect)(?:_err|_unchecked)?\s*\(", ".unwrap/.expect/_err/_unchecked("),
+    (r"\b(?:panic|todo|unimplemented|unreachable|dbg)\s*!\s*[\(\[\{]", "panic/debug macro"),
+    (r"\bunsafe\b", "unsafe"),
+)
+for fname, src in (
+    ("src/confirm_gate_exec_wrappers_gtfo_polyglot.rs", poly),
+    ("src/confirm_gate_exec_wrappers_gtfo_polyglot_ext.rs", poly_ext),
+):
+    for pat, label in FORBIDDEN_PATTERNS:
+        if re.search(pat, src):
+            errors.append(f"{fname} contains forbidden `{label}`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth, idx, in_str, in_chr, in_line_cmt, in_blk_cmt, raw_hashes, esc = 0, brace, False, False, False, False, -1, False
+    while idx < len(src):
+        ch = src[idx]
+        nxt = src[idx + 1] if idx + 1 < len(src) else ""
+        if in_line_cmt:
+            if ch == "\n":
+                in_line_cmt = False
+        elif in_blk_cmt:
+            if ch == "*" and nxt == "/":
+                in_blk_cmt = False
+                idx += 1
+        elif raw_hashes >= 0:
+            if ch == '"' and src[idx + 1 : idx + 1 + raw_hashes] == "#" * raw_hashes:
+                idx += raw_hashes
+                raw_hashes = -1
+        elif esc:
+            esc = False
+        elif in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif in_chr:
+            if ch == "\\":
+                esc = True
+            elif ch == "'":
+                in_chr = False
+        elif ch == "/" and nxt == "/":
+            in_line_cmt = True
+            idx += 1
+        elif ch == "/" and nxt == "*":
+            in_blk_cmt = True
+            idx += 1
+        elif ch == "r" and (nxt == '"' or nxt == "#"):
+            h = 0
+            k = idx + 1
+            while k < len(src) and src[k] == "#":
+                h += 1
+                k += 1
+            if k < len(src) and src[k] == '"':
+                raw_hashes = h
+                idx = k
+        elif ch == '"':
+            in_str = True
+        elif ch == "'" and idx + 2 < len(src) and (src[idx + 2] == "'" or (src[idx + 1] == "\\" and idx + 3 < len(src) and src[idx + 3] == "'")):
+            in_chr = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+        idx += 1
+    return None
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_gtfo_polyglot.rs"]',
+    'mod exec_wrappers_gtfo_polyglot;',
+    '#[path = "confirm_gate_exec_wrappers_gtfo_polyglot_ext.rs"]',
+    'mod exec_wrappers_gtfo_polyglot_ext;',
+    '#[path = "confirm_gate_exec_wrapper_gtfo_polyglot_tests.rs"]',
+    'mod exec_wrapper_gtfo_polyglot_tests;',
+):
+    if needle not in gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+unix_ext_disp = fn_body(unix_ext, "pub(super) fn extract_gtfo_unix_ext_payloads(")
+if not unix_ext_disp or "exec_wrappers_gtfo_polyglot::extract_gtfo_polyglot_payloads" not in unix_ext_disp:
+    errors.append("extract_gtfo_unix_ext_payloads missing delegation to exec_wrappers_gtfo_polyglot::extract_gtfo_polyglot_payloads")
+
+poly_disp = fn_body(poly, "pub(super) fn extract_gtfo_polyglot_payloads(")
+for arm in ('"apt" | "apt-get"', '"rpm"', '"sftp"', '"fzf"', "extract_gtfo_polyglot_ext_payloads"):
+    if not poly_disp or arm not in poly_disp:
+        errors.append(f"extract_gtfo_polyglot_payloads missing `{arm}`")
+
+poly_ext_disp = fn_body(poly_ext, "pub(super) fn extract_gtfo_polyglot_ext_payloads(")
+for arm in ('"rscript" | "r"', '"julia"', '"elixir"', '"erl"', '"gnuplot"', '"octave" | "octave-cli"', '"guile"', '"dc"'):
+    if not poly_ext_disp or arm not in poly_ext_disp:
+        errors.append(f"extract_gtfo_polyglot_ext_payloads missing `{arm}`")
+
+for test_fn in (
+    "fn guardrail_149_apt_rpm_sftp_fzf_wrappers_classified()",
+    "fn guardrail_149_r_julia_elixir_erl_wrappers_classified()",
+    "fn guardrail_149_gnuplot_octave_guile_dc_wrappers_classified()",
+    "fn guardrail_149_utf8_double_dash_and_pty_start_symmetry()",
+):
+    if test_fn not in poly_tests:
+        errors.append(f"src/confirm_gate_exec_wrapper_gtfo_polyglot_tests.rs missing `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"apt/rpm/sftp/fzf/R/julia/elixir/erl/gnuplot/octave/guile/dc hardened "
+    f"({len(poly.splitlines())}/450L gtfo_polyglot / {len(poly_ext.splitlines())}/450L gtfo_polyglot_ext / {len(poly_tests.splitlines())}/450L gtfo_polyglot_tests)"
+)
+PY
+)"; then
+  pass "149/149: Confirm Gate Polyglot/Scientific/Pkg/Interactive GTFOBins CLI exec wrappers ($EXEC_WRAPPERS_149_OUT)"
+else
+  fail "149/149: Confirm Gate Polyglot/Scientific/Pkg/Interactive GTFOBins CLI exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 148 guardrails PASSED."
+echo "All 149 guardrails PASSED."
 
