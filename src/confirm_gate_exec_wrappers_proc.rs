@@ -40,6 +40,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "s6-tcpserver" => extract_s6_tcpserver_payloads(args, payloads),
         "s6-tcpclient" => extract_s6_tcpclient_payloads(args, payloads),
         "s6-tcpserver-socketbinder" => extract_s6_tcpserver_socketbinder_payloads(args, payloads),
+        "s6-tcpserverd" => extract_s6_tcpserverd_payloads(args, payloads),
+        "s6-tcpserver-access" => extract_s6_tcpserver_access_payloads(args, payloads),
+        "s6-tlsclient" => extract_s6_tlsclient_payloads(args, payloads),
         _ => {}
     }
 }
@@ -730,4 +733,21 @@ fn extract_s6_tcpclient_payloads(args: &[String], payloads: &mut Vec<String>) {
 fn extract_s6_tcpserver_socketbinder_payloads(args: &[String], payloads: &mut Vec<String>) {
     // skarnet s6-tcpserver-socketbinder(8): `s6-tcpserver-socketbinder [-d|-D] [-b backlog] [-M|-m] [-B] ip port prog...`
     scan_s6_positional_wrapper_payloads(args, "b", 2, payloads);
+}
+
+fn extract_s6_tcpserverd_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-tcpserverd(8): `s6-tcpserverd [-1] [-v verbosity] [-c maxconn] [-C localmaxconn] prog...`
+    scan_s6_positional_wrapper_payloads(args, "vcC", 0, payloads);
+}
+
+fn extract_s6_tcpserver_access_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-tcpserver-access(8):
+    // `s6-tcpserver-access [-v verbosity] [-W|-w] [-D|-d] [-H] [-h] [-R|-r] [-P|-p] [-A|-a] [-l localname] [-B banner] [-t timeout] [-i rulesdir | -x rulesfile] prog...`
+    scan_s6_positional_wrapper_payloads(args, "vlBtix", 0, payloads);
+}
+
+fn extract_s6_tlsclient_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-tlsclient(8): `s6-tlsclient [options] [--] host port prog...`
+    // Options taking an argument: s6-tcpclient (`-t`, `-i`, `-p`, `-l`, `-T`) + s6-tlsc (`-k`, `-K`).
+    scan_s6_positional_wrapper_payloads(args, "tiplTkK", 2, payloads);
 }

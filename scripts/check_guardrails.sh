@@ -7110,9 +7110,79 @@ else
   fail "123/123: Confirm Gate s6-tcpserver, s6-tcpclient & s6-tcpserver-socketbinder check failed"
 fi
 
+# 124. Confirm Gate: s6-tcpserverd, s6-tcpserver-access & s6-tlsclient exec wrappers
+if EXEC_WRAPPERS_124_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 640:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 640 LOC ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
+    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper @ ("s6-tcpserverd" | "s6-tcpserver-access" | "s6-tlsclient") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-tcpserverd` / `s6-tcpserver-access` / `s6-tlsclient` arm")
+
+for needle in (
+    '"s6-tcpserverd" => extract_s6_tcpserverd_payloads(args, payloads),',
+    '"s6-tcpserver-access" => extract_s6_tcpserver_access_payloads(args, payloads),',
+    '"s6-tlsclient" => extract_s6_tlsclient_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_proc:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn extract_s6_tcpserverd_payloads(", ('scan_s6_positional_wrapper_payloads(args, "vcC", 0, payloads);',)),
+    ("fn extract_s6_tcpserver_access_payloads(", ('scan_s6_positional_wrapper_payloads(args, "vlBtix", 0, payloads);',)),
+    ("fn extract_s6_tlsclient_payloads(", ('scan_s6_positional_wrapper_payloads(args, "tiplTkK", 2, payloads);',)),
+):
+    body = fn_body(exec_wrappers_proc, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_proc.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_124_s6_tcpserverd_access_and_tlsclient_wrappers_classified()" not in exec_tests_proc:
+    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_124_s6_tcpserverd_access_and_tlsclient_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"{wrappers_loc}/640L wrappers / {len(exec_wrappers_proc.splitlines())}/800L proc / "
+    f"{len(exec_tests_proc.splitlines())}/800L proc_tests + s6-tcpserverd/access/tlsclient hardened"
+)
+PY
+)"; then
+  pass "124/124: Confirm Gate s6-tcpserverd, s6-tcpserver-access & s6-tlsclient ($EXEC_WRAPPERS_124_OUT)"
+else
+  fail "124/124: Confirm Gate s6-tcpserverd, s6-tcpserver-access & s6-tlsclient check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 123 guardrails PASSED."
+echo "All 124 guardrails PASSED."
 

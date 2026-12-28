@@ -453,3 +453,91 @@ fn guardrail_123_s6_tcpserver_tcpclient_and_socketbinder_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_124_s6_tcpserverd_access_and_tlsclient_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-tcpserverd(8): `s6-tcpserverd [-1] [-v verbosity] [-c maxconn] [-C localmaxconn] prog...`
+        ("s6-tcpserverd rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-tcpserverd -1 -v 2 -c 100 -C 10 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tcpserverd -1v2 -c50 -C5 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tcpserverd -1 -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-tcpserver-access(8): `s6-tcpserver-access [-v verbosity] [-W|-w] [-D|-d] [-H] [-h] [-R|-r] [-P|-p] [-A|-a] [-l localname] [-B banner] [-t timeout] [-i rulesdir | -x rulesfile] prog...`
+        ("s6-tcpserver-access rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-tcpserver-access -v 2 -w -D -H -p -A -l myhost -B '220 hi' -t 5000 -i /etc/rules chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tcpserver-access -wDHav2 -t3000 -x/etc/rules.cdb git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tcpserver-access -H -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-tlsclient(8): `s6-tlsclient [options] [--] host port prog...`
+        (
+            "s6-tlsclient example.com 443 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-tlsclient -v -4 -D -H -Z -S -J -y -t 5 -i 127.0.0.1 -p 12345 -l myhost -T 2+58 -k example.com -K 3000 example.com 443 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tlsclient -q6DHZSJt5 -kexample.com -K3000 example.com 443 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tlsclient -H -k sni.example -- -weird-host 443 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested skarnet s6-networking chain
+        (
+            "s6-tcpserver-socketbinder -b 64 0.0.0.0 8080 s6-tcpserverd -1 -v 2 s6-tcpserver-access -H -i /etc/rules s6-tlsclient -K 3000 example.com 443 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "s6-tcpserverd",
+        "s6-tcpserverd -v",
+        "s6-tcpserverd -c",
+        "s6-tcpserverd -C",
+        "s6-tcpserverd -1 -v 2 ls -la",
+        "s6-tcpserver-access",
+        "s6-tcpserver-access -v",
+        "s6-tcpserver-access -B",
+        "s6-tcpserver-access -i",
+        "s6-tcpserver-access -x",
+        "s6-tcpserver-access -H -A -t 5000 -i /etc/rules ls -la",
+        "s6-tlsclient",
+        "s6-tlsclient -k",
+        "s6-tlsclient -K",
+        "s6-tlsclient example.com",
+        "s6-tlsclient example.com 443",
+        "s6-tlsclient -H -k example.com -K 3000 example.com 443 s6-ioconnect",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
