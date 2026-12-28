@@ -8014,9 +8014,117 @@ else
   fail "134/134: Confirm Gate execline subst/positional/pipe/stdin wrappers check failed"
 fi
 
+# 135) Confirm Gate execline block control-flow wrappers (foreground, background, pipeline,
+# backtick, ifelse, ifthenelse, ifte, tryexec) in sibling module with <=450L ceilings
+if EXEC_WRAPPERS_135_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_execline = pathlib.Path("src/confirm_gate_exec_wrappers_execline.rs").read_text(encoding="utf-8")
+exec_wrappers_blocks = pathlib.Path("src/confirm_gate_exec_wrappers_execline_blocks.rs").read_text(encoding="utf-8")
+exec_tests_execline = pathlib.Path("src/confirm_gate_exec_wrapper_execline_tests.rs").read_text(encoding="utf-8")
+exec_tests_execline_ext = pathlib.Path("src/confirm_gate_exec_wrapper_execline_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+if 'mod exec_wrappers_execline_blocks;' not in confirm_gate:
+    errors.append("src/confirm_gate.rs missing `mod exec_wrappers_execline_blocks;`")
+
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_execline.rs", exec_wrappers_execline),
+    ("src/confirm_gate_exec_wrappers_execline_blocks.rs", exec_wrappers_blocks),
+    ("src/confirm_gate_exec_wrapper_execline_tests.rs", exec_tests_execline),
+    ("src/confirm_gate_exec_wrapper_execline_ext_tests.rs", exec_tests_execline_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 450:
+        errors.append(f"{name} exceeded 450 LOC modular ceiling ({loc} LOC)")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+is_wrapper_body = fn_body(exec_wrappers_execline, "fn is_execline_wrapper(")
+if is_wrapper_body is None or "is_execline_block_wrapper(bin)" not in is_wrapper_body:
+    errors.append("`is_execline_wrapper` missing delegation to `is_execline_block_wrapper(bin)`")
+
+extract_wrapper_body = fn_body(exec_wrappers_execline, "fn extract_execline_payloads(")
+if (
+    extract_wrapper_body is None
+    or "extract_execline_block_payloads(" not in extract_wrapper_body
+    or "bin, args, payloads" not in extract_wrapper_body
+):
+    errors.append(
+        "`extract_execline_payloads` missing delegation to `extract_execline_block_payloads(bin, args, payloads)`"
+    )
+
+block_wrapper_body = fn_body(exec_wrappers_blocks, "fn is_execline_block_wrapper(")
+if block_wrapper_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_execline_blocks.rs missing `fn is_execline_block_wrapper(`")
+else:
+    for name in ("foreground", "background", "pipeline", "backtick", "ifelse", "ifthenelse", "ifte", "tryexec"):
+        if f'"{name}"' not in block_wrapper_body:
+            errors.append(f"`is_execline_block_wrapper` missing `\"{name}\"`")
+
+block_dispatch_body = fn_body(exec_wrappers_blocks, "fn extract_execline_block_payloads(")
+if block_dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_execline_blocks.rs missing `fn extract_execline_block_payloads(`")
+else:
+    for name in ("foreground", "background", "pipeline", "backtick", "ifelse", "ifthenelse", "ifte", "tryexec"):
+        needle = f'"{name}" => extract_{name}_payloads(args, payloads),'
+        if needle not in block_dispatch_body:
+            errors.append(f"`extract_execline_block_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn parse_execline_block(", ('if first == "{"', "args[j].strip_prefix(' ')")),
+    ("fn extract_foreground_payloads(", ("parse_execline_block(args, 0)",)),
+    ("fn extract_background_payloads(", ("skip_bool_opts_index(args, false)", "b1.is_empty()")),
+    ("fn extract_pipeline_payloads(", ("skip_bool_opts_index(args, false)", "next >= args.len()")),
+    ("fn extract_backtick_payloads(", ("skip_short_opts_index(args, &['D'], None)", "var.contains('=')")),
+    ("fn extract_ifelse_payloads(", ("skip_bool_opts_index(args, false)", "parse_execline_block(args, next1)")),
+    ("fn extract_ifthenelse_payloads(", ("skip_bool_opts_index(args, false)", "parse_execline_block(args, next2)")),
+    ("fn extract_ifte_payloads(", ("skip_bool_opts_index(args, false)", "next2 >= args.len()")),
+    ("fn extract_tryexec_payloads(", ("skip_short_opts_index(args, &['a'], Some('n'))", "negated && next >= args.len()")),
+):
+    body = fn_body(exec_wrappers_blocks, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_execline_blocks.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_execline_blocks.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_135_execline_block_control_flow_wrappers_classified()" not in exec_tests_execline_ext:
+    errors.append("src/confirm_gate_exec_wrapper_execline_ext_tests.rs missing `guardrail_135_execline_block_control_flow_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"foreground/background/pipeline/backtick/ifelse/ifthenelse/ifte/tryexec hardened ({wrappers_loc}/620L wrappers / "
+    f"{len(exec_wrappers_execline.splitlines())}/450L execline / "
+    f"{len(exec_wrappers_blocks.splitlines())}/450L execline_blocks / "
+    f"{len(exec_tests_execline.splitlines())}/450L execline_tests / "
+    f"{len(exec_tests_execline_ext.splitlines())}/450L execline_ext_tests)"
+)
+PY
+)"; then
+  pass "135/135: Confirm Gate execline block control-flow wrappers ($EXEC_WRAPPERS_135_OUT)"
+else
+  fail "135/135: Confirm Gate execline block control-flow wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 134 guardrails PASSED."
+echo "All 135 guardrails PASSED."
 

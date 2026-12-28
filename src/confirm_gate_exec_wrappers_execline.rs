@@ -37,7 +37,7 @@ pub(super) fn is_execline_wrapper(bin: &str) -> bool {
             | "elgetopt"
             | "piperw"
             | "withstdinas"
-    )
+    ) || super::exec_wrappers_execline_blocks::is_execline_block_wrapper(bin)
 }
 
 pub(super) fn extract_execline_payloads(bin: &str, args: &[String], payloads: &mut Vec<String>) {
@@ -64,7 +64,9 @@ pub(super) fn extract_execline_payloads(bin: &str, args: &[String], payloads: &m
         "elgetopt" => extract_elgetopt_payloads(args, payloads),
         "piperw" => extract_piperw_payloads(args, payloads),
         "withstdinas" => extract_withstdinas_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_execline_blocks::extract_execline_block_payloads(
+            bin, args, payloads,
+        ),
     }
 }
 
@@ -108,7 +110,7 @@ fn extract_execlineb_payloads(args: &[String], payloads: &mut Vec<String>) {
     }
 }
 
-fn skip_bool_opts_index(args: &[String], allow_long: bool) -> usize {
+pub(super) fn skip_bool_opts_index(args: &[String], allow_long: bool) -> usize {
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -255,7 +257,7 @@ fn extract_execline_var_payloads(args: &[String], payloads: &mut Vec<String>) {
     }
 }
 
-fn skip_short_opts_index(
+pub(super) fn skip_short_opts_index(
     args: &[String],
     value_opts: &[char],
     flag_to_track: Option<char>,
@@ -284,7 +286,9 @@ fn skip_short_opts_index(
                 break;
             }
         }
-        i += if takes_next { 2 } else { 1 };
+        i = i
+            .saturating_add(if takes_next { 2 } else { 1 })
+            .min(args.len());
     }
     (i, saw_flag)
 }
