@@ -43,7 +43,7 @@ pub(super) fn extract_ssh_payloads(bin: &str, args: &[String], payloads: &mut Ve
         "pssh" | "parallel-ssh" => extract_pssh_payloads(args, payloads),
         "mosh" => extract_mosh_payloads(args, payloads),
         "mosh-server" => extract_mosh_server_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_infra::extract_infra_payloads(bin, args, payloads),
     }
 }
 
