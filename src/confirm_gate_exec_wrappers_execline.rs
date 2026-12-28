@@ -1,7 +1,8 @@
 //! skarnet `execline` chain-loading exec-wrapper payload extraction (`execlineb`,
 //! `redirfd`, `fdmove`, `fdclose`, `emptyenv`, `export`, `unexport`,
-//! `cd`/`execline-cd`, `umask`/`execline-umask`). Kept in its own module so
-//! every Confirm Gate module stays well below its LOC ceiling.
+//! `cd`/`execline-cd`, `umask`/`execline-umask`, `fdswap`, `fdblock`,
+//! `fdreserve`, `heredoc`, `envfile`, `getcwd`, `getpid`). Kept in its own
+//! module so every Confirm Gate module stays well below its LOC ceiling.
 
 use super::wrappers::quote_shell_argv;
 
@@ -19,6 +20,13 @@ pub(super) fn is_execline_wrapper(bin: &str) -> bool {
             | "execline-cd"
             | "umask"
             | "execline-umask"
+            | "fdswap"
+            | "fdblock"
+            | "fdreserve"
+            | "heredoc"
+            | "envfile"
+            | "getcwd"
+            | "getpid"
     )
 }
 
@@ -33,6 +41,12 @@ pub(super) fn extract_execline_payloads(bin: &str, args: &[String], payloads: &m
         "unexport" => extract_unexport_payloads(args, payloads),
         "cd" | "execline-cd" => extract_cd_payloads(args, payloads),
         "umask" | "execline-umask" => extract_umask_payloads(args, payloads),
+        "fdswap" => extract_fdswap_payloads(args, payloads),
+        "fdblock" => extract_fdblock_payloads(args, payloads),
+        "fdreserve" => extract_fdreserve_payloads(args, payloads),
+        "heredoc" => extract_heredoc_payloads(args, payloads),
+        "envfile" => extract_envfile_payloads(args, payloads),
+        "getcwd" | "getpid" => extract_execline_var_payloads(args, payloads),
         _ => {}
     }
 }
@@ -167,6 +181,59 @@ fn extract_umask_payloads(args: &[String], payloads: &mut Vec<String>) {
     // positional `mask` followed by optional `prog...` (`xexec0(argv+1)`).
     let i = skip_bool_opts_index(args, true);
     if i.saturating_add(1) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_fdswap_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet fdswap(1): `fdswap fd1 fd2 prog...`
+    // Upstream parses no options; `args[0]`/`args[1]` are fds, `args[2..]` is `prog...`.
+    if args.len() > 2 {
+        payloads.push(quote_shell_argv(&args[2..]));
+    }
+}
+
+fn extract_fdblock_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet fdblock(1): `fdblock [-n] fd prog...`
+    // Upstream `subgetopt_r(argc, argv, "n", &l)`: boolean `-n`, 1 positional `fd`, `prog...`.
+    let i = skip_bool_opts_index(args, false);
+    if i.saturating_add(1) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_fdreserve_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet fdreserve(1): `fdreserve n prog...`
+    // Upstream parses no options; `args[0]` is count `n`, `args[1..]` is `prog...`.
+    if args.len() > 1 {
+        payloads.push(quote_shell_argv(&args[1..]));
+    }
+}
+
+fn extract_heredoc_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet heredoc(1): `heredoc [-d] fd string command...`
+    // Upstream `subgetopt_r(argc, argv, "d", &l)`: boolean `-d`, 2 positionals, `command...`.
+    let i = skip_bool_opts_index(args, false);
+    if i.saturating_add(2) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 2..]));
+    }
+}
+
+fn extract_envfile_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet envfile(1): `envfile [-i|-I] file prog...`
+    // Upstream `subgetopt_r(argc, argv, "iI", &l)`: boolean `-i`/`-I`, 1 positional `file`, `prog...`.
+    let i = skip_bool_opts_index(args, false);
+    if i.saturating_add(1) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_execline_var_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet getcwd(1): `getcwd [-E|-e] variable prog...`
+    // skarnet getpid(1): `getpid [-E|-e] [-P|-p] variable prog...`
+    // Upstream `subgetopt_r`: boolean short opts only, rejects empty or `=` in `variable`.
+    let i = skip_bool_opts_index(args, false);
+    if i.saturating_add(1) < args.len() && !args[i].is_empty() && !args[i].contains('=') {
         payloads.push(quote_shell_argv(&args[i + 1..]));
     }
 }

@@ -7839,9 +7839,91 @@ else
   fail "132/132: Confirm Gate execline env & state wrappers check failed"
 fi
 
+# 133. Confirm Gate: skarnet execline FD, envfile & process-var wrappers (fdswap, fdblock, fdreserve, heredoc, envfile, getcwd, getpid)
+if EXEC_WRAPPERS_133_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_execline = pathlib.Path("src/confirm_gate_exec_wrappers_execline.rs").read_text(encoding="utf-8")
+exec_tests_execline = pathlib.Path("src/confirm_gate_exec_wrapper_execline_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_execline.rs", exec_wrappers_execline),
+    ("src/confirm_gate_exec_wrapper_execline_tests.rs", exec_tests_execline),
+):
+    loc = len(text.splitlines())
+    if loc > 450:
+        errors.append(f"{name} exceeded 450 LOC modular ceiling ({loc} LOC)")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+is_wrapper_body = fn_body(exec_wrappers_execline, "fn is_execline_wrapper(")
+if is_wrapper_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_execline.rs missing `fn is_execline_wrapper(`")
+else:
+    for name in ("fdswap", "fdblock", "fdreserve", "heredoc", "envfile", "getcwd", "getpid"):
+        if f'"{name}"' not in is_wrapper_body:
+            errors.append(f"`is_execline_wrapper` missing `\"{name}\"`")
+
+for needle in (
+    '"fdswap" => extract_fdswap_payloads(args, payloads),',
+    '"fdblock" => extract_fdblock_payloads(args, payloads),',
+    '"fdreserve" => extract_fdreserve_payloads(args, payloads),',
+    '"heredoc" => extract_heredoc_payloads(args, payloads),',
+    '"envfile" => extract_envfile_payloads(args, payloads),',
+    '"getcwd" | "getpid" => extract_execline_var_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_execline:
+        errors.append(f"src/confirm_gate_exec_wrappers_execline.rs missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_fdswap_payloads(", ("args.len() > 2", "quote_shell_argv(&args[2..])")),
+    ("fn extract_fdblock_payloads(", ("skip_bool_opts_index(args, false)", "i.saturating_add(1) < args.len()")),
+    ("fn extract_fdreserve_payloads(", ("args.len() > 1", "quote_shell_argv(&args[1..])")),
+    ("fn extract_heredoc_payloads(", ("skip_bool_opts_index(args, false)", "i.saturating_add(2) < args.len()")),
+    ("fn extract_envfile_payloads(", ("skip_bool_opts_index(args, false)", "i.saturating_add(1) < args.len()")),
+    ("fn extract_execline_var_payloads(", ("skip_bool_opts_index(args, false)", "!args[i].is_empty()", "!args[i].contains('=')")),
+):
+    body = fn_body(exec_wrappers_execline, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_execline.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_execline.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_133_execline_fd_envfile_and_var_wrappers_classified()" not in exec_tests_execline:
+    errors.append("src/confirm_gate_exec_wrapper_execline_tests.rs missing `guardrail_133_execline_fd_envfile_and_var_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"fdswap/fdblock/fdreserve/heredoc/envfile/getcwd/getpid hardened ({wrappers_loc}/620L wrappers / "
+    f"{len(exec_wrappers_execline.splitlines())}/450L execline / "
+    f"{len(exec_tests_execline.splitlines())}/450L execline_tests)"
+)
+PY
+)"; then
+  pass "133/133: Confirm Gate execline FD/envfile/var wrappers ($EXEC_WRAPPERS_133_OUT)"
+else
+  fail "133/133: Confirm Gate execline FD/envfile/var wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 132 guardrails PASSED."
+echo "All 133 guardrails PASSED."
 

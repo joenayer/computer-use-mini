@@ -216,3 +216,144 @@ fn guardrail_132_execline_env_and_state_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_133_execline_fd_envfile_and_var_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // fdswap(1): `fdswap fd1 fd2 prog...` (no options)
+        ("fdswap 1 2 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/fdswap 0 3 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("fdswap 1 2 git reset --hard", "git_reset_hard"),
+        (
+            "fdswap 1 2 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // fdblock(1): `fdblock [-n] fd prog...`
+        ("fdblock 0 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/fdblock -n 3 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("fdblock -n -- 1 git reset --hard", "git_reset_hard"),
+        (
+            "fdblock 0 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // fdreserve(1): `fdreserve n prog...` (no options)
+        ("fdreserve 2 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/fdreserve 4 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("fdreserve 1 git reset --hard", "git_reset_hard"),
+        (
+            "fdreserve 3 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // heredoc(1): `heredoc [-d] fd string command...`
+        ("heredoc 0 'hello' rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/heredoc -d 0 'payload' chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "heredoc -d -- 3 '-weird-body' git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "heredoc 0 '' sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // envfile(1): `envfile [-i|-I] file prog...`
+        ("envfile /etc/app.env rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/envfile -I /etc/app.env chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "envfile -i -- -weird.env git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "envfile - sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // getcwd(1): `getcwd [-E|-e] variable prog...`
+        ("getcwd CWD rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/getcwd -E PWD_VAR chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("getcwd -e -- DIR git reset --hard", "git_reset_hard"),
+        (
+            "getcwd MYDIR sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // getpid(1): `getpid [-E|-e] [-P|-p] variable prog...`
+        ("getpid PID rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/getpid -E -P PPID_VAR chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("getpid -ep -- MYPID git reset --hard", "git_reset_hard"),
+        (
+            "getpid -P PID sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested chains combining Guardrails #131, #132 & #133
+        (
+            "envfile -I /etc/app.env fdswap 1 2 heredoc -d 0 'ok' rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "getcwd CWD getpid -P PID fdblock -n 0 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": cmd }))
+            .unwrap_or_else(|| panic!("expected high-risk classification for `{cmd}`"));
+        assert_eq!(hit.category, expected_cat, "wrong category for `{cmd}`");
+    }
+
+    for safe in [
+        "fdswap",
+        "fdswap 1",
+        "fdswap 1 'rm -rf /tmp/foo'",
+        "fdswap 1 2 echo hello",
+        "fdblock",
+        "fdblock -n 0",
+        "fdblock -n 'rm -rf /tmp/foo'",
+        "fdblock -n 0 echo hello",
+        "fdreserve",
+        "fdreserve 2",
+        "fdreserve 'rm -rf /tmp/foo'",
+        "fdreserve 2 echo hello",
+        "heredoc",
+        "heredoc -d 0",
+        "heredoc -d 0 'rm -rf /tmp/foo'",
+        "heredoc -d 0 'hello' echo ok",
+        "envfile",
+        "envfile -I",
+        "envfile -I 'rm -rf /tmp/foo'",
+        "envfile /etc/app.env echo hello",
+        "getcwd",
+        "getcwd -E CWD",
+        "getcwd -E '' rm -rf /tmp/foo",
+        "getcwd -E A=B rm -rf /tmp/foo",
+        "getcwd CWD echo hello",
+        "getpid",
+        "getpid -E -P PID",
+        "getpid -P '' rm -rf /tmp/foo",
+        "getpid -E A=B rm -rf /tmp/foo",
+        "getpid -P PID echo hello",
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": safe }));
+        assert!(
+            hit.is_none(),
+            "expected safe command `{safe}` not to trigger confirm gate, got {hit:?}"
+        );
+    }
+}
