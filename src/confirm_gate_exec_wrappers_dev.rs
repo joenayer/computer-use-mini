@@ -15,7 +15,7 @@ pub(super) fn extract_dev_payloads(bin: &str, args: &[String], payloads: &mut Ve
         "bundle" | "bundler" => extract_bundle_payloads(args, payloads),
         "nix" => extract_nix_payloads(args, payloads),
         "nix-shell" => extract_nix_shell_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_container::extract_container_payloads(bin, args, payloads),
     }
 }
 
