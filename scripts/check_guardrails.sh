@@ -7276,9 +7276,84 @@ else
   fail "125/125: Confirm Gate exec_wrappers_s6 split + s6-tlsserver/tlsc/tlsd check failed"
 fi
 
+# 126. Confirm Gate: s6-ucspitlsc, s6-ucspitlsd & s6-setsid wrappers
+if EXEC_WRAPPERS_126_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC ceiling ({wrappers_loc} LOC)")
+
+proc_loc = len(exec_wrappers_proc.splitlines())
+if proc_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_proc.rs exceeded 450 LOC ceiling ({proc_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_s6.rs", exec_wrappers_s6),
+    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-*` delegation arm")
+
+for needle in (
+    '"s6-ucspitlsc" => extract_s6_ucspitlsc_payloads(args, payloads),',
+    '"s6-ucspitlsd" => extract_s6_ucspitlsd_payloads(args, payloads),',
+    '"s6-setsid" => extract_s6_setsid_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_s6:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn extract_s6_ucspitlsc_payloads(", ('scan_s6_positional_wrapper_payloads(args, "vKk67", 0, payloads);',)),
+    ("fn extract_s6_ucspitlsd_payloads(", ('scan_s6_positional_wrapper_payloads(args, "vKk", 0, payloads);',)),
+    ("fn extract_s6_setsid_payloads(", ('scan_s6_positional_wrapper_payloads(args, "d", 0, payloads);',)),
+):
+    body = fn_body(exec_wrappers_s6, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_s6.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_126_s6_ucspitlsc_ucspitlsd_and_setsid_wrappers_classified()" not in exec_tests_proc:
+    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_126_s6_ucspitlsc_ucspitlsd_and_setsid_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"s6-ucspitlsc/ucspitlsd/setsid hardened ({wrappers_loc}/620L wrappers / {proc_loc}/450L proc / "
+    f"{len(exec_wrappers_s6.splitlines())}/800L s6 / {len(exec_tests_proc.splitlines())}/800L proc_tests)"
+)
+PY
+)"; then
+  pass "126/126: Confirm Gate s6-ucspitlsc, s6-ucspitlsd & s6-setsid wrappers ($EXEC_WRAPPERS_126_OUT)"
+else
+  fail "126/126: Confirm Gate s6-ucspitlsc, s6-ucspitlsd & s6-setsid wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 125 guardrails PASSED."
+echo "All 126 guardrails PASSED."
 

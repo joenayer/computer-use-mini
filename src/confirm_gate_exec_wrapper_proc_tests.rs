@@ -629,3 +629,87 @@ fn guardrail_125_s6_tlsserver_tlsc_and_tlsd_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_126_s6_ucspitlsc_ucspitlsd_and_setsid_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-ucspitlsc(8): `s6-ucspitlsc [-S|-s] [-J|-j] [-Y|-y] [-Z|-z] [-v verbosity] [-K timeout] [-k servername] [-6 fdr] [-7 fdw] [--] prog...`
+        ("s6-ucspitlsc rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-ucspitlsc -S -J -y -Z --no-verify-cert -v 2 -K 3000 -k example.com -6 6 -7 7 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-ucspitlsc -SJyzv2 -K3000 -kexample.com -66 -77 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-ucspitlsc --servername=example.com --handshake-timeout=3000 -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-ucspitlsd(8): `s6-ucspitlsd [-S|-s] [-J|-j] [-Y|-y] [-Z|-z] [-v verbosity] [-K timeout] [-k snilevel] [--] prog...`
+        ("s6-ucspitlsd rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-ucspitlsd -S -J -y -Z --mandatory-sni -v 2 -K 3000 -k 2 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-ucspitlsd -SJyzv2 -K3000 -k2 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-ucspitlsd --sni-level=2 --handshake-timeout=3000 -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-setsid(8): `s6-setsid [-s|-b|-f|-g] [-i|-I|-q] [-d ctty] [--] prog...`
+        ("s6-setsid rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-setsid -g -i -q -d 0 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-setsid -fiqd0 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-setsid --foreground-process-group-grab --strict --ctty=0 -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested skarnet s6 + s6-networking chain
+        (
+            "s6-setsid -f -d 0 s6-ucspitlsd -v 2 -k 1 s6-ucspitlsc -k example.com -K 3000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "s6-ucspitlsc",
+        "s6-ucspitlsc -v",
+        "s6-ucspitlsc -k",
+        "s6-ucspitlsc -K",
+        "s6-ucspitlsc -6",
+        "s6-ucspitlsc -7",
+        "s6-ucspitlsc -k example.com -K 3000 ls -la",
+        "s6-ucspitlsd",
+        "s6-ucspitlsd -v",
+        "s6-ucspitlsd -k",
+        "s6-ucspitlsd -K",
+        "s6-ucspitlsd -v 2 -k 1 ls -la",
+        "s6-setsid",
+        "s6-setsid -d",
+        "s6-setsid -g -i -q -d 0",
+        "s6-setsid -f -d 0 ls -la",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

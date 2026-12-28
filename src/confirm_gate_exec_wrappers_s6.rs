@@ -32,6 +32,9 @@ pub(super) fn extract_s6_payloads(bin: &str, args: &[String], payloads: &mut Vec
         "s6-tlsserver" => extract_s6_tlsserver_payloads(args, payloads),
         "s6-tlsc" => extract_s6_tlsc_payloads(args, payloads),
         "s6-tlsd" => extract_s6_tlsd_payloads(args, payloads),
+        "s6-ucspitlsc" => extract_s6_ucspitlsc_payloads(args, payloads),
+        "s6-ucspitlsd" => extract_s6_ucspitlsd_payloads(args, payloads),
+        "s6-setsid" => extract_s6_setsid_payloads(args, payloads),
         _ => {}
     }
 }
@@ -386,4 +389,22 @@ fn extract_s6_tlsd_payloads(args: &[String], payloads: &mut Vec<String>) {
     // skarnet s6-tlsd(8):
     // `s6-tlsd [-S|-s] [-J|-j] [-Y|-y] [-Z|-z] [-v verbosity] [-K kimeout] [-k snilevel] [--] prog...`
     scan_s6_positional_wrapper_payloads(args, "vKk", 0, payloads);
+}
+
+fn extract_s6_ucspitlsc_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ucspitlsc(8):
+    // `s6-ucspitlsc [-S|-s] [-J|-j] [-Y|-y] [-Z|-z] [-v verbosity] [-K timeout] [-k servername] [-6 fdr] [-7 fdw] [--] prog...`
+    scan_s6_positional_wrapper_payloads(args, "vKk67", 0, payloads);
+}
+
+fn extract_s6_ucspitlsd_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ucspitlsd(8):
+    // `s6-ucspitlsd [-S|-s] [-J|-j] [-Y|-y] [-Z|-z] [-v verbosity] [-K timeout] [-k snilevel] [--] prog...`
+    scan_s6_positional_wrapper_payloads(args, "vKk", 0, payloads);
+}
+
+fn extract_s6_setsid_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-setsid(8):
+    // `s6-setsid [-s|-b|-f|-g] [-i|-I|-q] [-d ctty] [--] prog...`
+    scan_s6_positional_wrapper_payloads(args, "d", 0, payloads);
 }
