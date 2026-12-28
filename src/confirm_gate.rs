@@ -425,6 +425,10 @@ mod exec_wrappers_extra;
 mod exec_wrappers_gtfo;
 #[path = "confirm_gate_exec_wrappers_gtfo_ext.rs"]
 mod exec_wrappers_gtfo_ext;
+#[path = "confirm_gate_exec_wrappers_gtfo_unix.rs"]
+mod exec_wrappers_gtfo_unix;
+#[path = "confirm_gate_exec_wrappers_gtfo_unix_ext.rs"]
+mod exec_wrappers_gtfo_unix_ext;
 #[path = "confirm_gate_exec_wrappers_infra.rs"]
 mod exec_wrappers_infra;
 #[path = "confirm_gate_exec_wrappers_more.rs"]
@@ -480,6 +484,9 @@ mod exec_wrapper_extra_tests;
 #[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_gtfo_tests.rs"]
 mod exec_wrapper_gtfo_tests;
+#[cfg(test)]
+#[path = "confirm_gate_exec_wrapper_gtfo_unix_tests.rs"]
+mod exec_wrapper_gtfo_unix_tests;
 #[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_infra_tests.rs"]
 mod exec_wrapper_infra_tests;
