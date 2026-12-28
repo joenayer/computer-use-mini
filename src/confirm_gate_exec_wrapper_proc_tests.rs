@@ -541,3 +541,91 @@ fn guardrail_124_s6_tcpserverd_access_and_tlsclient_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_125_s6_tlsserver_tlsc_and_tlsd_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-tlsserver(8): `s6-tlsserver [options] [--] ip port prog...`
+        (
+            "s6-tlsserver 0.0.0.0 443 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-tlsserver -1 -v -L -A -c 100 -C 10 -b 64 -l myhost -B '220 hi' -t 5000 -i /etc/rules -K 3000 -k 1 -u 1000 -g 1000 -G 1000,1001 0.0.0.0 443 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tlsserver -1qLwDHASc50 -C5 -b32 -t2000 -x/etc/rules.cdb -K3000 -k2 -u1000 ::1 443 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tlsserver -L -k 1 -- -weird-ip 443 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-tlsc(8): `s6-tlsc [-S|-s] [-J|-j] [-Y|-y] [-Z|-z] [-v verbosity] [-K kimeout] [-k servername] [-6 rfd] [-7 wfd] [--] prog...`
+        ("s6-tlsc rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-tlsc -S -J -y -Z -v 2 -K 3000 -k example.com -6 6 -7 7 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tlsc -SJyzv2 -K3000 -kexample.com -66 -77 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tlsc -k example.com -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-tlsd(8): `s6-tlsd [-S|-s] [-J|-j] [-Y|-y] [-Z|-z] [-v verbosity] [-K kimeout] [-k snilevel] [--] prog...`
+        ("s6-tlsd rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-tlsd -S -J -y -Z -v 2 -K 3000 -k 2 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tlsd -SJyzv2 -K3000 -k2 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tlsd -K 3000 -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested skarnet s6-networking TLS chain
+        (
+            "s6-tlsserver -1 -L -K 3000 0.0.0.0 443 s6-tlsd -v 2 -k 1 s6-tlsc -k example.com -K 3000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "s6-tlsserver",
+        "s6-tlsserver -c",
+        "s6-tlsserver -K",
+        "s6-tlsserver 0.0.0.0",
+        "s6-tlsserver 0.0.0.0 443",
+        "s6-tlsserver -1 -L -B 'rm -rf /tmp/foo' 0.0.0.0 443 ls -la",
+        "s6-tlsc",
+        "s6-tlsc -v",
+        "s6-tlsc -k",
+        "s6-tlsc -6",
+        "s6-tlsc -7",
+        "s6-tlsc -k example.com -K 3000 s6-ioconnect",
+        "s6-tlsd",
+        "s6-tlsd -v",
+        "s6-tlsd -k",
+        "s6-tlsd -K",
+        "s6-tlsd -v 2 -k 1 ls -la",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}

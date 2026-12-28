@@ -415,6 +415,8 @@ mod exec_wrappers_extra;
 mod exec_wrappers_more;
 #[path = "confirm_gate_exec_wrappers_proc.rs"]
 mod exec_wrappers_proc;
+#[path = "confirm_gate_exec_wrappers_s6.rs"]
+mod exec_wrappers_s6;
 #[path = "confirm_gate_exec_wrappers_sys.rs"]
 mod exec_wrappers_sys;
 #[path = "confirm_gate_shell_helpers.rs"]
