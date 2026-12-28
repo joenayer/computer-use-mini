@@ -9188,9 +9188,127 @@ else
   fail "144/144: Confirm Gate Infra, Orchestration & Config-Management exec wrappers check failed"
 fi
 
+# 145. Confirm Gate Parallel, Watcher, Benchmark & Procfile exec wrappers
+if EXEC_WRAPPERS_145_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+infra = pathlib.Path("src/confirm_gate_exec_wrappers_infra.rs").read_text(encoding="utf-8")
+runners = pathlib.Path("src/confirm_gate_exec_wrappers_runners.rs").read_text(encoding="utf-8")
+runners_tests = pathlib.Path("src/confirm_gate_exec_wrapper_runners_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+infra_loc = len(infra.splitlines())
+runners_loc = len(runners.splitlines())
+tests_loc = len(runners_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeds 620L ceiling ({wrappers_loc}L)")
+if infra_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_infra.rs exceeds 450L ceiling ({infra_loc}L)")
+if runners_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_runners.rs exceeds 450L ceiling ({runners_loc}L)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_runners_tests.rs exceeds 450L ceiling ({tests_loc}L)")
+
+if re.search(r"#\s*\[\s*allow\s*\(", runners):
+    errors.append("src/confirm_gate_exec_wrappers_runners.rs must not contain #[allow(...)]")
+if re.search(r"\bunsafe\b", runners):
+    errors.append("src/confirm_gate_exec_wrappers_runners.rs must not contain `unsafe`")
+for forbidden in (".unwrap()", ".expect(", "panic!(", "todo!(", "unimplemented!(", "unreachable!(", "dbg!("):
+    if forbidden in runners:
+        errors.append(f"src/confirm_gate_exec_wrappers_runners.rs must not contain `{forbidden}`")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_runners.rs"]',
+    "mod exec_wrappers_runners;",
+    '#[path = "confirm_gate_exec_wrapper_runners_tests.rs"]',
+    "mod exec_wrapper_runners_tests;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+if "super::exec_wrappers_runners::extract_runner_payloads(bin, args, payloads)" not in infra:
+    errors.append("src/confirm_gate_exec_wrappers_infra.rs missing delegation to `exec_wrappers_runners::extract_runner_payloads`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start < 0:
+        return None
+    brace = src.find("{", start)
+    if brace < 0:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return None
+
+dispatch_body = fn_body(runners, "pub(super) fn extract_runner_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_runners.rs missing `extract_runner_payloads`")
+else:
+    for needle in (
+        '"parallel"',
+        '"fd" | "fdfind"',
+        '"hyperfine"',
+        '"nodemon"',
+        '"reflex"',
+        '"cargo-watch"',
+        '"concurrently"',
+        '"chokidar"',
+        '"foreman" | "overmind" | "honcho"',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_runner_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn scan_short_exec_flag(", ("non_exec_chars", "exec_chars", "ShortExec::Handled")),
+    ("fn extract_flag_cmd_payloads(", ("scan_short_exec_flag", "step_flag_token", "push_cmd_tail")),
+    ("fn extract_parallel_payloads(", ('":::"', "--dry-run", "(false, true)", "push_cmd_tail")),
+    ("fn extract_fd_payloads(", ('"--exec"', '"--exec-batch"', "step_flag_token", "push_cmd_tail")),
+    ("fn extract_hyperfine_payloads(", ('"--prepare"', '"--cleanup"', '"--setup"', '"--conclude"', '"--parameter-list="', "(false, true)")),
+    ("fn extract_reflex_payloads(", ("inverse-regex", "push_cmd_tail")),
+    ("fn extract_cargo_watch_payloads(", ('"--shell"', "(false, true)", "extract_flag_cmd_payloads")),
+    ("fn extract_concurrently_payloads(", ('"--"', "step_flag_token", "(true, false)")),
+    ("fn extract_procfile_run_payloads(", ('"run"', "find_subcommand_index", "push_cmd_tail")),
+):
+    body = fn_body(runners, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_runners.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_runners.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_145_parallel_watcher_benchmark_and_runner_wrappers_classified()" not in runners_tests:
+    errors.append("src/confirm_gate_exec_wrapper_runners_tests.rs missing `guardrail_145_parallel_watcher_benchmark_and_runner_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"parallel/fd/fdfind/hyperfine/nodemon/reflex/cargo-watch/concurrently/chokidar/foreman/overmind/honcho hardened "
+    f"({wrappers_loc}/620L wrappers / {infra_loc}/450L infra / {runners_loc}/450L runners / {tests_loc}/450L runners_tests)"
+)
+PY
+)"; then
+  pass "145/145: Confirm Gate Parallel, Watcher, Benchmark & Procfile exec wrappers ($EXEC_WRAPPERS_145_OUT)"
+else
+  fail "145/145: Confirm Gate Parallel, Watcher, Benchmark & Procfile exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 144 guardrails PASSED."
+echo "All 145 guardrails PASSED."
 

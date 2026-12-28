@@ -19,11 +19,11 @@ pub(super) fn extract_infra_payloads(bin: &str, args: &[String], payloads: &mut 
         "aws" => infra_cloud::extract_aws_payloads(args, payloads),
         "az" => infra_cloud::extract_az_payloads(args, payloads),
         "fab" => extract_fab_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_runners::extract_runner_payloads(bin, args, payloads),
     }
 }
 
-fn push_cmd_tail(tail: &[String], payloads: &mut Vec<String>) {
+pub(super) fn push_cmd_tail(tail: &[String], payloads: &mut Vec<String>) {
     if tail.len() == 1 {
         payloads.push(tail[0].clone());
     } else if tail.len() > 1 {
