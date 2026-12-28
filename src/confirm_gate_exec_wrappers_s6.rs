@@ -38,6 +38,9 @@ pub(super) fn extract_s6_payloads(bin: &str, args: &[String], payloads: &mut Vec
         "s6-env" => extract_s6_env_payloads(args, payloads),
         "s6-nice" => extract_s6_nice_payloads(args, payloads),
         "s6-chroot" => extract_s6_chroot_payloads(args, payloads),
+        "s6-maximumtime" => extract_s6_maximumtime_payloads(args, payloads),
+        "s6-permafailon" => extract_s6_permafailon_payloads(args, payloads),
+        "s6-sudo" => extract_s6_sudo_payloads(args, payloads),
         _ => {}
     }
 }
@@ -447,4 +450,24 @@ fn extract_s6_chroot_payloads(args: &[String], payloads: &mut Vec<String>) {
     if args.len() > 1 {
         payloads.push(quote_shell_argv(&args[1..]));
     }
+}
+
+fn extract_s6_maximumtime_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-maximumtime(1):
+    // `s6-maximumtime [-0|-a|-b|-i|-k|-q|-t|-x|-1|-2] milliseconds prog...`
+    scan_s6_positional_wrapper_payloads(args, "", 1, payloads);
+}
+
+fn extract_s6_permafailon_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-permafailon(8): `s6-permafailon seconds deathcount statuslist prog...`
+    // Takes no options; `args[0..3]` are positional parameters and `args[3..]` is `prog...`.
+    if args.len() > 3 {
+        payloads.push(quote_shell_argv(&args[3..]));
+    }
+}
+
+fn extract_s6_sudo_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-sudo(8):
+    // `s6-sudo [-q|-Q|-v] [-p bindpath] [-l localname] [-e] [-t timeout] [-T timeoutrun] path [args...]`
+    scan_s6_positional_wrapper_payloads(args, "pltT", 1, payloads);
 }
