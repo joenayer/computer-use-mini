@@ -409,6 +409,8 @@ mod exec_wrappers;
 mod exec_wrappers_debug;
 #[path = "confirm_gate_exec_wrappers_execline.rs"]
 mod exec_wrappers_execline;
+#[path = "confirm_gate_exec_wrappers_execline_blocks.rs"]
+mod exec_wrappers_execline_blocks;
 #[path = "confirm_gate_exec_wrappers_ext.rs"]
 mod exec_wrappers_ext;
 #[path = "confirm_gate_exec_wrappers_extra.rs"]
