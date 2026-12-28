@@ -8665,9 +8665,135 @@ else
   fail "140/140: Confirm Gate VM, WSL & dev-environment exec wrappers check failed"
 fi
 
+# 141. Confirm Gate JS/TS package-runner & toolchain version-manager exec wrappers
+#      (volta, fnm, nvm, pyenv, rbenv, proto, npm, npx, pnpm, pnpx, yarn, bun, bunx).
+if EXEC_WRAPPERS_141_OUT="$(python3 - << 'PY'
+import pathlib, re, sys
+
+gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+vm = pathlib.Path("src/confirm_gate_exec_wrappers_vm.rs").read_text(encoding="utf-8")
+pkg = pathlib.Path("src/confirm_gate_exec_wrappers_pkg.rs").read_text(encoding="utf-8")
+pkg_tests = pathlib.Path("src/confirm_gate_exec_wrapper_pkg_tests.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+vm_loc = len(vm.splitlines())
+pkg_loc = len(pkg.splitlines())
+tests_loc = len(pkg_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620L ceiling ({wrappers_loc}L)")
+if vm_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_vm.rs exceeded 450L ceiling ({vm_loc}L)")
+if pkg_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_pkg.rs exceeded 450L ceiling ({pkg_loc}L)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_pkg_tests.rs exceeded 450L ceiling ({tests_loc}L)")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_pkg.rs"]',
+    "mod exec_wrappers_pkg;",
+    '#[path = "confirm_gate_exec_wrapper_pkg_tests.rs"]',
+    "mod exec_wrapper_pkg_tests;",
+):
+    if needle not in gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+if "super::exec_wrappers_pkg::extract_pkg_payloads(bin, args, payloads)" not in vm:
+    errors.append("src/confirm_gate_exec_wrappers_vm.rs missing fallback to `extract_pkg_payloads`")
+
+for label, pat in (
+    ("unsafe", r"\bunsafe\b"),
+    ("#[allow(...)]", r"#\s*\[\s*allow\s*\("),
+    (".unwrap()/.expect()", r"\.\s*(?:unwrap|expect)\s*\("),
+    ("panicking macro", r"\b(?:panic|todo|unimplemented|unreachable|dbg)!"),
+):
+    if re.search(pat, pkg):
+        errors.append(f"src/confirm_gate_exec_wrappers_pkg.rs contains forbidden `{label}`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start < 0:
+        return None
+    brace = src.find("{", start)
+    if brace < 0:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return None
+
+dispatch_body = fn_body(pkg, "pub(super) fn extract_pkg_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_pkg.rs missing `extract_pkg_payloads`")
+else:
+    for needle in (
+        '"volta"',
+        '"fnm"',
+        '"nvm"',
+        '"pyenv" | "rbenv"',
+        '"proto"',
+        '"npm"',
+        '"npx"',
+        '"pnpm"',
+        '"pnpx"',
+        '"yarn"',
+        '"bun"',
+        '"bunx"',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_pkg_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_volta_payloads(", ('"run"', "--node", "--npm", "--pnpm", "--yarn", "--env")),
+    ("fn extract_fnm_payloads(", ('"exec"', "--using", "--fnm-dir", "--version-file-strategy")),
+    ("fn extract_nvm_payloads(", ('"exec"', "--lts", "is_nvm_version_token")),
+    ("fn extract_shim_exec_payloads(", ('"exec"',)),
+    ("fn extract_proto_payloads(", ('"exec"', '"run"', "--on-missing")),
+    ("fn extract_npm_payloads(", ('"exec" | "x"', "extract_npm_exec_body", "--node-options", "'L'")),
+    ("fn extract_npm_exec_body(", ("--call", "--package", "--node-options", "char_indices")),
+    ("fn extract_pnpm_payloads(", ('"exec"', '"dlx"', "--shell-mode", "extract_pnpm_sub_body")),
+    ("fn extract_pnpm_sub_body(", ("--shell-mode", "short_bundle_has", "push_pnpm_payload")),
+    ("fn extract_yarn_payloads(", ('"exec"', '"dlx"', "--cwd", "--package")),
+    ("fn extract_bun_payloads(", ('"x"', "--require", "'p'", "extract_bunx_body")),
+    ("fn extract_bunx_body(", ("--minimum-release-age", "extract_after_flags")),
+):
+    body = fn_body(pkg, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_pkg.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_pkg.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_141_pkg_and_version_manager_wrappers_classified()" not in pkg_tests:
+    errors.append("src/confirm_gate_exec_wrapper_pkg_tests.rs missing `guardrail_141_pkg_and_version_manager_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"volta/fnm/nvm/pyenv/rbenv/proto/npm/npx/pnpm/pnpx/yarn/bun/bunx hardened "
+    f"({wrappers_loc}/620L wrappers / {vm_loc}/450L vm / {pkg_loc}/450L pkg / {tests_loc}/450L pkg_tests)"
+)
+PY
+)"; then
+  pass "141/141: Confirm Gate JS/TS package-runner & version-manager exec wrappers ($EXEC_WRAPPERS_141_OUT)"
+else
+  fail "141/141: Confirm Gate JS/TS package-runner & version-manager exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 140 guardrails PASSED."
+echo "All 141 guardrails PASSED."
 

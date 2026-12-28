@@ -16,21 +16,21 @@ pub(super) fn extract_vm_payloads(bin: &str, args: &[String], payloads: &mut Vec
         "vagrant" => extract_vagrant_payloads(args, payloads),
         "devcontainer" => extract_devcontainer_payloads(args, payloads),
         "finch" => super::exec_wrappers_container::extract_oci_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_pkg::extract_pkg_payloads(bin, args, payloads),
     }
 }
 
-fn in_flag_list(arg: &str, flags: &str) -> bool {
+pub(super) fn in_flag_list(arg: &str, flags: &str) -> bool {
     flags.split(' ').any(|f| !f.is_empty() && f == arg)
 }
 
-fn push_argv_payload(slice: &[String], payloads: &mut Vec<String>) {
+pub(super) fn push_argv_payload(slice: &[String], payloads: &mut Vec<String>) {
     if !slice.is_empty() {
         payloads.push(quote_shell_argv(slice));
     }
 }
 
-fn step_flag_token(
+pub(super) fn step_flag_token(
     arg: &str,
     val_long: &str,
     val_short: &[char],
@@ -63,7 +63,7 @@ fn step_flag_token(
     Some(if takes_next { 2 } else { 1 })
 }
 
-fn find_subcommand_index(
+pub(super) fn find_subcommand_index(
     args: &[String],
     val_long: &str,
     val_short: &[char],
