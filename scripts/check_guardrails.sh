@@ -10002,5 +10002,167 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 150 guardrails PASSED."
+
+# Guardrail 151: Confirm Gate Polyglot Language Runtime, Extended Shell, Multi-Call & Mail GTFOBins CLI Exec Wrappers
+if EXEC_WRAPPERS_151_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+shells = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_shells.rs").read_text(encoding="utf-8")
+langs = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_langs.rs").read_text(encoding="utf-8")
+shells_ext = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_shells_ext.rs").read_text(encoding="utf-8")
+langs_tests = pathlib.Path("src/confirm_gate_exec_wrapper_gtfo_langs_tests.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+
+errors = []
+for fname, src, limit in (
+    ("src/confirm_gate_wrappers.rs", wrappers, 620),
+    ("src/confirm_gate_exec_wrappers_gtfo_shells.rs", shells, 450),
+    ("src/confirm_gate_exec_wrappers_gtfo_langs.rs", langs, 450),
+    ("src/confirm_gate_exec_wrappers_gtfo_shells_ext.rs", shells_ext, 450),
+    ("src/confirm_gate_exec_wrapper_gtfo_langs_tests.rs", langs_tests, 450),
+):
+    loc = len(src.splitlines())
+    if loc > limit:
+        errors.append(f"{fname} exceeds {limit}L ceiling ({loc}L)")
+
+FORBIDDEN_PATTERNS = (
+    (r"\bunsafe\b", "unsafe"),
+    (r"#!?\[(?:cfg_attr\([^)]*,\s*)?allow\(", "#[allow(...)]"),
+    (r"\.unwrap\s*\(", ".unwrap()"),
+    (r"\.expect\s*\(", ".expect()"),
+    (r"\.unwrap_err\s*\(", ".unwrap_err()"),
+    (r"\.expect_err\s*\(", ".expect_err()"),
+    (r"\.unwrap_unchecked\s*\(", ".unwrap_unchecked()"),
+    (r"\bpanic!\s*\(", "panic!()"),
+    (r"\bpanic_any\s*\(", "panic_any()"),
+    (r"\btodo!\s*\(", "todo!()"),
+    (r"\bunimplemented!\s*\(", "unimplemented!()"),
+    (r"\bunreachable!\s*\(", "unreachable!()"),
+    (r"\bdbg!\s*\(", "dbg!()"),
+)
+for fname, src in (
+    ("src/confirm_gate_exec_wrappers_gtfo_shells.rs", shells),
+    ("src/confirm_gate_exec_wrappers_gtfo_langs.rs", langs),
+    ("src/confirm_gate_exec_wrappers_gtfo_shells_ext.rs", shells_ext),
+):
+    for pat, label in FORBIDDEN_PATTERNS:
+        if re.search(pat, src, re.DOTALL):
+            errors.append(f"{fname} contains forbidden `{label}`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth, idx, in_str, in_chr, in_line_cmt, in_blk_cmt, raw_hashes, esc = 0, brace, False, False, False, False, -1, False
+    while idx < len(src):
+        ch = src[idx]
+        nxt = src[idx + 1] if idx + 1 < len(src) else ""
+        if in_line_cmt:
+            if ch == "\n":
+                in_line_cmt = False
+        elif in_blk_cmt:
+            if ch == "*" and nxt == "/":
+                in_blk_cmt = False
+                idx += 1
+        elif raw_hashes >= 0:
+            if ch == '"' and src[idx + 1 : idx + 1 + raw_hashes] == "#" * raw_hashes:
+                idx += raw_hashes
+                raw_hashes = -1
+        elif esc:
+            esc = False
+        elif in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif in_chr:
+            if ch == "\\":
+                esc = True
+            elif ch == "'":
+                in_chr = False
+        elif ch == "/" and nxt == "/":
+            in_line_cmt = True
+            idx += 1
+        elif ch == "/" and nxt == "*":
+            in_blk_cmt = True
+            idx += 1
+        elif ch == "r" and (nxt == '"' or nxt == "#"):
+            h = 0
+            k = idx + 1
+            while k < len(src) and src[k] == "#":
+                h += 1
+                k += 1
+            if k < len(src) and src[k] == '"':
+                raw_hashes = h
+                idx = k
+        elif ch == '"':
+            in_str = True
+        elif ch == "'" and idx + 2 < len(src) and (src[idx + 2] == "'" or (src[idx + 1] == "\\" and idx + 3 < len(src) and src[idx + 3] == "'")):
+            in_chr = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+        idx += 1
+    return None
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_gtfo_langs.rs"]',
+    'mod exec_wrappers_gtfo_langs;',
+    '#[path = "confirm_gate_exec_wrappers_gtfo_shells_ext.rs"]',
+    'mod exec_wrappers_gtfo_shells_ext;',
+    '#[cfg(test)]\n#[path = "confirm_gate_exec_wrapper_gtfo_langs_tests.rs"]\nmod exec_wrapper_gtfo_langs_tests;',
+):
+    if needle not in gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+shells_disp = fn_body(shells, "pub(super) fn extract_gtfo_shells_payloads(")
+if not shells_disp or "exec_wrappers_gtfo_langs::extract_gtfo_langs_payloads" not in shells_disp:
+    errors.append("extract_gtfo_shells_payloads missing delegation to exec_wrappers_gtfo_langs::extract_gtfo_langs_payloads")
+
+langs_disp = fn_body(langs, "pub(super) fn extract_gtfo_langs_payloads(")
+for arm in ('"ghci"', '"swipl"', '"groovy"', '"gforth"', '"clisp"', "extract_gtfo_shells_ext_payloads"):
+    if not langs_disp or arm not in langs_disp:
+        errors.append(f"extract_gtfo_langs_payloads missing `{arm}`")
+
+shells_ext_disp = fn_body(shells_ext, "pub(super) fn extract_gtfo_shells_ext_payloads(")
+for arm in ('"csi"', '"rake"', '"csh" | "tcsh"', '"ksh93" | "mksh" | "oksh" | "pdksh"', '"rc"', '"yash" | "osh" | "ysh" | "ion"', '"toybox"', '"mail" | "mailx" | "s-nail"'):
+    if not shells_ext_disp or arm not in shells_ext_disp:
+        errors.append(f"extract_gtfo_shells_ext_payloads missing `{arm}`")
+
+for test_fn in (
+    "#[test]\nfn guardrail_151_ghci_swipl_groovy_gforth_wrappers_classified()",
+    "#[test]\nfn guardrail_151_clisp_csi_rake_wrappers_classified()",
+    "#[test]\nfn guardrail_151_ext_shells_toybox_mail_wrappers_classified()",
+    "#[test]\nfn guardrail_151_utf8_double_dash_and_pty_start_symmetry()",
+):
+    if test_fn not in langs_tests:
+        errors.append(f"src/confirm_gate_exec_wrapper_gtfo_langs_tests.rs missing `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"ghci/swipl/groovy/gforth/clisp/csi/rake/csh/ksh93/rc/yash/toybox/mail hardened "
+    f"({len(langs.splitlines())}/450L gtfo_langs / {len(shells_ext.splitlines())}/450L gtfo_shells_ext / {len(langs_tests.splitlines())}/450L gtfo_langs_tests)"
+)
+PY
+)"; then
+  pass "151/151: Confirm Gate Polyglot Language Runtime, Extended Shell, Multi-Call & Mail GTFOBins CLI exec wrappers ($EXEC_WRAPPERS_151_OUT)"
+else
+  fail "151/151: Confirm Gate Polyglot Language Runtime, Extended Shell, Multi-Call & Mail GTFOBins CLI exec wrappers check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 151 guardrails PASSED."
 

@@ -16,7 +16,7 @@ pub(super) fn extract_gtfo_shells_payloads(bin: &str, args: &[String], payloads:
         "racket" => extract_racket_payloads(args, payloads),
         "sbcl" => extract_sbcl_payloads(args, payloads),
         "pdflatex" | "latex" | "xelatex" | "lualatex" => extract_latex_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_gtfo_langs::extract_gtfo_langs_payloads(bin, args, payloads),
     }
 }
 
@@ -248,7 +248,7 @@ fn push_balanced_delim_strings(
     j
 }
 
-fn push_lisp_exec_forms(
+pub(super) fn push_lisp_exec_forms(
     code: &str,
     forms: &[&str],
     case_insensitive: bool,
