@@ -271,6 +271,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         wrapper @ ("s6-tcpserver" | "s6-tcpclient" | "s6-tcpserver-socketbinder") => {
             super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
         }
+        wrapper @ ("s6-tcpserverd" | "s6-tcpserver-access" | "s6-tlsclient") => {
+            super::exec_wrappers_proc::extract_proc_limit_payloads(wrapper, args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
