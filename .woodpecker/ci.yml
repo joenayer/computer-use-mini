@@ -1,8 +1,7 @@
+# Manual fallback only. Public repository CI runs exclusively on GitHub Actions
+# (.github/workflows/ci.yml) per standing repository policy (2026-12-25).
 when:
-  - event: push
-    branch: main
-  - event: pull_request
-  - event: tag
+  - event: manual
 
 steps:
   - name: guardrails-and-extension
@@ -55,9 +54,7 @@ steps:
     environment:
       CARGO_TERM_COLOR: always
     when:
-      - event: push
-        branch: main
-      - event: tag
+      - event: manual
     commands:
       - cargo build --release --locked
       - ./target/release/mini-mcpd --version

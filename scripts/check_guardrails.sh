@@ -11,18 +11,18 @@ pass() { printf '[PASS] %s\n' "$1"; }
 fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 
 # -----------------------------------------------------------------------------
-# 1. Woodpecker CI for PR/Linux; only release-windows.yml allowed in .github/workflows/
+# 1. GitHub Actions CI for PR/Linux; only ci.yml and release-windows.yml allowed in .github/workflows/
 # -----------------------------------------------------------------------------
 EXTRA_GHA=""
 if [ -d .github/workflows ]; then
-  EXTRA_GHA="$(find .github/workflows -maxdepth 2 -type f ! -name 'release-windows.yml' | sort)"
+  EXTRA_GHA="$(find .github/workflows -maxdepth 2 -type f ! -name 'ci.yml' ! -name 'release-windows.yml' | sort)"
 fi
 if [ -n "$EXTRA_GHA" ]; then
-  fail "1/45: unexpected workflow(s) under .github/workflows/ (only release-windows.yml is permitted for Windows Authenticode signing): $EXTRA_GHA"
-elif [ ! -f .woodpecker/ci.yml ]; then
-  fail "1/45: .woodpecker/ci.yml is missing"
+  fail "1/45: unexpected workflow(s) under .github/workflows/ (only ci.yml and release-windows.yml are permitted): $EXTRA_GHA"
+elif [ ! -f .github/workflows/ci.yml ]; then
+  fail "1/45: .github/workflows/ci.yml is missing"
 else
-  pass "1/45: Woodpecker CI (.woodpecker/ci.yml) present and .github/workflows/ limited to release-windows.yml"
+  pass "1/45: GitHub Actions CI (.github/workflows/ci.yml) present and .github/workflows/ limited to ci.yml + release-windows.yml"
 fi
 
 # -----------------------------------------------------------------------------
