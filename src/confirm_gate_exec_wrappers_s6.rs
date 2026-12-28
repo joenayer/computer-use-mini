@@ -44,6 +44,10 @@ pub(super) fn extract_s6_payloads(bin: &str, args: &[String], payloads: &mut Vec
         "s6-pivotchroot" => extract_s6_pivotchroot_payloads(args, payloads),
         "s6-connlimit" => extract_s6_connlimit_payloads(args, payloads),
         "s6-background-watch" => extract_s6_background_watch_payloads(args, payloads),
+        "s6-notify-fd-from-socket" => extract_s6_notify_fd_from_socket_payloads(args, payloads),
+        "s6-notify-socket-from-fd" => extract_s6_notify_socket_from_fd_payloads(args, payloads),
+        "s6-svlisten" => extract_s6_svlisten_payloads(args, payloads),
+        "s6-ftrig-listen" => extract_s6_ftrig_listen_payloads(args, payloads),
         _ => {}
     }
 }
@@ -528,4 +532,85 @@ fn extract_s6_background_watch_payloads(args: &[String], payloads: &mut Vec<Stri
     if i.saturating_add(1) < args.len() {
         payloads.push(quote_shell_argv(&args[i + 1..]));
     }
+}
+
+fn scan_s6_gol_wrapper_index(
+    args: &[String],
+    short_arg_opts: &str,
+    long_arg_opts: &[&str],
+) -> usize {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            // `--opt=val` is self-contained (1 token); detached `--opt val` consumes 2.
+            if long_arg_opts.contains(&long) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if short_arg_opts.contains(ch) {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    i
+}
+
+fn extract_s6_el_block_payloads(args: &[String], start: usize, payloads: &mut Vec<String>) {
+    if start >= args.len() {
+        return;
+    }
+    if let Some(rel_sep) = args[start..].iter().position(|a| a.is_empty()) {
+        let cmd_start = start.saturating_add(rel_sep).saturating_add(1);
+        if cmd_start < args.len() {
+            payloads.push(quote_shell_argv(&args[cmd_start..]));
+        }
+    }
+}
+
+fn extract_s6_notify_fd_from_socket_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-notify-fd-from-socket(8):
+    // `s6-notify-fd-from-socket [-f|--no-doublefork|--doublefork] [-3|--notification-fd fd] [-t|--timeout ms] prog...`
+    let i = scan_s6_gol_wrapper_index(args, "3t", &["notification-fd", "timeout"]);
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_s6_notify_socket_from_fd_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-notify-socket-from-fd(8):
+    // `s6-notify-socket-from-fd [-d|--notification-fd fd] [-f|--no-doublefork|--doublefork] [-t|--timeout ms] [-k|--keep-environment] prog...`
+    let i = scan_s6_gol_wrapper_index(args, "dt", &["notification-fd", "timeout"]);
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_s6_svlisten_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-svlisten(8):
+    // `s6-svlisten [-U|-u|-d|-D|-r|-R] [-a|-o] [-t timeout] servicedir... "" prog...`
+    let i = scan_s6_gol_wrapper_index(args, "t", &[]);
+    extract_s6_el_block_payloads(args, i, payloads);
+}
+
+fn extract_s6_ftrig_listen_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-ftrig-listen(8):
+    // `s6-ftrig-listen [-a|--and|-o|--or] [-t|--timeout ms] fifodir1 regexp1 ... "" prog...`
+    let i = scan_s6_gol_wrapper_index(args, "t", &["timeout"]);
+    extract_s6_el_block_payloads(args, i, payloads);
 }

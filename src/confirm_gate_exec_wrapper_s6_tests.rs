@@ -587,3 +587,116 @@ fn guardrail_129_s6_pivotchroot_connlimit_and_background_watch_wrappers_classifi
         );
     }
 }
+
+#[test]
+fn guardrail_130_s6_notify_and_el_block_listen_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-notify-fd-from-socket(8): `s6-notify-fd-from-socket [-f|--no-doublefork|--doublefork] [-3|--notification-fd fd] [-t|--timeout ms] prog...`
+        (
+            "s6-notify-fd-from-socket rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-notify-fd-from-socket -f -3 4 -t 5000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-notify-fd-from-socket -f3 4 -t5000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-notify-fd-from-socket --no-doublefork --notification-fd 4 --timeout=5000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-notify-fd-from-socket --doublefork -- git push --force origin main",
+            "git_force_push",
+        ),
+        // s6-notify-socket-from-fd(8): `s6-notify-socket-from-fd [-d|--notification-fd fd] [-f|--no-doublefork|--doublefork] [-t|--timeout ms] [-k|--keep-environment] prog...`
+        (
+            "s6-notify-socket-from-fd rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-notify-socket-from-fd -fk -d 3 -t 5000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-notify-socket-from-fd --keep-environment --notification-fd=3 --timeout 5000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-notify-socket-from-fd -d3 -- git push --force origin main",
+            "git_force_push",
+        ),
+        // s6-svlisten(8): `s6-svlisten [-U|-u|-d|-D|-r|-R] [-a|-o] [-t timeout] servicedir... "" prog...`
+        (
+            r#"s6-svlisten /sv/a /sv/b "" rm -rf /tmp/foo"#,
+            "recursive_delete",
+        ),
+        (
+            r#"s6-svlisten -U -a -t 5000 /sv/a "" rm -rf /tmp/foo"#,
+            "recursive_delete",
+        ),
+        (
+            r#"s6-svlisten -Uat5000 -- -sv "" rm -rf /tmp/foo"#,
+            "recursive_delete",
+        ),
+        (
+            r#"/usr/bin/s6-svlisten -u /sv/a "" git push --force origin main"#,
+            "git_force_push",
+        ),
+        // s6-ftrig-listen(8): `s6-ftrig-listen [-a|--and|-o|--or] [-t|--timeout ms] fifodir1 regexp1 ... "" prog...`
+        (
+            r#"s6-ftrig-listen /run/fifo u "" rm -rf /tmp/foo"#,
+            "recursive_delete",
+        ),
+        (
+            r#"s6-ftrig-listen -o -t 5000 /run/fifo1 u /run/fifo2 U "" rm -rf /tmp/foo"#,
+            "recursive_delete",
+        ),
+        (
+            r#"s6-ftrig-listen --or --timeout 5000 /run/fifo u "" rm -rf /tmp/foo"#,
+            "recursive_delete",
+        ),
+        (
+            r#"/usr/bin/s6-ftrig-listen --and --timeout=1000 /run/fifo u "" git push --force origin main"#,
+            "git_force_push",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": cmd }));
+        assert_eq!(
+            hit.map(|h| h.category),
+            Some(expected_cat),
+            "expected `{cmd}` to be classified as {expected_cat}"
+        );
+    }
+
+    for safe_cmd in [
+        // Safe invocations of s6-notify-fd-from-socket, s6-notify-socket-from-fd, s6-svlisten, and s6-ftrig-listen.
+        "s6-notify-fd-from-socket",
+        "s6-notify-fd-from-socket -3 4",
+        "s6-notify-fd-from-socket --notification-fd 'rm -rf /tmp/foo' echo ok",
+        "s6-notify-fd-from-socket -f -t 5000 echo ok",
+        "s6-notify-socket-from-fd",
+        "s6-notify-socket-from-fd -d 3",
+        "s6-notify-socket-from-fd --timeout 'rm -rf /tmp/foo' echo ok",
+        "s6-notify-socket-from-fd -k -d 3 echo ok",
+        "s6-svlisten",
+        "s6-svlisten /sv/a /sv/b",
+        r#"s6-svlisten /sv/a """#,
+        r#"s6-svlisten -U -t 5000 /sv/a "" echo ok"#,
+        r#"s6-svlisten 'rm -rf /tmp/foo' "" echo ok"#,
+        "s6-ftrig-listen",
+        "s6-ftrig-listen /run/fifo u",
+        r#"s6-ftrig-listen /run/fifo u """#,
+        r#"s6-ftrig-listen --timeout 5000 /run/fifo u "" echo ok"#,
+        r#"s6-ftrig-listen /run/fifo 'rm -rf /tmp/foo' "" echo ok"#,
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": safe_cmd }));
+        assert!(
+            hit.is_none(),
+            "expected safe command `{safe_cmd}` to remain unblocked, got {hit:?}"
+        );
+    }
+}
