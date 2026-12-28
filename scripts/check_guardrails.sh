@@ -8332,9 +8332,116 @@ else
   fail "137/137: Confirm Gate secret-injection & credential-exec wrappers check failed"
 fi
 
+# ── Guardrail 138: Confirm Gate dev-runtime & environment-exec wrappers ──
+if EXEC_WRAPPERS_138_OUT="$(python3 - <<'PY'
+from pathlib import Path
+import sys
+
+gate = Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+dev = Path("src/confirm_gate_exec_wrappers_dev.rs").read_text(encoding="utf-8")
+dev_tests = Path("src/confirm_gate_exec_wrapper_dev_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+dev_loc = len(dev.splitlines())
+tests_loc = len(dev_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeds 620 LOC ceiling ({wrappers_loc} LOC)")
+if dev_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_dev.rs exceeds 450 LOC ceiling ({dev_loc} LOC)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_dev_tests.rs exceeds 450 LOC ceiling ({tests_loc} LOC)")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_dev.rs"]',
+    "mod exec_wrappers_dev;",
+    '#[path = "confirm_gate_exec_wrapper_dev_tests.rs"]',
+    "mod exec_wrapper_dev_tests;",
+):
+    if needle not in gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+if "super::exec_wrappers_dev::extract_dev_payloads(cmd, args, &mut payloads)" not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing dev wrapper dispatch")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+    return None
+
+dispatch_body = fn_body(dev, "pub(super) fn extract_dev_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_dev.rs missing `pub(super) fn extract_dev_payloads(`")
+else:
+    for needle in (
+        '"uv" => extract_uv_payloads(args, payloads),',
+        '"poetry" => extract_poetry_payloads(args, payloads),',
+        '"pipenv" => extract_pipenv_payloads(args, payloads),',
+        '"conda" | "mamba" | "micromamba" => extract_conda_payloads(args, payloads),',
+        '"mise" => extract_mise_payloads(args, payloads),',
+        '"asdf" => extract_asdf_payloads(args, payloads),',
+        '"bundle" | "bundler" => extract_bundle_payloads(args, payloads),',
+        '"nix" => extract_nix_payloads(args, payloads),',
+        '"nix-shell" => extract_nix_shell_payloads(args, payloads),',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_dev_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_uv_payloads(", ('subcmd: "run"', "v_is_version: false", "--python-preference", "--preview-features")),
+    ("fn extract_poetry_payloads(", ('subcmd: "run"', "v_is_version: false")),
+    ("fn extract_pipenv_payloads(", ('subcmd: "run"', "v_is_version: false", "--pypi-mirror")),
+    ("fn extract_conda_payloads(", ('subcmd: "run"', "v_is_version: false", "--log-level", "--console")),
+    ("fn extract_asdf_payloads(", ('subcmd: "exec"', "v_is_version: false")),
+    ("fn extract_bundle_payloads(", ('subcmd: "exec"', "v_is_version: true", "upper_v_is_version: false", "--retry")),
+    ("fn extract_mise_payloads(", ('"exec" | "x"', "shell_cmds", "extract_short_c_command")),
+    ("fn extract_nix_payloads(", ('"develop" | "shell"', "scan_nix_short_bundle", "--arg-from-file", "--override-flake", "NixShortScan::TwoArg")),
+    ("fn extract_nix_shell_payloads(", ("--run", "--command", "shell_cmds")),
+):
+    body = fn_body(dev, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_dev.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_dev.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_138_dev_runtime_wrappers_classified()" not in dev_tests:
+    errors.append("src/confirm_gate_exec_wrapper_dev_tests.rs missing `guardrail_138_dev_runtime_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"uv/poetry/pipenv/conda/mamba/micromamba/mise/asdf/bundle/nix/nix-shell hardened "
+    f"({wrappers_loc}/620L wrappers / {dev_loc}/450L dev / {tests_loc}/450L dev_tests)"
+)
+PY
+)"; then
+  pass "138/138: Confirm Gate dev-runtime & environment-exec wrappers ($EXEC_WRAPPERS_138_OUT)"
+else
+  fail "138/138: Confirm Gate dev-runtime & environment-exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 137 guardrails PASSED."
+echo "All 138 guardrails PASSED."
 

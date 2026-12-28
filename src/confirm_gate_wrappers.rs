@@ -281,7 +281,7 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
                 i += 1 + find_primary_arity(tok);
             }
         }
-        _ => {}
+        _ => super::exec_wrappers_dev::extract_dev_payloads(cmd, args, &mut payloads),
     }
     payloads
 }

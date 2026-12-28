@@ -407,6 +407,8 @@ mod desktop;
 mod exec_wrappers;
 #[path = "confirm_gate_exec_wrappers_debug.rs"]
 mod exec_wrappers_debug;
+#[path = "confirm_gate_exec_wrappers_dev.rs"]
+mod exec_wrappers_dev;
 #[path = "confirm_gate_exec_wrappers_execline.rs"]
 mod exec_wrappers_execline;
 #[path = "confirm_gate_exec_wrappers_execline_blocks.rs"]
@@ -431,6 +433,9 @@ mod shell_helpers;
 mod wrappers;
 pub use classifier::classify_scoped_high_risk;
 
+#[cfg(test)]
+#[path = "confirm_gate_exec_wrapper_dev_tests.rs"]
+mod exec_wrapper_dev_tests;
 #[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_execline_blocks_tests.rs"]
 mod exec_wrapper_execline_blocks_tests;
