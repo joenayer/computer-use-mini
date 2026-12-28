@@ -8122,9 +8122,102 @@ else
   fail "135/135: Confirm Gate execline block control-flow wrappers check failed"
 fi
 
+# ── Guardrail 136: Confirm Gate skarnet execline loop/dispatch/substitution wrappers ──
+if EXEC_WRAPPERS_136_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_blocks = pathlib.Path("src/confirm_gate_exec_wrappers_execline_blocks.rs").read_text(encoding="utf-8")
+exec_tests_blocks = pathlib.Path("src/confirm_gate_exec_wrapper_execline_blocks_tests.rs").read_text(encoding="utf-8")
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+blocks_loc = len(exec_wrappers_blocks.splitlines())
+tests_loc = len(exec_tests_blocks.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC modular ceiling ({wrappers_loc} lines)")
+if blocks_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_execline_blocks.rs exceeded 450 LOC modular ceiling ({blocks_loc} lines)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_execline_blocks_tests.rs exceeded 450 LOC modular ceiling ({tests_loc} lines)")
+
+if '#[path = "confirm_gate_exec_wrapper_execline_blocks_tests.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_exec_wrapper_execline_blocks_tests.rs"]`')
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+block_wrapper_body = fn_body(exec_wrappers_blocks, "fn is_execline_block_wrapper(")
+if block_wrapper_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_execline_blocks.rs missing `fn is_execline_block_wrapper(`")
+else:
+    for name in ("forx", "forstdin", "forbacktickx", "loopwhilex", "multidefine", "multisubstitute", "export-array", "runblock"):
+        if f'"{name}"' not in block_wrapper_body:
+            errors.append(f"`is_execline_block_wrapper` missing `\"{name}\"`")
+
+block_dispatch_body = fn_body(exec_wrappers_blocks, "fn extract_execline_block_payloads(")
+if block_dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_execline_blocks.rs missing `fn extract_execline_block_payloads(`")
+else:
+    for name, fn_name in (
+        ("forx", "extract_forx_payloads"),
+        ("forstdin", "extract_forstdin_payloads"),
+        ("forbacktickx", "extract_forbacktickx_payloads"),
+        ("loopwhilex", "extract_loopwhilex_payloads"),
+        ("multidefine", "extract_multidefine_payloads"),
+        ("multisubstitute", "extract_multisubstitute_payloads"),
+        ("export-array", "extract_export_array_payloads"),
+        ("runblock", "extract_runblock_payloads"),
+    ):
+        needle = f'"{name}" => {fn_name}(args, payloads),'
+        if needle not in block_dispatch_body:
+            errors.append(f"`extract_execline_block_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_forx_payloads(", ("skip_short_opts_index(args, &['P', 'o', 'x'], None)", "b1.is_empty() || next >= args.len()")),
+    ("fn extract_forstdin_payloads(", ("skip_short_opts_index(args, &['P', 'd', 'o', 'x'], None)", "i + 1 >= args.len()")),
+    ("fn extract_forbacktickx_payloads(", ("skip_short_opts_index(args, &['P', 'd', 'o', 'x'], None)", "var.is_empty()", "push_non_empty_argv(&b1, payloads)")),
+    ("fn extract_loopwhilex_payloads(", ('"--ok-codes"', '"--exclude-codes"', "matches!(ch, 'o' | 'x')")),
+    ("fn extract_multidefine_payloads(", ("skip_short_opts_index(args, &['d'], None)", "b1.is_empty() || next >= args.len()")),
+    ("fn extract_multisubstitute_payloads(", ("parse_execline_block(args, 0)", "next >= args.len()")),
+    ("fn extract_export_array_payloads(", ("skip_short_opts_index(args, &['d'], None)", "var.contains('=')")),
+    ("fn extract_runblock_payloads(", ("skip_short_opts_index(args, &['n'], Some('r'))", "n == 0 && !flagr")),
+):
+    body = fn_body(exec_wrappers_blocks, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_execline_blocks.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_execline_blocks.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_136_execline_loop_and_substitution_wrappers_classified()" not in exec_tests_blocks:
+    errors.append("src/confirm_gate_exec_wrapper_execline_blocks_tests.rs missing `guardrail_136_execline_loop_and_substitution_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"forx/forstdin/forbacktickx/loopwhilex/multidefine/multisubstitute/export-array/runblock hardened "
+    f"({wrappers_loc}/620L wrappers / {blocks_loc}/450L execline_blocks / {tests_loc}/450L execline_blocks_tests)"
+)
+PY
+)"; then
+  pass "136/136: Confirm Gate execline loop/dispatch/substitution wrappers ($EXEC_WRAPPERS_136_OUT)"
+else
+  fail "136/136: Confirm Gate execline loop/dispatch/substitution wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 135 guardrails PASSED."
+echo "All 136 guardrails PASSED."
 
