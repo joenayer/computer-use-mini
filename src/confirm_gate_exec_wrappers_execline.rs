@@ -1,0 +1,103 @@
+//! skarnet `execline` chain-loading exec-wrapper payload extraction (`execlineb`,
+//! `redirfd`, `fdmove`, `fdclose`). Kept in its own module so every Confirm Gate
+//! module stays well below its LOC ceiling.
+
+use super::wrappers::quote_shell_argv;
+
+pub(super) fn extract_execline_payloads(bin: &str, args: &[String], payloads: &mut Vec<String>) {
+    match bin {
+        "execlineb" => extract_execlineb_payloads(args, payloads),
+        "redirfd" => extract_redirfd_payloads(args, payloads),
+        "fdmove" => extract_fdmove_payloads(args, payloads),
+        "fdclose" => extract_fdclose_payloads(args, payloads),
+        _ => {}
+    }
+}
+
+fn extract_execlineb_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet execlineb(1):
+    // `execlineb [-p|-P|-S nmin|-s nmin] [-q|-w|-W] [-e] [-c commandline] script args`
+    // Upstream `subgetopt_r(argc, argv, "pPqwWec:S:s:", &l)`:
+    // `-c` runs an inline execline command string; `-S`/`-s` take an integer arg;
+    // without `-c`, the first positional is a script file path (not inline shell).
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" || !arg.starts_with('-') || arg == "-" || arg.starts_with("--") {
+            break;
+        }
+        let mut takes_next = false;
+        for (idx, ch) in arg[1..].char_indices() {
+            if ch == 'c' {
+                let rest = &arg[1 + idx + ch.len_utf8()..];
+                if !rest.is_empty() {
+                    payloads.push(rest.to_string());
+                } else {
+                    takes_next = true;
+                    if let Some(next) = args.get(i + 1) {
+                        if !next.is_empty() {
+                            payloads.push(next.clone());
+                        }
+                    }
+                }
+                break;
+            }
+            if matches!(ch, 'S' | 's') {
+                let rest = &arg[1 + idx + ch.len_utf8()..];
+                if rest.is_empty() {
+                    takes_next = true;
+                }
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+}
+
+fn skip_bool_opts_index(args: &[String], allow_long: bool) -> usize {
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if !allow_long && arg.starts_with("--") {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn extract_redirfd_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet redirfd(1):
+    // `redirfd -[r|w|u|a|x] [-N|-n] [-b] [-f] [-E|-e] fd|var file prog...`
+    // Upstream `gol_main(..., 0, 0, ...)`: all short and long options are boolean,
+    // followed by 2 positional args (`fd|var`, `file`) and `prog...`.
+    let i = skip_bool_opts_index(args, true);
+    if i.saturating_add(2) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 2..]));
+    }
+}
+
+fn extract_fdmove_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet fdmove(1): `fdmove [-c] to from prog...`
+    // Upstream `subgetopt_r(argc, argv, "c", &l)`: only boolean `-c`,
+    // followed by 2 positional args (`to`, `from`) and `prog...`.
+    let i = skip_bool_opts_index(args, false);
+    if i.saturating_add(2) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 2..]));
+    }
+}
+
+fn extract_fdclose_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet fdclose(1): `fdclose fd prog...`
+    // Upstream parses no options; `args[0]` is `fd` and `args[1..]` is `prog...`.
+    if args.len() > 1 {
+        payloads.push(quote_shell_argv(&args[1..]));
+    }
+}

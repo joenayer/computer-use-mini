@@ -256,6 +256,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         wrapper if wrapper.starts_with("s6-") => {
             super::exec_wrappers_s6::extract_s6_payloads(wrapper, args, &mut payloads);
         }
+        wrapper @ ("execlineb" | "redirfd" | "fdmove" | "fdclose") => {
+            super::exec_wrappers_execline::extract_execline_payloads(wrapper, args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
