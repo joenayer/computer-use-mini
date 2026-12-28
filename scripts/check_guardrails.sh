@@ -6661,6 +6661,8 @@ import pathlib, sys
 
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -6676,8 +6678,8 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("direnv" | "lockf" | "s6-applyuidgid") =>' not in wrappers:
-    errors.append("src/confirm_gate_wrappers.rs missing `direnv` / `lockf` / `s6-applyuidgid` arm")
+if 'wrapper @ ("direnv" | "lockf") =>' not in wrappers or 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `direnv` / `lockf` or `s6-*` arm")
 
 for needle in (
     "fn extract_direnv_payloads(",
@@ -6687,7 +6689,7 @@ for needle in (
     "fn extract_s6_applyuidgid_payloads(",
     '"ugG"',
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
 
 if "fn guardrail_117_direnv_lockf_and_s6_applyuidgid_wrappers_classified()" not in exec_tests_sys:
@@ -6715,6 +6717,8 @@ import pathlib, sys
 
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_sys = pathlib.Path("src/confirm_gate_exec_wrapper_sys_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -6730,7 +6734,7 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("s6-softlimit" | "s6-setlock" | "s6-setuidgid") =>' not in wrappers:
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `s6-softlimit` / `s6-setlock` / `s6-setuidgid` arm")
 
 for needle in (
@@ -6741,7 +6745,7 @@ for needle in (
     "fn extract_s6_setuidgid_payloads(",
     "if args.len() >= 2 {",
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
 
 if "fn guardrail_118_s6_softlimit_setlock_and_setuidgid_wrappers_classified()" not in exec_tests_sys:
@@ -6769,6 +6773,8 @@ import pathlib, sys
 
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -6784,7 +6790,7 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("s6-envdir" | "s6-envuidgid" | "s6-fghack") =>' not in wrappers:
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `s6-envdir` / `s6-envuidgid` / `s6-fghack` arm")
 
 for needle in (
@@ -6795,7 +6801,7 @@ for needle in (
     "fn extract_s6_fghack_payloads(",
     "if !args.is_empty() {",
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{needle}`")
 
 if "fn guardrail_119_s6_envdir_envuidgid_and_fghack_wrappers_classified()" not in exec_tests_proc:
@@ -6823,6 +6829,8 @@ import pathlib, sys
 
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -6838,7 +6846,7 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("s6-ipcclient" | "s6-sudod" | "s6-notifyoncheck") =>' not in wrappers:
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `s6-ipcclient` / `s6-sudod` / `s6-notifyoncheck` arm")
 
 for needle in (
@@ -6846,7 +6854,7 @@ for needle in (
     '"s6-sudod" => extract_s6_sudod_payloads(args, payloads),',
     '"s6-notifyoncheck" => extract_s6_notifyoncheck_payloads(args, payloads),',
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
 
 def fn_body(src, sig):
@@ -6861,7 +6869,7 @@ for sig, required in (
     ("fn extract_s6_sudod_payloads(", ('scan_posix_wrapper_payloads(args, &[], "t", "", None, None, payloads);',)),
     ("fn extract_s6_notifyoncheck_payloads(", ("if ch == 'c' {", "if matches!(ch, '3' | 's' | 'T' | 't' | 'w' | 'n') {")),
 ):
-    body = fn_body(exec_wrappers_proc, sig)
+    body = fn_body(exec_wrappers_all, sig)
     if body is None:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
     else:
@@ -6894,6 +6902,8 @@ import pathlib, re, sys
 
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -6909,7 +6919,7 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("s6-ipcserverd" | "s6-ipcserver-socketbinder" | "s6-ipcserver-access") =>' not in wrappers:
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `s6-ipcserverd` / `s6-ipcserver-socketbinder` / `s6-ipcserver-access` arm")
 
 for needle in (
@@ -6917,7 +6927,7 @@ for needle in (
     '"s6-ipcserver-socketbinder" => extract_s6_ipcserver_socketbinder_payloads(args, payloads),',
     '"s6-ipcserver-access" => extract_s6_ipcserver_access_payloads(args, payloads),',
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
 
 def fn_body(src, sig):
@@ -6932,7 +6942,7 @@ for sig, required in (
     ("fn extract_s6_ipcserver_socketbinder_payloads(", ("if matches!(ch, 'b' | 'a') {",)),
     ("fn extract_s6_ipcserver_access_payloads(", ('scan_posix_wrapper_payloads(args, &[], "vlix", "", None, None, payloads);',)),
 ):
-    body = fn_body(exec_wrappers_proc, sig)
+    body = fn_body(exec_wrappers_all, sig)
     if body is None:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
     else:
@@ -6967,6 +6977,8 @@ confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 shell_helpers = pathlib.Path("src/confirm_gate_shell_helpers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -6989,7 +7001,7 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("s6-ipcserver" | "s6-svlisten1" | "s6-ftrig-listen1") =>' not in wrappers:
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `s6-ipcserver` / `s6-svlisten1` / `s6-ftrig-listen1` arm")
 
 for needle in (
@@ -6997,7 +7009,7 @@ for needle in (
     '"s6-svlisten1" => extract_s6_svlisten1_payloads(args, payloads),',
     '"s6-ftrig-listen1" => extract_s6_ftrig_listen1_payloads(args, payloads),',
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
 
 def fn_body(src, sig):
@@ -7013,7 +7025,7 @@ for sig, required in (
     ("fn extract_s6_svlisten1_payloads(", ('scan_s6_positional_wrapper_payloads(args, "t", 1, payloads);',)),
     ("fn extract_s6_ftrig_listen1_payloads(", ('scan_s6_positional_wrapper_payloads(args, "t", 2, payloads);',)),
 ):
-    body = fn_body(exec_wrappers_proc, sig)
+    body = fn_body(exec_wrappers_all, sig)
     if body is None:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
     else:
@@ -7046,6 +7058,8 @@ import pathlib, re, sys
 
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -7061,7 +7075,7 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("s6-tcpserver" | "s6-tcpclient" | "s6-tcpserver-socketbinder") =>' not in wrappers:
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `s6-tcpserver` / `s6-tcpclient` / `s6-tcpserver-socketbinder` arm")
 
 for needle in (
@@ -7069,7 +7083,7 @@ for needle in (
     '"s6-tcpclient" => extract_s6_tcpclient_payloads(args, payloads),',
     '"s6-tcpserver-socketbinder" => extract_s6_tcpserver_socketbinder_payloads(args, payloads),',
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
 
 def fn_body(src, sig):
@@ -7084,7 +7098,7 @@ for sig, required in (
     ("fn extract_s6_tcpclient_payloads(", ('scan_s6_positional_wrapper_payloads(args, "tiplT", 2, payloads);',)),
     ("fn extract_s6_tcpserver_socketbinder_payloads(", ('scan_s6_positional_wrapper_payloads(args, "b", 2, payloads);',)),
 ):
-    body = fn_body(exec_wrappers_proc, sig)
+    body = fn_body(exec_wrappers_all, sig)
     if body is None:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
     else:
@@ -7116,6 +7130,8 @@ import pathlib, re, sys
 
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
 exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
 
 errors = []
@@ -7131,7 +7147,7 @@ for name, text in (
     if loc > 800:
         errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
 
-if 'wrapper @ ("s6-tcpserverd" | "s6-tcpserver-access" | "s6-tlsclient") =>' not in wrappers:
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
     errors.append("src/confirm_gate_wrappers.rs missing `s6-tcpserverd` / `s6-tcpserver-access` / `s6-tlsclient` arm")
 
 for needle in (
@@ -7139,7 +7155,7 @@ for needle in (
     '"s6-tcpserver-access" => extract_s6_tcpserver_access_payloads(args, payloads),',
     '"s6-tlsclient" => extract_s6_tlsclient_payloads(args, payloads),',
 ):
-    if needle not in exec_wrappers_proc:
+    if needle not in exec_wrappers_all:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing dispatch arm `{needle}`")
 
 def fn_body(src, sig):
@@ -7154,7 +7170,7 @@ for sig, required in (
     ("fn extract_s6_tcpserver_access_payloads(", ('scan_s6_positional_wrapper_payloads(args, "vlBtix", 0, payloads);',)),
     ("fn extract_s6_tlsclient_payloads(", ('scan_s6_positional_wrapper_payloads(args, "tiplTkK", 2, payloads);',)),
 ):
-    body = fn_body(exec_wrappers_proc, sig)
+    body = fn_body(exec_wrappers_all, sig)
     if body is None:
         errors.append(f"src/confirm_gate_exec_wrappers_proc.rs missing `{sig}`")
     else:
@@ -7180,9 +7196,89 @@ else
   fail "124/124: Confirm Gate s6-tcpserverd, s6-tcpserver-access & s6-tlsclient check failed"
 fi
 
+# 125. Confirm Gate: dedicated exec_wrappers_s6 module split + s6-tlsserver, s6-tlsc & s6-tlsd wrappers
+if EXEC_WRAPPERS_125_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+if '#[path = "confirm_gate_exec_wrappers_s6.rs"]' not in confirm_gate:
+    errors.append('src/confirm_gate.rs missing `#[path = "confirm_gate_exec_wrappers_s6.rs"]`')
+
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC post-split ceiling ({wrappers_loc} LOC)")
+
+proc_loc = len(exec_wrappers_proc.splitlines())
+if proc_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_proc.rs exceeded 450 LOC post-split ceiling ({proc_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_s6.rs", exec_wrappers_s6),
+    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers or 'super::exec_wrappers_s6::extract_s6_payloads(wrapper, args, &mut payloads);' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-*` delegation to `exec_wrappers_s6::extract_s6_payloads`")
+
+for needle in (
+    '"s6-tlsserver" => extract_s6_tlsserver_payloads(args, payloads),',
+    '"s6-tlsc" => extract_s6_tlsc_payloads(args, payloads),',
+    '"s6-tlsd" => extract_s6_tlsd_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_s6:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn extract_s6_tlsserver_payloads(", ('scan_s6_positional_wrapper_payloads(args, "cCblBtixKkugG", 2, payloads);',)),
+    ("fn extract_s6_tlsc_payloads(", ('scan_s6_positional_wrapper_payloads(args, "vKk67", 0, payloads);',)),
+    ("fn extract_s6_tlsd_payloads(", ('scan_s6_positional_wrapper_payloads(args, "vKk", 0, payloads);',)),
+):
+    body = fn_body(exec_wrappers_s6, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_s6.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_125_s6_tlsserver_tlsc_and_tlsd_wrappers_classified()" not in exec_tests_proc:
+    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_125_s6_tlsserver_tlsc_and_tlsd_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrappers_s6 split ({wrappers_loc}/620L wrappers / {proc_loc}/450L proc / "
+    f"{len(exec_wrappers_s6.splitlines())}/800L s6 / {len(exec_tests_proc.splitlines())}/800L proc_tests) "
+    f"+ s6-tlsserver/tlsc/tlsd hardened"
+)
+PY
+)"; then
+  pass "125/125: Confirm Gate exec_wrappers_s6 split + s6-tlsserver/tlsc/tlsd ($EXEC_WRAPPERS_125_OUT)"
+else
+  fail "125/125: Confirm Gate exec_wrappers_s6 split + s6-tlsserver/tlsc/tlsd check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 124 guardrails PASSED."
+echo "All 125 guardrails PASSED."
 
