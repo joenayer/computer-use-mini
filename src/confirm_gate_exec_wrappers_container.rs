@@ -14,7 +14,7 @@ pub(super) fn extract_container_payloads(bin: &str, args: &[String], payloads: &
         "distrobox" => extract_distrobox_payloads(args, payloads),
         "distrobox-enter" => extract_distrobox_enter_payloads(args, payloads),
         "toolbox" => extract_toolbox_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_vm::extract_vm_payloads(bin, args, payloads),
     }
 }
 
@@ -145,7 +145,7 @@ fn extract_after_one_target(
     }
 }
 
-fn extract_oci_payloads(args: &[String], payloads: &mut Vec<String>) {
+pub(super) fn extract_oci_payloads(args: &[String], payloads: &mut Vec<String>) {
     const GLOBAL_LONG: &str = "--config --context --host --log-level --tlscacert --tlscert \
         --tlskey --connection --identity --namespace --root --runroot --runtime \
         --storage-driver --storage-opt --tmpdir --url --address --cgroup-manager \

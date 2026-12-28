@@ -8556,9 +8556,118 @@ else
   fail "139/139: Confirm Gate container, Kubernetes & VM exec wrappers check failed"
 fi
 
+if EXEC_WRAPPERS_140_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+container = pathlib.Path("src/confirm_gate_exec_wrappers_container.rs").read_text(encoding="utf-8")
+vm = pathlib.Path("src/confirm_gate_exec_wrappers_vm.rs").read_text(encoding="utf-8")
+vm_tests = pathlib.Path("src/confirm_gate_exec_wrapper_vm_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+container_loc = len(container.splitlines())
+vm_loc = len(vm.splitlines())
+tests_loc = len(vm_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs grew to {wrappers_loc} lines (max 620)")
+if container_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_container.rs grew to {container_loc} lines (max 450)")
+if vm_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_vm.rs grew to {vm_loc} lines (max 450)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_vm_tests.rs grew to {tests_loc} lines (max 450)")
+
+for pat, label in (
+    (r"\bunsafe\b", "unsafe"),
+    (r"#\[allow\(", "#[allow(...)]"),
+    (r"\.unwrap\(", ".unwrap("),
+    (r"\.expect\(", ".expect("),
+    (r"\b(?:panic|todo|unimplemented|unreachable|dbg)!", "panicking/debug macro"),
+):
+    if re.search(pat, vm):
+        errors.append(f"src/confirm_gate_exec_wrappers_vm.rs contains forbidden `{label}`")
+
+if "super::exec_wrappers_vm::extract_vm_payloads(bin, args, payloads)" not in container:
+    errors.append("src/confirm_gate_exec_wrappers_container.rs must delegate fallback to `extract_vm_payloads`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+    return None
+
+dispatch_body = fn_body(vm, "pub(super) fn extract_vm_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_vm.rs missing `pub(super) fn extract_vm_payloads(`")
+else:
+    for needle in (
+        '"wsl" | "wsl.exe" => extract_wsl_payloads(args, payloads),',
+        '"multipass" => extract_multipass_payloads(args, payloads),',
+        '"limactl" => extract_limactl_payloads(args, payloads),',
+        '"lima" => extract_lima_payloads(args, payloads),',
+        '"colima" => extract_colima_payloads(args, payloads),',
+        '"orb" => extract_orb_payloads(args, payloads, false),',
+        '"orbctl" => extract_orb_payloads(args, payloads, true),',
+        '"vagrant" => extract_vagrant_payloads(args, payloads),',
+        '"devcontainer" => extract_devcontainer_payloads(args, payloads),',
+        '"finch" => super::exec_wrappers_container::extract_oci_payloads(args, payloads),',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_vm_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_wsl_payloads(", ("--distribution", "--distribution-id", "--shell-type", "--exec", "--shutdown")),
+    ("fn extract_multipass_payloads(", ('"exec"', "--working-directory", "extract_after_one_target")),
+    ("fn extract_limactl_payloads(", ('"shell"', "--log-level", "LIMA_VAL_LONG")),
+    ("fn extract_lima_payloads(", ("extract_direct_payloads", "LIMA_VAL_LONG")),
+    ("fn extract_colima_payloads(", ('"ssh" | "exec" | "x"', "--profile", "is_colima_profile_flag")),
+    ("fn extract_orb_payloads(", ('"run"', "--machine", "--workdir", "MGMT_SUBS")),
+    ("fn extract_vagrant_payloads(", ('"ssh"', "--command", "'B'", "SSH_VAL_SHORT")),
+    ("fn extract_devcontainer_payloads(", ('"exec"', "--workspace-folder", "--remote-env")),
+):
+    body = fn_body(vm, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_vm.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_vm.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_140_vm_wsl_dev_env_wrappers_classified()" not in vm_tests:
+    errors.append("src/confirm_gate_exec_wrapper_vm_tests.rs missing `guardrail_140_vm_wsl_dev_env_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"wsl/multipass/limactl/lima/colima/orb/orbctl/vagrant/devcontainer/finch hardened "
+    f"({wrappers_loc}/620L wrappers / {container_loc}/450L container / {vm_loc}/450L vm / {tests_loc}/450L vm_tests)"
+)
+PY
+)"; then
+  pass "140/140: Confirm Gate VM, WSL & dev-environment exec wrappers ($EXEC_WRAPPERS_140_OUT)"
+else
+  fail "140/140: Confirm Gate VM, WSL & dev-environment exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 139 guardrails PASSED."
+echo "All 140 guardrails PASSED."
 
