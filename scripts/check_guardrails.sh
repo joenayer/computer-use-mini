@@ -9060,9 +9060,137 @@ else
   fail "143/143: Confirm Gate Remote SSH, Bastion & Parallel-SSH exec wrappers check failed"
 fi
 
+# 144. Confirm Gate: Infra, Orchestration & Config-Management exec wrappers
+#      (ansible, salt, salt-ssh, nomad, consul, envconsul, consul-template, aws, az, fab)
+if EXEC_WRAPPERS_144_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+ssh = pathlib.Path("src/confirm_gate_exec_wrappers_ssh.rs").read_text(encoding="utf-8")
+infra = pathlib.Path("src/confirm_gate_exec_wrappers_infra.rs").read_text(encoding="utf-8")
+cloud = pathlib.Path("src/confirm_gate_exec_wrappers_infra_cloud.rs").read_text(encoding="utf-8")
+infra_tests = pathlib.Path("src/confirm_gate_exec_wrapper_infra_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+ssh_loc = len(ssh.splitlines())
+infra_loc = len(infra.splitlines())
+cloud_loc = len(cloud.splitlines())
+tests_loc = len(infra_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeds 620L ceiling ({wrappers_loc}L)")
+if ssh_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_ssh.rs exceeds 450L ceiling ({ssh_loc}L)")
+if infra_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_infra.rs exceeds 450L ceiling ({infra_loc}L)")
+if cloud_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_infra_cloud.rs exceeds 450L ceiling ({cloud_loc}L)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_infra_tests.rs exceeds 450L ceiling ({tests_loc}L)")
+
+for fname, src in (
+    ("src/confirm_gate_exec_wrappers_infra.rs", infra),
+    ("src/confirm_gate_exec_wrappers_infra_cloud.rs", cloud),
+):
+    if re.search(r"#\s*\[\s*allow\s*\(", src):
+        errors.append(f"{fname} must not contain #[allow(...)]")
+    if re.search(r"\bunsafe\b", src):
+        errors.append(f"{fname} must not contain `unsafe`")
+    for forbidden in (".unwrap()", ".expect(", "panic!(", "todo!(", "unimplemented!(", "unreachable!(", "dbg!("):
+        if forbidden in src:
+            errors.append(f"{fname} must not contain `{forbidden}`")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_infra.rs"]',
+    "mod exec_wrappers_infra;",
+    '#[path = "confirm_gate_exec_wrapper_infra_tests.rs"]',
+    "mod exec_wrapper_infra_tests;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+if "super::exec_wrappers_infra::extract_infra_payloads(bin, args, payloads)" not in ssh:
+    errors.append("src/confirm_gate_exec_wrappers_ssh.rs missing delegation to `exec_wrappers_infra::extract_infra_payloads`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start < 0:
+        return None
+    brace = src.find("{", start)
+    if brace < 0:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return None
+
+dispatch_body = fn_body(infra, "pub(super) fn extract_infra_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_infra.rs missing `extract_infra_payloads`")
+else:
+    for needle in (
+        '"ansible"',
+        '"salt"',
+        '"salt-ssh"',
+        '"nomad"',
+        '"consul"',
+        '"envconsul"',
+        '"consul-template"',
+        '"aws"',
+        '"az"',
+        '"fab"',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_infra_payloads` missing dispatch arm `{needle}`")
+
+for src, fname, sig, required in (
+    (infra, "confirm_gate_exec_wrappers_infra.rs", "fn extract_ansible_payloads(", ('"--list-hosts"', '"--module-name"', '"--args"', "ansible.builtin.shell", "ansible.builtin.script", '"cmd="')),
+    (infra, "confirm_gate_exec_wrappers_infra.rs", "fn extract_salt_payloads(", ('"--raw"', '"cmd.run"', '"cmd.run_chroot"', '"cmd.exec_code"', '"cmd.powershell"')),
+    (infra, "confirm_gate_exec_wrappers_infra.rs", "fn extract_nomad_payloads(", ('"alloc"', '"exec"', 'Some("command")', 'Some("job")', "scan_go_tail_payloads")),
+    (infra, "confirm_gate_exec_wrappers_infra.rs", "fn extract_consul_payloads(", ('"exec"', '"lock"', "lock-delay", "scan_go_tail_payloads")),
+    (infra, "confirm_gate_exec_wrappers_infra.rs", "fn extract_envconsul_payloads(", ("consul-addr", "scan_go_tail_payloads")),
+    (infra, "confirm_gate_exec_wrappers_infra.rs", "fn extract_consul_template_payloads(", ('Some("exec")', "parse_template_hook: true", "scan_go_tail_payloads")),
+    (cloud, "confirm_gate_exec_wrappers_infra_cloud.rs", "pub(super) fn extract_aws_payloads(", ('"ecs"', '"execute-command"', '"ssm"', '"send-command"', '"--parameters"', "extract_flag_values")),
+    (cloud, "confirm_gate_exec_wrappers_infra_cloud.rs", "pub(super) fn extract_az_payloads(", ('"container"', '"--exec-command"', '"aks"', '"--scripts"', "find_subcommand_index", "extract_flag_values")),
+    (infra, "confirm_gate_exec_wrappers_infra.rs", "fn extract_fab_payloads(", ('"--"', '"--list"', "push_cmd_tail")),
+):
+    body = fn_body(src, sig)
+    if body is None:
+        errors.append(f"src/{fname} missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/{fname} `{sig}` missing `{needle}`")
+
+if "fn guardrail_144_infra_and_orchestration_wrappers_classified()" not in infra_tests:
+    errors.append("src/confirm_gate_exec_wrapper_infra_tests.rs missing `guardrail_144_infra_and_orchestration_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"ansible/salt/salt-ssh/nomad/consul/envconsul/consul-template/aws/az/fab hardened "
+    f"({wrappers_loc}/620L wrappers / {ssh_loc}/450L ssh / {infra_loc}/450L infra / {cloud_loc}/450L cloud / {tests_loc}/450L infra_tests)"
+)
+PY
+)"; then
+  pass "144/144: Confirm Gate Infra, Orchestration & Config-Management exec wrappers ($EXEC_WRAPPERS_144_OUT)"
+else
+  fail "144/144: Confirm Gate Infra, Orchestration & Config-Management exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 143 guardrails PASSED."
+echo "All 144 guardrails PASSED."
 
