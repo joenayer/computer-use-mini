@@ -7605,9 +7605,92 @@ else
   fail "129/129: Confirm Gate s6-pivotchroot, s6-connlimit & s6-background-watch wrappers check failed"
 fi
 
+# 130. Confirm Gate: s6-notify-fd-from-socket, s6-notify-socket-from-fd, s6-svlisten & s6-ftrig-listen wrappers
+if EXEC_WRAPPERS_130_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+exec_tests_s6 = pathlib.Path("src/confirm_gate_exec_wrapper_s6_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC ceiling ({wrappers_loc} LOC)")
+
+proc_loc = len(exec_wrappers_proc.splitlines())
+if proc_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_proc.rs exceeded 450 LOC ceiling ({proc_loc} LOC)")
+
+proc_tests_loc = len(exec_tests_proc.splitlines())
+if proc_tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_proc_tests.rs exceeded 450 LOC ceiling ({proc_tests_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_s6.rs", exec_wrappers_s6),
+    ("src/confirm_gate_exec_wrapper_s6_tests.rs", exec_tests_s6),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-*` delegation arm")
+
+for needle in (
+    '"s6-notify-fd-from-socket" => extract_s6_notify_fd_from_socket_payloads(args, payloads),',
+    '"s6-notify-socket-from-fd" => extract_s6_notify_socket_from_fd_payloads(args, payloads),',
+    '"s6-svlisten" => extract_s6_svlisten_payloads(args, payloads),',
+    '"s6-ftrig-listen" => extract_s6_ftrig_listen_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_s6:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn extract_s6_notify_fd_from_socket_payloads(", ('scan_s6_gol_wrapper_index(args, "3t", &["notification-fd", "timeout"])',)),
+    ("fn extract_s6_notify_socket_from_fd_payloads(", ('scan_s6_gol_wrapper_index(args, "dt", &["notification-fd", "timeout"])',)),
+    ("fn extract_s6_svlisten_payloads(", ('scan_s6_gol_wrapper_index(args, "t", &[])', "extract_s6_el_block_payloads(args, i, payloads)")),
+    ("fn extract_s6_ftrig_listen_payloads(", ('scan_s6_gol_wrapper_index(args, "t", &["timeout"])', "extract_s6_el_block_payloads(args, i, payloads)")),
+):
+    body = fn_body(exec_wrappers_s6, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_s6.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_130_s6_notify_and_el_block_listen_wrappers_classified()" not in exec_tests_s6:
+    errors.append("src/confirm_gate_exec_wrapper_s6_tests.rs missing `guardrail_130_s6_notify_and_el_block_listen_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"s6-notify-fd/socket & svlisten/ftrig-listen hardened ({wrappers_loc}/620L wrappers / {proc_loc}/450L proc / "
+    f"{len(exec_wrappers_s6.splitlines())}/800L s6 / {proc_tests_loc}/450L proc_tests / "
+    f"{len(exec_tests_s6.splitlines())}/800L s6_tests)"
+)
+PY
+)"; then
+  pass "130/130: Confirm Gate s6-notify-fd/socket & s6-svlisten/ftrig-listen wrappers ($EXEC_WRAPPERS_130_OUT)"
+else
+  fail "130/130: Confirm Gate s6-notify-fd/socket & s6-svlisten/ftrig-listen wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 129 guardrails PASSED."
+echo "All 130 guardrails PASSED."
 
