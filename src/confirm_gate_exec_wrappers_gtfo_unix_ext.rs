@@ -44,7 +44,9 @@ pub(super) fn extract_gtfo_unix_ext_payloads(
         "less" | "more" => extract_less_payloads(args, payloads),
         "php" => extract_php_payloads(args, payloads),
         "lua" | "luajit" => extract_lua_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_gtfo_polyglot::extract_gtfo_polyglot_payloads(
+            bin, args, payloads,
+        ),
     }
 }
 
