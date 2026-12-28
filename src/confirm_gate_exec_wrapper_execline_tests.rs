@@ -93,3 +93,126 @@ fn guardrail_131_execline_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_132_execline_env_and_state_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // emptyenv(1): `emptyenv [-p|-l|-c|-o|-P] prog...`
+        ("emptyenv rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/emptyenv -p -l chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "emptyenv --cleanup --pop-execline git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "emptyenv -coP -- sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // export(1): `export variable value prog...` (no options; variable cannot contain `=`)
+        ("export FOO bar rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/export PATH /usr/bin chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("export -v 1 git reset --hard", "git_reset_hard"),
+        (
+            "export A '' sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // unexport(1): `unexport variable prog...` (no options; variable cannot contain `=`)
+        ("unexport FOO rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/unexport LD_PRELOAD chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("unexport -v git reset --hard", "git_reset_hard"),
+        (
+            "unexport SECRET sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // cd(1) / execline-cd(1): `cd path prog...` (no options)
+        ("cd /tmp rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/execline-cd /tmp chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        ("cd -weird-dir git reset --hard", "git_reset_hard"),
+        (
+            "execline-cd /var/tmp sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // umask(1) / execline-umask(1): `umask [-S|--symbolic] [mask] [prog...]`
+        ("umask 0022 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/execline-umask -S u=rwx,g=rx,o=rx chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "umask --symbolic -- 0077 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "execline-umask 0027 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested execline chains combining Guardrail #131 and #132 wrappers
+        (
+            "emptyenv -p export FOO bar unexport BAZ rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "execlineb -c 'cd /tmp umask 0022 rm -rf /tmp/foo'",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": cmd }))
+            .unwrap_or_else(|| panic!("expected high-risk classification for `{cmd}`"));
+        assert_eq!(hit.category, expected_cat, "wrong category for `{cmd}`");
+    }
+
+    for safe in [
+        // Safe emptyenv usages
+        "emptyenv",
+        "emptyenv -p",
+        "emptyenv -p echo hello",
+        // Safe export usages (including POSIX shell `export VAR=val` and missing prog)
+        "export",
+        "export FOO=bar",
+        "export FOO='rm -rf /tmp/foo'",
+        "export FOO=1 BAR=2 'rm -rf /tmp/foo'",
+        "export FOO bar",
+        "export FOO 'rm -rf /tmp/foo'",
+        "export FOO bar echo hello",
+        // Safe unexport usages
+        "unexport",
+        "unexport FOO",
+        "unexport 'rm -rf /tmp/foo'",
+        "unexport FOO=bar rm -rf /tmp/foo",
+        "unexport FOO echo hello",
+        // Safe cd / execline-cd usages (including POSIX shell `cd /tmp`)
+        "cd",
+        "cd /tmp",
+        "cd -P /tmp",
+        "cd 'rm -rf /tmp/foo'",
+        "cd /tmp echo hello",
+        "execline-cd /tmp echo hello",
+        // Safe umask / execline-umask usages (including POSIX shell `umask -S` / `umask 0022`)
+        "umask",
+        "umask -S",
+        "umask --symbolic",
+        "umask 0022",
+        "umask -S u=rwx",
+        "umask 'rm -rf /tmp/foo'",
+        "umask 0022 echo hello",
+        "execline-umask -S 0022 echo hello",
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": safe }));
+        assert!(
+            hit.is_none(),
+            "expected safe command `{safe}` not to trigger confirm gate, got {hit:?}"
+        );
+    }
+}
