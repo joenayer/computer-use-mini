@@ -35,6 +35,9 @@ pub(super) fn extract_s6_payloads(bin: &str, args: &[String], payloads: &mut Vec
         "s6-ucspitlsc" => extract_s6_ucspitlsc_payloads(args, payloads),
         "s6-ucspitlsd" => extract_s6_ucspitlsd_payloads(args, payloads),
         "s6-setsid" => extract_s6_setsid_payloads(args, payloads),
+        "s6-env" => extract_s6_env_payloads(args, payloads),
+        "s6-nice" => extract_s6_nice_payloads(args, payloads),
+        "s6-chroot" => extract_s6_chroot_payloads(args, payloads),
         _ => {}
     }
 }
@@ -407,4 +410,41 @@ fn extract_s6_setsid_payloads(args: &[String], payloads: &mut Vec<String>) {
     // skarnet s6-setsid(8):
     // `s6-setsid [-s|-b|-f|-g] [-i|-I|-q] [-d ctty] [--] prog...`
     scan_s6_positional_wrapper_payloads(args, "d", 0, payloads);
+}
+
+fn extract_s6_env_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-env(1): `s6-env [-i] [name=value...] prog...`
+    // Only boolean `-i` is accepted; after options (or `--`), skip `name=value`
+    // assignments (any token containing `=`), then classify `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        i += 1;
+    }
+    while i < args.len() && args[i].contains('=') {
+        i += 1;
+    }
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_s6_nice_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-nice(1): `s6-nice [-I|-i] [-n value] prog...`
+    scan_s6_positional_wrapper_payloads(args, "n", 0, payloads);
+}
+
+fn extract_s6_chroot_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-chroot(8): `s6-chroot dir prog...`
+    // Takes no options; `args[0]` is `dir` and `args[1..]` is `prog...`.
+    if args.len() > 1 {
+        payloads.push(quote_shell_argv(&args[1..]));
+    }
 }

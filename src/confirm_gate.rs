@@ -435,6 +435,9 @@ mod exec_wrapper_extra_tests;
 #[path = "confirm_gate_exec_wrapper_proc_tests.rs"]
 mod exec_wrapper_proc_tests;
 #[cfg(test)]
+#[path = "confirm_gate_exec_wrapper_s6_tests.rs"]
+mod exec_wrapper_s6_tests;
+#[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_sys_tests.rs"]
 mod exec_wrapper_sys_tests;
 #[cfg(test)]

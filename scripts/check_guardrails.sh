@@ -7060,7 +7060,7 @@ wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
 exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
 exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
-exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_s6_tests.rs").read_text(encoding="utf-8")
 
 errors = []
 wrappers_loc = len(wrappers.splitlines())
@@ -7069,7 +7069,7 @@ if wrappers_loc > 640:
 
 for name, text in (
     ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
-    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+    ("src/confirm_gate_exec_wrapper_s6_tests.rs", exec_tests_proc),
 ):
     loc = len(text.splitlines())
     if loc > 800:
@@ -7107,7 +7107,7 @@ for sig, required in (
                 errors.append(f"src/confirm_gate_exec_wrappers_proc.rs `{sig}` missing `{needle}`")
 
 if "fn guardrail_123_s6_tcpserver_tcpclient_and_socketbinder_wrappers_classified()" not in exec_tests_proc:
-    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_123_s6_tcpserver_tcpclient_and_socketbinder_wrappers_classified`")
+    errors.append("src/confirm_gate_exec_wrapper_s6_tests.rs missing `guardrail_123_s6_tcpserver_tcpclient_and_socketbinder_wrappers_classified`")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
@@ -7132,7 +7132,7 @@ wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
 exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
 exec_wrappers_all = exec_wrappers_proc + "\n" + exec_wrappers_s6
-exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_s6_tests.rs").read_text(encoding="utf-8")
 
 errors = []
 wrappers_loc = len(wrappers.splitlines())
@@ -7141,7 +7141,7 @@ if wrappers_loc > 640:
 
 for name, text in (
     ("src/confirm_gate_exec_wrappers_proc.rs", exec_wrappers_proc),
-    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+    ("src/confirm_gate_exec_wrapper_s6_tests.rs", exec_tests_proc),
 ):
     loc = len(text.splitlines())
     if loc > 800:
@@ -7179,7 +7179,7 @@ for sig, required in (
                 errors.append(f"src/confirm_gate_exec_wrappers_proc.rs `{sig}` missing `{needle}`")
 
 if "fn guardrail_124_s6_tcpserverd_access_and_tlsclient_wrappers_classified()" not in exec_tests_proc:
-    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_124_s6_tcpserverd_access_and_tlsclient_wrappers_classified`")
+    errors.append("src/confirm_gate_exec_wrapper_s6_tests.rs missing `guardrail_124_s6_tcpserverd_access_and_tlsclient_wrappers_classified`")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
@@ -7204,7 +7204,7 @@ confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
 exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
-exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_s6_tests.rs").read_text(encoding="utf-8")
 
 errors = []
 if '#[path = "confirm_gate_exec_wrappers_s6.rs"]' not in confirm_gate:
@@ -7220,7 +7220,7 @@ if proc_loc > 450:
 
 for name, text in (
     ("src/confirm_gate_exec_wrappers_s6.rs", exec_wrappers_s6),
-    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+    ("src/confirm_gate_exec_wrapper_s6_tests.rs", exec_tests_proc),
 ):
     loc = len(text.splitlines())
     if loc > 800:
@@ -7258,7 +7258,7 @@ for sig, required in (
                 errors.append(f"src/confirm_gate_exec_wrappers_s6.rs `{sig}` missing `{needle}`")
 
 if "fn guardrail_125_s6_tlsserver_tlsc_and_tlsd_wrappers_classified()" not in exec_tests_proc:
-    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_125_s6_tlsserver_tlsc_and_tlsd_wrappers_classified`")
+    errors.append("src/confirm_gate_exec_wrapper_s6_tests.rs missing `guardrail_125_s6_tlsserver_tlsc_and_tlsd_wrappers_classified`")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
@@ -7283,7 +7283,7 @@ import pathlib, re, sys
 wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
 exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
 exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
-exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_s6_tests.rs").read_text(encoding="utf-8")
 
 errors = []
 wrappers_loc = len(wrappers.splitlines())
@@ -7296,7 +7296,7 @@ if proc_loc > 450:
 
 for name, text in (
     ("src/confirm_gate_exec_wrappers_s6.rs", exec_wrappers_s6),
-    ("src/confirm_gate_exec_wrapper_proc_tests.rs", exec_tests_proc),
+    ("src/confirm_gate_exec_wrapper_s6_tests.rs", exec_tests_proc),
 ):
     loc = len(text.splitlines())
     if loc > 800:
@@ -7334,7 +7334,7 @@ for sig, required in (
                 errors.append(f"src/confirm_gate_exec_wrappers_s6.rs `{sig}` missing `{needle}`")
 
 if "fn guardrail_126_s6_ucspitlsc_ucspitlsd_and_setsid_wrappers_classified()" not in exec_tests_proc:
-    errors.append("src/confirm_gate_exec_wrapper_proc_tests.rs missing `guardrail_126_s6_ucspitlsc_ucspitlsd_and_setsid_wrappers_classified`")
+    errors.append("src/confirm_gate_exec_wrapper_s6_tests.rs missing `guardrail_126_s6_ucspitlsc_ucspitlsd_and_setsid_wrappers_classified`")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
@@ -7351,9 +7351,98 @@ else
   fail "126/126: Confirm Gate s6-ucspitlsc, s6-ucspitlsd & s6-setsid wrappers check failed"
 fi
 
+# 127. Confirm Gate: exec_wrapper_s6_tests split + s6-env, s6-nice & s6-chroot wrappers
+if EXEC_WRAPPERS_127_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+confirm_gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+exec_tests_s6 = pathlib.Path("src/confirm_gate_exec_wrapper_s6_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC ceiling ({wrappers_loc} LOC)")
+
+proc_loc = len(exec_wrappers_proc.splitlines())
+if proc_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_proc.rs exceeded 450 LOC ceiling ({proc_loc} LOC)")
+
+proc_tests_loc = len(exec_tests_proc.splitlines())
+if proc_tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_proc_tests.rs exceeded 450 LOC ceiling after s6 test split ({proc_tests_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_s6.rs", exec_wrappers_s6),
+    ("src/confirm_gate_exec_wrapper_s6_tests.rs", exec_tests_s6),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrapper_s6_tests.rs"]',
+    "mod exec_wrapper_s6_tests;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-*` delegation arm")
+
+for needle in (
+    '"s6-env" => extract_s6_env_payloads(args, payloads),',
+    '"s6-nice" => extract_s6_nice_payloads(args, payloads),',
+    '"s6-chroot" => extract_s6_chroot_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_s6:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn extract_s6_env_payloads(", ("args[i].contains('=')", "quote_shell_argv(&args[i..])")),
+    ("fn extract_s6_nice_payloads(", ('scan_s6_positional_wrapper_payloads(args, "n", 0, payloads);',)),
+    ("fn extract_s6_chroot_payloads(", ("args.len() > 1", "quote_shell_argv(&args[1..])")),
+):
+    body = fn_body(exec_wrappers_s6, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_s6.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_127_s6_env_nice_and_chroot_wrappers_classified()" not in exec_tests_s6:
+    errors.append("src/confirm_gate_exec_wrapper_s6_tests.rs missing `guardrail_127_s6_env_nice_and_chroot_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"exec_wrapper_s6_tests split ({wrappers_loc}/620L wrappers / {proc_loc}/450L proc / "
+    f"{len(exec_wrappers_s6.splitlines())}/800L s6 / {proc_tests_loc}/450L proc_tests / "
+    f"{len(exec_tests_s6.splitlines())}/800L s6_tests) + s6-env/nice/chroot hardened"
+)
+PY
+)"; then
+  pass "127/127: Confirm Gate exec_wrapper_s6_tests split + s6-env/nice/chroot ($EXEC_WRAPPERS_127_OUT)"
+else
+  fail "127/127: Confirm Gate exec_wrapper_s6_tests split + s6-env/nice/chroot check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 126 guardrails PASSED."
+echo "All 127 guardrails PASSED."
 
