@@ -262,6 +262,9 @@ pub(super) fn extract_wrapped_shell_payloads(cmd: &str, args: &[String]) -> Vec<
         wrapper if super::exec_wrappers_execline::is_execline_wrapper(wrapper) => {
             super::exec_wrappers_execline::extract_execline_payloads(wrapper, args, &mut payloads);
         }
+        wrapper if super::exec_wrappers_secrets::is_secrets_wrapper(wrapper) => {
+            super::exec_wrappers_secrets::extract_secrets_payloads(wrapper, args, &mut payloads);
+        }
         "find" => {
             let mut i = find_skip_leading_options(args);
             while i < args.len() {
