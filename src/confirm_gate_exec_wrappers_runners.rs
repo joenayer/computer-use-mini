@@ -38,7 +38,7 @@ pub(super) fn extract_runner_payloads(bin: &str, args: &[String], payloads: &mut
             payloads,
         ),
         "foreman" | "overmind" | "honcho" => extract_procfile_run_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_sandbox::extract_sandbox_payloads(bin, args, payloads),
     }
 }
 

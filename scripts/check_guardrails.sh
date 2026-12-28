@@ -9306,9 +9306,124 @@ else
   fail "145/145: Confirm Gate Parallel, Watcher, Benchmark & Procfile exec wrappers check failed"
 fi
 
+# 146. Confirm Gate Sandbox, Multiplexer, Task-Queue & Moreutils exec wrappers (Guardrail #146):
+#    systemd-nspawn, machinectl, jexec, flatpak, zellij, byobu, byobu-tmux, byobu-screen,
+#    pueue, ts, tsp, nq, mispipe, pee, expect.
+if EXEC_WRAPPERS_146_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+runners = pathlib.Path("src/confirm_gate_exec_wrappers_runners.rs").read_text(encoding="utf-8")
+sandbox = pathlib.Path("src/confirm_gate_exec_wrappers_sandbox.rs").read_text(encoding="utf-8")
+sandbox_tests = pathlib.Path("src/confirm_gate_exec_wrapper_sandbox_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+runners_loc = len(runners.splitlines())
+sandbox_loc = len(sandbox.splitlines())
+tests_loc = len(sandbox_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeds 620L ceiling ({wrappers_loc}L)")
+if runners_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_runners.rs exceeds 450L ceiling ({runners_loc}L)")
+if sandbox_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_sandbox.rs exceeds 450L ceiling ({sandbox_loc}L)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_sandbox_tests.rs exceeds 450L ceiling ({tests_loc}L)")
+
+for bad in ("#[allow(", ".unwrap()", ".expect(", "panic!(", "todo!(", "unimplemented!(", "unreachable!(", "dbg!("):
+    if bad in sandbox:
+        errors.append(f"src/confirm_gate_exec_wrappers_sandbox.rs contains forbidden `{bad}`")
+if re.search(r"\bunsafe\b", sandbox):
+    errors.append("src/confirm_gate_exec_wrappers_sandbox.rs contains forbidden `unsafe`")
+
+if not re.search(r'#\[path\s*=\s*"confirm_gate_exec_wrappers_sandbox\.rs"\]\s*mod\s+exec_wrappers_sandbox;', gate):
+    errors.append("src/confirm_gate.rs missing `exec_wrappers_sandbox` module declaration")
+if not re.search(r'#\[path\s*=\s*"confirm_gate_exec_wrapper_sandbox_tests\.rs"\]\s*mod\s+exec_wrapper_sandbox_tests;', gate):
+    errors.append("src/confirm_gate.rs missing `exec_wrapper_sandbox_tests` test module declaration")
+if "super::exec_wrappers_sandbox::extract_sandbox_payloads(bin, args, payloads)" not in runners:
+    errors.append("src/confirm_gate_exec_wrappers_runners.rs does not delegate to `extract_sandbox_payloads`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start < 0:
+        return None
+    brace = src.find("{", start)
+    if brace < 0:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return None
+
+dispatch_body = fn_body(sandbox, "pub(super) fn extract_sandbox_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_sandbox.rs missing `extract_sandbox_payloads`")
+else:
+    for needle in (
+        '"systemd-nspawn"',
+        '"machinectl"',
+        '"jexec"',
+        '"flatpak"',
+        '"zellij"',
+        '"byobu" | "byobu-tmux" | "byobu-screen"',
+        '"pueue"',
+        '"ts" | "tsp"',
+        '"nq"',
+        '"mispipe" | "pee"',
+        '"expect"',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_sandbox_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_tail_after_opts(", ("step_flag_token", "push_cmd_tail", "skip_positionals")),
+    ("fn extract_machinectl_shell_payloads(", ('"shell"', "find_subcommand_index", "extract_tail_after_opts")),
+    ("fn extract_flatpak_run_payloads(", ('"--command="', '"run"', "find_subcommand_index", "push_cmd_tail")),
+    ("fn extract_zellij_run_payloads(", ('"run" | "r"', "find_subcommand_index", "(false, true)")),
+    ("fn extract_byobu_payloads(", ('"new-session"', '"split-window"', '"run-shell"', '"respawn-pane"', "(false, true)", "(true, true)", "(false, false)")),
+    ("fn extract_pueue_add_payloads(", ('"add"', "find_subcommand_index", "(false, true)")),
+    ("fn extract_ts_payloads(", ("QUERY_SHORT", "step_flag_token", "push_cmd_tail")),
+    ("fn extract_multi_shell_arg_payloads(", ('"--"', "step_flag_token")),
+    ("fn extract_expect_payloads(", ('"spawn "', '"exec "', '"system "', "(true, false)")),
+):
+    body = fn_body(sandbox, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_sandbox.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_sandbox.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_146_sandbox_mux_queue_and_moreutils_wrappers_classified()" not in sandbox_tests:
+    errors.append("src/confirm_gate_exec_wrapper_sandbox_tests.rs missing `guardrail_146_sandbox_mux_queue_and_moreutils_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"systemd-nspawn/machinectl/jexec/flatpak/zellij/byobu/pueue/ts/tsp/nq/mispipe/pee/expect hardened "
+    f"({wrappers_loc}/620L wrappers / {runners_loc}/450L runners / {sandbox_loc}/450L sandbox / {tests_loc}/450L sandbox_tests)"
+)
+PY
+)"; then
+  pass "146/146: Confirm Gate Sandbox, Multiplexer, Task-Queue & Moreutils exec wrappers ($EXEC_WRAPPERS_146_OUT)"
+else
+  fail "146/146: Confirm Gate Sandbox, Multiplexer, Task-Queue & Moreutils exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 145 guardrails PASSED."
+echo "All 146 guardrails PASSED."
 
