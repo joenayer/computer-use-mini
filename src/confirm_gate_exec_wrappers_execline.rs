@@ -1,8 +1,26 @@
 //! skarnet `execline` chain-loading exec-wrapper payload extraction (`execlineb`,
-//! `redirfd`, `fdmove`, `fdclose`). Kept in its own module so every Confirm Gate
-//! module stays well below its LOC ceiling.
+//! `redirfd`, `fdmove`, `fdclose`, `emptyenv`, `export`, `unexport`,
+//! `cd`/`execline-cd`, `umask`/`execline-umask`). Kept in its own module so
+//! every Confirm Gate module stays well below its LOC ceiling.
 
 use super::wrappers::quote_shell_argv;
+
+pub(super) fn is_execline_wrapper(bin: &str) -> bool {
+    matches!(
+        bin,
+        "execlineb"
+            | "redirfd"
+            | "fdmove"
+            | "fdclose"
+            | "emptyenv"
+            | "export"
+            | "unexport"
+            | "cd"
+            | "execline-cd"
+            | "umask"
+            | "execline-umask"
+    )
+}
 
 pub(super) fn extract_execline_payloads(bin: &str, args: &[String], payloads: &mut Vec<String>) {
     match bin {
@@ -10,6 +28,11 @@ pub(super) fn extract_execline_payloads(bin: &str, args: &[String], payloads: &m
         "redirfd" => extract_redirfd_payloads(args, payloads),
         "fdmove" => extract_fdmove_payloads(args, payloads),
         "fdclose" => extract_fdclose_payloads(args, payloads),
+        "emptyenv" => extract_emptyenv_payloads(args, payloads),
+        "export" => extract_export_payloads(args, payloads),
+        "unexport" => extract_unexport_payloads(args, payloads),
+        "cd" | "execline-cd" => extract_cd_payloads(args, payloads),
+        "umask" | "execline-umask" => extract_umask_payloads(args, payloads),
         _ => {}
     }
 }
@@ -99,5 +122,51 @@ fn extract_fdclose_payloads(args: &[String], payloads: &mut Vec<String>) {
     // Upstream parses no options; `args[0]` is `fd` and `args[1..]` is `prog...`.
     if args.len() > 1 {
         payloads.push(quote_shell_argv(&args[1..]));
+    }
+}
+
+fn extract_emptyenv_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet emptyenv(1): `emptyenv [-p|-l|-c|-o|-P] prog...`
+    // Upstream `gol_main(..., 5, 0, 0, ...)`: all short and long options
+    // (`--keep-path`, `--keep-ld-library-path`, `--cleanup`, `--pop-elgetopt`,
+    // `--pop-execline`) are boolean, followed directly by `prog...`.
+    let i = skip_bool_opts_index(args, true);
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_export_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet export(1): `export variable value prog...`
+    // Upstream parses no options, rejects `=` in `variable`, and executes `argv+3`.
+    // Rejecting `=` in `args[0]` also avoids colliding with POSIX `export VAR=val`.
+    if args.len() >= 3 && !args[0].contains('=') {
+        payloads.push(quote_shell_argv(&args[2..]));
+    }
+}
+
+fn extract_unexport_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet unexport(1): `unexport variable prog...`
+    // Upstream parses no options, rejects `=` in `variable`, and executes `argv+2`.
+    if args.len() >= 2 && !args[0].contains('=') {
+        payloads.push(quote_shell_argv(&args[1..]));
+    }
+}
+
+fn extract_cd_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet cd(1) / execline-cd(1): `cd path prog...`
+    // Upstream parses no options; `args[0]` is `path` and `args[1..]` is `prog...`.
+    if args.len() > 1 {
+        payloads.push(quote_shell_argv(&args[1..]));
+    }
+}
+
+fn extract_umask_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet umask(1) / execline-umask(1): `umask [-S|--symbolic] [mask] [prog...]`
+    // Upstream `gol_main(..., 1, 0, 0, ...)`: boolean `-S`/`--symbolic`, then
+    // positional `mask` followed by optional `prog...` (`xexec0(argv+1)`).
+    let i = skip_bool_opts_index(args, true);
+    if i.saturating_add(1) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
     }
 }
