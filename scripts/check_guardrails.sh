@@ -8927,5 +8927,142 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 142 guardrails PASSED."
+
+# 143. Guardrail #143: Confirm Gate Remote SSH, Bastion & Parallel-SSH exec wrappers
+if EXEC_WRAPPERS_143_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers_path = pathlib.Path("src/confirm_gate_wrappers.rs")
+cloud_path = pathlib.Path("src/confirm_gate_exec_wrappers_cloud.rs")
+ssh_path = pathlib.Path("src/confirm_gate_exec_wrappers_ssh.rs")
+tests_path = pathlib.Path("src/confirm_gate_exec_wrapper_ssh_tests.rs")
+confirm_gate_path = pathlib.Path("src/confirm_gate.rs")
+
+errors = []
+for p in (wrappers_path, cloud_path, ssh_path, tests_path, confirm_gate_path):
+    if not p.exists():
+        errors.append(f"Missing required file: {p}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+wrappers = wrappers_path.read_text(encoding="utf-8")
+cloud = cloud_path.read_text(encoding="utf-8")
+ssh = ssh_path.read_text(encoding="utf-8")
+ssh_tests = tests_path.read_text(encoding="utf-8")
+confirm_gate = confirm_gate_path.read_text(encoding="utf-8")
+
+wrappers_loc = len(wrappers.splitlines())
+cloud_loc = len(cloud.splitlines())
+ssh_loc = len(ssh.splitlines())
+tests_loc = len(ssh_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeds 620L ceiling ({wrappers_loc}L)")
+if cloud_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_cloud.rs exceeds 450L ceiling ({cloud_loc}L)")
+if ssh_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_ssh.rs exceeds 450L ceiling ({ssh_loc}L)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_ssh_tests.rs exceeds 450L ceiling ({tests_loc}L)")
+
+if re.search(r"\bunsafe\b", ssh):
+    errors.append("src/confirm_gate_exec_wrappers_ssh.rs must not contain unsafe")
+if re.search(r"#\s*\[\s*allow\s*\(", ssh):
+    errors.append("src/confirm_gate_exec_wrappers_ssh.rs must not contain #[allow(...)]")
+if re.search(r"\.\s*(?:unwrap|expect)\s*\(", ssh) or re.search(
+    r"\b(?:panic|todo|unimplemented|unreachable|dbg)!", ssh
+):
+    errors.append("src/confirm_gate_exec_wrappers_ssh.rs must not use panicking macros/unwrap/expect")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_ssh.rs"]',
+    "mod exec_wrappers_ssh;",
+    '#[path = "confirm_gate_exec_wrapper_ssh_tests.rs"]',
+    "mod exec_wrapper_ssh_tests;",
+):
+    if needle not in confirm_gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+if 'super::exec_wrappers_ssh::extract_ssh_payloads(' not in cloud:
+    errors.append("src/confirm_gate_exec_wrappers_cloud.rs must delegate fallback to `extract_ssh_payloads`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start < 0:
+        return None
+    brace = src.find("{", start)
+    if brace < 0:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return None
+
+dispatch_body = fn_body(ssh, "pub(super) fn extract_ssh_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_ssh.rs missing `extract_ssh_payloads`")
+else:
+    for needle in (
+        '"ssh"',
+        '"autossh"',
+        '"tailscale"',
+        '"gh"',
+        '"tsh"',
+        '"pdsh"',
+        '"pssh" | "parallel-ssh"',
+        '"mosh"',
+        '"mosh-server"',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_ssh_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_ssh_option_cmd(", ("proxycommand", "localcommand", "remotecommand", '"match"')),
+    ("fn extract_openssh_style(", ("extract_ssh_option_cmd", "saw_no_remote", "push_remote_cmd")),
+    ("fn extract_autossh_payloads(", ("AUTOSSH_VAL_SHORT", "'M'")),
+    ("fn extract_tailscale_payloads(", ('"--socket"', '"ssh"')),
+    ("fn extract_gh_payloads(", ('"codespace" | "cs"', '"ssh"', '"--config=true"', "PERSISTENT_LONG")),
+    ("fn extract_tsh_payloads(", ('"ssh"', "--proxy", "extract_openssh_style")),
+    ("fn extract_pdsh_payloads(", ("NON_EXEC_SHORT", "'q'", "'L'", "'P'", "'j'", "extract_openssh_style")),
+    ("fn extract_pssh_payloads(", ("--hosts", "'h'", "Some('O')", "extract_openssh_style")),
+    ("fn extract_mosh_payloads(", ("--port", '"--ssh"', '"--client"', '"--server"', "push_argv_payload")),
+    ("fn extract_mosh_server_payloads(", ('"new"', "push_argv_payload")),
+):
+    body = fn_body(ssh, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_ssh.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_ssh.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_143_ssh_and_parallel_ssh_wrappers_classified()" not in ssh_tests:
+    errors.append("src/confirm_gate_exec_wrapper_ssh_tests.rs missing `guardrail_143_ssh_and_parallel_ssh_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"ssh/autossh/tailscale/gh/tsh/pdsh/pssh/parallel-ssh/mosh/mosh-server hardened "
+    f"({wrappers_loc}/620L wrappers / {cloud_loc}/450L cloud / {ssh_loc}/450L ssh / {tests_loc}/450L ssh_tests)"
+)
+PY
+)"; then
+  pass "143/143: Confirm Gate Remote SSH, Bastion & Parallel-SSH exec wrappers ($EXEC_WRAPPERS_143_OUT)"
+else
+  fail "143/143: Confirm Gate Remote SSH, Bastion & Parallel-SSH exec wrappers check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 143 guardrails PASSED."
 
