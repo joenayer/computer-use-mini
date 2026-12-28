@@ -37,6 +37,9 @@ pub(super) fn extract_proc_limit_payloads(bin: &str, args: &[String], payloads: 
         "s6-ipcserver" => extract_s6_ipcserver_payloads(args, payloads),
         "s6-svlisten1" => extract_s6_svlisten1_payloads(args, payloads),
         "s6-ftrig-listen1" => extract_s6_ftrig_listen1_payloads(args, payloads),
+        "s6-tcpserver" => extract_s6_tcpserver_payloads(args, payloads),
+        "s6-tcpclient" => extract_s6_tcpclient_payloads(args, payloads),
+        "s6-tcpserver-socketbinder" => extract_s6_tcpserver_socketbinder_payloads(args, payloads),
         _ => {}
     }
 }
@@ -710,4 +713,21 @@ fn extract_s6_svlisten1_payloads(args: &[String], payloads: &mut Vec<String>) {
 fn extract_s6_ftrig_listen1_payloads(args: &[String], payloads: &mut Vec<String>) {
     // skarnet s6-ftrig-listen1(8): `s6-ftrig-listen1 [-t timeout] fifodir regexp prog...`
     scan_s6_positional_wrapper_payloads(args, "t", 2, payloads);
+}
+
+fn extract_s6_tcpserver_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-tcpserver(8):
+    // `s6-tcpserver [-q|-Q|-v] [-1] [-c maxconn] [-C localmaxconn] [-b backlog] [-G gidlist] [-g gid] [-u uid] [-U] ip port prog...`
+    scan_s6_positional_wrapper_payloads(args, "cCbGgu", 2, payloads);
+}
+
+fn extract_s6_tcpclient_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-tcpclient(8):
+    // `s6-tcpclient [-q|-Q|-v] [-4|-6] [-d|-D] [-r|-R] [-h|-H] [-n|-N] [-t timeout] [-i localip] [-p localport] [-l localname] [-T timeoutconn] host port prog...`
+    scan_s6_positional_wrapper_payloads(args, "tiplT", 2, payloads);
+}
+
+fn extract_s6_tcpserver_socketbinder_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-tcpserver-socketbinder(8): `s6-tcpserver-socketbinder [-d|-D] [-b backlog] [-M|-m] [-B] ip port prog...`
+    scan_s6_positional_wrapper_payloads(args, "b", 2, payloads);
 }
