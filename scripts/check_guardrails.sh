@@ -7921,9 +7921,102 @@ else
   fail "133/133: Confirm Gate execline FD/envfile/var wrappers check failed"
 fi
 
+# 134) Confirm Gate execline subst/positional/pipe/stdin wrappers (importas, define, elglob,
+# elgetpositionals, shift, elgetopt, piperw, withstdinas) with modular LOC ceilings
+if EXEC_WRAPPERS_134_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_execline = pathlib.Path("src/confirm_gate_exec_wrappers_execline.rs").read_text(encoding="utf-8")
+exec_tests_execline = pathlib.Path("src/confirm_gate_exec_wrapper_execline_tests.rs").read_text(encoding="utf-8")
+exec_tests_execline_ext = pathlib.Path("src/confirm_gate_exec_wrapper_execline_ext_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC ceiling ({wrappers_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_execline.rs", exec_wrappers_execline),
+    ("src/confirm_gate_exec_wrapper_execline_tests.rs", exec_tests_execline),
+    ("src/confirm_gate_exec_wrapper_execline_ext_tests.rs", exec_tests_execline_ext),
+):
+    loc = len(text.splitlines())
+    if loc > 450:
+        errors.append(f"{name} exceeded 450 LOC modular ceiling ({loc} LOC)")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+is_wrapper_body = fn_body(exec_wrappers_execline, "fn is_execline_wrapper(")
+if is_wrapper_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_execline.rs missing `fn is_execline_wrapper(`")
+else:
+    for name in ("importas", "define", "elglob", "elgetpositionals", "shift", "elgetopt", "piperw", "withstdinas"):
+        if f'"{name}"' not in is_wrapper_body:
+            errors.append(f"`is_execline_wrapper` missing `\"{name}\"`")
+
+dispatch_body = fn_body(exec_wrappers_execline, "fn extract_execline_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_execline.rs missing `fn extract_execline_payloads(`")
+else:
+    for needle in (
+        '"importas" => extract_importas_payloads(args, payloads),',
+        '"define" | "elglob" => extract_define_or_elglob_payloads(args, payloads),',
+        '"elgetpositionals" => extract_elgetpositionals_payloads(args, payloads),',
+        '"shift" => extract_shift_payloads(args, payloads),',
+        '"elgetopt" => extract_elgetopt_payloads(args, payloads),',
+        '"piperw" => extract_piperw_payloads(args, payloads),',
+        '"withstdinas" => extract_withstdinas_payloads(args, payloads),',
+    ):
+        if needle not in dispatch_body:
+            errors.append(f"`extract_execline_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn skip_short_opts_index(", ("value_opts.contains(&ch)", "flag_to_track == Some(ch)")),
+    ("fn extract_importas_payloads(", ("skip_short_opts_index(args, &['D', 'd'], Some('S'))", "!args[i].is_empty()")),
+    ("fn extract_define_or_elglob_payloads(", ("skip_short_opts_index(args, &['d'], None)", "i.saturating_add(2) < args.len()", "!args[i].is_empty()")),
+    ("fn extract_elgetpositionals_payloads(", ("skip_short_opts_index(args, &['P'], None)", "i < args.len()")),
+    ("fn extract_shift_payloads(", ("skip_short_opts_index(args, &['n', 'b'], None)", "i < args.len()")),
+    ("fn extract_elgetopt_payloads(", ("skip_short_opts_index(args, &['D'], None)", "i.saturating_add(1) < args.len()")),
+    ("fn extract_piperw_payloads(", ("args.len() > 2", "quote_shell_argv(&args[2..])")),
+    ("fn extract_withstdinas_payloads(", ("skip_short_opts_index(args, &['D'], None)", "!args[i].is_empty()", "!args[i].contains('=')")),
+):
+    body = fn_body(exec_wrappers_execline, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_execline.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_execline.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_134_execline_subst_positional_pipe_and_stdin_wrappers_classified()" not in exec_tests_execline_ext:
+    errors.append("src/confirm_gate_exec_wrapper_execline_ext_tests.rs missing `guardrail_134_execline_subst_positional_pipe_and_stdin_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"importas/define/elglob/elgetpositionals/shift/elgetopt/piperw/withstdinas hardened ({wrappers_loc}/620L wrappers / "
+    f"{len(exec_wrappers_execline.splitlines())}/450L execline / "
+    f"{len(exec_tests_execline.splitlines())}/450L execline_tests / "
+    f"{len(exec_tests_execline_ext.splitlines())}/450L execline_ext_tests)"
+)
+PY
+)"; then
+  pass "134/134: Confirm Gate execline subst/positional/pipe/stdin wrappers ($EXEC_WRAPPERS_134_OUT)"
+else
+  fail "134/134: Confirm Gate execline subst/positional/pipe/stdin wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 133 guardrails PASSED."
+echo "All 134 guardrails PASSED."
 

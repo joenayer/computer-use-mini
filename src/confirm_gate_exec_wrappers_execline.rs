@@ -1,8 +1,10 @@
 //! skarnet `execline` chain-loading exec-wrapper payload extraction (`execlineb`,
 //! `redirfd`, `fdmove`, `fdclose`, `emptyenv`, `export`, `unexport`,
 //! `cd`/`execline-cd`, `umask`/`execline-umask`, `fdswap`, `fdblock`,
-//! `fdreserve`, `heredoc`, `envfile`, `getcwd`, `getpid`). Kept in its own
-//! module so every Confirm Gate module stays well below its LOC ceiling.
+//! `fdreserve`, `heredoc`, `envfile`, `getcwd`, `getpid`, `importas`,
+//! `define`, `elglob`, `elgetpositionals`, `shift`, `elgetopt`, `piperw`,
+//! `withstdinas`). Kept in its own module so every Confirm Gate module stays
+//! well below its LOC ceiling.
 
 use super::wrappers::quote_shell_argv;
 
@@ -27,6 +29,14 @@ pub(super) fn is_execline_wrapper(bin: &str) -> bool {
             | "envfile"
             | "getcwd"
             | "getpid"
+            | "importas"
+            | "define"
+            | "elglob"
+            | "elgetpositionals"
+            | "shift"
+            | "elgetopt"
+            | "piperw"
+            | "withstdinas"
     )
 }
 
@@ -47,6 +57,13 @@ pub(super) fn extract_execline_payloads(bin: &str, args: &[String], payloads: &m
         "heredoc" => extract_heredoc_payloads(args, payloads),
         "envfile" => extract_envfile_payloads(args, payloads),
         "getcwd" | "getpid" => extract_execline_var_payloads(args, payloads),
+        "importas" => extract_importas_payloads(args, payloads),
+        "define" | "elglob" => extract_define_or_elglob_payloads(args, payloads),
+        "elgetpositionals" => extract_elgetpositionals_payloads(args, payloads),
+        "shift" => extract_shift_payloads(args, payloads),
+        "elgetopt" => extract_elgetopt_payloads(args, payloads),
+        "piperw" => extract_piperw_payloads(args, payloads),
+        "withstdinas" => extract_withstdinas_payloads(args, payloads),
         _ => {}
     }
 }
@@ -233,6 +250,106 @@ fn extract_execline_var_payloads(args: &[String], payloads: &mut Vec<String>) {
     // skarnet getpid(1): `getpid [-E|-e] [-P|-p] variable prog...`
     // Upstream `subgetopt_r`: boolean short opts only, rejects empty or `=` in `variable`.
     let i = skip_bool_opts_index(args, false);
+    if i.saturating_add(1) < args.len() && !args[i].is_empty() && !args[i].contains('=') {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn skip_short_opts_index(
+    args: &[String],
+    value_opts: &[char],
+    flag_to_track: Option<char>,
+) -> (usize, bool) {
+    let mut i = 0usize;
+    let mut saw_flag = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" || arg.starts_with("--") {
+            break;
+        }
+        let mut takes_next = false;
+        for (idx, ch) in arg[1..].char_indices() {
+            if flag_to_track == Some(ch) {
+                saw_flag = true;
+            }
+            if value_opts.contains(&ch) {
+                let rest = &arg[1 + idx + ch.len_utf8()..];
+                if rest.is_empty() {
+                    takes_next = true;
+                }
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    (i, saw_flag)
+}
+
+fn extract_importas_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet importas(1): `importas [-S] [-i|-D default] [-u] [-N|-n] [-s] [-C|-c] [-d delim] key [var] prog...`
+    // Upstream `exlsn_importas.c` (`subgetopt_r(argc, argv, "SiuD:NnsCcd:", &localopt)`):
+    // `-S` sets `ivar = 0` (1 positional `key`); otherwise `ivar = 1` (2 positionals `key var`).
+    let (i, shorthand) = skip_short_opts_index(args, &['D', 'd'], Some('S'));
+    let pos_count = if shorthand { 1 } else { 2 };
+    if i.saturating_add(pos_count) < args.len() && !args[i].is_empty() {
+        payloads.push(quote_shell_argv(&args[i + pos_count..]));
+    }
+}
+
+fn extract_define_or_elglob_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet define(1): `define [-N|-n] [-s] [-C|-c] [-d delim] key value prog...`
+    // skarnet elglob(1): `elglob [-v] [-w] [-s] [-m] [-e] [-0] [-n] [-d delim] key pattern prog...`
+    // Both use `subgetopt_r` with `-d` as the only value-taking option, 2 positionals, non-empty `key`.
+    let (i, _) = skip_short_opts_index(args, &['d'], None);
+    if i.saturating_add(2) < args.len() && !args[i].is_empty() {
+        payloads.push(quote_shell_argv(&args[i + 2..]));
+    }
+}
+
+fn extract_elgetpositionals_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet elgetpositionals(1): `elgetpositionals [-P num] prog...`
+    // Upstream `exlsn_exlp.c` (`subgetopt_r(argc, argv, "P:", &localopt)`): 0 positionals before `prog...`.
+    let (i, _) = skip_short_opts_index(args, &['P'], None);
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_shift_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet shift(1): `shift [-n arg#] [-b block#] prog...`
+    // Upstream `shift.c` (`subgetopt_r(argc, argv, "n:b:", &l)`): 0 positionals before `prog...`.
+    let (i, _) = skip_short_opts_index(args, &['n', 'b'], None);
+    if i < args.len() {
+        payloads.push(quote_shell_argv(&args[i..]));
+    }
+}
+
+fn extract_elgetopt_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet elgetopt(1): `elgetopt [-D default] optstring prog...`
+    // Upstream `elgetopt.c` (`subgetopt_r(argc, argv, "D:", &ll)`): 1 positional `optstring`, then `prog...`.
+    let (i, _) = skip_short_opts_index(args, &['D'], None);
+    if i.saturating_add(1) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
+}
+
+fn extract_piperw_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet piperw(1): `piperw fdr fdw prog...`
+    // Upstream `piperw.c` parses no options; `args[0]`/`args[1]` are fds, `args[2..]` is `prog...`.
+    if args.len() > 2 {
+        payloads.push(quote_shell_argv(&args[2..]));
+    }
+}
+
+fn extract_withstdinas_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet withstdinas(1): `withstdinas [-i|-I|-D default] [-N|-n] [-E|-e] var remainder...`
+    // Upstream `withstdinas.c` (`subgetopt_r(argc, argv, "iINnD:Ee", &localopt)`):
+    // 1 positional `var` (rejects empty or `=`), then `remainder...`.
+    let (i, _) = skip_short_opts_index(args, &['D'], None);
     if i.saturating_add(1) < args.len() && !args[i].is_empty() && !args[i].contains('=') {
         payloads.push(quote_shell_argv(&args[i + 1..]));
     }
