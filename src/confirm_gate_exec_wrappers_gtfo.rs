@@ -41,7 +41,7 @@ pub(super) fn take_long_opt<'a>(
 }
 
 /// Match `--name` or any unambiguous prefix of `full` with length >= `min_len`.
-fn take_long_prefix_opt<'a>(
+pub(super) fn take_long_prefix_opt<'a>(
     args: &'a [String],
     i: usize,
     full: &str,

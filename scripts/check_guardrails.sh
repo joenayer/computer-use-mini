@@ -9569,9 +9569,146 @@ else
   fail "147/147: Confirm Gate Archive, Transfer, VCS, DB, Network, Snap, Tracing & Build exec wrappers check failed"
 fi
 
+# 148. Confirm Gate: Classic Unix GTFOBins CLI exec wrappers (awk, sed, vim, emacs, zip, sort, split, tcpdump, scp, man, less, php, lua)
+if EXEC_WRAPPERS_148_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+gtfo_ext = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_ext.rs").read_text(encoding="utf-8")
+unix_mod = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_unix.rs").read_text(encoding="utf-8")
+unix_ext = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_unix_ext.rs").read_text(encoding="utf-8")
+unix_tests = pathlib.Path("src/confirm_gate_exec_wrapper_gtfo_unix_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_gtfo_ext.rs", gtfo_ext),
+    ("src/confirm_gate_exec_wrappers_gtfo_unix.rs", unix_mod),
+    ("src/confirm_gate_exec_wrappers_gtfo_unix_ext.rs", unix_ext),
+    ("src/confirm_gate_exec_wrapper_gtfo_unix_tests.rs", unix_tests),
+):
+    loc = len(text.splitlines())
+    if loc > 450:
+        errors.append(f"{name} exceeded 450 LOC modular ceiling ({loc} LOC)")
+
+FORBIDDEN_PATTERNS = (
+    (r"#\s*!?\s*\[\s*(?:allow\s*\(|cfg_attr\s*\([^]]*\ballow\s*\()", "#[allow( / cfg_attr allow"),
+    (r"\.\s*(?:unwrap|expect)(?:_unchecked)?\s*\(", ".unwrap/.expect/_unchecked("),
+    (r"\b(?:panic|todo|unimplemented|unreachable|dbg)\s*!\s*[\(\[\{]", "panic/debug macro"),
+    (r"\bunsafe\b", "unsafe"),
+)
+for fname, src in (
+    ("src/confirm_gate_exec_wrappers_gtfo_unix.rs", unix_mod),
+    ("src/confirm_gate_exec_wrappers_gtfo_unix_ext.rs", unix_ext),
+):
+    for pat, label in FORBIDDEN_PATTERNS:
+        if re.search(pat, src):
+            errors.append(f"{fname} contains forbidden `{label}`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth, idx, in_str, in_chr, in_line_cmt, in_blk_cmt, esc = 0, brace, False, False, False, False, False
+    while idx < len(src):
+        ch = src[idx]
+        nxt = src[idx + 1] if idx + 1 < len(src) else ""
+        if in_line_cmt:
+            if ch == "\n":
+                in_line_cmt = False
+        elif in_blk_cmt:
+            if ch == "*" and nxt == "/":
+                in_blk_cmt = False
+                idx += 1
+        elif esc:
+            esc = False
+        elif in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif in_chr:
+            if ch == "\\":
+                esc = True
+            elif ch == "'":
+                in_chr = False
+        elif ch == "/" and nxt == "/":
+            in_line_cmt = True
+            idx += 1
+        elif ch == "/" and nxt == "*":
+            in_blk_cmt = True
+            idx += 1
+        elif ch == '"':
+            in_str = True
+        elif ch == "'" and idx + 2 < len(src) and (src[idx + 2] == "'" or (src[idx + 1] == "\\" and idx + 3 < len(src) and src[idx + 3] == "'")):
+            in_chr = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+        idx += 1
+    return None
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_gtfo_unix.rs"]',
+    'mod exec_wrappers_gtfo_unix;',
+    '#[path = "confirm_gate_exec_wrappers_gtfo_unix_ext.rs"]',
+    'mod exec_wrappers_gtfo_unix_ext;',
+    '#[path = "confirm_gate_exec_wrapper_gtfo_unix_tests.rs"]',
+    'mod exec_wrapper_gtfo_unix_tests;',
+):
+    if needle not in gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+ext_disp = fn_body(gtfo_ext, "pub(super) fn extract_gtfo_ext_payloads(")
+if not ext_disp or "exec_wrappers_gtfo_unix::extract_gtfo_unix_payloads" not in ext_disp:
+    errors.append("extract_gtfo_ext_payloads missing delegation to exec_wrappers_gtfo_unix::extract_gtfo_unix_payloads")
+
+unix_disp = fn_body(unix_mod, "pub(super) fn extract_gtfo_unix_payloads(")
+for arm in ('"awk" | "gawk" | "mawk" | "nawk"', '"sed" | "gsed"', '"vim" | "vi" | "nvim" | "ex" | "view" | "vimdiff"', "extract_gtfo_unix_ext_payloads"):
+    if not unix_disp or arm not in unix_disp:
+        errors.append(f"extract_gtfo_unix_payloads missing `{arm}`")
+
+unix_ext_disp = fn_body(unix_ext, "pub(super) fn extract_gtfo_unix_ext_payloads(")
+for arm in ('"emacs" | "emacsclient"', '"zip"', '"sort"', '"split"', '"tcpdump"', '"scp"', '"man"', '"less" | "more"', '"php"', '"lua" | "luajit"'):
+    if not unix_ext_disp or arm not in unix_ext_disp:
+        errors.append(f"extract_gtfo_unix_ext_payloads missing `{arm}`")
+
+vim_fn = fn_body(unix_mod, "fn push_vim_ex_segment(")
+if not vim_fn or not re.search(r"as_bytes\(\)\s*\.get\(\.\.prefix\.len\(\)\)", vim_fn):
+    errors.append("push_vim_ex_segment missing UTF-8-safe byte-slice prefix matching")
+
+for test_fn in (
+    "fn guardrail_148_awk_sed_vim_emacs_wrappers_classified()",
+    "fn guardrail_148_zip_sort_split_tcpdump_scp_man_less_wrappers_classified()",
+    "fn guardrail_148_php_and_lua_wrappers_classified()",
+    "fn guardrail_148_utf8_double_dash_and_pty_start_symmetry()",
+):
+    if test_fn not in unix_tests:
+        errors.append(f"src/confirm_gate_exec_wrapper_gtfo_unix_tests.rs missing `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"awk/sed/vim/emacs/zip/sort/split/tcpdump/scp/man/less/php/lua hardened "
+    f"({len(unix_mod.splitlines())}/450L gtfo_unix / {len(unix_ext.splitlines())}/450L gtfo_unix_ext / {len(unix_tests.splitlines())}/450L gtfo_unix_tests)"
+)
+PY
+)"; then
+  pass "148/148: Confirm Gate Classic Unix GTFOBins CLI exec wrappers ($EXEC_WRAPPERS_148_OUT)"
+else
+  fail "148/148: Confirm Gate Classic Unix GTFOBins CLI exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 147 guardrails PASSED."
+echo "All 148 guardrails PASSED."
 

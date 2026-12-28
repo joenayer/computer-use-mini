@@ -15,7 +15,7 @@ pub(super) fn extract_gtfo_ext_payloads(bin: &str, args: &[String], payloads: &m
         "snap" => extract_snap_payloads(args, payloads),
         "bpftrace" => extract_bpftrace_payloads(args, payloads),
         "dtrace" => extract_dtrace_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_gtfo_unix::extract_gtfo_unix_payloads(bin, args, payloads),
     }
 }
 
@@ -344,7 +344,7 @@ fn extract_snap_payloads(args: &[String], payloads: &mut Vec<String>) {
 }
 
 /// Extract double-quoted string arguments from `system("...")` calls (bpftrace/dtrace).
-fn push_c_system_calls(prog: &str, payloads: &mut Vec<String>) {
+pub(super) fn push_c_system_calls(prog: &str, payloads: &mut Vec<String>) {
     let bytes = prog.as_bytes();
     let mut i = 0usize;
     while i + 8 < bytes.len() {
