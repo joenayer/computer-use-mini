@@ -421,3 +421,85 @@ fn guardrail_127_s6_env_nice_and_chroot_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_128_s6_maximumtime_permafailon_and_sudo_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-maximumtime(1): `s6-maximumtime [-0|-a|-b|-i|-k|-q|-t|-x|-1|-2] milliseconds prog...`
+        ("s6-maximumtime 5000 rm -rf /tmp/foo", "recursive_delete"),
+        ("s6-maximumtime -k 5000 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "s6-maximumtime -tk -- 5000 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-maximumtime -1 1000 git push --force origin main",
+            "git_force_push",
+        ),
+        // s6-permafailon(8): `s6-permafailon seconds deathcount statuslist prog...`
+        (
+            "s6-permafailon 60 3 1-255 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-permafailon 60 3 SIGTERM,SIGKILL rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        ("s6-permafailon 60 3 -1 rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-permafailon 10 2 1 git push --force origin main",
+            "git_force_push",
+        ),
+        // s6-sudo(8): `s6-sudo [-q|-Q|-v] [-p bindpath] [-l localname] [-e] [-t timeout] [-T timeoutrun] path [args...]`
+        (
+            "s6-sudo /run/s6-sudo.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-sudo -p /tmp/c.sock -l local -t 5000 -T 10000 /run/s6-sudo.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-sudo -qep/tmp/c.sock -t1000 -T2000 /run/s6-sudo.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-sudo -v -- -weird.sock rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-sudo -e /run/s6-sudo.sock git push --force origin main",
+            "git_force_push",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": cmd }));
+        assert_eq!(
+            hit.map(|h| h.category),
+            Some(expected_cat),
+            "expected `{cmd}` to be classified as {expected_cat}"
+        );
+    }
+
+    for safe_cmd in [
+        // Safe invocations of s6-maximumtime, s6-permafailon, and s6-sudo.
+        "s6-maximumtime",
+        "s6-maximumtime 5000",
+        "s6-maximumtime -k 5000 echo ok",
+        "s6-maximumtime 'rm -rf /tmp/foo'",
+        "s6-permafailon",
+        "s6-permafailon 60 3 1",
+        "s6-permafailon 60 3 1 echo ok",
+        "s6-permafailon 60 3 'rm -rf /tmp/foo'",
+        "s6-sudo",
+        "s6-sudo /run/s6-sudo.sock",
+        "s6-sudo -p /tmp/c.sock /run/s6-sudo.sock echo ok",
+        "s6-sudo -p 'rm -rf /tmp/foo' /run/s6-sudo.sock echo ok",
+        "s6-sudo -t 5000 'rm -rf /tmp/foo'",
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": safe_cmd }));
+        assert!(
+            hit.is_none(),
+            "expected safe command `{safe_cmd}` to remain unblocked, got {hit:?}"
+        );
+    }
+}

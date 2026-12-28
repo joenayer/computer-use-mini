@@ -7440,9 +7440,90 @@ else
   fail "127/127: Confirm Gate exec_wrapper_s6_tests split + s6-env/nice/chroot check failed"
 fi
 
+# 128. Confirm Gate: s6-maximumtime, s6-permafailon & s6-sudo wrappers
+if EXEC_WRAPPERS_128_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wrappers = pathlib.Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+exec_wrappers_proc = pathlib.Path("src/confirm_gate_exec_wrappers_proc.rs").read_text(encoding="utf-8")
+exec_wrappers_s6 = pathlib.Path("src/confirm_gate_exec_wrappers_s6.rs").read_text(encoding="utf-8")
+exec_tests_proc = pathlib.Path("src/confirm_gate_exec_wrapper_proc_tests.rs").read_text(encoding="utf-8")
+exec_tests_s6 = pathlib.Path("src/confirm_gate_exec_wrapper_s6_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeded 620 LOC ceiling ({wrappers_loc} LOC)")
+
+proc_loc = len(exec_wrappers_proc.splitlines())
+if proc_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_proc.rs exceeded 450 LOC ceiling ({proc_loc} LOC)")
+
+proc_tests_loc = len(exec_tests_proc.splitlines())
+if proc_tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_proc_tests.rs exceeded 450 LOC ceiling ({proc_tests_loc} LOC)")
+
+for name, text in (
+    ("src/confirm_gate_exec_wrappers_s6.rs", exec_wrappers_s6),
+    ("src/confirm_gate_exec_wrapper_s6_tests.rs", exec_tests_s6),
+):
+    loc = len(text.splitlines())
+    if loc > 800:
+        errors.append(f"{name} exceeded 800 LOC modular ceiling ({loc} LOC)")
+
+if 'wrapper if wrapper.starts_with("s6-") =>' not in wrappers:
+    errors.append("src/confirm_gate_wrappers.rs missing `s6-*` delegation arm")
+
+for needle in (
+    '"s6-maximumtime" => extract_s6_maximumtime_payloads(args, payloads),',
+    '"s6-permafailon" => extract_s6_permafailon_payloads(args, payloads),',
+    '"s6-sudo" => extract_s6_sudo_payloads(args, payloads),',
+):
+    if needle not in exec_wrappers_s6:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing dispatch arm `{needle}`")
+
+def fn_body(src, sig):
+    idx = src.find(sig)
+    if idx < 0:
+        return None
+    m = re.search(r"\n(?:pub(?:\([^)]*\))?\s+)?fn ", src[idx + len(sig):])
+    return src[idx:] if not m else src[idx:idx + len(sig) + m.start()]
+
+for sig, required in (
+    ("fn extract_s6_maximumtime_payloads(", ('scan_s6_positional_wrapper_payloads(args, "", 1, payloads);',)),
+    ("fn extract_s6_permafailon_payloads(", ("args.len() > 3", "quote_shell_argv(&args[3..])")),
+    ("fn extract_s6_sudo_payloads(", ('scan_s6_positional_wrapper_payloads(args, "pltT", 1, payloads);',)),
+):
+    body = fn_body(exec_wrappers_s6, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_s6.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_s6.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_128_s6_maximumtime_permafailon_and_sudo_wrappers_classified()" not in exec_tests_s6:
+    errors.append("src/confirm_gate_exec_wrapper_s6_tests.rs missing `guardrail_128_s6_maximumtime_permafailon_and_sudo_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"s6-maximumtime/permafailon/sudo hardened ({wrappers_loc}/620L wrappers / {proc_loc}/450L proc / "
+    f"{len(exec_wrappers_s6.splitlines())}/800L s6 / {proc_tests_loc}/450L proc_tests / "
+    f"{len(exec_tests_s6.splitlines())}/800L s6_tests)"
+)
+PY
+)"; then
+  pass "128/128: Confirm Gate s6-maximumtime, s6-permafailon & s6-sudo wrappers ($EXEC_WRAPPERS_128_OUT)"
+else
+  fail "128/128: Confirm Gate s6-maximumtime, s6-permafailon & s6-sudo wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 127 guardrails PASSED."
+echo "All 128 guardrails PASSED."
 
