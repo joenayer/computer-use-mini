@@ -359,3 +359,97 @@ fn guardrail_122_s6_ipcserver_svlisten1_and_ftrig_listen1_wrappers_classified() 
         );
     }
 }
+
+#[test]
+fn guardrail_123_s6_tcpserver_tcpclient_and_socketbinder_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-tcpserver(8): `s6-tcpserver [-q|-Q|-v] [-1] [-c maxconn] [-C localmaxconn] [-b backlog] [-G gidlist] [-g gid] [-u uid] [-U] ip port prog...`
+        (
+            "s6-tcpserver 127.0.0.1 8080 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-tcpserver -1 -v -c 100 -C 10 -b 64 -G 1000,1001 -g 1000 -u 1000 0.0.0.0 8080 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tcpserver -1qc50 -C5 -b32 -u1000 ::1 8080 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tcpserver -q -- -weird-ip 8080 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-tcpclient(8): `s6-tcpclient [-q|-Q|-v] [-4|-6] [-d|-D] [-r|-R] [-h|-H] [-n|-N] [-t timeout] [-i localip] [-p localport] [-l localname] [-T timeoutconn] host port prog...`
+        (
+            "s6-tcpclient 127.0.0.1 8080 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-tcpclient -v -4 -D -H -t 5 -i 127.0.0.1 -p 12345 -l myhost -T 2+58 example.com 443 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tcpclient -q6DHt5 -i127.0.0.1 -p12345 -T2+10 example.com 443 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tcpclient -H -- -weird-host 443 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // s6-tcpserver-socketbinder(8): `s6-tcpserver-socketbinder [-d|-D] [-b backlog] [-M|-m] [-B] ip port prog...`
+        (
+            "s6-tcpserver-socketbinder 127.0.0.1 8080 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-tcpserver-socketbinder -D -b 64 -M -B 0.0.0.0 8080 chmod -R 777 /tmp/foo",
+            "recursive_permission_change",
+        ),
+        (
+            "s6-tcpserver-socketbinder -dBb32 -m ::1 8080 git reset --hard",
+            "git_reset_hard",
+        ),
+        (
+            "s6-tcpserver-socketbinder -B -- -weird-ip 8080 sh -c 'git push --force origin main'",
+            "git_force_push",
+        ),
+        // Nested skarnet s6-networking chain
+        (
+            "s6-tcpserver-socketbinder -b 64 0.0.0.0 8080 s6-tcpserver -1 -c 50 127.0.0.1 8081 s6-tcpclient -H -t 5 example.com 443 rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({"command": cmd}))
+            .unwrap_or_else(|| panic!("expected high-risk classification for cmd: {cmd}"));
+        assert_eq!(
+            hit.category, expected_cat,
+            "unexpected category for cmd: {cmd}"
+        );
+    }
+
+    for safe_cmd in [
+        "s6-tcpserver",
+        "s6-tcpserver -c",
+        "s6-tcpserver -u",
+        "s6-tcpserver 127.0.0.1",
+        "s6-tcpserver 127.0.0.1 8080",
+        "s6-tcpserver -1 -c 50 127.0.0.1 8080 ls -la",
+        "s6-tcpclient",
+        "s6-tcpclient -t",
+        "s6-tcpclient -T",
+        "s6-tcpclient example.com",
+        "s6-tcpclient example.com 443",
+        "s6-tcpclient -H -t 5 example.com 443 s6-ioconnect",
+        "s6-tcpserver-socketbinder",
+        "s6-tcpserver-socketbinder -b",
+        "s6-tcpserver-socketbinder 0.0.0.0",
+        "s6-tcpserver-socketbinder 0.0.0.0 8080",
+        "s6-tcpserver-socketbinder -b 64 0.0.0.0 8080 s6-tcpserverd -1 ls -la",
+    ] {
+        assert!(
+            classify_scoped_high_risk("shell_exec", &json!({"command": safe_cmd})).is_none(),
+            "unexpected false positive for safe cmd: {safe_cmd}"
+        );
+    }
+}
