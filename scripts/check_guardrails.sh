@@ -8215,9 +8215,126 @@ else
   fail "136/136: Confirm Gate execline loop/dispatch/substitution wrappers check failed"
 fi
 
+# ── Guardrail 137: Confirm Gate secret-injection & credential-exec wrappers ──
+if EXEC_WRAPPERS_137_OUT="$(python3 - <<'PY'
+from pathlib import Path
+import sys
+
+gate = Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+wrappers = Path("src/confirm_gate_wrappers.rs").read_text(encoding="utf-8")
+secrets = Path("src/confirm_gate_exec_wrappers_secrets.rs").read_text(encoding="utf-8")
+secrets_tests = Path("src/confirm_gate_exec_wrapper_secrets_tests.rs").read_text(encoding="utf-8")
+
+errors = []
+wrappers_loc = len(wrappers.splitlines())
+secrets_loc = len(secrets.splitlines())
+tests_loc = len(secrets_tests.splitlines())
+
+if wrappers_loc > 620:
+    errors.append(f"src/confirm_gate_wrappers.rs exceeds 620 LOC ceiling ({wrappers_loc} LOC)")
+if secrets_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_secrets.rs exceeds 450 LOC ceiling ({secrets_loc} LOC)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_secrets_tests.rs exceeds 450 LOC ceiling ({tests_loc} LOC)")
+
+for needle in (
+    '#[path = "confirm_gate_exec_wrappers_secrets.rs"]',
+    "mod exec_wrappers_secrets;",
+    '#[path = "confirm_gate_exec_wrapper_secrets_tests.rs"]',
+    "mod exec_wrapper_secrets_tests;",
+):
+    if needle not in gate:
+        errors.append(f"src/confirm_gate.rs missing `{needle}`")
+
+for needle in (
+    "wrapper if super::exec_wrappers_secrets::is_secrets_wrapper(wrapper) => {",
+    "super::exec_wrappers_secrets::extract_secrets_payloads(wrapper, args, &mut payloads);",
+):
+    if needle not in wrappers:
+        errors.append(f"src/confirm_gate_wrappers.rs missing `{needle}`")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+    return None
+
+pred_body = fn_body(secrets, "pub(super) fn is_secrets_wrapper(")
+if pred_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_secrets.rs missing `pub(super) fn is_secrets_wrapper(`")
+else:
+    for name in ("op", "doppler", "infisical", "dotenvx", "aws-vault", "chamber", "sops"):
+        if f'"{name}"' not in pred_body:
+            errors.append(f"`is_secrets_wrapper` missing `\"{name}\"`")
+
+dispatch_body = fn_body(secrets, "pub(super) fn extract_secrets_payloads(")
+if dispatch_body is None:
+    errors.append("src/confirm_gate_exec_wrappers_secrets.rs missing `pub(super) fn extract_secrets_payloads(`")
+else:
+    for name, fn_name in (
+        ("op", "extract_op_payloads"),
+        ("doppler", "extract_doppler_payloads"),
+        ("infisical", "extract_infisical_payloads"),
+        ("dotenvx", "extract_dotenvx_payloads"),
+        ("aws-vault", "extract_aws_vault_payloads"),
+        ("chamber", "extract_chamber_payloads"),
+        ("sops", "extract_sops_payloads"),
+    ):
+        needle = f'"{name}" => {fn_name}(args, payloads),'
+        if needle not in dispatch_body:
+            errors.append(f"`extract_secrets_payloads` missing dispatch arm `{needle}`")
+
+for sig, required in (
+    ("fn extract_run_subcommand_payloads(", ("shell_cmds", "extract_short_c_command")),
+    ("fn extract_op_payloads(", ("--env-file", "--environment", "extract_run_subcommand_payloads")),
+    ("fn extract_doppler_payloads(", ("allow_long_command: true", 'non_exec_subcmd: Some("clean")')),
+    ("fn extract_infisical_payloads(", ("allow_long_command: true", "allow_short_c_command: true")),
+    ("fn extract_dotenvx_payloads(", ('two_char_val: &["-fk", "-fv"]', "v_is_version: false")),
+    ("fn extract_aws_vault_payloads(", ("saw_profile", 'arg == "--json"', "short_bundle_has_flag")),
+    ("fn extract_chamber_payloads(", ("service_count > 0", "--strict-value", "&['r', 'b'], false)")),
+    ("fn extract_sops_payloads(", ('"exec-env" | "exec-file"', "i + 2 == args.len()")),
+):
+    body = fn_body(secrets, sig)
+    if body is None:
+        errors.append(f"src/confirm_gate_exec_wrappers_secrets.rs missing `{sig}`")
+    else:
+        for needle in required:
+            if needle not in body:
+                errors.append(f"src/confirm_gate_exec_wrappers_secrets.rs `{sig}` missing `{needle}`")
+
+if "fn guardrail_137_secret_injection_wrappers_classified()" not in secrets_tests:
+    errors.append("src/confirm_gate_exec_wrapper_secrets_tests.rs missing `guardrail_137_secret_injection_wrappers_classified`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"op/doppler/infisical/dotenvx/aws-vault/chamber/sops hardened "
+    f"({wrappers_loc}/620L wrappers / {secrets_loc}/450L secrets / {tests_loc}/450L secrets_tests)"
+)
+PY
+)"; then
+  pass "137/137: Confirm Gate secret-injection & credential-exec wrappers ($EXEC_WRAPPERS_137_OUT)"
+else
+  fail "137/137: Confirm Gate secret-injection & credential-exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 136 guardrails PASSED."
+echo "All 137 guardrails PASSED."
 

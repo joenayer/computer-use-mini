@@ -421,6 +421,8 @@ mod exec_wrappers_more;
 mod exec_wrappers_proc;
 #[path = "confirm_gate_exec_wrappers_s6.rs"]
 mod exec_wrappers_s6;
+#[path = "confirm_gate_exec_wrappers_secrets.rs"]
+mod exec_wrappers_secrets;
 #[path = "confirm_gate_exec_wrappers_sys.rs"]
 mod exec_wrappers_sys;
 #[path = "confirm_gate_shell_helpers.rs"]
@@ -450,6 +452,9 @@ mod exec_wrapper_proc_tests;
 #[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_s6_tests.rs"]
 mod exec_wrapper_s6_tests;
+#[cfg(test)]
+#[path = "confirm_gate_exec_wrapper_secrets_tests.rs"]
+mod exec_wrapper_secrets_tests;
 #[cfg(test)]
 #[path = "confirm_gate_exec_wrapper_sys_tests.rs"]
 mod exec_wrapper_sys_tests;
