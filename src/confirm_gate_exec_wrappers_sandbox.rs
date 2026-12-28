@@ -27,7 +27,7 @@ pub(super) fn extract_sandbox_payloads(bin: &str, args: &[String], payloads: &mu
         "nq" => extract_tail_after_opts(args, "", &['f'], (false, false), 0, payloads),
         "mispipe" | "pee" => extract_multi_shell_arg_payloads(args, payloads),
         "expect" => extract_expect_payloads(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_gtfo::extract_gtfo_payloads(bin, args, payloads),
     }
 }
 

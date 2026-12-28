@@ -9421,9 +9421,157 @@ else
   fail "146/146: Confirm Gate Sandbox, Multiplexer, Task-Queue & Moreutils exec wrappers check failed"
 fi
 
+if EXEC_WRAPPERS_147_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+gate = pathlib.Path("src/confirm_gate.rs").read_text(encoding="utf-8")
+sandbox = pathlib.Path("src/confirm_gate_exec_wrappers_sandbox.rs").read_text(encoding="utf-8")
+gtfo = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo.rs").read_text(encoding="utf-8")
+gtfo_ext = pathlib.Path("src/confirm_gate_exec_wrappers_gtfo_ext.rs").read_text(encoding="utf-8")
+gtfo_tests = pathlib.Path("src/confirm_gate_exec_wrapper_gtfo_tests.rs").read_text(encoding="utf-8")
+
+def fn_body(src: str, sig: str):
+    start = src.find(sig)
+    if start == -1:
+        return None
+    brace = src.find("{", start)
+    if brace == -1:
+        return None
+    depth, idx, in_str, in_chr, esc = 0, brace, False, False, False
+    while idx < len(src):
+        ch = src[idx]
+        if esc:
+            esc = False
+        elif in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif in_chr:
+            if ch == "\\":
+                esc = True
+            elif ch == "'":
+                in_chr = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "'" and idx + 2 < len(src) and (src[idx + 2] == "'" or (src[idx + 1] == "\\" and idx + 3 < len(src) and src[idx + 3] == "'")):
+            in_chr = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+        idx += 1
+    return None
+
+errors = []
+gtfo_loc = len(gtfo.splitlines())
+gtfo_ext_loc = len(gtfo_ext.splitlines())
+tests_loc = len(gtfo_tests.splitlines())
+sandbox_loc = len(sandbox.splitlines())
+
+if sandbox_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_sandbox.rs exceeds 450L ceiling ({sandbox_loc}L)")
+if gtfo_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_gtfo.rs exceeds 450L ceiling ({gtfo_loc}L)")
+if gtfo_ext_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrappers_gtfo_ext.rs exceeds 450L ceiling ({gtfo_ext_loc}L)")
+if tests_loc > 450:
+    errors.append(f"src/confirm_gate_exec_wrapper_gtfo_tests.rs exceeds 450L ceiling ({tests_loc}L)")
+
+FORBIDDEN_PATTERNS = (
+    (r"#\s*!?\s*\[\s*allow\s*\(", "#[allow("),
+    (r"\.\s*unwrap\s*\(", ".unwrap("),
+    (r"\.\s*expect\s*\(", ".expect("),
+    (r"\b(?:panic|todo|unimplemented|unreachable|dbg)\s*!\s*[\(\[\{]", "panic/debug macro"),
+    (r"\bunsafe\b", "unsafe"),
+)
+for fname, src in (
+    ("src/confirm_gate_exec_wrappers_gtfo.rs", gtfo),
+    ("src/confirm_gate_exec_wrappers_gtfo_ext.rs", gtfo_ext),
+):
+    for pat, label in FORBIDDEN_PATTERNS:
+        if re.search(pat, src):
+            errors.append(f"{fname} contains forbidden `{label}`")
+
+if not re.search(r'#\[path\s*=\s*"confirm_gate_exec_wrappers_gtfo\.rs"\]\s*mod\s+exec_wrappers_gtfo;', gate):
+    errors.append("src/confirm_gate.rs missing `exec_wrappers_gtfo` module declaration")
+if not re.search(r'#\[path\s*=\s*"confirm_gate_exec_wrappers_gtfo_ext\.rs"\]\s*mod\s+exec_wrappers_gtfo_ext;', gate):
+    errors.append("src/confirm_gate.rs missing `exec_wrappers_gtfo_ext` module declaration")
+if not re.search(r'#\[path\s*=\s*"confirm_gate_exec_wrapper_gtfo_tests\.rs"\]\s*mod\s+exec_wrapper_gtfo_tests;', gate):
+    errors.append("src/confirm_gate.rs missing `exec_wrapper_gtfo_tests` test module declaration")
+
+sandbox_dispatch = fn_body(sandbox, "pub(super) fn extract_sandbox_payloads(")
+if sandbox_dispatch is None or "super::exec_wrappers_gtfo::extract_gtfo_payloads(bin, args, payloads)" not in sandbox_dispatch:
+    errors.append("`extract_sandbox_payloads` does not delegate to `extract_gtfo_payloads`")
+
+gtfo_dispatch = fn_body(gtfo, "pub(super) fn extract_gtfo_payloads(")
+if gtfo_dispatch is None:
+    errors.append("src/confirm_gate_exec_wrappers_gtfo.rs missing `extract_gtfo_payloads`")
+else:
+    for needle in (
+        '"tar" | "gtar"',
+        '"rsync"',
+        '"git"',
+        '"make" | "gmake" | "bmake"',
+        "super::exec_wrappers_gtfo_ext::extract_gtfo_ext_payloads(bin, args, payloads)",
+    ):
+        if needle not in gtfo_dispatch:
+            errors.append(f"`extract_gtfo_payloads` missing `{needle}`")
+
+gtfo_ext_dispatch = fn_body(gtfo_ext, "pub(super) fn extract_gtfo_ext_payloads(")
+if gtfo_ext_dispatch is None:
+    errors.append("src/confirm_gate_exec_wrappers_gtfo_ext.rs missing `extract_gtfo_ext_payloads`")
+else:
+    for needle in (
+        '"sqlite3"',
+        '"psql"',
+        '"mysql" | "mariadb"',
+        '"nc" | "ncat" | "netcat"',
+        '"socat"',
+        '"snap"',
+        '"bpftrace"',
+        '"dtrace"',
+    ):
+        if needle not in gtfo_ext_dispatch:
+            errors.append(f"`extract_gtfo_ext_payloads` missing `{needle}`")
+
+make_shell_body = fn_body(gtfo, "fn push_make_shell_exprs(")
+if make_shell_body is None or 'bytes[i..].starts_with(b"$(shell ")' not in make_shell_body:
+    errors.append("`push_make_shell_exprs` must use byte-slice UTF-8-safe prefix matching")
+
+c_sys_body = fn_body(gtfo_ext, "fn push_c_system_calls(")
+if c_sys_body is None or 'bytes[i..].starts_with(b"system")' not in c_sys_body:
+    errors.append("`push_c_system_calls` must use byte-slice UTF-8-safe prefix matching")
+
+for test_fn in (
+    "fn guardrail_147_archive_transfer_vcs_db_net_trace_build_wrappers_classified()",
+    "fn guardrail_147_round2_bypass_and_hardening_regressions()",
+    "fn guardrail_147_utf8_and_short_prefix_safety()",
+    "fn guardrail_147_pty_start_symmetry_and_double_dash_stops()",
+):
+    if test_fn not in gtfo_tests:
+        errors.append(f"src/confirm_gate_exec_wrapper_gtfo_tests.rs missing `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"tar/rsync/git/make/sqlite3/psql/mysql/nc/socat/snap/bpftrace/dtrace hardened "
+    f"({gtfo_loc}/450L gtfo / {gtfo_ext_loc}/450L gtfo_ext / {tests_loc}/450L gtfo_tests)"
+)
+PY
+)"; then
+  pass "147/147: Confirm Gate Archive, Transfer, VCS, DB, Network, Snap, Tracing & Build exec wrappers ($EXEC_WRAPPERS_147_OUT)"
+else
+  fail "147/147: Confirm Gate Archive, Transfer, VCS, DB, Network, Snap, Tracing & Build exec wrappers check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 146 guardrails PASSED."
+echo "All 147 guardrails PASSED."
 
