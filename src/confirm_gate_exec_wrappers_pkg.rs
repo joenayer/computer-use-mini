@@ -20,7 +20,7 @@ pub(super) fn extract_pkg_payloads(bin: &str, args: &[String], payloads: &mut Ve
         "yarn" => extract_yarn_payloads(args, payloads),
         "bun" => extract_bun_payloads(args, payloads),
         "bunx" => extract_bunx_body(args, payloads),
-        _ => {}
+        _ => super::exec_wrappers_cloud::extract_cloud_payloads(bin, args, payloads),
     }
 }
 
