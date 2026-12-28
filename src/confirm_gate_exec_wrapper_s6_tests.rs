@@ -503,3 +503,87 @@ fn guardrail_128_s6_maximumtime_permafailon_and_sudo_wrappers_classified() {
         );
     }
 }
+
+#[test]
+fn guardrail_129_s6_pivotchroot_connlimit_and_background_watch_wrappers_classified() {
+    for (cmd, expected_cat) in [
+        // s6-pivotchroot(8): `s6-pivotchroot old-place-for-new-root new-place-for-old-root prog...`
+        (
+            "s6-pivotchroot /mnt/newroot oldroot rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-pivotchroot /mnt/newroot oldroot git push --force origin main",
+            "git_force_push",
+        ),
+        (
+            "s6-pivotchroot -newroot -oldroot rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        // s6-connlimit(8): `s6-connlimit prog...` (no options)
+        ("s6-connlimit rm -rf /tmp/foo", "recursive_delete"),
+        (
+            "/usr/bin/s6-connlimit git push --force origin main",
+            "git_force_push",
+        ),
+        // s6-background-watch(8): `s6-background-watch [-t|--timeout-ready ms] [-d|--notification-fd fd] pidfile prog...`
+        (
+            "s6-background-watch /run/app.pid rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-background-watch -t 5000 -d 3 /run/app.pid rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-background-watch -t5000 -d3 /run/app.pid rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-background-watch --timeout-ready 5000 --notification-fd 3 /run/app.pid rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-background-watch --timeout-ready=5000 --notification-fd=3 /run/app.pid rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "s6-background-watch -t 5000 -- -weird.pid rm -rf /tmp/foo",
+            "recursive_delete",
+        ),
+        (
+            "/usr/bin/s6-background-watch --timeout-ready=1000 /run/app.pid git push --force origin main",
+            "git_force_push",
+        ),
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": cmd }));
+        assert_eq!(
+            hit.map(|h| h.category),
+            Some(expected_cat),
+            "expected `{cmd}` to be classified as {expected_cat}"
+        );
+    }
+
+    for safe_cmd in [
+        // Safe invocations of s6-pivotchroot, s6-connlimit, and s6-background-watch.
+        "s6-pivotchroot",
+        "s6-pivotchroot /mnt/newroot",
+        "s6-pivotchroot /mnt/newroot oldroot",
+        "s6-pivotchroot /mnt/newroot oldroot echo ok",
+        "s6-pivotchroot /mnt/newroot 'rm -rf /tmp/foo'",
+        "s6-connlimit",
+        "s6-connlimit echo ok",
+        "s6-background-watch",
+        "s6-background-watch /run/app.pid",
+        "s6-background-watch -t 5000 /run/app.pid echo ok",
+        "s6-background-watch --timeout-ready 5000 /run/app.pid echo ok",
+        "s6-background-watch --timeout-ready 'rm -rf /tmp/foo' /run/app.pid echo ok",
+        "s6-background-watch -t 5000 'rm -rf /tmp/foo'",
+    ] {
+        let hit = classify_scoped_high_risk("shell_exec", &json!({ "command": safe_cmd }));
+        assert!(
+            hit.is_none(),
+            "expected safe command `{safe_cmd}` to remain unblocked, got {hit:?}"
+        );
+    }
+}

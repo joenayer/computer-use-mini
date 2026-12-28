@@ -41,6 +41,9 @@ pub(super) fn extract_s6_payloads(bin: &str, args: &[String], payloads: &mut Vec
         "s6-maximumtime" => extract_s6_maximumtime_payloads(args, payloads),
         "s6-permafailon" => extract_s6_permafailon_payloads(args, payloads),
         "s6-sudo" => extract_s6_sudo_payloads(args, payloads),
+        "s6-pivotchroot" => extract_s6_pivotchroot_payloads(args, payloads),
+        "s6-connlimit" => extract_s6_connlimit_payloads(args, payloads),
+        "s6-background-watch" => extract_s6_background_watch_payloads(args, payloads),
         _ => {}
     }
 }
@@ -470,4 +473,59 @@ fn extract_s6_sudo_payloads(args: &[String], payloads: &mut Vec<String>) {
     // skarnet s6-sudo(8):
     // `s6-sudo [-q|-Q|-v] [-p bindpath] [-l localname] [-e] [-t timeout] [-T timeoutrun] path [args...]`
     scan_s6_positional_wrapper_payloads(args, "pltT", 1, payloads);
+}
+
+fn extract_s6_pivotchroot_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-pivotchroot(8):
+    // `s6-pivotchroot old-place-for-new-root new-place-for-old-root prog...`
+    // Takes no options; `args[0..2]` are positional paths and `args[2..]` is `prog...`.
+    if args.len() > 2 {
+        payloads.push(quote_shell_argv(&args[2..]));
+    }
+}
+
+fn extract_s6_connlimit_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-connlimit(8): `s6-connlimit prog...`
+    // Takes no options; `args[0..]` is `prog...`.
+    if !args.is_empty() {
+        payloads.push(quote_shell_argv(args));
+    }
+}
+
+fn extract_s6_background_watch_payloads(args: &[String], payloads: &mut Vec<String>) {
+    // skarnet s6-background-watch(8):
+    // `s6-background-watch [-t|--timeout-ready ms] [-d|--notification-fd fd] pidfile prog...`
+    // Uses skalibs `gol_main` with short `-t`/`-d` and long `--timeout-ready`/`--notification-fd`
+    // value options, followed by 1 positional `pidfile` and `prog...`.
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            if matches!(long, "timeout-ready" | "notification-fd") {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        let mut chars = arg[1..].chars().peekable();
+        let mut takes_next = false;
+        while let Some(ch) = chars.next() {
+            if matches!(ch, 't' | 'd') {
+                takes_next = chars.peek().is_none();
+                break;
+            }
+        }
+        i += if takes_next { 2 } else { 1 };
+    }
+    if i.saturating_add(1) < args.len() {
+        payloads.push(quote_shell_argv(&args[i + 1..]));
+    }
 }
