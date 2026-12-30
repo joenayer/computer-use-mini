@@ -281,6 +281,7 @@ MAX_NEW = 1000
 CEILINGS = {
     "src/mcp.rs": 900,
     "src/guard.rs": 620,
+    "src/browser/act_steps.rs": 640,
 }
 
 violations = []
@@ -2734,8 +2735,8 @@ if len(snap.splitlines()) > 800:
     errors.append(f"src/browser/snapshot.rs must be <= 800 LOC after split (got {len(snap.splitlines())})")
 if not act_steps_tests.is_file() or '#[path = "act_steps_tests.rs"]' not in act_steps:
     errors.append("src/browser/act_steps.rs must split tests into src/browser/act_steps_tests.rs")
-if len(act_steps.splitlines()) > 920:
-    errors.append(f"src/browser/act_steps.rs must be <= 920 LOC after split (got {len(act_steps.splitlines())})")
+if len(act_steps.splitlines()) > 640:
+    errors.append(f"src/browser/act_steps.rs must be <= 640 LOC after split (got {len(act_steps.splitlines())})")
 if len(actions_inj.splitlines()) > 850:
     errors.append(f"extension/lib/actions_injected.js must be <= 850 LOC (got {len(actions_inj.splitlines())})")
 for needle in ("pub(super) fn scroll_js(", "findScrollableAncestor", "scrollIntoView", "auto|scroll|overlay"):
@@ -11279,9 +11280,237 @@ else
   fail "158/158: Guard Modular Split, Windows rm Long/Cluster Flags & Trailing Dot/Space Path Hardening check failed"
 fi
 
+# 159. Act Steps Modular Split, Micro-Delta Clamp & Frame-Ref Validation Hardening
+if MODULAR_HARDENING_159_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+steps_p = root / "src/browser/act_steps.rs"
+state_p = root / "src/browser/act_steps_state.rs"
+tests_p = root / "src/browser/act_steps_tests.rs"
+
+errors = []
+for p in (steps_p, state_p, tests_p):
+    if not p.is_file():
+        errors.append(f"missing required file `{p}`")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+steps_src = steps_p.read_text(encoding="utf-8")
+state_src = state_p.read_text(encoding="utf-8")
+tests_src = tests_p.read_text(encoding="utf-8")
+
+steps_loc = len(steps_src.splitlines())
+state_loc = len(state_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if steps_loc > 640:
+    errors.append(f"src/browser/act_steps.rs exceeded 640 LOC ceiling ({steps_loc} LOC)")
+if state_loc > 360:
+    errors.append(f"src/browser/act_steps_state.rs exceeded 360 LOC ceiling ({state_loc} LOC)")
+if tests_loc > 300:
+    errors.append(f"src/browser/act_steps_tests.rs exceeded 300 LOC ceiling ({tests_loc} LOC)")
+
+def strip_rust_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '/' and i + 1 < n and src[i + 1] == '/':
+            i += 2
+            while i < n and src[i] != '\n':
+                i += 1
+        elif ch == '/' and i + 1 < n and src[i + 1] == '*':
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == '/' and i + 1 < n and src[i + 1] == '*':
+                    depth += 1
+                    i += 2
+                elif src[i] == '*' and i + 1 < n and src[i + 1] == '/':
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == '\n':
+                        out.append('\n')
+                    i += 1
+        elif ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(src[i])
+                if src[i] == '\\' and i + 1 < n:
+                    i += 1
+                    out.append(src[i])
+                elif src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+        elif ch == 'r' and i + 1 < n and src[i + 1] in ('#', '"'):
+            j = i + 1
+            while j < n and src[j] == '#':
+                j += 1
+            if j < n and src[j] == '"':
+                hashes = j - (i + 1)
+                close = '"' + ('#' * hashes)
+                end = src.find(close, j + 1)
+                if end == -1:
+                    out.append(src[i:])
+                    break
+                out.append(src[i:end + len(close)])
+                i = end + len(close)
+            else:
+                out.append(ch)
+                i += 1
+        elif ch == "'":
+            if i + 2 < n and src[i + 1] == '\\':
+                j = i + 2
+                if j < n and src[j] == 'u' and j + 1 < n and src[j + 1] == '{':
+                    end_b = src.find('}', j + 2)
+                    if end_b != -1 and end_b + 1 < n and src[end_b + 1] == "'":
+                        out.append(src[i:end_b + 2])
+                        i = end_b + 2
+                        continue
+                elif j < n and src[j] == 'x' and j + 3 < n and src[j + 3] == "'":
+                    out.append(src[i:j + 4])
+                    i = j + 4
+                    continue
+                elif j + 1 < n and src[j + 1] == "'":
+                    out.append(src[i:j + 2])
+                    i = j + 2
+                    continue
+            elif i + 2 < n and src[i + 1] != "'" and src[i + 2] == "'":
+                out.append(src[i:i + 3])
+                i += 3
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+def extract_fn_body(clean_src: str, fn_name: str):
+    m = re.search(rf"\bfn\s+{re.escape(fn_name)}\b", clean_src)
+    if not m:
+        return None
+    i = clean_src.find('{', m.end())
+    if i < 0:
+        return None
+    depth, start, n = 0, i, len(clean_src)
+    while i < n:
+        ch = clean_src[i]
+        if ch == '"':
+            i += 1
+            while i < n:
+                if clean_src[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if clean_src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 2 < n and clean_src[i + 1] == '\\':
+                j = i + 2
+                if j < n and clean_src[j] == 'u' and j + 1 < n and clean_src[j + 1] == '{':
+                    end_b = clean_src.find('}', j + 2)
+                    if end_b != -1 and end_b + 1 < n and clean_src[end_b + 1] == "'":
+                        i = end_b + 2
+                        continue
+                elif j < n and clean_src[j] == 'x' and j + 3 < n and clean_src[j + 3] == "'":
+                    i = j + 4
+                    continue
+                elif j + 1 < n and clean_src[j + 1] == "'":
+                    i = j + 2
+                    continue
+            elif i + 2 < n and clean_src[i + 1] != "'" and clean_src[i + 2] == "'":
+                i += 3
+                continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return clean_src[start:i + 1]
+        i += 1
+    return None
+
+steps_clean = strip_rust_comments(steps_src)
+state_clean = strip_rust_comments(state_src)
+tests_clean = strip_rust_comments(tests_src)
+
+FORBIDDEN = [
+    (r"\bunsafe\b", "unsafe"),
+    (r"#\[\s*allow\s*\(", "#[allow(...)]"),
+    (r"\.unwrap\s*\(\s*\)", ".unwrap()"),
+    (r"\.expect\s*\(", ".expect(...)"),
+    (r"\b(?:std::panic::)?panic(?:_any)?!\s*\(", "panic!"),
+    (r"\btodo!\s*\(", "todo!"),
+    (r"\bunimplemented!\s*\(", "unimplemented!"),
+    (r"\bunreachable!\s*\(", "unreachable!"),
+    (r"\bdbg!\s*\(", "dbg!"),
+]
+for label, clean in (("src/browser/act_steps.rs", steps_clean), ("src/browser/act_steps_state.rs", state_clean)):
+    for pat, desc in FORBIDDEN:
+        if re.search(pat, clean):
+            errors.append(f"{label} contains forbidden `{desc}`")
+
+# 1. Modular wiring & re-exports in act_steps.rs
+if '#[path = "act_steps_state.rs"]' not in steps_clean or "mod state;" not in steps_clean:
+    errors.append('src/browser/act_steps.rs must wire `#[path = "act_steps_state.rs"] mod state;`')
+for sym in ("compute_micro_delta", "resolve_step_target_js", "steps_are_mutating", "is_mutating_action", "parse_cdp_frame_ref", "MicroState"):
+    if not re.search(rf"pub\(super\)\s+use\s+state::\{{[^}}]*\b{sym}\b", steps_clean, re.S):
+        errors.append(f"src/browser/act_steps.rs missing `pub(super) use state::{{...{sym}...}}` re-export")
+
+# 2. compute_micro_delta must clamp i128 delta to i64::MIN..=i64::MAX without raw `diff as i64`
+delta_body = extract_fn_body(state_clean, "compute_micro_delta")
+if not delta_body:
+    errors.append("src/browser/act_steps_state.rs missing `fn compute_micro_delta`")
+else:
+    if not re.search(r"let\s+clamped\s*=\s*diff\.clamp\(\s*i64::MIN\s+as\s+i128\s*,\s*i64::MAX\s+as\s+i128\s*\)\s+as\s+i64", delta_body):
+        errors.append("compute_micro_delta must clamp diff to i64::MIN..=i64::MAX via `let clamped = diff.clamp(...) as i64`")
+    if re.search(r"\bdiff\s+as\s+i64\b", delta_body):
+        errors.append("compute_micro_delta must not cast unclamped `diff as i64`")
+    if 'json!(clamped)' not in delta_body or 'format!("dom +{clamped}")' not in delta_body or 'format!("dom {clamped}")' not in delta_body:
+        errors.append("compute_micro_delta must use `clamped` for both `dom_delta` JSON and summary formatting")
+
+# 3. resolve_step_target_js must fail closed on malformed frame-scoped refs
+target_body = extract_fn_body(state_clean, "resolve_step_target_js")
+if not target_body:
+    errors.append("src/browser/act_steps_state.rs missing `fn resolve_step_target_js`")
+else:
+    if not re.search(r"if\s+frame_idx\.is_some\(\)\s*\{[^}]*anyhow::bail!\s*\(\s*\"invalid frame-scoped ref", target_body, re.S):
+        errors.append("resolve_step_target_js must bail with `invalid frame-scoped ref` when frame_idx.is_some() and local_ref is non-numeric")
+
+# 4. Non-ignored regression tests in src/browser/act_steps_tests.rs
+for test_fn in (
+    "compute_micro_delta_clamps_extreme_dom_len_deltas_without_wraparound",
+    "resolve_step_target_js_rejects_malformed_frame_scoped_refs",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n)+)\s*fn\s+{test_fn}\b", tests_clean)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/browser/act_steps_tests.rs missing non-ignored `#[test] fn {test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"act_steps/act_steps_state split + micro-delta clamp + frame-ref validation verified "
+    f"(act_steps.rs {steps_loc}/640L, act_steps_state.rs {state_loc}/360L, act_steps_tests.rs {tests_loc}/300L)"
+)
+PY
+)"; then
+  pass "159/159: Act Steps Modular Split, Micro-Delta Clamp & Frame-Ref Validation ($MODULAR_HARDENING_159_OUT)"
+else
+  fail "159/159: Act Steps Modular Split, Micro-Delta Clamp & Frame-Ref Validation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 158 guardrails PASSED."
+echo "All 159 guardrails PASSED."
 
