@@ -6,116 +6,17 @@ use super::act_cdp_ops::{
 };
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::cdp::{ActiveProfile, TabSession};
-use super::snapshot::extract_cross_origin_cdp_frames;
 use super::{dom_js, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
-const MICRO_STATE_JS: &str = "(() => ({ url: location.href, title: document.title, dom_len: (document.body ? (document.body.textContent || '').length : 0) + document.getElementsByTagName('*').length }))()";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MicroState {
-    pub url: String,
-    pub title: String,
-    pub dom_len: Option<u64>,
-}
-
-pub(super) fn is_mutating_action(action: &str) -> bool {
-    matches!(
-        action,
-        "click"
-            | "double_click"
-            | "right_click"
-            | "fill"
-            | "type"
-            | "press_key"
-            | "select"
-            | "submit"
-            | "drag"
-            | "upload"
-            | "navigate"
-            | "dialog"
-    )
-}
-
-pub(super) fn steps_are_mutating(steps: &[Value]) -> bool {
-    steps.iter().any(|s| {
-        s.get("action")
-            .and_then(|v| v.as_str())
-            .is_some_and(is_mutating_action)
-    })
-}
-
-pub(super) fn compute_micro_delta(
-    before: &MicroState,
-    after: &MicroState,
-    dialog: Option<&Value>,
-) -> Value {
-    let url_changed = !before.url.is_empty() && !after.url.is_empty() && before.url != after.url;
-    let title_changed = before.title != after.title;
-    let dom_delta = match (before.dom_len, after.dom_len) {
-        (Some(b), Some(a)) if a != b => Some(a as i128 - b as i128),
-        _ => None,
-    };
-
-    let mut obj = serde_json::Map::new();
-    let mut parts: Vec<String> = Vec::new();
-    let mut changed = false;
-
-    if url_changed {
-        changed = true;
-        obj.insert("url_changed".into(), json!(true));
-        obj.insert("new_url".into(), json!(after.url));
-        parts.push(format!("url->{}", after.url));
-    }
-    if title_changed {
-        changed = true;
-        obj.insert("title_changed".into(), json!(true));
-        obj.insert("new_title".into(), json!(after.title));
-        parts.push("title changed".to_string());
-    }
-    if let Some(diff) = dom_delta {
-        changed = true;
-        obj.insert("dom_changed".into(), json!(true));
-        obj.insert("dom_delta".into(), json!(diff as i64));
-        if diff >= 0 {
-            parts.push(format!("dom +{diff}"));
-        } else {
-            parts.push(format!("dom {diff}"));
-        }
-    }
-    if let Some(dlg) = dialog {
-        changed = true;
-        let dlg_type = dlg
-            .get("type")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("unknown");
-        let dlg_msg: String = dlg
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .chars()
-            .take(120)
-            .collect();
-        obj.insert(
-            "dialog".into(),
-            json!({"type": dlg_type, "message": dlg_msg}),
-        );
-        parts.push(format!("dialog({dlg_type}): {dlg_msg}"));
-    }
-
-    obj.insert("changed".into(), json!(changed));
-    let summary = if parts.is_empty() {
-        "no_change".to_string()
-    } else {
-        parts.join("; ")
-    };
-    obj.insert("summary".into(), json!(summary));
-    Value::Object(obj)
-}
+#[path = "act_steps_state.rs"]
+mod state;
+pub(super) use state::{compute_micro_delta, resolve_step_target_js, steps_are_mutating};
+#[cfg(test)]
+pub(super) use state::{is_mutating_action, parse_cdp_frame_ref, MicroState};
 
 const SUPPORTED_BROWSER_ACTIONS: &str = "click, double_click, right_click, hover, drag, fill, type, press_key, select, upload, dialog, scroll, wait_ms, navigate, wait_for, emulate, block_urls";
 
@@ -123,45 +24,6 @@ pub(super) fn is_retryable_actionability_block(blocked: &Value) -> bool {
     blocked.get("ok").and_then(|v| v.as_bool()) == Some(false)
         && (blocked.get("disabled").and_then(|v| v.as_bool()) == Some(true)
             || blocked.get("occluded").and_then(|v| v.as_bool()) == Some(true))
-}
-
-pub(super) fn parse_cdp_frame_ref(raw_ref: &str) -> (Option<usize>, String) {
-    let trimmed = raw_ref.trim();
-    let inner = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(trimmed)
-        .trim();
-    if let Some(rest) = inner.strip_prefix('f').or_else(|| inner.strip_prefix('F')) {
-        if let Some((fid_str, local)) = rest.split_once(':') {
-            let local_trimmed = local.trim();
-            if !fid_str.is_empty()
-                && fid_str.bytes().all(|b| b.is_ascii_digit())
-                && !local_trimmed.is_empty()
-            {
-                if let Ok(fid) = fid_str.parse::<usize>() {
-                    return (
-                        if fid > 0 { Some(fid) } else { None },
-                        local_trimmed.to_string(),
-                    );
-                }
-            }
-        }
-    }
-    (None, inner.to_string())
-}
-
-pub(super) fn resolve_step_target_js(step: &Value) -> Result<(Option<usize>, String)> {
-    if let Some(raw_ref) = step.get("ref").and_then(|v| v.as_str()) {
-        let (frame_idx, local_ref) = parse_cdp_frame_ref(raw_ref);
-        if let Ok(num) = local_ref.parse::<u64>() {
-            let mut local_step = step.clone();
-            local_step["ref"] = json!(num);
-            return Ok((frame_idx, dom_js::target_entry_js(&local_step)?));
-        }
-        return Ok((frame_idx, dom_js::target_entry_js(step)?));
-    }
-    Ok((None, dom_js::target_entry_js(step)?))
 }
 
 pub(super) struct StepCtx<'a> {
@@ -189,113 +51,6 @@ impl<'a> StepCtx<'a> {
 }
 
 impl BrowserEngine {
-    pub(super) async fn capture_micro_state(
-        &self,
-        profile: &ActiveProfile,
-        tab_id: &str,
-        sess: &mut Arc<TabSession>,
-    ) -> Option<MicroState> {
-        if sess
-            .pending_dialog
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-        {
-            return None;
-        }
-        let res = self
-            .call_tab_cdp_dialog_aware(
-                profile,
-                tab_id,
-                sess,
-                "Runtime.evaluate",
-                json!({"expression": MICRO_STATE_JS, "returnByValue": true}),
-            )
-            .await
-            .ok()?;
-        if is_dialog_opened(&res) {
-            return None;
-        }
-        let val = res.pointer("/result/value")?;
-        Some(MicroState {
-            url: val["url"].as_str().unwrap_or("").to_string(),
-            title: val["title"].as_str().unwrap_or("").to_string(),
-            dom_len: val["dom_len"].as_u64(),
-        })
-    }
-
-    pub(super) async fn resolve_cdp_frame_context(
-        &self,
-        profile: &ActiveProfile,
-        tab_id: &str,
-        sess: &mut Arc<TabSession>,
-        frame_idx: usize,
-    ) -> Result<(i64, (f64, f64))> {
-        let tree = self
-            .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
-            .await
-            .map_err(|e| {
-                anyhow!("frame_lookup_failed: Page.getFrameTree failed for f{frame_idx}: {e}")
-            })?;
-        let frames = extract_cross_origin_cdp_frames(&tree, "");
-        let Some((fid, _)) = frames.get(frame_idx.saturating_sub(1)) else {
-            return Err(anyhow!(
-                "frame_not_found: cross-origin frame f{frame_idx} is no longer available (active: {})",
-                frames.len()
-            ));
-        };
-        let world = self
-            .call_tab_cdp(
-                profile,
-                tab_id,
-                sess,
-                "Page.createIsolatedWorld",
-                json!({"frameId": fid, "worldName": "mini_mcp_snap"}),
-            )
-            .await
-            .map_err(|e| anyhow!("frame_world_error: frame f{frame_idx} ({fid}): {e}"))?;
-        let cid = world["executionContextId"].as_i64().ok_or_else(|| {
-            anyhow!("frame_world_error: missing executionContextId for f{frame_idx}")
-        })?;
-        let offset = self
-            .resolve_frame_offset(profile, tab_id, sess, fid)
-            .await
-            .unwrap_or((0.0, 0.0));
-        Ok((cid, offset))
-    }
-
-    async fn resolve_frame_offset(
-        &self,
-        profile: &ActiveProfile,
-        tab_id: &str,
-        sess: &mut Arc<TabSession>,
-        fid: &str,
-    ) -> Option<(f64, f64)> {
-        let owner = self
-            .call_tab_cdp(
-                profile,
-                tab_id,
-                sess,
-                "DOM.getFrameOwner",
-                json!({"frameId": fid}),
-            )
-            .await
-            .ok()?;
-        let bnid = owner["backendNodeId"].as_i64()?;
-        let quads = self
-            .call_tab_cdp(
-                profile,
-                tab_id,
-                sess,
-                "DOM.getContentQuads",
-                json!({"backendNodeId": bnid}),
-            )
-            .await
-            .ok()?;
-        let q = quads.pointer("/quads/0")?.as_array()?;
-        Some((q.first()?.as_f64()?, q.get(1)?.as_f64()?))
-    }
-
     pub(super) async fn eval_in_ctx(
         &self,
         ctx: &StepCtx<'_>,
@@ -737,37 +492,9 @@ impl BrowserEngine {
         if saw_dialog {
             Ok(json!({"action": "wait_for", "ok": false, "blocked_by_dialog": true}))
         } else if !found {
-            let diag = self
-                .eval_in_ctx(ctx, sess, dom_js::READY_STATE_JS)
-                .await
-                .ok()
-                .and_then(|r| r.pointer("/result/value").cloned());
-            let cur_url = diag
-                .as_ref()
-                .and_then(|d| d.get("url"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("unknown");
-            let cur_title = diag
-                .as_ref()
-                .and_then(|d| d.get("title"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ready_state = diag
-                .as_ref()
-                .and_then(|d| d.get("readyState"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            let status = if ready_state == "complete" {
-                "complete"
-            } else if ready_state == "unknown" {
-                "unknown"
-            } else {
-                "loading"
-            };
-            Err(anyhow!(
-                "wait_for timed out after {timeout_ms}ms waiting for {condition_desc} (url={cur_url}, title={cur_title:?}, status={status}, ready_state={ready_state})"
-            ))
+            Err(self
+                .format_wait_for_timeout_error(ctx, sess, timeout_ms, condition_desc)
+                .await)
         } else if spec.blocker_cleared {
             Ok(
                 json!({"action": "wait_for", "ok": true, "blocker_cleared": true, "url": matched_url}),

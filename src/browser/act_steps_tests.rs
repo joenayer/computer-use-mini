@@ -180,3 +180,52 @@ fn parse_scroll_spec_rejects_malformed_inputs_strictly() {
         parse_scroll_spec(&json!({"action": "scroll", "ref": "f1:4", "to": "into_view"})).unwrap();
     assert!(framed.has_target);
 }
+
+#[test]
+fn compute_micro_delta_clamps_extreme_dom_len_deltas_without_wraparound() {
+    let min_state = MicroState {
+        url: "https://example.com".to_string(),
+        title: "Test".to_string(),
+        dom_len: Some(0),
+    };
+    let max_state = MicroState {
+        url: "https://example.com".to_string(),
+        title: "Test".to_string(),
+        dom_len: Some(u64::MAX),
+    };
+
+    let grow = compute_micro_delta(&min_state, &max_state, None);
+    assert_eq!(grow["dom_changed"], true);
+    assert_eq!(grow["dom_delta"], json!(i64::MAX));
+    assert_eq!(grow["summary"], format!("dom +{}", i64::MAX));
+
+    let shrink = compute_micro_delta(&max_state, &min_state, None);
+    assert_eq!(shrink["dom_changed"], true);
+    assert_eq!(shrink["dom_delta"], json!(i64::MIN));
+    assert_eq!(shrink["summary"], format!("dom {}", i64::MIN));
+}
+
+#[test]
+fn resolve_step_target_js_rejects_malformed_frame_scoped_refs() {
+    for bad in [
+        json!({"action": "click", "ref": "f2:abc"}),
+        json!({"action": "click", "ref": "[f1:notanumber]", "selector": "#btn"}),
+        json!({"action": "click", "ref": "F3:-5"}),
+    ] {
+        let err = resolve_step_target_js(&bad)
+            .expect_err(&format!("expected error for malformed frame ref: {bad}"));
+        assert!(
+            err.to_string().contains("invalid frame-scoped ref"),
+            "unexpected error message for {bad}: {err}"
+        );
+    }
+
+    let (fidx, js) = resolve_step_target_js(&json!({"action": "click", "ref": "[f2:9]"})).unwrap();
+    assert_eq!(fidx, Some(2));
+    assert!(js.contains("__mcpRefMap[9]"));
+
+    let (plain_idx, plain_js) =
+        resolve_step_target_js(&json!({"action": "click", "ref": "12"})).unwrap();
+    assert_eq!(plain_idx, None);
+    assert!(plain_js.contains("__mcpRefMap[12]"));
+}
