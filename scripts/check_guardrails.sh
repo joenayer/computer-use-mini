@@ -280,7 +280,7 @@ import pathlib, sys
 MAX_NEW = 1000
 CEILINGS = {
     "src/mcp.rs": 900,
-    "src/guard.rs": 900,
+    "src/guard.rs": 620,
 }
 
 violations = []
@@ -11041,9 +11041,247 @@ else
   fail "157/157: Desktop Frame Fence Modular Split, Depth-Bounded Geometry Parser & Whitespace Title Fallback check failed"
 fi
 
+# 158. Guard Modular Split (guard_paths.rs), Windows rm Long/Cluster Flags & Trailing Dot/Space Path Hardening
+if MODULAR_HARDENING_158_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+guard_path = pathlib.Path("src/guard.rs")
+paths_path = pathlib.Path("src/guard_paths.rs")
+tests_path = pathlib.Path("src/guard_tests.rs")
+
+for p in (guard_path, paths_path, tests_path):
+    if not p.exists():
+        errors.append(f"missing required file: {p}")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+guard_src = guard_path.read_text(encoding="utf-8")
+paths_src = paths_path.read_text(encoding="utf-8")
+tests_src = tests_path.read_text(encoding="utf-8")
+
+def skip_char_literal(src: str, i: int) -> int:
+    n = len(src)
+    if i >= n or src[i] != "'":
+        return 0
+    if i + 2 < n and src[i + 1] != "\\" and src[i + 1] != "'" and src[i + 2] == "'":
+        return 3
+    if i + 3 < n and src[i + 1] == "\\":
+        esc = src[i + 2]
+        if esc == "x" and i + 5 < n and src[i + 5] == "'" and all(c in "0123456789abcdefABCDEF" for c in src[i + 3:i + 5]):
+            return 6
+        if esc == "u" and i + 4 < n and src[i + 3] == "{":
+            close = src.find("}", i + 4)
+            if close != -1 and close + 1 < n and src[close + 1] == "'":
+                return (close + 2) - i
+        if src[i + 3] == "'":
+            return 4
+    return 0
+
+def strip_rust_comments(src: str) -> str:
+    out = []
+    i = 0
+    n = len(src)
+    in_str = False
+    raw_hashes = None
+    block_depth = 0
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if raw_hashes is not None:
+            if ch == '"' and src[i + 1:i + 1 + raw_hashes] == "#" * raw_hashes:
+                out.append(src[i:i + 1 + raw_hashes])
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                out.append(ch)
+                i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            i += 2
+            continue
+        if ch == "r":
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                raw_hashes = j - (i + 1)
+                out.append(src[i:j + 1])
+                i = j + 1
+                continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        clen = skip_char_literal(src, i)
+        if clen > 0:
+            out.append(src[i:i + clen])
+            i += clen
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+def extract_fn_body(src_clean: str, fn_name: str):
+    m = re.search(rf"\bfn\s+{re.escape(fn_name)}\b", src_clean)
+    if not m:
+        return None
+    brace_start = src_clean.find("{", m.end())
+    if brace_start < 0:
+        return None
+    depth = 0
+    i = brace_start
+    n = len(src_clean)
+    in_str = False
+    raw_hashes = None
+    while i < n:
+        ch = src_clean[i]
+        if raw_hashes is not None:
+            if ch == '"' and src_clean[i + 1:i + 1 + raw_hashes] == "#" * raw_hashes:
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                i += 1
+            continue
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == "r":
+            j = i + 1
+            while j < n and src_clean[j] == "#":
+                j += 1
+            if j < n and src_clean[j] == '"':
+                raw_hashes = j - (i + 1)
+                i = j + 1
+                continue
+        if ch == '"':
+            in_str = True
+            i += 1
+            continue
+        clen = skip_char_literal(src_clean, i)
+        if clen > 0:
+            i += clen
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src_clean[brace_start:i + 1]
+        i += 1
+    return None
+
+guard_clean = strip_rust_comments(guard_src)
+paths_clean = strip_rust_comments(paths_src)
+tests_clean = strip_rust_comments(tests_src)
+
+# 1. Modular LOC ceilings & attributed module wiring
+guard_loc = len(guard_src.splitlines())
+paths_loc = len(paths_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if guard_loc > 620:
+    errors.append(f"src/guard.rs exceeded 620L ceiling ({guard_loc}L)")
+if paths_loc > 360:
+    errors.append(f"src/guard_paths.rs exceeded 360L ceiling ({paths_loc}L)")
+if tests_loc > 460:
+    errors.append(f"src/guard_tests.rs exceeded 460L ceiling ({tests_loc}L)")
+
+if not re.search(r'#\[path\s*=\s*"guard_paths\.rs"\]\s*mod\s+paths\s*;', guard_clean):
+    errors.append('src/guard.rs missing `#[path = "guard_paths.rs"] mod paths;` wiring')
+if not re.search(r'#\[cfg\(test\)\]\s*#\[path\s*=\s*"guard_tests\.rs"\]\s*mod\s+tests\s*;', guard_clean):
+    errors.append('src/guard.rs missing `#[cfg(test)] #[path = "guard_tests.rs"] mod tests;` wiring')
+for sym in ("check_path_guard", "PROTECTED_PATHS", "is_protected_windows_path", "normalize_windows_path", "resolve_canonical_path"):
+    if not re.search(rf"pub(?:\(crate\))?\s+use\s+paths::\{{[^}}]*\b{sym}\b[^}}]*\}}", guard_clean):
+        errors.append(f"src/guard.rs missing re-export of `paths::{sym}`")
+
+# 2. matches_windows_destructive_rm must catch --force, --recursive, and combined Unix rm short-flag clusters
+win_rm_body = extract_fn_body(guard_clean, "matches_windows_destructive_rm")
+if not win_rm_body:
+    errors.append("src/guard.rs missing `fn matches_windows_destructive_rm`")
+else:
+    if '"--force"' not in win_rm_body:
+        errors.append('matches_windows_destructive_rm must match `"--force"`')
+    if '"--recursive"' not in win_rm_body:
+        errors.append('matches_windows_destructive_rm must match `"--recursive"`')
+    if not re.search(r"matches!\(\s*b\s*,\s*b'r'\s*\|\s*b'f'\s*\|\s*b'i'\s*\|\s*b'v'\s*\|\s*b'd'\s*\)", win_rm_body):
+        errors.append("matches_windows_destructive_rm must handle combined Unix rm short-flag clusters (`r|f|i|v|d`)")
+
+# 3. normalize_windows_path must strip Win32 trailing dots/spaces AFTER handling `..`
+norm_win_body = extract_fn_body(paths_clean, "normalize_windows_path")
+if not norm_win_body:
+    errors.append("src/guard_paths.rs missing `fn normalize_windows_path`")
+else:
+    dotdot_pos = norm_win_body.find('seg == ".."')
+    trim_pos = norm_win_body.find("trim_end_matches(['.', ' '])")
+    if dotdot_pos < 0 or trim_pos < 0 or trim_pos < dotdot_pos:
+        errors.append("normalize_windows_path must handle `seg == \"..\"` before `trim_end_matches(['.', ' '])`")
+    if "cleaned.is_empty()" not in norm_win_body:
+        errors.append("normalize_windows_path must skip empty cleaned segments after stripping trailing dots/spaces")
+
+# 4. Non-ignored regression tests in src/guard_tests.rs (full preceding attribute block check)
+for test_fn in (
+    "blocks_windows_rm_long_flags_and_short_flag_clusters",
+    "blocks_windows_trailing_dot_and_space_path_evasion",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n)+)\s*fn\s+{test_fn}\b", tests_clean)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/guard_tests.rs missing non-ignored `#[test] fn {test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"guard/guard_paths split + Windows rm long/cluster flags + trailing dot/space path hardening verified "
+    f"(guard.rs {guard_loc}/620L, guard_paths.rs {paths_loc}/360L, guard_tests.rs {tests_loc}/460L)"
+)
+PY
+)"; then
+  pass "158/158: Guard Modular Split, Windows rm Long/Cluster Flags & Trailing Dot/Space Path Hardening ($MODULAR_HARDENING_158_OUT)"
+else
+  fail "158/158: Guard Modular Split, Windows rm Long/Cluster Flags & Trailing Dot/Space Path Hardening check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 157 guardrails PASSED."
+echo "All 158 guardrails PASSED."
 
