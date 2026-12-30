@@ -17,6 +17,11 @@ import {
   rpcTabs,
   verifyTabClaim,
 } from "../extension/lib/tabs.js";
+import {
+  ensureAgentWindow,
+  findBestNormalWindowId,
+  openTabInNormalOrNewWindow,
+} from "../extension/lib/tabs_windows.js";
 import { rpcSnapshot } from "../extension/lib/snapshot.js";
 import { activeDialogs, agentOpenedTabs, agentWindows, restoreAgentWindows } from "../extension/lib/state.js";
 import { registerVisualListeners } from "../extension/lib/visuals.js";
@@ -4925,6 +4930,108 @@ await testAsync("state.js + all 5 browser RPCs: validate transport and profile f
       }
     }
   } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+await testAsync("findBestNormalWindowId logs ignored error and fails closed when windows.getAll rejects", async () => {
+  const prevChrome = globalThis.chrome;
+  const prevDebug = console.debug;
+  const debugLogs = [];
+  console.debug = (...args) => debugLogs.push(args.join(" "));
+  globalThis.chrome = {
+    windows: {
+      getAll: async () => {
+        throw new Error("synthetic windows.getAll failure");
+      },
+    },
+  };
+  try {
+    const winId = await findBestNormalWindowId();
+    assert.equal(winId, null, "must fail closed to null on windows.getAll rejection");
+    assert.ok(
+      debugLogs.some((line) => line.includes("ignored (tabs.findBestNormalWindow)")),
+      `expected logIgnored(tabs.findBestNormalWindow), got: ${JSON.stringify(debugLogs)}`
+    );
+  } finally {
+    console.debug = prevDebug;
+    globalThis.chrome = prevChrome;
+  }
+});
+
+await testAsync("ensureAgentWindow logs ignored error when minimized creation rejects and falls back with incognito:false", async () => {
+  const prevChrome = globalThis.chrome;
+  const prevDebug = console.debug;
+  const debugLogs = [];
+  const createCalls = [];
+  console.debug = (...args) => debugLogs.push(args.join(" "));
+  globalThis.chrome = {
+    storage: {
+      session: {
+        set: async () => {},
+      },
+    },
+    windows: {
+      create: async (opts) => {
+        createCalls.push(opts);
+        if (opts.state === "minimized") {
+          throw new Error("minimized state unsupported");
+        }
+        return { id: 707, tabs: [{ id: 808, windowId: 707, url: opts.url }] };
+      },
+    },
+  };
+  try {
+    const res = await ensureAgentWindow("agent-log-ignored-test", "https://example.com");
+    assert.equal(res.windowId, 707);
+    assert.equal(res.created, true);
+    assert.equal(createCalls.length, 2);
+    assert.equal(createCalls[0].incognito, false);
+    assert.equal(createCalls[1].incognito, false);
+    assert.ok(
+      debugLogs.some((line) => line.includes("ignored (tabs.ensureAgentWindowMinimized)")),
+      `expected logIgnored(tabs.ensureAgentWindowMinimized), got: ${JSON.stringify(debugLogs)}`
+    );
+  } finally {
+    agentWindows.delete("agent-log-ignored-test");
+    console.debug = prevDebug;
+    globalThis.chrome = prevChrome;
+  }
+});
+
+await testAsync("openTabInNormalOrNewWindow logs and creates window-scoped tab when tabs.query rejects", async () => {
+  const prevChrome = globalThis.chrome;
+  const prevDebug = console.debug;
+  const debugLogs = [];
+  const tabCreateCalls = [];
+  console.debug = (...args) => debugLogs.push(args.join(" "));
+  globalThis.chrome = {
+    windows: {
+      getAll: async () => [],
+      create: async () => ({ id: 909, tabs: [] }),
+    },
+    tabs: {
+      query: async () => {
+        throw new Error("synthetic tabs.query failure");
+      },
+      create: async (opts) => {
+        tabCreateCalls.push(opts);
+        return { id: 910, windowId: opts.windowId, url: opts.url };
+      },
+    },
+  };
+  try {
+    const tab = await openTabInNormalOrNewWindow("https://example.org", false);
+    assert.equal(tab.id, 910);
+    assert.equal(tabCreateCalls.length, 1);
+    assert.equal(tabCreateCalls[0].windowId, 909);
+    assert.equal(tabCreateCalls[0].active, false);
+    assert.ok(
+      debugLogs.some((line) => line.includes("ignored (tabs.queryNewWindow)")),
+      `expected logIgnored(tabs.queryNewWindow), got: ${JSON.stringify(debugLogs)}`
+    );
+  } finally {
+    console.debug = prevDebug;
     globalThis.chrome = prevChrome;
   }
 });
