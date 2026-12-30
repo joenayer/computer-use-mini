@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 
 #[test]
 fn blocks_direct_and_evasion_commands() {
@@ -376,4 +377,36 @@ fn guard_blocks_windows_concatenated_slash_flags_and_find_pre_path_options() {
     // Safe non-protected paths still allowed
     assert!(check_command_guard(r"rd /s/q D:\tmp\scratch", false).is_none());
     assert!(check_command_guard("find -O3 /tmp/scratch -delete", false).is_none());
+}
+
+#[test]
+fn blocks_windows_rm_long_flags_and_short_flag_clusters() {
+    assert!(check_command_guard(r"rm --recursive C:\Windows", false).is_some());
+    assert!(check_command_guard(r"rm --force C:\Windows\System32", false).is_some());
+    assert!(check_command_guard(r"rm -fvr C:\Windows", false).is_some());
+    assert!(check_command_guard(r#"rm -irf "C:\Program Files""#, false).is_some());
+    // PowerShell -Filter / -File without -Recurse or -Force must not false-positive
+    assert!(
+        check_command_guard(r#"Remove-Item -Filter "*.tmp" C:\Windows\Temp\x"#, false).is_none()
+    );
+    assert!(check_command_guard(r"rm --recursive D:\tmp\scratch", false).is_none());
+}
+
+#[test]
+fn blocks_windows_trailing_dot_and_space_path_evasion() {
+    assert_eq!(
+        normalize_windows_path(r"C:\Windows.\System32"),
+        Some("c:/windows/system32".to_string())
+    );
+    assert_eq!(
+        normalize_windows_path(r"C:\Windows\..\Temp"),
+        Some("c:/temp".to_string())
+    );
+    assert!(check_path_guard(r"C:\Windows.\System32\cmd.exe", false).is_some());
+    assert!(check_path_guard(r"C:\Windows \System32\cmd.exe", false).is_some());
+    assert!(check_path_guard(r"C:\Program Files.\App", false).is_some());
+    assert!(check_command_guard(r"Remove-Item -Recurse -Force C:\Windows.", false).is_some());
+    // Safe non-protected paths still allowed
+    assert!(check_path_guard(r"C:\Users\alice\notes.txt", false).is_none());
+    assert!(check_path_guard(r"D:\Projects\app.\file.txt", false).is_none());
 }
