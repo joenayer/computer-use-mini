@@ -10480,9 +10480,131 @@ else
   fail "154/154: Window Filter Split, Frontmost App Fallback & Regex-Safe JS Comment Stripper check failed"
 fi
 
+if MODULAR_HARDENING_155_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def strip_rust_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    in_str, esc, block, raw_hashes = False, False, 0, None
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if block:
+            if c == "/" and nxt == "*":
+                block += 1; i += 2
+            elif c == "*" and nxt == "/":
+                block -= 1; i += 2
+            else:
+                if c == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if raw_hashes is not None:
+            out.append(c)
+            if c == '"' and src[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                out.append("#" * raw_hashes)
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                i += 1
+            continue
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and nxt == "*":
+            block = 1; i += 2; continue
+        if c == "r" and i + 1 < n and src[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                raw_hashes = j - (i + 1)
+                out.append(src[i : j + 1])
+                i = j + 1
+                continue
+        if c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                out.append(src[i : i + 4]); i += 4; continue
+            if src[i + 1] != "'" and src[i + 2] == "'":
+                out.append(src[i : i + 3]); i += 3; continue
+        if c == '"':
+            in_str = True
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+actions_path = pathlib.Path("src/desktop/actions.rs")
+guards_path = pathlib.Path("src/desktop/action_guards.rs")
+win_select_path = pathlib.Path("src/desktop/window_select.rs")
+
+actions_src = actions_path.read_text(encoding="utf-8")
+guards_src = guards_path.read_text(encoding="utf-8") if guards_path.exists() else ""
+win_select_src = win_select_path.read_text(encoding="utf-8")
+
+actions_clean = strip_rust_comments(actions_src)
+guards_clean = strip_rust_comments(guards_src)
+win_select_clean = strip_rust_comments(win_select_src)
+
+errors = []
+
+# 1. Modular split ceilings & extracted helper verification for desktop/actions.rs + desktop/action_guards.rs
+actions_loc = len(actions_src.splitlines())
+guards_loc = len(guards_src.splitlines())
+if actions_loc > 780:
+    errors.append(f"src/desktop/actions.rs exceeds 780L ceiling ({actions_loc}L)")
+if '#[path = "action_guards.rs"]' not in actions_clean or not guards_clean.strip():
+    errors.append("src/desktop/actions.rs must delegate guard/title helpers to src/desktop/action_guards.rs")
+if guards_loc > 300:
+    errors.append(f"src/desktop/action_guards.rs exceeds 300L ceiling ({guards_loc}L)")
+for sig in ("fn verify_expected_window_title", "fn check_kill_app_guard", "fn clean_step_for_driver"):
+    if sig not in guards_clean:
+        errors.append(f"src/desktop/action_guards.rs missing extracted helper `{sig}`")
+
+# 2. select_auto_hybrid_window must delegate app-name resolution to window_app_name() without duplicating alias literals
+m = re.search(
+    r"(?m)^(?:pub(?:\([^)]*\))?\s+)?fn\s+select_auto_hybrid_window\b.*?(?=\n(?:#\[|(?:\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+|const\s+|unsafe\s+)?fn\s+))|\Z)",
+    win_select_clean,
+    re.S,
+)
+if not m:
+    errors.append("select_auto_hybrid_window not found in src/desktop/window_select.rs")
+else:
+    fn_body = m.group(0)
+    if "window_app_name(" not in fn_body:
+        errors.append("select_auto_hybrid_window must call window_app_name() instead of duplicating alias arrays")
+    for dup_alias in ('"process_name"', '"processName"', '"app_name"', '"appName"'):
+        if dup_alias in fn_body:
+            errors.append(f"select_auto_hybrid_window duplicates inline alias literal {dup_alias}")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"desktop/actions split + select_auto_hybrid_window alias unification verified "
+    f"(actions.rs {actions_loc}/780L, action_guards.rs {guards_loc}/300L)"
+)
+PY
+)"; then
+  pass "155/155: Desktop Action Guards Split & Auto-Hybrid App Alias Unification ($MODULAR_HARDENING_155_OUT)"
+else
+  fail "155/155: Desktop Action Guards Split & Auto-Hybrid App Alias Unification check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 154 guardrails PASSED."
+echo "All 155 guardrails PASSED."
 
