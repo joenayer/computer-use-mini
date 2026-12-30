@@ -2404,6 +2404,7 @@ sysinfo_src = Path("src/sysinfo_mod.rs").read_text()
 tabs_rs_src = Path("src/browser/tabs.rs").read_text()
 tool_defs_src = Path("src/mcp/tool_defs.rs").read_text()
 tabs_js_src = Path("extension/lib/tabs.js").read_text()
+tabs_windows_src = Path("extension/lib/tabs_windows.js").read_text()
 
 for tok in (
     "fast_fetch",
@@ -2423,8 +2424,8 @@ for tok in ("validate_tabs_visibility", "effective_tabs_args", '"headless"', '"b
 if '"visibility"' not in tool_defs_src:
     errors.append("src/mcp/tool_defs.rs browser_tabs schema missing `visibility` enum")
 
-if 'state: "minimized"' not in tabs_js_src:
-    errors.append('extension/lib/tabs.js ensureAgentWindow must create background window with `state: "minimized"`')
+if 'state: "minimized"' not in tabs_windows_src:
+    errors.append('extension/lib/tabs_windows.js ensureAgentWindow must create background window with `state: "minimized"`')
 
 if 'visibility === "visible"' not in tabs_js_src:
     errors.append('extension/lib/tabs.js open handler must route `visibility === "visible"` into current window')
@@ -10168,8 +10169,10 @@ import pathlib, re, sys
 errors = []
 
 ext_tabs = pathlib.Path("extension/lib/tabs.js").read_text(encoding="utf-8")
+ext_tabs_win = pathlib.Path("extension/lib/tabs_windows.js").read_text(encoding="utf-8")
 ext_state = pathlib.Path("extension/lib/state.js").read_text(encoding="utf-8")
 browser_tabs = pathlib.Path("src/browser/tabs.rs").read_text(encoding="utf-8")
+browser_tabs_helpers = pathlib.Path("src/browser/tabs_helpers.rs").read_text(encoding="utf-8")
 desktop_val = pathlib.Path("src/desktop/validate.rs").read_text(encoding="utf-8")
 desktop_steps = pathlib.Path("src/desktop/steps.rs").read_text(encoding="utf-8")
 desktop_actions = pathlib.Path("src/desktop/actions.rs").read_text(encoding="utf-8")
@@ -10178,20 +10181,26 @@ sysinfo_tests = pathlib.Path("src/sysinfo_mod_tests.rs").read_text(encoding="utf
 tabs_validate = pathlib.Path("src/browser/tabs_validate.rs").read_text(encoding="utf-8")
 
 # 1. Incognito isolation in findBestNormalWindowId + non-incognito minimized window fallback
-if "if (nonIncognito.length === 0) return null;" not in ext_tabs:
-    errors.append("extension/lib/tabs.js findBestNormalWindowId must return null when only incognito windows exist")
-if "nonIncognito.length > 0 ? nonIncognito : normalWins" in ext_tabs:
-    errors.append("extension/lib/tabs.js must NOT fall back to incognito windows")
-if "incognito: false" not in ext_tabs:
-    errors.append("extension/lib/tabs.js must create an explicit incognito: false window when no normal window exists")
+if "if (nonIncognito.length === 0) return null;" not in ext_tabs_win:
+    errors.append("extension/lib/tabs_windows.js findBestNormalWindowId must return null when only incognito windows exist")
+if "nonIncognito.length > 0 ? nonIncognito : normalWins" in (ext_tabs + ext_tabs_win):
+    errors.append("extension/lib/tabs*.js must NOT fall back to incognito windows")
+if "incognito: false" not in ext_tabs_win:
+    errors.append("extension/lib/tabs_windows.js must create an explicit incognito: false window when no normal window exists")
+if "windowId: win.id" not in ext_tabs_win:
+    errors.append("extension/lib/tabs_windows.js !tab fallback must pass windowId: win.id")
 
 # 2. agentOpenedTabs tracking with strictly ZERO timer-based auto-close
 if "agentOpenedTabs" not in ext_state or "agentOpenedTabs" not in ext_tabs:
     errors.append("agentOpenedTabs tracking missing from extension/lib/state.js or tabs.js")
 for forbidden in ("autoClose", "auto_close", "AUTO_CLOSE", "idleClose", "closeIdleTabs"):
-    if forbidden in ext_tabs or forbidden in ext_state:
+    if forbidden in ext_tabs or forbidden in ext_tabs_win or forbidden in ext_state:
         errors.append(f"forbidden timer-based auto-close symbol `{forbidden}` found in extension")
-for name, src in (("extension/lib/tabs.js", ext_tabs), ("extension/lib/state.js", ext_state)):
+for name, src in (
+    ("extension/lib/tabs.js", ext_tabs),
+    ("extension/lib/tabs_windows.js", ext_tabs_win),
+    ("extension/lib/state.js", ext_state),
+):
     if re.search(r"chrome\.alarms", src):
         errors.append(f"{name} must not schedule chrome.alarms (no timer-based auto-close)")
     if re.search(r"(setTimeout|setInterval)[\s\S]{0,200}tabs\.remove", src):
@@ -10218,13 +10227,19 @@ if "inferred_open" not in tabs_validate or "inferred_nav" not in tabs_validate:
 # 6. Modular LOC ceilings
 sysinfo_loc = len(sysinfo.splitlines())
 ext_tabs_loc = len(ext_tabs.splitlines())
+ext_tabs_win_loc = len(ext_tabs_win.splitlines())
 browser_tabs_loc = len(browser_tabs.splitlines())
+browser_tabs_helpers_loc = len(browser_tabs_helpers.splitlines())
 if sysinfo_loc > 850:
     errors.append(f"src/sysinfo_mod.rs exceeds 850L ceiling ({sysinfo_loc}L)")
 if ext_tabs_loc > 850:
     errors.append(f"extension/lib/tabs.js exceeds 850L ceiling ({ext_tabs_loc}L)")
+if ext_tabs_win_loc > 850:
+    errors.append(f"extension/lib/tabs_windows.js exceeds 850L ceiling ({ext_tabs_win_loc}L)")
 if browser_tabs_loc > 1000:
     errors.append(f"src/browser/tabs.rs exceeds 1000L ceiling ({browser_tabs_loc}L)")
+if browser_tabs_helpers_loc > 1000:
+    errors.append(f"src/browser/tabs_helpers.rs exceeds 1000L ceiling ({browser_tabs_helpers_loc}L)")
 if '#[path = "sysinfo_mod_tests.rs"]' not in sysinfo or not sysinfo_tests.strip():
     errors.append("src/sysinfo_mod.rs must delegate unit tests to src/sysinfo_mod_tests.rs")
 
@@ -10234,7 +10249,7 @@ if errors:
 
 print(
     f"zero-flash + incognito isolation + no-auto-close + CDP/desktop guards verified "
-    f"(tabs.js {ext_tabs_loc}/850L, browser/tabs.rs {browser_tabs_loc}/1000L, sysinfo_mod.rs {sysinfo_loc}/850L)"
+    f"(tabs.js {ext_tabs_loc}/850L, tabs_windows.js {ext_tabs_win_loc}/850L, browser/tabs.rs {browser_tabs_loc}/1000L, tabs_helpers.rs {browser_tabs_helpers_loc}/1000L, sysinfo_mod.rs {sysinfo_loc}/850L)"
 )
 PY
 )"; then
