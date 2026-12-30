@@ -10790,9 +10790,260 @@ else
   fail "156/156: MCP Batch Modular Split & Depth-Bounded Template Scanner check failed"
 fi
 
+# 157. Desktop Frame Fence Modular Split, Depth-Bounded Geometry Parser & Whitespace Title Mode Fallback
+if MODULAR_HARDENING_157_OUT="$(python3 - << 'PY'
+import pathlib, re, sys
+
+ff_path = pathlib.Path("src/desktop/frame_fence.rs")
+parse_path = pathlib.Path("src/desktop/frame_fence_parse.rs")
+tests_path = pathlib.Path("src/desktop/frame_fence_tests.rs")
+
+ff_src = ff_path.read_text(encoding="utf-8") if ff_path.exists() else ""
+parse_src = parse_path.read_text(encoding="utf-8") if parse_path.exists() else ""
+tests_src = tests_path.read_text(encoding="utf-8") if tests_path.exists() else ""
+
+def skip_char_literal(src: str, i: int) -> int:
+    n = len(src)
+    if i >= n or src[i] != "'":
+        return 0
+    if i + 2 < n and src[i + 1] != "\\" and src[i + 1] != "'" and src[i + 2] == "'":
+        return 3
+    if i + 3 < n and src[i + 1] == "\\":
+        esc = src[i + 2]
+        if esc == "x" and i + 5 < n and src[i + 5] == "'" and all(c in "0123456789abcdefABCDEF" for c in src[i + 3 : i + 5]):
+            return 6
+        if esc == "u" and i + 4 < n and src[i + 3] == "{":
+            close = src.find("}", i + 4)
+            if close != -1 and close + 1 < n and src[close + 1] == "'":
+                return close + 2 - i
+        if src[i + 3] == "'":
+            return 4
+    return 0
+
+def strip_rust_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    in_str, esc, block_depth = False, False, 0
+    raw_hashes = None
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if c == "/" and nxt == "*":
+                block_depth += 1
+                i += 2
+            elif c == "*" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                if c == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if raw_hashes is not None:
+            out.append(c)
+            if c == '"' and src[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                out.append("#" * raw_hashes)
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                i += 1
+            continue
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "r" and nxt in ('"', "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                raw_hashes = j - (i + 1)
+                out.append(src[i : j + 1])
+                i = j + 1
+                continue
+        ch_len = skip_char_literal(src, i)
+        if ch_len:
+            out.append(src[i : i + ch_len])
+            i += ch_len
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+        elif c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and nxt == "*":
+            block_depth = 1
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+ff_clean = strip_rust_comments(ff_src)
+parse_clean = strip_rust_comments(parse_src)
+tests_clean = strip_rust_comments(tests_src)
+
+def extract_fn_body(src: str, name: str):
+    m = re.search(
+        rf"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\s+{name}\b",
+        src,
+    )
+    if not m:
+        return None
+    brace = src.find("{", m.end())
+    if brace < 0:
+        return None
+    depth, i, n = 0, brace, len(src)
+    in_str, esc, raw_hashes = False, False, None
+    while i < n:
+        c = src[i]
+        if raw_hashes is not None:
+            if c == '"' and src[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                i += 1
+            continue
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "r" and i + 1 < n and src[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                raw_hashes = j - (i + 1)
+                i = j + 1
+                continue
+        ch_len = skip_char_literal(src, i)
+        if ch_len:
+            i += ch_len
+            continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : i + 1]
+        i += 1
+    return None
+
+errors = []
+
+# 1. Modular split ceilings & full attributed wiring for desktop/frame_fence.rs + frame_fence_parse.rs + frame_fence_tests.rs
+ff_loc = len(ff_src.splitlines())
+parse_loc = len(parse_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if not ff_clean.strip():
+    errors.append("src/desktop/frame_fence.rs is missing or empty")
+if ff_loc > 480:
+    errors.append(f"src/desktop/frame_fence.rs exceeds 480L ceiling ({ff_loc}L)")
+if not re.search(r'#\[path\s*=\s*"frame_fence_parse\.rs"\]\s*mod\s+frame_fence_parse\s*;', ff_clean) or not parse_clean.strip():
+    errors.append('src/desktop/frame_fence.rs must declare `#[path = "frame_fence_parse.rs"] mod frame_fence_parse;`')
+if not re.search(r'#\[cfg\(test\)\]\s*#\[path\s*=\s*"frame_fence_tests\.rs"\]\s*mod\s+tests\s*;', ff_clean) or not tests_clean.strip():
+    errors.append('src/desktop/frame_fence.rs must declare `#[cfg(test)] #[path = "frame_fence_tests.rs"] mod tests;`')
+if parse_loc > 420:
+    errors.append(f"src/desktop/frame_fence_parse.rs exceeds 420L ceiling ({parse_loc}L)")
+if tests_loc > 280:
+    errors.append(f"src/desktop/frame_fence_tests.rs exceeds 280L ceiling ({tests_loc}L)")
+
+for sig in (
+    "fn extract_geometry_from_json",
+    "fn extract_geometry_from_json_depth",
+    "fn parse_geometry_from_text",
+    "fn select_target_window_signature",
+    "fn extract_frame_signature",
+):
+    if sig not in parse_clean:
+        errors.append(f"src/desktop/frame_fence_parse.rs missing extracted helper `{sig}`")
+
+# 2. extract_geometry_from_json must be depth-bounded by MAX_GEOMETRY_JSON_DEPTH and visit-budgeted
+outer_body = extract_fn_body(parse_clean, "extract_geometry_from_json")
+inner_body = extract_fn_body(parse_clean, "extract_geometry_from_json_depth")
+if (
+    not outer_body
+    or not re.search(r"extract_geometry_from_json_depth\(\s*[^,]+,\s*0\b", outer_body)
+    or "extract_geometry_from_json(" in outer_body
+):
+    errors.append("extract_geometry_from_json must delegate directly to extract_geometry_from_json_depth(..., 0, ...)")
+if not inner_body or "extract_geometry_from_json(" in inner_body:
+    errors.append("extract_geometry_from_json_depth must not re-enter extract_geometry_from_json(")
+if not inner_body or not re.search(r"\bif\s+depth\s*>=\s*MAX_GEOMETRY_JSON_DEPTH\b", inner_body):
+    errors.append("extract_geometry_from_json_depth must enforce `if depth >= MAX_GEOMETRY_JSON_DEPTH`")
+if not inner_body or "MAX_GEOMETRY_JSON_VISITS" not in inner_body:
+    errors.append("extract_geometry_from_json_depth must enforce MAX_GEOMETRY_JSON_VISITS")
+recursive_calls = re.findall(r"extract_geometry_from_json_depth\(([^)]*)\)", inner_body or "")
+if not recursive_calls:
+    errors.append("extract_geometry_from_json_depth must recursively call extract_geometry_from_json_depth(...)")
+else:
+    for call_args in recursive_calls:
+        parts = [p.strip() for p in call_args.split(",")]
+        if len(parts) < 2 or not re.fullmatch(r"depth\s*\+\s*1|depth\.saturating_add\(\s*1\s*\)", parts[1]):
+            errors.append(
+                f"recursive extract_geometry_from_json_depth call must pass `depth + 1` or `depth.saturating_add(1)`, got: ({call_args})"
+            )
+
+# 3. compute_frame_id must track non-empty normalized title and hash mode when title is empty/whitespace-only
+compute_body = extract_fn_body(ff_clean, "compute_frame_id")
+if not compute_body or "sig.title.is_none()" in compute_body:
+    errors.append("compute_frame_id must track non-empty normalized title instead of checking `sig.title.is_none()`")
+if not compute_body or not re.search(r"\bhas_title\s*=\s*true\b", compute_body):
+    errors.append("compute_frame_id must set `has_title = true` only for non-empty normalized titles")
+if not compute_body or not re.search(
+    r"sig\.window_id\.is_none\(\)\s*&&\s*sig\.pid\.is_none\(\)\s*&&\s*!has_title\s*&&\s*sig\.geometry\.is_none\(\)",
+    compute_body,
+):
+    errors.append("compute_frame_id must guard mode fallback on `sig.window_id.is_none() && sig.pid.is_none() && !has_title && sig.geometry.is_none()`")
+if not compute_body or not re.search(r'fnv1a_field\(\s*h\s*,\s*"mode"\s*,\s*&sig\.mode\s*\)', compute_body):
+    errors.append('compute_frame_id must call `fnv1a_field(h, "mode", &sig.mode)` on fallback')
+
+# 4. Non-ignored regression tests in frame_fence_tests.rs (full preceding attribute block check)
+for test_fn in (
+    "extract_geometry_from_json_respects_max_depth",
+    "extract_geometry_from_json_respects_visit_budget",
+    "compute_frame_id_hashes_mode_when_title_is_whitespace_only",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n)+)\s*fn\s+{test_fn}\b", tests_clean)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/desktop/frame_fence_tests.rs missing non-ignored `#[test] fn {test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"desktop/frame_fence split + depth-bounded geometry parser + whitespace title mode fallback verified "
+    f"(frame_fence.rs {ff_loc}/480L, frame_fence_parse.rs {parse_loc}/420L, frame_fence_tests.rs {tests_loc}/280L)"
+)
+PY
+)"; then
+  pass "157/157: Desktop Frame Fence Modular Split, Depth-Bounded Geometry Parser & Whitespace Title Fallback ($MODULAR_HARDENING_157_OUT)"
+else
+  fail "157/157: Desktop Frame Fence Modular Split, Depth-Bounded Geometry Parser & Whitespace Title Fallback check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 156 guardrails PASSED."
+echo "All 157 guardrails PASSED."
 
