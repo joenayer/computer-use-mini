@@ -282,6 +282,7 @@ CEILINGS = {
     "src/mcp.rs": 900,
     "src/guard.rs": 620,
     "src/browser/act_steps.rs": 640,
+    "src/fs_ops/edit.rs": 340,
 }
 
 violations = []
@@ -11508,9 +11509,266 @@ else
   fail "159/159: Act Steps Modular Split, Micro-Delta Clamp & Frame-Ref Validation check failed"
 fi
 
+# -----------------------------------------------------------------------------
+# 160. fs_edit Modular Split, Canonical Path Coalescing & Hint Bounds (Slice 160)
+# -----------------------------------------------------------------------------
+if MODULAR_HARDENING_160_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+edit_path = pathlib.Path("src/fs_ops/edit.rs")
+hints_path = pathlib.Path("src/fs_ops/edit_hints.rs")
+tests_path = pathlib.Path("src/fs_ops/edit_tests.rs")
+
+errors = []
+for p in (edit_path, hints_path, tests_path):
+    if not p.is_file():
+        errors.append(f"missing required file: {p.as_posix()}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+edit_src = edit_path.read_text(encoding="utf-8")
+hints_src = hints_path.read_text(encoding="utf-8")
+tests_src = tests_path.read_text(encoding="utf-8")
+
+edit_loc = len(edit_src.splitlines())
+hints_loc = len(hints_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if edit_loc > 340:
+    errors.append(f"src/fs_ops/edit.rs is {edit_loc} lines (limit 340)")
+if hints_loc > 240:
+    errors.append(f"src/fs_ops/edit_hints.rs is {hints_loc} lines (limit 240)")
+if tests_loc > 600:
+    errors.append(f"src/fs_ops/edit_tests.rs is {tests_loc} lines (limit 600)")
+
+def strip_rust_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '/' and i + 1 < n and src[i + 1] == '/':
+            i += 2
+            while i < n and src[i] != '\n':
+                i += 1
+        elif ch == '/' and i + 1 < n and src[i + 1] == '*':
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == '/' and i + 1 < n and src[i + 1] == '*':
+                    depth += 1
+                    i += 2
+                elif src[i] == '*' and i + 1 < n and src[i + 1] == '/':
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == '\n':
+                        out.append('\n')
+                    i += 1
+        elif ch in ('r', 'b') and (
+            (ch == 'r' and i + 1 < n and src[i + 1] in ('"', '#'))
+            or (ch == 'b' and i + 2 < n and src[i + 1] == 'r' and src[i + 2] in ('"', '#'))
+        ):
+            start = i
+            j = i + (2 if ch == 'b' else 1)
+            hashes = 0
+            while j < n and src[j] == '#':
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_seq = '"' + ('#' * hashes)
+                end_idx = src.find(end_seq, j)
+                if end_idx != -1:
+                    out.append(src[start:end_idx + len(end_seq)])
+                    i = end_idx + len(end_seq)
+                    continue
+            out.append(ch)
+            i += 1
+        elif ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if src[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append(src[start:i])
+        elif ch == "'":
+            if i + 2 < n and src[i + 1] == '\\':
+                j = i + 2
+                if j < n and src[j] == 'u' and j + 1 < n and src[j + 1] == '{':
+                    end_b = src.find('}', j + 2)
+                    if end_b != -1 and end_b + 1 < n and src[end_b + 1] == "'":
+                        out.append(src[i:end_b + 2])
+                        i = end_b + 2
+                        continue
+                elif j < n and src[j] == 'x' and j + 3 < n and src[j + 3] == "'":
+                    out.append(src[i:j + 4])
+                    i = j + 4
+                    continue
+                elif j + 1 < n and src[j + 1] == "'":
+                    out.append(src[i:j + 2])
+                    i = j + 2
+                    continue
+            elif i + 2 < n and src[i + 1] != "'" and src[i + 2] == "'":
+                out.append(src[i:i + 3])
+                i += 3
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+def extract_fn_body(clean_src: str, fn_name: str):
+    m = re.search(rf"\bfn\s+{re.escape(fn_name)}\b", clean_src)
+    if not m:
+        return None
+    i = clean_src.find('{', m.end())
+    if i < 0:
+        return None
+    depth, start, n = 0, i, len(clean_src)
+    while i < n:
+        ch = clean_src[i]
+        if ch in ('r', 'b') and (
+            (ch == 'r' and i + 1 < n and clean_src[i + 1] in ('"', '#'))
+            or (ch == 'b' and i + 2 < n and clean_src[i + 1] == 'r' and clean_src[i + 2] in ('"', '#'))
+        ):
+            j = i + (2 if ch == 'b' else 1)
+            hashes = 0
+            while j < n and clean_src[j] == '#':
+                hashes += 1
+                j += 1
+            if j < n and clean_src[j] == '"':
+                j += 1
+                end_seq = '"' + ('#' * hashes)
+                end_idx = clean_src.find(end_seq, j)
+                if end_idx != -1:
+                    i = end_idx + len(end_seq)
+                    continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if clean_src[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if clean_src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 2 < n and clean_src[i + 1] == '\\':
+                j = i + 2
+                if j < n and clean_src[j] == 'u' and j + 1 < n and clean_src[j + 1] == '{':
+                    end_b = clean_src.find('}', j + 2)
+                    if end_b != -1 and end_b + 1 < n and clean_src[end_b + 1] == "'":
+                        i = end_b + 2
+                        continue
+                elif j < n and clean_src[j] == 'x' and j + 3 < n and clean_src[j + 3] == "'":
+                    i = j + 4
+                    continue
+                elif j + 1 < n and clean_src[j + 1] == "'":
+                    i = j + 2
+                    continue
+            elif i + 2 < n and clean_src[i + 1] != "'" and clean_src[i + 2] == "'":
+                i += 3
+                continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return clean_src[start:i + 1]
+        i += 1
+    return None
+
+edit_clean = strip_rust_comments(edit_src)
+hints_clean = strip_rust_comments(hints_src)
+tests_clean = strip_rust_comments(tests_src)
+
+FORBIDDEN = [
+    (r"\bunsafe\b", "unsafe"),
+    (r"#!?\[\s*allow\s*\(", "#[allow(...)] / #![allow(...)]"),
+    (r"\.unwrap\s*\(\s*\)", ".unwrap()"),
+    (r"\.expect\s*\(", ".expect(...)"),
+    (r"\b(?:std::panic::)?panic(?:_any)?!\s*\(", "panic!"),
+    (r"\btodo!\s*\(", "todo!"),
+    (r"\bunimplemented!\s*\(", "unimplemented!"),
+    (r"\bunreachable!\s*\(", "unreachable!"),
+    (r"\bdbg!\s*\(", "dbg!"),
+]
+for label, clean in (("src/fs_ops/edit.rs", edit_clean), ("src/fs_ops/edit_hints.rs", hints_clean)):
+    for pat, desc in FORBIDDEN:
+        if re.search(pat, clean):
+            errors.append(f"{label} contains forbidden `{desc}`")
+
+# 1. Modular wiring in src/fs_ops/edit.rs
+if '#[path = "edit_hints.rs"]' not in edit_clean or "mod hints;" not in edit_clean:
+    errors.append('src/fs_ops/edit.rs must wire `#[path = "edit_hints.rs"] mod hints;`')
+if '#[path = "edit_tests.rs"]' not in edit_clean or "mod tests;" not in edit_clean:
+    errors.append('src/fs_ops/edit.rs must wire `#[cfg(test)] #[path = "edit_tests.rs"] mod tests;`')
+
+# 2. fs_edit must canonicalize target paths, re-run path guard on canonical path, and stage by canonical path
+edit_body = extract_fn_body(edit_clean, "fs_edit")
+if not edit_body:
+    errors.append("src/fs_ops/edit.rs missing `fn fs_edit`")
+else:
+    if "fs::canonicalize(&p)" not in edit_body:
+        errors.append("fs_edit must canonicalize target paths via `fs::canonicalize(&p)`")
+    if "guard::check_path_guard(&canon.to_string_lossy(), confirm)" not in edit_body:
+        errors.append("fs_edit must re-check `guard::check_path_guard(&canon.to_string_lossy(), confirm)` on canonicalized paths")
+    if "fs::metadata(&canon)" not in edit_body or "resolved_ops.push((canon," not in edit_body:
+        errors.append("fs_edit must stat and stage edits by canonicalized path (`fs::metadata(&canon)` + `resolved_ops.push((canon, ...)`)")
+
+# 3. clamp_snippet must guard max_chars <= 3 and closest_line_hint must bound fuzzy char-diff
+clamp_body = extract_fn_body(hints_clean, "clamp_snippet")
+if not clamp_body:
+    errors.append("src/fs_ops/edit_hints.rs missing `fn clamp_snippet`")
+else:
+    if not re.search(r"if\s+max_chars\s*<=\s*3\s*\{", clamp_body):
+        errors.append("clamp_snippet must guard `if max_chars <= 3` so small limits never overflow with `...`")
+
+hint_body = extract_fn_body(hints_clean, "closest_line_hint")
+if not hint_body:
+    errors.append("src/fs_ops/edit_hints.rs missing `fn closest_line_hint`")
+else:
+    for sym in ("MAX_FUZZY_LINE_CHARS", "MAX_FUZZY_SCAN_LINES"):
+        if sym not in hint_body:
+            errors.append(f"closest_line_hint must bound fuzzy TextDiff::from_chars with `{sym}`")
+
+# 4. Non-ignored regression tests in src/fs_ops/edit_tests.rs
+for test_fn, attr_needle in (
+    ("fs_edit_coalesces_aliased_paths_in_multi_edit_batch", "#[tokio::test]"),
+    ("clamp_snippet_never_exceeds_max_chars_for_small_limits", "#[test]"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", tests_clean)
+    attrs = m.group(1) if m else ""
+    if not m or attr_needle not in attrs or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/fs_ops/edit_tests.rs missing non-ignored `{attr_needle}` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"fs_edit/edit_hints/edit_tests split + canonical coalescing + hint bounds verified "
+    f"(edit.rs {edit_loc}/340L, edit_hints.rs {hints_loc}/240L, edit_tests.rs {tests_loc}/600L)"
+)
+PY
+)"; then
+  pass "160/160: fs_edit Modular Split, Canonical Path Coalescing & Hint Bounds ($MODULAR_HARDENING_160_OUT)"
+else
+  fail "160/160: fs_edit Modular Split, Canonical Path Coalescing & Hint Bounds check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 159 guardrails PASSED."
+echo "All 160 guardrails PASSED."
 
