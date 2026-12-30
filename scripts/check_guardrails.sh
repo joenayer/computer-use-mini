@@ -11,18 +11,20 @@ pass() { printf '[PASS] %s\n' "$1"; }
 fail() { printf '[FAIL] %s\n' "$1" >&2; FAIL=1; }
 
 # -----------------------------------------------------------------------------
-# 1. Woodpecker CI for PR/Linux; only release-windows.yml allowed in .github/workflows/
+# 1. GitHub Actions CI only: allowlist .github/workflows/{ci.yml,release-windows.yml}
 # -----------------------------------------------------------------------------
 EXTRA_GHA=""
 if [ -d .github/workflows ]; then
-  EXTRA_GHA="$(find .github/workflows -maxdepth 2 -type f ! -name 'release-windows.yml' | sort)"
+  EXTRA_GHA="$(find .github/workflows -maxdepth 2 \( -type f -o -type l \) ! -path '.github/workflows/ci.yml' ! -path '.github/workflows/release-windows.yml' | sort)"
 fi
 if [ -n "$EXTRA_GHA" ]; then
-  fail "1/45: unexpected workflow(s) under .github/workflows/ (only release-windows.yml is permitted for Windows Authenticode signing): $EXTRA_GHA"
-elif [ ! -f .woodpecker/ci.yml ]; then
-  fail "1/45: .woodpecker/ci.yml is missing"
+  fail "1/45: unexpected workflow(s) under .github/workflows/ (only ci.yml and release-windows.yml are permitted): $EXTRA_GHA"
+elif [ ! -f .github/workflows/ci.yml ]; then
+  fail "1/45: .github/workflows/ci.yml is missing"
+elif [ ! -f .github/workflows/release-windows.yml ]; then
+  fail "1/45: .github/workflows/release-windows.yml is missing"
 else
-  pass "1/45: Woodpecker CI (.woodpecker/ci.yml) present and .github/workflows/ limited to release-windows.yml"
+  pass "1/45: GitHub Actions workflows allowlisted (.github/workflows/ci.yml + release-windows.yml)"
 fi
 
 # -----------------------------------------------------------------------------
@@ -12249,9 +12251,273 @@ else
   fail "162/162: mcp.rs Modular Split, Nested Error Objects & MCP structuredContent Extraction check failed"
 fi
 
+# 163/163: GitHub Actions PR & Push CI Workflow Integrity (.github/workflows/ci.yml)
+if CI_WORKFLOW_163_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+wf = pathlib.Path(".github/workflows/ci.yml")
+if not wf.is_file():
+    print("missing .github/workflows/ci.yml", file=sys.stderr)
+    sys.exit(1)
+
+raw = wf.read_text(encoding="utf-8")
+errors = []
+
+try:
+    import yaml  # type: ignore
+    doc = yaml.safe_load(raw)
+    if not isinstance(doc, dict):
+        errors.append(".github/workflows/ci.yml did not parse as a YAML mapping")
+        doc = None
+except ImportError:
+    doc = None
+except Exception as exc:
+    errors.append(f".github/workflows/ci.yml invalid YAML: {exc}")
+    doc = None
+
+def strip_hash_comments(text: str) -> str:
+    out_lines = []
+    for line in text.splitlines():
+        in_sq = False
+        in_dq = False
+        escaped = False
+        buf = []
+        for idx, ch in enumerate(line):
+            if in_dq:
+                buf.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_dq = False
+            elif in_sq:
+                buf.append(ch)
+                if ch == "'":
+                    in_sq = False
+            else:
+                if ch == '"':
+                    in_dq = True
+                    buf.append(ch)
+                elif ch == "'":
+                    in_sq = True
+                    buf.append(ch)
+                elif ch == "#" and (idx == 0 or line[idx - 1].isspace()):
+                    break
+                else:
+                    buf.append(ch)
+        out_lines.append("".join(buf).rstrip())
+    return "\n".join(out_lines)
+
+def strip_run_blocks(yaml_text: str) -> str:
+    out = []
+    block_indent = None
+    for line in yaml_text.splitlines():
+        if block_indent is not None:
+            if not line.strip():
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent > block_indent:
+                continue
+            block_indent = None
+        if re.match(r"^\s*-?\s*run:\s*[|>][+-]?\s*$", line):
+            block_indent = len(line) - len(line.lstrip(" "))
+            continue
+        if re.match(r"^\s*-?\s*run:\s*\S", line):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+def is_disabled_if(val) -> bool:
+    if val is False:
+        return True
+    if isinstance(val, str):
+        return bool(re.match(r"^\s*(?:\$\{\{\s*)?false(?:\s*\}\})?\s*$", val, re.IGNORECASE))
+    return False
+
+clean = strip_hash_comments(raw)
+non_run_clean = strip_run_blocks(clean)
+
+# 1. Triggers: pull_request + push targeting main (no branches-ignore/paths-ignore bypass)
+if doc is not None:
+    on_cfg = doc.get("on", doc.get(True))
+    if not isinstance(on_cfg, dict):
+        errors.append("ci.yml must define mapping `on:` with `pull_request` and `push`")
+    else:
+        for ev in ("pull_request", "push"):
+            if ev not in on_cfg:
+                errors.append(f"ci.yml `on:` missing `{ev}` trigger")
+            else:
+                ev_cfg = on_cfg.get(ev)
+                if isinstance(ev_cfg, dict):
+                    if "branches" in ev_cfg:
+                        branches = ev_cfg.get("branches")
+                        if not isinstance(branches, list) or "main" not in branches:
+                            errors.append(f"ci.yml `on.{ev}.branches` must be a list including `main`")
+                    b_ign = ev_cfg.get("branches-ignore")
+                    if (isinstance(b_ign, list) and "main" in b_ign) or b_ign == "main":
+                        errors.append(f"ci.yml `on.{ev}.branches-ignore` must not ignore `main`")
+                    p_ign = ev_cfg.get("paths-ignore")
+                    if isinstance(p_ign, list) and any(p in ("**", "*") for p in p_ign):
+                        errors.append(f"ci.yml `on.{ev}.paths-ignore` must not ignore all paths")
+else:
+    if not re.search(r"(?m)^on:\s*$", non_run_clean):
+        errors.append("ci.yml missing top-level `on:`")
+    if not re.search(r"(?m)^\s{2}pull_request:", non_run_clean):
+        errors.append("ci.yml `on:` missing `pull_request`")
+    if not re.search(r"(?m)^\s{2}push:", non_run_clean):
+        errors.append("ci.yml `on:` missing `push`")
+    if re.search(r"(?m)^\s+branches-ignore:[^\n]*\bmain\b", non_run_clean):
+        errors.append("ci.yml must not ignore `main` via `branches-ignore`")
+    if re.search(r"(?m)^\s+paths-ignore:[^\n]*\*\*", non_run_clean):
+        errors.append("ci.yml must not ignore all paths via `paths-ignore`")
+
+# 2. Least-privilege permissions, job timeouts & no disabled/silenced jobs
+if doc is not None:
+    top_perms = doc.get("permissions")
+    if top_perms not in ({}, {"contents": "read"}):
+        errors.append(f"ci.yml top-level permissions must be `{{}}` or `{{'contents': 'read'}}`, got {top_perms!r}")
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        errors.append("ci.yml must define at least one job")
+        jobs = {}
+    for jname, jcfg in jobs.items():
+        if not isinstance(jcfg, dict):
+            errors.append(f"ci.yml job `{jname}` must be a mapping")
+            continue
+        jperms = jcfg.get("permissions")
+        if jperms is not None and jperms not in ({}, {"contents": "read"}):
+            errors.append(f"ci.yml job `{jname}` permissions must be read-only (`contents: read`), got {jperms!r}")
+        tm = jcfg.get("timeout-minutes")
+        if isinstance(tm, bool) or not isinstance(tm, int) or tm <= 0:
+            errors.append(f"ci.yml job `{jname}` must set positive integer `timeout-minutes`")
+        if is_disabled_if(jcfg.get("if")):
+            errors.append(f"ci.yml job `{jname}` must not be disabled via `if: false`")
+        if jcfg.get("continue-on-error") is True:
+            errors.append(f"ci.yml job `{jname}` must not set `continue-on-error: true`")
+else:
+    if not re.search(r"(?m)^permissions:\s*(\{\s*\}|\{\s*contents\s*:\s*read\s*\}|\n\s+contents:\s*read\s*$)", non_run_clean):
+        errors.append("ci.yml must declare top-level least-privilege `permissions: {}` or `permissions: contents: read`")
+    if re.search(r"(?im)\bpermissions\s*:\s*\{[^}]*:\s*write\b", non_run_clean) or re.search(
+        r"(?im)^\s*[a-z0-9_-]+\s*:\s*write\b|\bwrite-all\b", non_run_clean
+    ):
+        errors.append("ci.yml must not grant any write or write-all permissions")
+    jobs_m = re.search(r"(?m)^jobs:\s*\n(.*)", non_run_clean, re.DOTALL)
+    jobs_sec = jobs_m.group(1) if jobs_m else ""
+    job_count = len(re.findall(r"(?m)^  [A-Za-z0-9_-]+:\s*$", jobs_sec))
+    tm_count = len(re.findall(r"(?m)^    timeout-minutes:\s*[1-9][0-9]*\s*$", jobs_sec))
+    if job_count == 0 or tm_count < job_count:
+        errors.append(f"ci.yml every job must set positive `timeout-minutes` (jobs={job_count}, timeouts={tm_count})")
+    if re.search(r"(?im)^\s*if:\s*(?:\$\{\{\s*)?false(?:\s*\}\})?\s*$", non_run_clean):
+        errors.append("ci.yml must not disable jobs/steps via `if: false`")
+    if re.search(r"(?im)^\s*continue-on-error:\s*true\s*$", non_run_clean):
+        errors.append("ci.yml must not silence gates via `continue-on-error: true`")
+
+# 3. Concurrency cancellation (must not be `cancel-in-progress: false`)
+if doc is not None:
+    conc = doc.get("concurrency")
+    if not isinstance(conc, dict):
+        errors.append("ci.yml must define top-level `concurrency:` mapping")
+    else:
+        grp = conc.get("group")
+        cip = conc.get("cancel-in-progress")
+        if not isinstance(grp, str) or not grp.strip():
+            errors.append("ci.yml `concurrency.group` must be a non-empty string")
+        cip_ok = (cip is True) or (isinstance(cip, str) and bool(re.match(r"^\s*\$\{\{.+\}\}\s*$", cip)))
+        if not cip_ok:
+            errors.append(f"ci.yml `concurrency.cancel-in-progress` must be `true` or an expression, got {cip!r}")
+else:
+    if not re.search(r"(?m)^concurrency:\s*(?:$|\{)", non_run_clean):
+        errors.append("ci.yml must define top-level `concurrency:`")
+    if not re.search(r"(?m)\bgroup:\s*\S+", non_run_clean):
+        errors.append("ci.yml `concurrency` must define `group:`")
+    if not re.search(r"(?im)\bcancel-in-progress:\s*(?:true|\$\{\{[^}]+\}\})", non_run_clean):
+        errors.append("ci.yml `concurrency.cancel-in-progress` must be `true` or a `${{ ... }}` expression")
+
+# 4. Every `uses:` action pinned to a full 40-hex commit SHA + checkout persist-credentials: false
+uses_matches = []
+if doc is not None and isinstance(doc.get("jobs"), dict):
+    for jname, jcfg in doc["jobs"].items():
+        if not isinstance(jcfg, dict):
+            continue
+        if isinstance(jcfg.get("uses"), str):
+            uses_matches.append(jcfg["uses"])
+        for step in (jcfg.get("steps") or []):
+            if not isinstance(step, dict):
+                continue
+            if is_disabled_if(step.get("if")):
+                errors.append(f"ci.yml job `{jname}` has a step disabled via `if: false`")
+            if step.get("continue-on-error") is True:
+                errors.append(f"ci.yml job `{jname}` has a step with `continue-on-error: true`")
+            u = step.get("uses")
+            if isinstance(u, str):
+                uses_matches.append(u)
+                if u.startswith("actions/checkout@"):
+                    step_with = step.get("with") or {}
+                    if not isinstance(step_with, dict) or step_with.get("persist-credentials") is not False:
+                        errors.append(f"ci.yml job `{jname}` actions/checkout must set `persist-credentials: false`")
+else:
+    uses_matches = re.findall(r"(?m)^\s*-?\s*uses:\s*([^\s,}]+)", non_run_clean)
+
+if not uses_matches:
+    errors.append("ci.yml must contain `uses:` steps")
+sha_pin_re = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$")
+for ref in uses_matches:
+    if not sha_pin_re.match(ref):
+        errors.append(f"ci.yml action `{ref}` is not pinned to a 40-hex commit SHA")
+
+for required_action in ("actions/checkout@", "dtolnay/rust-toolchain@", "Swatinem/rust-cache@", "actions/setup-node@"):
+    if not any(u.startswith(required_action) for u in uses_matches):
+        errors.append(f"ci.yml missing SHA-pinned `{required_action}<sha>`")
+
+# 5. All 5 required gates wired in actual non-comment, non-swallowed commands
+run_lines = []
+if doc is not None and isinstance(doc.get("jobs"), dict):
+    for jcfg in doc["jobs"].values():
+        if not isinstance(jcfg, dict):
+            continue
+        for step in (jcfg.get("steps") or []):
+            if isinstance(step, dict) and isinstance(step.get("run"), str):
+                run_lines.extend(strip_hash_comments(step["run"]).splitlines())
+else:
+    run_lines = clean.splitlines()
+
+required_cmds = [
+    (r"\bcargo\s+fmt\b[^\n]*--check\b", "cargo fmt --check"),
+    (r"\bcargo\s+clippy\b[^\n]*-D\s+warnings\b", "cargo clippy ... -- -D warnings"),
+    (r"\bcargo\s+test\b", "cargo test"),
+    (r"(?:\bmake\s+test-ext\b|\bnode\s+tests/ext_unit_tests\.mjs\b)", "Chrome extension unit tests"),
+    (r"\bscripts/check_guardrails\.sh\b", "scripts/check_guardrails.sh"),
+]
+for pat, label in required_cmds:
+    valid_hit = False
+    for line in run_lines:
+        s = line.strip()
+        if not s or re.match(r"^(?:echo|printf)\b", s):
+            continue
+        if re.search(pat, s):
+            if re.search(r"\|\|\s*(?:true\b|:\s*$)", s):
+                errors.append(f"ci.yml gate `{label}` must not swallow failures with `|| true`")
+            else:
+                valid_hit = True
+    if not valid_hit:
+        errors.append(f"ci.yml missing required CI gate: {label}")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f".github/workflows/ci.yml verified ({len(uses_matches)} SHA-pinned actions, least-privilege permissions, concurrency, 5/5 gates)")
+PY
+)"; then
+  pass "163/163: GitHub Actions PR & Push CI Workflow Integrity ($CI_WORKFLOW_163_OUT)"
+else
+  fail "163/163: GitHub Actions PR & Push CI Workflow Integrity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 162 guardrails PASSED."
+echo "All 163 guardrails PASSED."
 
