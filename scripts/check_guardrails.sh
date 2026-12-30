@@ -2027,6 +2027,7 @@ errors = []
 cli_rs = pathlib.Path("src/cli.rs").read_text(encoding="utf-8")
 dispatch_rs = pathlib.Path("src/cli_dispatch.rs").read_text(encoding="utf-8")
 write_rs = pathlib.Path("src/cli_mcp_write.rs").read_text(encoding="utf-8")
+inspect_rs = pathlib.Path("src/cli_mcp_inspect.rs").read_text(encoding="utf-8")
 
 for needle in ("ClaudeCode", "claude-code", "parse_connect_args", "ConnectAction", "ConnectAction::List", "config_section_key"):
     if needle not in cli_rs:
@@ -2034,9 +2035,12 @@ for needle in ("ClaudeCode", "claude-code", "parse_connect_args", "ConnectAction
 for needle in ('"connect" | "--connect" | "disconnect" | "--disconnect"', "rollback_mcp_config_write", "remove_mcp_config_entry", "inspect_all_clients", "format_connect_list_json", "format_connect_list_table"):
     if needle not in dispatch_rs:
         errors.append(f"src/cli_dispatch.rs missing connect dispatch invariant: {needle}")
-for needle in ("rollback_mcp_config_write", "remove_mcp_config_entry", "inspect_regular_or_missing", "is_symlink", ".claude.json", "inspect_client_config", "inspect_all_clients", "format_connect_list_json", "format_connect_list_table", "sanitize_inspect_io_error"):
+for needle in ("rollback_mcp_config_write", "remove_mcp_config_entry", "inspect_regular_or_missing", "is_symlink", ".claude.json"):
     if needle not in write_rs:
         errors.append(f"src/cli_mcp_write.rs missing safe-write/rollback invariant: {needle}")
+for needle in ("inspect_client_config", "inspect_all_clients", "format_connect_list_json", "format_connect_list_table", "sanitize_inspect_io_error"):
+    if needle not in inspect_rs:
+        errors.append(f"src/cli_mcp_inspect.rs missing connect inspection invariant: {needle}")
 
 if errors:
     print("\n".join(errors), file=sys.stderr)
@@ -10258,9 +10262,150 @@ else
   fail "152/152: Zero-Flash Background Tabs, Incognito Isolation, Agent Tab Hygiene & Browser Desktop Guard check failed"
 fi
 
+
+if MODULAR_HARDENING_153_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+tabs_win_raw = pathlib.Path("extension/lib/tabs_windows.js").read_text(encoding="utf-8")
+transport = pathlib.Path("src/browser/transport.rs").read_text(encoding="utf-8")
+transport_tests_path = pathlib.Path("src/browser/transport_tests.rs")
+cli_write = pathlib.Path("src/cli_mcp_write.rs").read_text(encoding="utf-8")
+cli_inspect_path = pathlib.Path("src/cli_mcp_inspect.rs")
+win_select = pathlib.Path("src/desktop/window_select.rs").read_text(encoding="utf-8")
+win_select_tests_path = pathlib.Path("src/desktop/window_select_tests.rs")
+
+errors = []
+
+# Strip JS line and block comments so comments cannot satisfy or inflate assertions
+tabs_win = re.sub(r"/\*.*?\*/", "", tabs_win_raw, flags=re.DOTALL)
+tabs_win = re.sub(r"//[^\n]*", "", tabs_win)
+
+def extract_js_fn(src, name):
+    m = re.search(rf"(?:async\s+)?function\s+{re.escape(name)}\s*\([^)]*\)\s*\{{", src)
+    if not m:
+        return None
+    i = m.end() - 1
+    depth = 0
+    for j in range(i, len(src)):
+        ch = src[j]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[m.start():j + 1]
+    return None
+
+def extract_balanced_calls(src, prefix):
+    calls = []
+    pos = 0
+    while True:
+        idx = src.find(prefix, pos)
+        if idx < 0:
+            break
+        open_idx = idx + len(prefix) - 1
+        depth = 0
+        end_idx = None
+        for j in range(open_idx, len(src)):
+            ch = src[j]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end_idx = j + 1
+                    break
+        if end_idx is None:
+            errors.append(f"unbalanced call for `{prefix}` in extension/lib/tabs_windows.js")
+            break
+        calls.append(src[idx:end_idx])
+        pos = end_idx
+    return calls
+
+# 1a. Every chrome.windows.create(...) call in tabs_windows.js must explicitly pass incognito: false
+win_create_calls = extract_balanced_calls(tabs_win, "chrome.windows.create(")
+if len(win_create_calls) < 4:
+    errors.append(f"extension/lib/tabs_windows.js expected >=4 chrome.windows.create() calls, found {len(win_create_calls)}")
+for idx, call_src in enumerate(win_create_calls, start=1):
+    if not re.search(r"\bincognito\s*:\s*false\b", call_src):
+        errors.append(f"extension/lib/tabs_windows.js chrome.windows.create() call #{idx} missing explicit `incognito: false`")
+
+# 1b. Per-function fail-closed & logIgnored observability invariants
+fn_find = extract_js_fn(tabs_win, "findBestNormalWindowId")
+if not fn_find:
+    errors.append("extension/lib/tabs_windows.js missing `findBestNormalWindowId`")
+elif not re.search(r"catch\s*\([^)]*\)\s*\{[^}]*logIgnored\(\"tabs\.findBestNormalWindow\"[^}]*return\s+null", fn_find, re.DOTALL):
+    errors.append("findBestNormalWindowId catch block must call logIgnored(\"tabs.findBestNormalWindow\", ...) and fail closed with `return null`")
+
+fn_ensure = extract_js_fn(tabs_win, "ensureAgentWindow")
+if not fn_ensure:
+    errors.append("extension/lib/tabs_windows.js missing `ensureAgentWindow`")
+elif not re.search(r"catch\s*\([^)]*\)\s*\{[^}]*logIgnored\(\"tabs\.ensureAgentWindowMinimized\"", fn_ensure, re.DOTALL):
+    errors.append("ensureAgentWindow catch block must call logIgnored(\"tabs.ensureAgentWindowMinimized\", ...)")
+
+fn_open = extract_js_fn(tabs_win, "openTabInNormalOrNewWindow")
+if not fn_open:
+    errors.append("extension/lib/tabs_windows.js missing `openTabInNormalOrNewWindow`")
+else:
+    if not re.search(r"await\s+chrome\.tabs\.query\s*\(\s*\{\s*windowId\s*:\s*win\.id\s*\}\s*\)", fn_open):
+        errors.append("openTabInNormalOrNewWindow must await chrome.tabs.query({ windowId: win.id }) before creating fallback tab")
+    if not re.search(r"catch\s*\([^)]*\)\s*\{[^}]*logIgnored\(\"tabs\.queryNewWindow\"", fn_open, re.DOTALL):
+        errors.append("openTabInNormalOrNewWindow catch block must call logIgnored(\"tabs.queryNewWindow\", ...)")
+
+# 2. Modular LOC ceilings on BOTH parent files and extracted sibling modules
+transport_loc = len(transport.splitlines())
+cli_write_loc = len(cli_write.splitlines())
+win_select_loc = len(win_select.splitlines())
+
+transport_tests = transport_tests_path.read_text(encoding="utf-8") if transport_tests_path.exists() else ""
+cli_inspect = cli_inspect_path.read_text(encoding="utf-8") if cli_inspect_path.exists() else ""
+win_select_tests = win_select_tests_path.read_text(encoding="utf-8") if win_select_tests_path.exists() else ""
+
+transport_tests_loc = len(transport_tests.splitlines())
+cli_inspect_loc = len(cli_inspect.splitlines())
+win_select_tests_loc = len(win_select_tests.splitlines())
+
+if transport_loc > 850:
+    errors.append(f"src/browser/transport.rs exceeds 850L ceiling ({transport_loc}L)")
+if '#[path = "transport_tests.rs"]' not in transport or not transport_tests.strip():
+    errors.append("src/browser/transport.rs must delegate unit tests to src/browser/transport_tests.rs")
+if transport_tests_loc > 850:
+    errors.append(f"src/browser/transport_tests.rs exceeds 850L ceiling ({transport_tests_loc}L)")
+
+if cli_write_loc > 850:
+    errors.append(f"src/cli_mcp_write.rs exceeds 850L ceiling ({cli_write_loc}L)")
+if '#[path = "cli_mcp_inspect.rs"]' not in cli_write or not cli_inspect.strip():
+    errors.append("src/cli_mcp_write.rs must delegate client inspection/formatting to src/cli_mcp_inspect.rs")
+if cli_inspect_loc > 850:
+    errors.append(f"src/cli_mcp_inspect.rs exceeds 850L ceiling ({cli_inspect_loc}L)")
+
+if win_select_loc > 900:
+    errors.append(f"src/desktop/window_select.rs exceeds 900L ceiling ({win_select_loc}L)")
+if '#[path = "window_select_tests.rs"]' not in win_select or not win_select_tests.strip():
+    errors.append("src/desktop/window_select.rs must delegate unit tests to src/desktop/window_select_tests.rs")
+if win_select_tests_loc > 850:
+    errors.append(f"src/desktop/window_select_tests.rs exceeds 850L ceiling ({win_select_tests_loc}L)")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"tabs_windows per-call incognito:false ({len(win_create_calls)} calls) + per-fn logIgnored + modular ceilings verified "
+    f"(transport.rs {transport_loc}/850L + transport_tests.rs {transport_tests_loc}/850L, "
+    f"cli_mcp_write.rs {cli_write_loc}/850L + cli_mcp_inspect.rs {cli_inspect_loc}/850L, "
+    f"window_select.rs {win_select_loc}/900L + window_select_tests.rs {win_select_tests_loc}/850L)"
+)
+PY
+)"; then
+  pass "153/153: Tabs-Windows Fail-Closed Observability & Modular Split Ceilings ($MODULAR_HARDENING_153_OUT)"
+else
+  fail "153/153: Tabs-Windows Fail-Closed Observability & Modular Split Ceilings check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 152 guardrails PASSED."
+echo "All 153 guardrails PASSED."
 

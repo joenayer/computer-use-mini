@@ -33,9 +33,10 @@ async function findBestNormalWindowId() {
       pool.find((w) => w.state !== "minimized") ||
       pool[0];
     return best ? best.id : null;
-  } catch (_) {
+  } catch (err) {
     // Fail closed to null so openTabInNormalOrNewWindow creates an explicit
     // incognito: false window rather than falling through to unscoped tabs.create.
+    logIgnored("tabs.findBestNormalWindow", err);
     return null;
   }
 }
@@ -78,7 +79,8 @@ async function ensureAgentWindow(agentId, initialUrl) {
         focused: false,
         state: "minimized",
       });
-    } catch (_) {
+    } catch (err) {
+      logIgnored("tabs.ensureAgentWindowMinimized", err);
       win = await chrome.windows.create({
         url: initialUrl || "about:blank",
         incognito: false,
