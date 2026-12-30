@@ -329,6 +329,7 @@ async fn desktop_act_browser_window_guard_blocks_chrome_and_allows_escape_hatch(
         json!({"action": "click", "window_title": "Docs - Microsoft Edge", "x": 50, "y": 50}),
         json!({"action": "launch_app", "name": "chrome.exe"}),
         json!({"action": "click", "app": "Google Chrome", "x": 10, "y": 10}),
+        json!({"action": "click", "window_title": "Dashboard - Arc", "x": 10, "y": 10}),
         json!({"steps": [{"action": "click", "window_title": "Settings - Brave", "x": 1, "y": 1}]}),
     ] {
         let res = client
@@ -358,6 +359,9 @@ async fn desktop_act_browser_window_guard_blocks_chrome_and_allows_escape_hatch(
     for allowed_args in [
         json!({"action": "click", "window_title": "Edge Case Notes - Notepad", "x": 10, "y": 10}),
         json!({"action": "click", "window_title": "Arc Reactor Design - Blender", "x": 10, "y": 10}),
+        json!({"action": "click", "window_title": "Inbox - Archive", "x": 10, "y": 10}),
+        json!({"action": "click", "window_title": "Diagram - Architecture", "x": 10, "y": 10}),
+        json!({"action": "click", "window_title": "Docs - Arcade", "x": 10, "y": 10}),
         // Escape hatch allows browser interaction when explicitly opted in
         json!({"action": "click", "window_title": "Open File - Google Chrome", "x": 10, "y": 10, "allow_browser_desktop": true}),
     ] {
@@ -369,4 +373,17 @@ async fn desktop_act_browser_window_guard_blocks_chrome_and_allows_escape_hatch(
             "unexpected browser_guard block for {allowed_args}: {err}"
         );
     }
+
+    // Per-step allow_browser_desktop must be stripped by normalize_step before forwarding to cua-driver
+    let normalized = crate::desktop::steps::normalize_step(&json!({
+        "action": "click",
+        "window_title": "Open File - Google Chrome",
+        "allow_browser_desktop": true,
+        "x": 10,
+        "y": 10
+    }));
+    assert!(
+        normalized.get("allow_browser_desktop").is_none(),
+        "normalize_step must strip allow_browser_desktop: {normalized}"
+    );
 }

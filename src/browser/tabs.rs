@@ -41,6 +41,11 @@ fn resolve_tab_list_limit(args: &Value) -> usize {
         .unwrap_or(DEFAULT_TAB_LIST_LIMIT)
 }
 
+pub(super) fn mark_missing_cdp_session(final_url: &mut String, nav_error: &mut Option<String>) {
+    *final_url = "about:blank".to_string();
+    *nav_error = Some("failed to attach CDP page session; tab remains at about:blank".to_string());
+}
+
 pub(super) fn apply_tab_list_filter_and_limit(tabs: Vec<Value>, args: &Value) -> TabListResult {
     let total_tabs = tabs.len();
     let filter = resolve_tab_list_filter(args);
@@ -396,6 +401,8 @@ impl BrowserEngine {
                                 }
                             }
                         }
+                    } else {
+                        mark_missing_cdp_session(&mut final_url, &mut nav_error);
                     }
                 }
 
@@ -940,5 +947,19 @@ mod tests {
         let bg_active =
             cdp_create_target_params("https://example.com", Some("background"), Some(true));
         assert_eq!(bg_active["background"], false);
+    }
+
+    #[test]
+    fn mark_missing_cdp_session_reports_about_blank_and_nav_error() {
+        let mut final_url = "https://example.com".to_string();
+        let mut nav_error: Option<String> = None;
+        mark_missing_cdp_session(&mut final_url, &mut nav_error);
+        assert_eq!(final_url, "about:blank");
+        assert!(
+            nav_error
+                .as_deref()
+                .is_some_and(|e| e.contains("CDP page session")),
+            "expected nav_error explaining missing CDP session, got: {nav_error:?}"
+        );
     }
 }

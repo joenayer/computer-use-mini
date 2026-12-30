@@ -521,6 +521,14 @@ fn browser_tool_schemas_support_iframe_refs_root_scoping_and_silent_tab_default(
         da_desc.contains("browser_*"),
         "desktop_act description must redirect browser automation to browser_*: {da_desc}"
     );
+    assert_eq!(
+        desktop_act["inputSchema"]["properties"]["allow_browser_desktop"]["type"],
+        json!("boolean")
+    );
+    assert_eq!(
+        desktop_act["inputSchema"]["properties"]["allow_browser_desktop"]["default"],
+        json!(false)
+    );
     let instr = crate::sysinfo_mod::server_instructions();
     assert!(
         instr.contains("action=\"close\"") && !instr.contains("minimized dedicated window"),

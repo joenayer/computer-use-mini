@@ -10160,9 +10160,92 @@ else
   fail "151/151: Confirm Gate Polyglot Language Runtime, Extended Shell, Multi-Call & Mail GTFOBins CLI exec wrappers check failed"
 fi
 
+# 152. Zero-flash background tabs, incognito isolation, agentOpenedTabs (NO timer auto-close),
+#      CDP missing-session accuracy, desktop_act browser guard, and modular LOC ceilings.
+if ZERO_FLASH_152_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+ext_tabs = pathlib.Path("extension/lib/tabs.js").read_text(encoding="utf-8")
+ext_state = pathlib.Path("extension/lib/state.js").read_text(encoding="utf-8")
+browser_tabs = pathlib.Path("src/browser/tabs.rs").read_text(encoding="utf-8")
+desktop_val = pathlib.Path("src/desktop/validate.rs").read_text(encoding="utf-8")
+desktop_steps = pathlib.Path("src/desktop/steps.rs").read_text(encoding="utf-8")
+desktop_actions = pathlib.Path("src/desktop/actions.rs").read_text(encoding="utf-8")
+sysinfo = pathlib.Path("src/sysinfo_mod.rs").read_text(encoding="utf-8")
+sysinfo_tests = pathlib.Path("src/sysinfo_mod_tests.rs").read_text(encoding="utf-8")
+tabs_validate = pathlib.Path("src/browser/tabs_validate.rs").read_text(encoding="utf-8")
+
+# 1. Incognito isolation in findBestNormalWindowId + non-incognito minimized window fallback
+if "if (nonIncognito.length === 0) return null;" not in ext_tabs:
+    errors.append("extension/lib/tabs.js findBestNormalWindowId must return null when only incognito windows exist")
+if "nonIncognito.length > 0 ? nonIncognito : normalWins" in ext_tabs:
+    errors.append("extension/lib/tabs.js must NOT fall back to incognito windows")
+if "incognito: false" not in ext_tabs:
+    errors.append("extension/lib/tabs.js must create an explicit incognito: false window when no normal window exists")
+
+# 2. agentOpenedTabs tracking with strictly ZERO timer-based auto-close
+if "agentOpenedTabs" not in ext_state or "agentOpenedTabs" not in ext_tabs:
+    errors.append("agentOpenedTabs tracking missing from extension/lib/state.js or tabs.js")
+for forbidden in ("autoClose", "auto_close", "AUTO_CLOSE", "idleClose", "closeIdleTabs"):
+    if forbidden in ext_tabs or forbidden in ext_state:
+        errors.append(f"forbidden timer-based auto-close symbol `{forbidden}` found in extension")
+for name, src in (("extension/lib/tabs.js", ext_tabs), ("extension/lib/state.js", ext_state)):
+    if re.search(r"chrome\.alarms", src):
+        errors.append(f"{name} must not schedule chrome.alarms (no timer-based auto-close)")
+    if re.search(r"(setTimeout|setInterval)[\s\S]{0,200}tabs\.remove", src):
+        errors.append(f"{name} must not pair setTimeout/setInterval with chrome.tabs.remove")
+
+# 3. CDP Target.createTarget background param + missing-session accuracy
+for needle in ("cdp_create_target_params", '"background"', "mark_missing_cdp_session"):
+    if needle not in browser_tabs:
+        errors.append(f"src/browser/tabs.rs missing `{needle}`")
+
+# 4. desktop_act browser-window guard + Arc suffix markers + allow_browser_desktop stripping
+for needle in ("check_browser_window_guard", 'ends_with("- arc")', 'ends_with("— arc")'):
+    if needle not in desktop_val:
+        errors.append(f"src/desktop/validate.rs missing `{needle}`")
+if 'out.remove("allow_browser_desktop")' not in desktop_steps:
+    errors.append("src/desktop/steps.rs normalize_step must strip allow_browser_desktop")
+if 'remove("allow_browser_desktop")' not in desktop_actions:
+    errors.append("src/desktop/actions.rs must strip top-level allow_browser_desktop")
+
+# 5. browser_tabs omitted-action inference
+if "inferred_open" not in tabs_validate or "inferred_nav" not in tabs_validate:
+    errors.append("src/browser/tabs_validate.rs missing omitted-action inference coverage")
+
+# 6. Modular LOC ceilings
+sysinfo_loc = len(sysinfo.splitlines())
+ext_tabs_loc = len(ext_tabs.splitlines())
+browser_tabs_loc = len(browser_tabs.splitlines())
+if sysinfo_loc > 850:
+    errors.append(f"src/sysinfo_mod.rs exceeds 850L ceiling ({sysinfo_loc}L)")
+if ext_tabs_loc > 850:
+    errors.append(f"extension/lib/tabs.js exceeds 850L ceiling ({ext_tabs_loc}L)")
+if browser_tabs_loc > 1000:
+    errors.append(f"src/browser/tabs.rs exceeds 1000L ceiling ({browser_tabs_loc}L)")
+if '#[path = "sysinfo_mod_tests.rs"]' not in sysinfo or not sysinfo_tests.strip():
+    errors.append("src/sysinfo_mod.rs must delegate unit tests to src/sysinfo_mod_tests.rs")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"zero-flash + incognito isolation + no-auto-close + CDP/desktop guards verified "
+    f"(tabs.js {ext_tabs_loc}/850L, browser/tabs.rs {browser_tabs_loc}/1000L, sysinfo_mod.rs {sysinfo_loc}/850L)"
+)
+PY
+)"; then
+  pass "152/152: Zero-Flash Background Tabs, Incognito Isolation, Agent Tab Hygiene & Browser Desktop Guard ($ZERO_FLASH_152_OUT)"
+else
+  fail "152/152: Zero-Flash Background Tabs, Incognito Isolation, Agent Tab Hygiene & Browser Desktop Guard check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 151 guardrails PASSED."
+echo "All 152 guardrails PASSED."
 
