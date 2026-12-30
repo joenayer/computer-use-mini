@@ -2274,6 +2274,59 @@ await testAsync("tabs_windows.js: !tab fallback after windows.create passes wind
   });
 });
 
+await testAsync("tabs_windows.js: transient windows.getAll error fails closed to incognito: false window", async () => {
+  await withMockChrome(async ({ calls }) => {
+    globalThis.chrome.windows.getAll = async () => {
+      throw new Error("transient windows API failure");
+    };
+    globalThis.chrome.windows.create = async (opts) => {
+      calls.windowsCreate.push(opts);
+      return { id: 915, focused: false, tabs: [{ id: 9150, windowId: 915, url: opts.url, active: false, status: "complete" }] };
+    };
+
+    await rpcTabs({ action: "open", url: "https://getall-error.example", wait_for_load: false });
+    assert.equal(calls.windowsCreate.length, 1);
+    assert.equal(calls.windowsCreate[0].incognito, false);
+    assert.equal(calls.windowsCreate[0].state, "minimized");
+    assert.equal(calls.tabsCreate.length, 0);
+  });
+});
+
+await testAsync("tabs_windows.js: ensureAgentWindow passes explicit incognito: false on primary and fallback windows.create", async () => {
+  await withMockChrome(async ({ calls }) => {
+    let attempt = 0;
+    globalThis.chrome.windows.create = async (opts) => {
+      calls.windowsCreate.push(opts);
+      attempt += 1;
+      if (attempt === 1) throw new Error("minimized unsupported");
+      return { id: 920, focused: false, tabs: [{ id: 9200, windowId: 920, url: opts.url, active: false, status: "complete" }] };
+    };
+
+    await rpcTabs({ action: "open", url: "https://agent-win.example", isolated_window: true, agent_id: "incog-check", wait_for_load: false });
+    assert.equal(calls.windowsCreate.length, 2);
+    assert.equal(calls.windowsCreate[0].incognito, false);
+    assert.equal(calls.windowsCreate[0].state, "minimized");
+    assert.equal(calls.windowsCreate[1].incognito, false);
+  });
+});
+
+await testAsync("tabs_windows.js: !tab fallback reuses existing tab from tabs.query(windowId) without creating duplicate", async () => {
+  await withMockChrome(async ({ calls, tabsById, windowsById }) => {
+    windowsById.set(55, { id: 55, type: "normal", state: "normal", focused: true, incognito: true, tabs: [] });
+    globalThis.chrome.windows.getAll = async () => Array.from(windowsById.values());
+    globalThis.chrome.windows.create = async (opts) => {
+      calls.windowsCreate.push(opts);
+      tabsById.set(9300, { id: 9300, windowId: 930, url: opts.url, active: false, status: "complete" });
+      return { id: 930, focused: false, tabs: [] };
+    };
+
+    const res = await rpcTabs({ action: "open", url: "https://reuse-win-tab.example", wait_for_load: false });
+    assert.equal(calls.windowsCreate.length, 1);
+    assert.equal(calls.tabsCreate.length, 0);
+    assert.equal(res.tab_id, "9300");
+  });
+});
+
 await testAsync("tabs.js: select and claim never focus window unless focused: true; focus defaults focused: true", async () => {
   await withMockChrome(async ({ calls, tabsById }) => {
     tabsById.set(77, { id: 77, windowId: 1, url: "https://user.app", title: "User Tab", active: false, status: "complete" });
