@@ -83,3 +83,85 @@ fn find_window_id_for_pid_handles_json_and_text_formats() {
     );
     assert_eq!(find_window_id_for_pid(&text_payload, 0), None);
 }
+
+#[test]
+fn frontmost_summary_falls_back_to_window_app_name_aliases() {
+    let payload = json!({
+        "content": [{
+            "type": "text",
+            "text": json!({
+                "windows": [
+                    {
+                        "pid": 4242,
+                        "window_id": 777,
+                        "appName": "Code",
+                        "title": "window_select.rs",
+                        "active": true
+                    },
+                    {
+                        "pid": 5151,
+                        "window_id": 888,
+                        "process_name": "Firefox",
+                        "title": "Docs",
+                        "active": false
+                    }
+                ]
+            }).to_string()
+        }]
+    });
+    let annotated = annotate_windows_result(payload);
+    let text = annotated["content"][0]["text"].as_str().unwrap();
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parsed["frontmost_window"]["app"], json!("Code"));
+    assert_eq!(parsed["frontmost_window"]["pid"], json!(4242));
+    assert_eq!(parsed["frontmost_window"]["window_id"], json!(777));
+}
+
+#[test]
+fn filter_and_annotate_windows_json_filters_and_truncates_with_metadata() {
+    let payload = json!({
+        "content": [{
+            "type": "text",
+            "text": json!([
+                {"pid": 1, "window_id": 10, "appName": "Code", "title": "a.rs", "active": true},
+                {"pid": 2, "window_id": 20, "appName": "Code", "title": "b.rs", "active": false},
+                {"pid": 3, "window_id": 30, "appName": "Firefox", "title": "Docs", "active": false}
+            ]).to_string()
+        }]
+    });
+    let out = filter_and_annotate_windows_result(payload, Some("code"), Some(1));
+    let parsed: Value = serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed["total_windows"], json!(3));
+    assert_eq!(parsed["returned_windows"], json!(1));
+    assert_eq!(parsed["filtered"], json!(true));
+    assert_eq!(parsed["truncated"], json!(true));
+    assert_eq!(parsed["frontmost_window"]["app"], json!("Code"));
+    assert!(parsed["multi_instance_apps"]["code"].is_array());
+}
+
+#[test]
+fn frontmost_summary_skips_empty_whitespace_and_null_app_for_aliases() {
+    for (win, expected) in [
+        (
+            json!({"pid": 10, "window_id": 100, "app": "   ", "appName": "Code", "title": "t", "active": true}),
+            "Code",
+        ),
+        (
+            json!({"pid": 11, "window_id": 101, "app": null, "process_name": "Firefox", "title": "t", "active": true}),
+            "Firefox",
+        ),
+        (
+            json!({"pid": 12, "window_id": 102, "app": "", "application": "Safari", "title": "t", "active": true}),
+            "Safari",
+        ),
+    ] {
+        let payload = json!({
+            "content": [{"type": "text", "text": json!({"windows": [win]}).to_string()}]
+        });
+        let annotated = annotate_windows_result(payload);
+        let parsed: Value =
+            serde_json::from_str(annotated["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["frontmost_window"]["app"], json!(expected));
+    }
+}

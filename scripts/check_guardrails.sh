@@ -10276,9 +10276,10 @@ win_select_tests_path = pathlib.Path("src/desktop/window_select_tests.rs")
 
 errors = []
 
-# Strip JS line and block comments so comments cannot satisfy or inflate assertions
-tabs_win = re.sub(r"/\*.*?\*/", "", tabs_win_raw, flags=re.DOTALL)
-tabs_win = re.sub(r"//[^\n]*", "", tabs_win)
+# Strip JS line and block comments via shared string/template/regex-aware scanner
+sys.path.insert(0, "scripts")
+from js_strip_comments import strip_js_comments
+tabs_win = strip_js_comments(tabs_win_raw)
 
 def extract_js_fn(src, name):
     m = re.search(rf"(?:async\s+)?function\s+{re.escape(name)}\s*\([^)]*\)\s*\{{", src)
@@ -10403,9 +10404,85 @@ else
   fail "153/153: Tabs-Windows Fail-Closed Observability & Modular Split Ceilings check failed"
 fi
 
+if MODULAR_HARDENING_154_OUT="$(python3 - <<'PY'
+import pathlib, sys
+
+sys.path.insert(0, "scripts")
+from js_strip_comments import strip_js_comments
+
+win_select = pathlib.Path("src/desktop/window_select.rs").read_text(encoding="utf-8")
+win_filter_path = pathlib.Path("src/desktop/window_filter.rs")
+win_filter = win_filter_path.read_text(encoding="utf-8") if win_filter_path.exists() else ""
+guardrails_src = pathlib.Path("scripts/check_guardrails.sh").read_text(encoding="utf-8")
+stripper_path = pathlib.Path("scripts/js_strip_comments.py")
+
+errors = []
+
+# 1. Tightened split ceilings (700L/400L vs Guardrail #153's pre-split 900L ceiling)
+win_select_loc = len(win_select.splitlines())
+win_filter_loc = len(win_filter.splitlines())
+if win_select_loc > 700:
+    errors.append(f"src/desktop/window_select.rs exceeds 700L ceiling ({win_select_loc}L)")
+if '#[path = "window_filter.rs"]' not in win_select or not win_filter.strip():
+    errors.append("src/desktop/window_select.rs must delegate filtering/annotation to src/desktop/window_filter.rs")
+if win_filter_loc > 400:
+    errors.append(f"src/desktop/window_filter.rs exceeds 400L ceiling ({win_filter_loc}L)")
+
+# 2. Guardrail #153 must invoke the shared strip_js_comments helper tested below
+if not stripper_path.exists():
+    errors.append("scripts/js_strip_comments.py missing")
+if "from js_strip_comments import strip_js_comments" not in guardrails_src or "strip_js_comments(tabs_win_raw)" not in guardrails_src:
+    errors.append("Guardrail #153 must use shared strip_js_comments(tabs_win_raw)")
+
+# 3. Direct self-test of the live strip_js_comments helper (URLs, escapes, line-continuations, nested templates, regex literals, multiline comments)
+sample = (
+    'const a = "https://example.com/a"; // strip line\n'
+    "const b = 'http://127.0.0.1:8790'; /* strip block */\n"
+    "const c = `https://foo.test/*keep*/ ${`inner // keep2`} /*keep3*/`; // end\n"
+    'const d = "escaped \\" // keep3" + "\\\\"; // strip4\n'
+    'const e = "line1\\\n// keep4"; // strip5\n'
+    "const r1 = /https:\\/\\//; keepAfterRegex();\n"
+    "const r2 = /[/*]/; keepAfterClass();\n"
+    "const r3 = /'/; // strip6\n"
+    "const x = 'y';\n"
+    "/* multi\nline\ncomment */ const z = 1 / 2;\n"
+)
+stripped = strip_js_comments(sample)
+for keep in (
+    '"https://example.com/a"',
+    "'http://127.0.0.1:8790'",
+    "`https://foo.test/*keep*/ ${`inner // keep2`} /*keep3*/`",
+    '"escaped \\" // keep3"',
+    '"line1\\\n// keep4"',
+    "/https:\\/\\//; keepAfterRegex();",
+    "/[/*]/; keepAfterClass();",
+    "const x = 'y';",
+    "const z = 1 / 2;",
+):
+    if keep not in stripped:
+        errors.append(f"strip_js_comments corrupted literal/code `{keep}` -> got:\n{stripped}")
+for drop in ("strip line", "strip block", "strip4", "strip5", "strip6", "multi\nline\ncomment"):
+    if drop in stripped:
+        errors.append(f"strip_js_comments failed to strip comment `{drop}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"window_select/window_filter split + shared regex-safe strip_js_comments verified "
+    f"(window_select.rs {win_select_loc}/700L, window_filter.rs {win_filter_loc}/400L)"
+)
+PY
+)"; then
+  pass "154/154: Window Filter Split, Frontmost App Fallback & Regex-Safe JS Comment Stripper ($MODULAR_HARDENING_154_OUT)"
+else
+  fail "154/154: Window Filter Split, Frontmost App Fallback & Regex-Safe JS Comment Stripper check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 153 guardrails PASSED."
+echo "All 154 guardrails PASSED."
 
