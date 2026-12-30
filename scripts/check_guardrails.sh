@@ -10602,9 +10602,197 @@ else
   fail "155/155: Desktop Action Guards Split & Auto-Hybrid App Alias Unification check failed"
 fi
 
+if MODULAR_HARDENING_156_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def strip_rust_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    in_str, esc, block, raw_hashes = False, False, 0, None
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if block:
+            if c == "/" and nxt == "*":
+                block += 1; i += 2
+            elif c == "*" and nxt == "/":
+                block -= 1; i += 2
+            else:
+                if c == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if raw_hashes is not None:
+            out.append(c)
+            if c == '"' and src[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                out.append("#" * raw_hashes)
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                i += 1
+            continue
+        if in_str:
+            out.append(c)
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and nxt == "*":
+            block = 1; i += 2; continue
+        if c == "r" and i + 1 < n and src[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                raw_hashes = j - (i + 1)
+                out.append(src[i : j + 1])
+                i = j + 1
+                continue
+        if c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                out.append(src[i : i + 4]); i += 4; continue
+            if src[i + 1] != "'" and src[i + 2] == "'":
+                out.append(src[i : i + 3]); i += 3; continue
+        if c == '"':
+            in_str = True
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+batch_path = pathlib.Path("src/mcp/batch.rs")
+tpl_path = pathlib.Path("src/mcp/batch_template.rs")
+tests_path = pathlib.Path("src/mcp/batch_tests.rs")
+
+batch_src = batch_path.read_text(encoding="utf-8") if batch_path.exists() else ""
+tpl_src = tpl_path.read_text(encoding="utf-8") if tpl_path.exists() else ""
+tests_src = tests_path.read_text(encoding="utf-8") if tests_path.exists() else ""
+
+batch_clean = strip_rust_comments(batch_src)
+tpl_clean = strip_rust_comments(tpl_src)
+tests_clean = strip_rust_comments(tests_src)
+
+def extract_fn_body(src: str, name: str):
+    m = re.search(
+        rf"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*fn\s+{name}\b",
+        src,
+    )
+    if not m:
+        return None
+    brace = src.find("{", m.end())
+    if brace < 0:
+        return None
+    depth, i, n = 0, brace, len(src)
+    in_str, esc, raw_hashes = False, False, None
+    while i < n:
+        c = src[i]
+        if raw_hashes is not None:
+            if c == '"' and src[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                i += 1
+            continue
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "r" and i + 1 < n and src[i + 1] in ('"', "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                raw_hashes = j - (i + 1)
+                i = j + 1
+                continue
+        if c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                i += 4
+                continue
+            if src[i + 1] != "'" and src[i + 2] == "'":
+                i += 3
+                continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : i + 1]
+        i += 1
+    return None
+
+errors = []
+
+# 1. Modular split ceilings & full attributed wiring for mcp/batch.rs + batch_template.rs + batch_tests.rs
+batch_loc = len(batch_src.splitlines())
+tpl_loc = len(tpl_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if not batch_clean.strip():
+    errors.append("src/mcp/batch.rs is missing or empty")
+if batch_loc > 580:
+    errors.append(f"src/mcp/batch.rs exceeds 580L ceiling ({batch_loc}L)")
+if not re.search(r'#\[path\s*=\s*"batch_template\.rs"\]\s*mod\s+batch_template\s*;', batch_clean) or not tpl_clean.strip():
+    errors.append("src/mcp/batch.rs must declare `#[path = \"batch_template.rs\"] mod batch_template;`")
+if not re.search(r'#\[cfg\(test\)\]\s*#\[path\s*=\s*"batch_tests\.rs"\]\s*mod\s+tests\s*;', batch_clean) or not tests_clean.strip():
+    errors.append("src/mcp/batch.rs must declare `#[cfg(test)] #[path = \"batch_tests.rs\"] mod tests;`")
+if tpl_loc > 220:
+    errors.append(f"src/mcp/batch_template.rs exceeds 220L ceiling ({tpl_loc}L)")
+if tests_loc > 400:
+    errors.append(f"src/mcp/batch_tests.rs exceeds 400L ceiling ({tests_loc}L)")
+
+for sig in (
+    "fn interpolate_value",
+    "fn lookup_dot_path",
+    "fn value_contains_step_template",
+    "fn value_contains_step_template_depth",
+):
+    if sig not in tpl_clean:
+        errors.append(f"src/mcp/batch_template.rs missing extracted helper `{sig}`")
+
+# 2. value_contains_step_template must be depth-bounded by MAX_INTERPOLATE_DEPTH (brace-counted body extraction)
+outer_body = extract_fn_body(tpl_clean, "value_contains_step_template")
+inner_body = extract_fn_body(tpl_clean, "value_contains_step_template_depth")
+if not outer_body or "value_contains_step_template_depth(" not in outer_body or "value_contains_step_template(" in outer_body:
+    errors.append("value_contains_step_template must delegate directly to value_contains_step_template_depth")
+if not inner_body or not re.search(r"\bif\s+depth\s*>=\s*MAX_INTERPOLATE_DEPTH\b", inner_body):
+    errors.append("value_contains_step_template_depth must enforce `if depth >= MAX_INTERPOLATE_DEPTH`")
+if not inner_body or not re.search(r"\bdepth\s*\+\s*1\b|\bdepth\.saturating_add\(\s*1\s*\)", inner_body):
+    errors.append("value_contains_step_template_depth must advance depth (`depth + 1` or `saturating_add(1)`) on recursive calls")
+if not re.search(r"#\[test\]\s*fn\s+value_contains_step_template_respects_max_interpolate_depth\b", tests_clean):
+    errors.append("src/mcp/batch_tests.rs missing non-ignored `#[test] fn value_contains_step_template_respects_max_interpolate_depth`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"mcp/batch split + depth-bounded value_contains_step_template verified "
+    f"(batch.rs {batch_loc}/580L, batch_template.rs {tpl_loc}/220L, batch_tests.rs {tests_loc}/400L)"
+)
+PY
+)"; then
+  pass "156/156: MCP Batch Modular Split & Depth-Bounded Template Scanner ($MODULAR_HARDENING_156_OUT)"
+else
+  fail "156/156: MCP Batch Modular Split & Depth-Bounded Template Scanner check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 155 guardrails PASSED."
+echo "All 156 guardrails PASSED."
 
