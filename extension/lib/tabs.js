@@ -29,7 +29,7 @@ function isAgentWindow(windowId) {
 
 async function findBestNormalWindowId() {
   if (!chrome.windows || typeof chrome.windows.getAll !== "function") {
-    return null;
+    return undefined;
   }
   try {
     const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
@@ -39,7 +39,9 @@ async function findBestNormalWindowId() {
     );
     if (normalWins.length === 0) return null;
     const nonIncognito = normalWins.filter((w) => !w.incognito);
-    const pool = nonIncognito.length > 0 ? nonIncognito : normalWins;
+    // Never fall back to an incognito window when opening a normal background tab.
+    if (nonIncognito.length === 0) return null;
+    const pool = nonIncognito;
     const nonAgent = pool.filter((w) => !isAgentWindow(w.id));
     const nonAgentVisible = nonAgent.filter((w) => w.state !== "minimized");
     const best =
@@ -50,7 +52,7 @@ async function findBestNormalWindowId() {
       pool[0];
     return best ? best.id : null;
   } catch (_) {
-    return null;
+    return undefined;
   }
 }
 
@@ -527,11 +529,34 @@ async function rpcTabs(params = {}) {
       } else {
         try {
           const targetWindowId = await findBestNormalWindowId();
-          const createOpts =
-            targetWindowId !== null
-              ? { windowId: targetWindowId, url, active: openActive }
-              : { url, active: openActive };
-          tab = await chrome.tabs.create(createOpts);
+          if (typeof targetWindowId === "number") {
+            tab = await chrome.tabs.create({ windowId: targetWindowId, url, active: openActive });
+          } else if (targetWindowId === null && chrome.windows && typeof chrome.windows.create === "function") {
+            // Only incognito windows (or no normal windows) exist: open a non-incognito minimized
+            // window so chrome.tabs.create never silently lands inside an incognito window.
+            let win;
+            try {
+              win = await chrome.windows.create(
+                openActive
+                  ? { url, incognito: false, focused: true, width: 1280, height: 840 }
+                  : { url, incognito: false, focused: false, state: "minimized" }
+              );
+            } catch (_) {
+              win = await chrome.windows.create({
+                url,
+                incognito: false,
+                focused: openActive,
+                width: 1280,
+                height: 840,
+              });
+            }
+            tab = win && Array.isArray(win.tabs) ? win.tabs[0] : null;
+            if (!tab) {
+              tab = await chrome.tabs.create({ url, active: openActive });
+            }
+          } else {
+            tab = await chrome.tabs.create({ url, active: openActive });
+          }
         } catch (_) {
           const fallbackKey = agentId || "__isolated__";
           const { initialTab } = await ensureAgentWindow(fallbackKey, url);

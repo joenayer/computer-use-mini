@@ -300,6 +300,8 @@ pub(crate) fn normalize_step(step: &Value) -> Value {
             out.insert("action".into(), Value::String(trimmed.to_string()));
         }
     }
+    // Strip top-level/per-step guard opt-in flag before forwarding to the desktop driver
+    out.remove("allow_browser_desktop");
     normalize_common_fields(&mut out);
     Value::Object(out)
 }

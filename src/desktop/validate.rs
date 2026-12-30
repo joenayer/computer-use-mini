@@ -163,6 +163,8 @@ fn is_browser_window_title(raw: &str) -> bool {
         "— safari",
     ];
     TITLE_MARKERS.iter().any(|m| lower.contains(m))
+        || lower.ends_with("- arc")
+        || lower.ends_with("— arc")
 }
 
 fn find_browser_target_in_obj(obj: &serde_json::Map<String, Value>) -> Option<String> {
