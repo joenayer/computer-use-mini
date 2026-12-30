@@ -1,4 +1,4 @@
-import { agentWindows, pendingAgentWindows } from "./state.js";
+import { agentWindows, logIgnored, pendingAgentWindows } from "./state.js";
 import { persistAgentWindows } from "./transport.js";
 
 function isAgentWindow(windowId) {
@@ -34,7 +34,9 @@ async function findBestNormalWindowId() {
       pool[0];
     return best ? best.id : null;
   } catch (_) {
-    return undefined;
+    // Fail closed to null so openTabInNormalOrNewWindow creates an explicit
+    // incognito: false window rather than falling through to unscoped tabs.create.
+    return null;
   }
 }
 
@@ -72,12 +74,14 @@ async function ensureAgentWindow(agentId, initialUrl) {
       // Dedicated background agent window starts minimized so it never flashes over the user's screen
       win = await chrome.windows.create({
         url: initialUrl || "about:blank",
+        incognito: false,
         focused: false,
         state: "minimized",
       });
     } catch (_) {
       win = await chrome.windows.create({
         url: initialUrl || "about:blank",
+        incognito: false,
         focused: false,
         width: 1280,
         height: 840,
@@ -130,11 +134,20 @@ async function openTabInNormalOrNewWindow(url, openActive) {
     }
     const tab = win && Array.isArray(win.tabs) ? win.tabs[0] : null;
     if (tab) return tab;
-    const createOpts =
-      win && typeof win.id === "number"
-        ? { windowId: win.id, url, active: openActive }
-        : { url, active: openActive };
-    return chrome.tabs.create(createOpts);
+    if (win && typeof win.id === "number") {
+      if (chrome.tabs && typeof chrome.tabs.query === "function") {
+        try {
+          const existing = await chrome.tabs.query({ windowId: win.id });
+          if (Array.isArray(existing) && existing.length > 0) {
+            return existing[0];
+          }
+        } catch (err) {
+          logIgnored("tabs.queryNewWindow", err);
+        }
+      }
+      return chrome.tabs.create({ windowId: win.id, url, active: openActive });
+    }
+    return chrome.tabs.create({ url, active: openActive });
   }
   return chrome.tabs.create({ url, active: openActive });
 }
