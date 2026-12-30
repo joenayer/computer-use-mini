@@ -283,6 +283,7 @@ CEILINGS = {
     "src/guard.rs": 620,
     "src/browser/act_steps.rs": 640,
     "src/fs_ops/edit.rs": 340,
+    "src/desktop/observe.rs": 500,
 }
 
 violations = []
@@ -11766,9 +11767,263 @@ else
   fail "160/160: fs_edit Modular Split, Canonical Path Coalescing & Hint Bounds check failed"
 fi
 
+# -----------------------------------------------------------------------------
+# 161. desktop_observe Modular Split, Word-Boundary PID Lookup & Error Preservation (Slice 161)
+# -----------------------------------------------------------------------------
+if MODULAR_HARDENING_161_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+observe_path = pathlib.Path("src/desktop/observe.rs")
+parse_path = pathlib.Path("src/desktop/observe_parse.rs")
+tests_path = pathlib.Path("src/desktop/observe_tests.rs")
+
+errors = []
+for p in (observe_path, parse_path, tests_path):
+    if not p.is_file():
+        errors.append(f"missing required file: {p.as_posix()}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+observe_src = observe_path.read_text(encoding="utf-8")
+parse_src = parse_path.read_text(encoding="utf-8")
+tests_src = tests_path.read_text(encoding="utf-8")
+
+observe_loc = len(observe_src.splitlines())
+parse_loc = len(parse_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if observe_loc > 500:
+    errors.append(f"src/desktop/observe.rs is {observe_loc} lines (limit 500)")
+if parse_loc > 480:
+    errors.append(f"src/desktop/observe_parse.rs is {parse_loc} lines (limit 480)")
+if tests_loc > 300:
+    errors.append(f"src/desktop/observe_tests.rs is {tests_loc} lines (limit 300)")
+
+def strip_rust_comments(src: str, mask_strings: bool = False) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '/' and i + 1 < n and src[i + 1] == '/':
+            i += 2
+            while i < n and src[i] != '\n':
+                i += 1
+        elif ch == '/' and i + 1 < n and src[i + 1] == '*':
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == '/' and i + 1 < n and src[i + 1] == '*':
+                    depth += 1
+                    i += 2
+                elif src[i] == '*' and i + 1 < n and src[i + 1] == '/':
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == '\n':
+                        out.append('\n')
+                    i += 1
+        elif ch in ('r', 'b') and (
+            (ch == 'r' and i + 1 < n and src[i + 1] in ('"', '#'))
+            or (ch == 'b' and i + 2 < n and src[i + 1] == 'r' and src[i + 2] in ('"', '#'))
+        ):
+            start = i
+            j = i + (2 if ch == 'b' else 1)
+            hashes = 0
+            while j < n and src[j] == '#':
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_seq = '"' + ('#' * hashes)
+                end_idx = src.find(end_seq, j)
+                if end_idx != -1:
+                    seg = src[start:end_idx + len(end_seq)]
+                    if mask_strings:
+                        out.append('""' + ('\n' * seg.count('\n')))
+                    else:
+                        out.append(seg)
+                    i = end_idx + len(end_seq)
+                    continue
+            out.append(ch)
+            i += 1
+        elif ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if src[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            seg = src[start:i]
+            if mask_strings:
+                out.append('""' + ('\n' * seg.count('\n')))
+            else:
+                out.append(seg)
+        elif ch == "'":
+            if i + 2 < n and src[i + 1] == '\\':
+                j = i + 2
+                if j < n and src[j] == 'u' and j + 1 < n and src[j + 1] == '{':
+                    end_b = src.find('}', j + 2)
+                    if end_b != -1 and end_b + 1 < n and src[end_b + 1] == "'":
+                        out.append(src[i:end_b + 2])
+                        i = end_b + 2
+                        continue
+                elif j < n and src[j] == 'x' and j + 3 < n and src[j + 3] == "'":
+                    out.append(src[i:j + 4])
+                    i = j + 4
+                    continue
+                elif j + 1 < n and src[j + 1] == "'":
+                    out.append(src[i:j + 2])
+                    i = j + 2
+                    continue
+            elif i + 2 < n and src[i + 1] != "'" and src[i + 2] == "'":
+                out.append(src[i:i + 3])
+                i += 3
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+def extract_fn_body(clean_src: str, fn_name: str):
+    m = re.search(rf"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{re.escape(fn_name)}\b", clean_src)
+    if not m:
+        return None
+    i = clean_src.find('{', m.end())
+    if i < 0:
+        return None
+    depth, start, n = 0, i, len(clean_src)
+    while i < n:
+        ch = clean_src[i]
+        if ch in ('r', 'b') and (
+            (ch == 'r' and i + 1 < n and clean_src[i + 1] in ('"', '#'))
+            or (ch == 'b' and i + 2 < n and clean_src[i + 1] == 'r' and clean_src[i + 2] in ('"', '#'))
+        ):
+            j = i + (2 if ch == 'b' else 1)
+            hashes = 0
+            while j < n and clean_src[j] == '#':
+                hashes += 1
+                j += 1
+            if j < n and clean_src[j] == '"':
+                j += 1
+                end_seq = '"' + ('#' * hashes)
+                end_idx = clean_src.find(end_seq, j)
+                if end_idx != -1:
+                    i = end_idx + len(end_seq)
+                    continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if clean_src[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if clean_src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 2 < n and clean_src[i + 1] == '\\':
+                j = i + 2
+                if j < n and clean_src[j] == 'u' and j + 1 < n and clean_src[j + 1] == '{':
+                    end_b = clean_src.find('}', j + 2)
+                    if end_b != -1 and end_b + 1 < n and clean_src[end_b + 1] == "'":
+                        i = end_b + 2
+                        continue
+                elif j < n and clean_src[j] == 'x' and j + 3 < n and clean_src[j + 3] == "'":
+                    i = j + 4
+                    continue
+                elif j + 1 < n and clean_src[j + 1] == "'":
+                    i = j + 2
+                    continue
+            elif i + 2 < n and clean_src[i + 1] != "'" and clean_src[i + 2] == "'":
+                i += 3
+                continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return clean_src[start:i + 1]
+        i += 1
+    return None
+
+observe_clean = strip_rust_comments(observe_src)
+observe_code = strip_rust_comments(observe_src, mask_strings=True)
+parse_code = strip_rust_comments(parse_src, mask_strings=True)
+tests_clean = strip_rust_comments(tests_src)
+
+FORBIDDEN = [
+    (r"\bunsafe\b", "unsafe"),
+    (r"#!?\[\s*allow\s*\(", "#[allow(...)] / #![allow(...)]"),
+    (r"\.unwrap\s*\(\s*\)", ".unwrap()"),
+    (r"\.expect\s*\(", ".expect(...)"),
+    (r"\b(?:std::panic::)?panic(?:_any)?!\s*\(", "panic!"),
+    (r"\btodo!\s*\(", "todo!"),
+    (r"\bunimplemented!\s*\(", "unimplemented!"),
+    (r"\bunreachable!\s*\(", "unreachable!"),
+    (r"\bdbg!\s*\(", "dbg!"),
+]
+for label, clean in (("src/desktop/observe.rs", observe_code), ("src/desktop/observe_parse.rs", parse_code)):
+    for pat, desc in FORBIDDEN:
+        if re.search(pat, clean):
+            errors.append(f"{label} contains forbidden `{desc}`")
+
+# 1. Modular wiring in src/desktop/observe.rs (adjacent attribute + mod declaration)
+if not re.search(r'(?m)^\s*#\[\s*path\s*=\s*"observe_parse\.rs"\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+parse\s*;', observe_clean):
+    errors.append('src/desktop/observe.rs must wire `#[path = "observe_parse.rs"] mod parse;`')
+if not re.search(r'(?m)^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*#\[\s*path\s*=\s*"observe_tests\.rs"\s*\]\s*mod\s+tests\s*;', observe_clean):
+    errors.append('src/desktop/observe.rs must wire `#[cfg(test)] #[path = "observe_tests.rs"] mod tests;`')
+
+# 2. token_matches_after_prefix must check word boundary before prefix (code-only view)
+tok_body = extract_fn_body(parse_code, "token_matches_after_prefix")
+if not tok_body:
+    errors.append("src/desktop/observe_parse.rs missing `fn token_matches_after_prefix`")
+else:
+    if not re.search(r"\bif\s+is_word_boundary_before\s*\(\s*line\s*,\s*abs_idx\s*\)", tok_body):
+        errors.append("token_matches_after_prefix must enforce `if is_word_boundary_before(line, abs_idx)`")
+
+# 3. filter_apps_result must preserve MCP tool error payloads untouched before filtering (code-only view)
+apps_body = extract_fn_body(parse_code, "filter_apps_result")
+if not apps_body:
+    errors.append("src/desktop/observe_parse.rs missing `fn filter_apps_result`")
+else:
+    if not re.search(r"^\{\s*if\s+is_mcp_tool_error\s*\(\s*&res\s*\)\s*\{\s*return\s+res;\s*\}", apps_body):
+        errors.append("filter_apps_result must short-circuit `if is_mcp_tool_error(&res) { return res; }` at function entry")
+
+# 4. Non-ignored regression tests in src/desktop/observe_tests.rs
+for test_fn in (
+    "find_pid_for_window_id_ignores_prefixed_window_id_keys",
+    "filter_apps_result_preserves_mcp_tool_error_payload_untouched",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", tests_clean)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or re.search(r"#\[\s*(?:ignore\b|cfg_attr\s*\([^\]]*,\s*ignore\b)", attrs):
+        errors.append(f"src/desktop/observe_tests.rs missing non-ignored `#[test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"desktop_observe/observe_parse/observe_tests split + boundary PID lookup + error preservation verified "
+    f"(observe.rs {observe_loc}/500L, observe_parse.rs {parse_loc}/480L, observe_tests.rs {tests_loc}/300L)"
+)
+PY
+)"; then
+  pass "161/161: desktop_observe Modular Split, Word-Boundary PID Lookup & Error Preservation ($MODULAR_HARDENING_161_OUT)"
+else
+  fail "161/161: desktop_observe Modular Split, Word-Boundary PID Lookup & Error Preservation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 160 guardrails PASSED."
+echo "All 161 guardrails PASSED."
 
