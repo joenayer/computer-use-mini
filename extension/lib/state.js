@@ -21,6 +21,8 @@ const pendingAgentWindows = new Map();
 const lastSnapshots = new Map();
 /** @type {Set<number>} tabIds with an async close in flight */
 const closingTabIds = new Set();
+/** @type {Map<number, { agentId: string | null, visualId: string | null }>} tabIds opened by an agent via browser_tabs(action="open") (cleared on release/close/onRemoved; no timer auto-close) */
+const agentOpenedTabs = new Map();
 /** @type {Set<number>} tabIds currently being released by the agent (suppresses onUpdated user-disconnect false positive) */
 const releasingTabs = new Set();
 /** @type {Map<number, number>} tabId -> monotonic visual epoch; invalidates in-flight applyVisualIndicator calls on release/close */
@@ -155,6 +157,7 @@ function persistSessionControlState() {
         agentTabGroups: Array.from(agentTabGroups.entries()),
         tabVisualMeta: Array.from(tabVisualMeta.entries()),
         activeHandoffs: Array.from(activeHandoffs.entries()),
+        agentOpenedTabs: Array.from(agentOpenedTabs.entries()),
       })
       .catch(() => {});
   } catch (err) { logIgnored("persistSessionControlState", err); }
@@ -168,6 +171,7 @@ async function restoreAgentWindows() {
       "agentTabGroups",
       "tabVisualMeta",
       "activeHandoffs",
+      "agentOpenedTabs",
     ]);
     const entries = data.agentWindows;
     if (Array.isArray(entries)) {
@@ -225,6 +229,33 @@ async function restoreAgentWindows() {
         }
       }
     }
+    if (Array.isArray(data.agentOpenedTabs)) {
+      const restoredOpened = new Map();
+      for (const entry of data.agentOpenedTabs) {
+        const isTuple = Array.isArray(entry) && typeof entry[0] === "number";
+        const tabId = isTuple ? entry[0] : typeof entry === "number" ? entry : null;
+        if (tabId === null) continue;
+        const meta =
+          isTuple && entry[1] && typeof entry[1] === "object"
+            ? {
+                agentId: typeof entry[1].agentId === "string" ? entry[1].agentId : null,
+                visualId: typeof entry[1].visualId === "string" ? entry[1].visualId : null,
+              }
+            : { agentId: null, visualId: null };
+        try {
+          await chrome.tabs.get(tabId);
+          restoredOpened.set(tabId, meta);
+        } catch (_) {
+          sessionPruned = true;
+        }
+      }
+      // Merge restored entries without wiping tabs opened concurrently during await
+      for (const [tabId, meta] of restoredOpened.entries()) {
+        if (!agentOpenedTabs.has(tabId)) {
+          agentOpenedTabs.set(tabId, meta);
+        }
+      }
+    }
     if (sessionPruned) {
       persistSessionControlState();
     }
@@ -278,6 +309,7 @@ export {
   pendingAgentWindows,
   lastSnapshots,
   closingTabIds,
+  agentOpenedTabs,
   releasingTabs,
   tabVisualEpoch,
   pendingSomCleanup,

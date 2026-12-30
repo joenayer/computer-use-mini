@@ -501,6 +501,31 @@ fn browser_tool_schemas_support_iframe_refs_root_scoping_and_silent_tab_default(
         act["inputSchema"]["properties"]["ref"]["anyOf"],
         json!([{"type": "integer"}, {"type": "string"}])
     );
+
+    // Zero-flash background tab wording & close-when-done / anti-desktop-browser guidance
+    let tabs_desc = tabs["description"].as_str().unwrap_or_default();
+    assert!(
+        tabs_desc.contains("background") && tabs_desc.contains("close"),
+        "browser_tabs description should mention background default and close-when-done: {tabs_desc}"
+    );
+    let vis_desc = tabs["inputSchema"]["properties"]["visibility"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        !vis_desc.contains("minimized dedicated window"),
+        "visibility description must not advertise minimized window for background: {vis_desc}"
+    );
+    let desktop_act = find("desktop_act");
+    let da_desc = desktop_act["description"].as_str().unwrap_or_default();
+    assert!(
+        da_desc.contains("browser_*"),
+        "desktop_act description must redirect browser automation to browser_*: {da_desc}"
+    );
+    let instr = crate::sysinfo_mod::server_instructions();
+    assert!(
+        instr.contains("action=\"close\"") && !instr.contains("minimized dedicated window"),
+        "server_instructions should instruct close-when-done and background tab (not minimized window): {instr}"
+    );
 }
 
 #[test]

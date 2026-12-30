@@ -14,6 +14,7 @@ pub(super) struct TabsRequest {
     pub(super) wait_ms: Option<u64>,
     pub(super) force: bool,
     pub(super) focused: Option<bool>,
+    pub(super) active: Option<bool>,
     pub(super) all: bool,
     pub(super) url: Option<String>,
     pub(super) tab_id: Option<String>,
@@ -72,8 +73,25 @@ pub(super) fn validate_tabs_request(args: &Value) -> Result<TabsRequest> {
     let _ = super::super::validate_optional_transport(args, "tabs")?;
     let _ = super::super::validate_optional_profile(args, "tabs")?;
 
+    let raw_url = validate_optional_string(obj, "url")?;
+    let has_nonempty_url = raw_url.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_tab_id = match obj.get("tab_id") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(v) => v.as_u64().is_some(),
+    };
     let action = match obj.get("action") {
-        None | Some(Value::Null) => "list".to_string(),
+        None | Some(Value::Null) => {
+            if has_nonempty_url {
+                if has_tab_id {
+                    "navigate".to_string()
+                } else {
+                    "open".to_string()
+                }
+            } else {
+                "list".to_string()
+            }
+        }
         Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_ascii_lowercase(),
         Some(_) => return Err(anyhow!("tabs 'action' must be a non-empty string")),
     };
@@ -84,7 +102,7 @@ pub(super) fn validate_tabs_request(args: &Value) -> Result<TabsRequest> {
     let force = validate_optional_bool(obj, "force")?.unwrap_or(false);
     let focused = validate_optional_bool(obj, "focused")?;
     let all = validate_optional_bool(obj, "all")?.unwrap_or(false);
-    let _active = validate_optional_bool(obj, "active")?;
+    let active = validate_optional_bool(obj, "active")?;
     let _isolated_window = validate_optional_bool(obj, "isolated_window")?;
     let _current_window = validate_optional_bool(obj, "current_window")?;
 
@@ -122,7 +140,6 @@ pub(super) fn validate_tabs_request(args: &Value) -> Result<TabsRequest> {
     let _query = validate_optional_string(obj, "query")?;
     let _expected_url = validate_optional_string(obj, "expected_url")?;
     let _expected_title = validate_optional_string(obj, "expected_title")?;
-    let raw_url = validate_optional_string(obj, "url")?;
     let _agent_id = validate_optional_string(obj, "agent_id")?;
 
     let tab_id = match obj.get("tab_id") {
@@ -154,6 +171,7 @@ pub(super) fn validate_tabs_request(args: &Value) -> Result<TabsRequest> {
         wait_ms,
         force,
         focused,
+        active,
         all,
         url,
         tab_id,
@@ -375,5 +393,17 @@ mod tests {
         assert!(norm.force);
         assert_eq!(norm.focused, Some(true));
         assert!(!norm.all);
+
+        // Parameter inference when action is omitted: url -> open, url + tab_id -> navigate
+        let inferred_open = validate_tabs_request(&json!({"url": "https://example.com"}))
+            .expect("omitted action with url should infer open");
+        assert_eq!(inferred_open.action, "open");
+        assert_eq!(inferred_open.url.as_deref(), Some("https://example.com"));
+
+        let inferred_nav =
+            validate_tabs_request(&json!({"url": "https://example.com", "tab_id": "42"}))
+                .expect("omitted action with url and tab_id should infer navigate");
+        assert_eq!(inferred_nav.action, "navigate");
+        assert_eq!(inferred_nav.tab_id.as_deref(), Some("42"));
     }
 }
