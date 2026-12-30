@@ -279,7 +279,9 @@ import pathlib, sys
 
 MAX_NEW = 1000
 CEILINGS = {
-    "src/mcp.rs": 900,
+    "src/mcp.rs": 520,
+    "src/mcp/protocol.rs": 280,
+    "src/mcp/ergonomics_tests.rs": 260,
     "src/guard.rs": 620,
     "src/browser/act_steps.rs": 640,
     "src/fs_ops/edit.rs": 340,
@@ -12021,9 +12023,235 @@ else
   fail "161/161: desktop_observe Modular Split, Word-Boundary PID Lookup & Error Preservation check failed"
 fi
 
+# ── 162. mcp.rs Modular Split, Nested Error Objects & MCP structuredContent Error Extraction ─
+if MODULAR_HARDENING_162_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+mcp_path = pathlib.Path("src/mcp.rs")
+proto_path = pathlib.Path("src/mcp/protocol.rs")
+tests_path = pathlib.Path("src/mcp/ergonomics_tests.rs")
+
+errors = []
+for p in (mcp_path, proto_path, tests_path):
+    if not p.exists():
+        errors.append(f"missing required file: {p}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+mcp_src = mcp_path.read_text(encoding="utf-8")
+proto_src = proto_path.read_text(encoding="utf-8")
+tests_src = tests_path.read_text(encoding="utf-8")
+
+mcp_loc = len(mcp_src.splitlines())
+proto_loc = len(proto_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if mcp_loc > 520:
+    errors.append(f"src/mcp.rs exceeded 520 lines ({mcp_loc}L)")
+if proto_loc > 280:
+    errors.append(f"src/mcp/protocol.rs exceeded 280 lines ({proto_loc}L)")
+if tests_loc > 260:
+    errors.append(f"src/mcp/ergonomics_tests.rs exceeded 260 lines ({tests_loc}L)")
+
+def mask_preserving_newlines(s: str) -> str:
+    return ''.join('\n' if c == '\n' else ' ' for c in s)
+
+def strip_rust_comments(src: str, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '/' and i + 1 < n and src[i + 1] == '/':
+            i += 2
+            while i < n and src[i] != '\n':
+                i += 1
+            continue
+        if ch == '/' and i + 1 < n and src[i + 1] == '*':
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == '/' and i + 1 < n and src[i + 1] == '*':
+                    depth += 1
+                    i += 2
+                elif src[i] == '*' and i + 1 < n and src[i + 1] == '/':
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == '\n':
+                        out.append('\n')
+                    i += 1
+            continue
+        if ch == 'r' or (ch == 'b' and i + 1 < n and src[i + 1] == 'r'):
+            j = i + (2 if ch == 'b' else 1)
+            hashes = 0
+            while j < n and src[j] == '#':
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                start_q = j
+                j += 1
+                end_seq = '"' + ('#' * hashes)
+                end_idx = src.find(end_seq, j)
+                if end_idx != -1:
+                    raw = src[i:end_idx + len(end_seq)]
+                    if mask_strings:
+                        inner = src[start_q + 1:end_idx]
+                        out.append(src[i:start_q + 1] + mask_preserving_newlines(inner) + end_seq)
+                    else:
+                        out.append(raw)
+                    i = end_idx + len(end_seq)
+                    continue
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n:
+                if src[i] == '\\' and i + 1 < n:
+                    i += 2
+                    continue
+                if src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            lit = src[start:i]
+            if mask_strings and len(lit) >= 2 and lit.endswith('"'):
+                out.append('"' + mask_preserving_newlines(lit[1:-1]) + '"')
+            else:
+                out.append(lit)
+            continue
+        if ch == "'":
+            if i + 2 < n and src[i + 1] == '\\':
+                j = i + 2
+                if j < n and src[j] == 'u' and j + 1 < n and src[j + 1] == '{':
+                    end_b = src.find('}', j + 2)
+                    if end_b != -1 and end_b + 1 < n and src[end_b + 1] == "'":
+                        lit = src[i:end_b + 2]
+                        out.append("'" + mask_preserving_newlines(lit[1:-1]) + "'" if mask_strings else lit)
+                        i = end_b + 2
+                        continue
+                elif j < n and src[j] == 'x' and j + 3 < n and src[j + 3] == "'":
+                    lit = src[i:j + 4]
+                    out.append("'" + mask_preserving_newlines(lit[1:-1]) + "'" if mask_strings else lit)
+                    i = j + 4
+                    continue
+                elif j + 1 < n and src[j + 1] == "'":
+                    lit = src[i:j + 2]
+                    out.append("'" + mask_preserving_newlines(lit[1:-1]) + "'" if mask_strings else lit)
+                    i = j + 2
+                    continue
+            elif i + 2 < n and src[i + 1] != "'" and src[i + 2] == "'":
+                out.append("' '" if mask_strings else src[i:i + 3])
+                i += 3
+                continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+def extract_unique_fn_span(code_src: str, fn_name: str):
+    matches = list(re.finditer(rf"\bfn\s+{re.escape(fn_name)}\b", code_src))
+    if len(matches) != 1:
+        return None, len(matches)
+    m = matches[0]
+    idx = code_src.find('{', m.end())
+    if idx == -1:
+        return None, 1
+    depth = 0
+    i = idx
+    n = len(code_src)
+    while i < n:
+        ch = code_src[i]
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return (idx, i + 1), 1
+        i += 1
+    return None, 1
+
+mcp_clean = strip_rust_comments(mcp_src)
+mcp_code = strip_rust_comments(mcp_src, mask_strings=True)
+proto_clean = strip_rust_comments(proto_src)
+proto_code = strip_rust_comments(proto_src, mask_strings=True)
+tests_clean = strip_rust_comments(tests_src)
+
+FORBIDDEN = [
+    (r"\bunsafe\b", "unsafe"),
+    (r"#!?\[\s*allow\s*\(", "#[allow(...)] / #![allow(...)]"),
+    (r"\.unwrap\s*\(\s*\)", ".unwrap()"),
+    (r"\.expect\s*\(", ".expect(...)"),
+    (r"\b(?:std::panic::)?panic(?:_any)?!\s*\(", "panic!"),
+    (r"\btodo!\s*\(", "todo!"),
+    (r"\bunimplemented!\s*\(", "unimplemented!"),
+    (r"\bunreachable!\s*\(", "unreachable!"),
+    (r"\bdbg!\s*\(", "dbg!"),
+]
+for label, clean in (("src/mcp.rs", mcp_code), ("src/mcp/protocol.rs", proto_code)):
+    for pat, desc in FORBIDDEN:
+        if re.search(pat, clean):
+            errors.append(f"{label} contains forbidden `{desc}`")
+
+# 1. Modular wiring in src/mcp.rs (matched on string-masked mcp_code, literal verified on aligned mcp_clean)
+if not re.search(r'(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+protocol\s*;', mcp_code):
+    errors.append('src/mcp.rs must wire `mod protocol;`')
+ergo_m = re.search(
+    r'(?m)^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*#\[\s*path\s*=\s*"\s*"\s*\]\s*mod\s+ergonomics_tests\s*;',
+    mcp_code,
+)
+if not ergo_m or '"mcp/ergonomics_tests.rs"' not in mcp_clean[ergo_m.start():ergo_m.end()]:
+    errors.append('src/mcp.rs must wire `#[cfg(test)] #[path = "mcp/ergonomics_tests.rs"] mod ergonomics_tests;`')
+
+# 2. extract_error_field must support nested object `error` payloads (unique fn, string-masked)
+field_span, field_cnt = extract_unique_fn_span(proto_code, "extract_error_field")
+if not field_span:
+    errors.append(f"src/mcp/protocol.rs must define unique `fn extract_error_field` (found {field_cnt})")
+else:
+    field_body_code = proto_code[field_span[0]:field_span[1]]
+    if not re.search(r"\bfield\.is_object\s*\(\s*\)", field_body_code):
+        errors.append("extract_error_field must inspect nested object error payloads via `field.is_object()`")
+
+# 3. extract_result_error must check top-level extract_error_field and MCP structuredContent (unique fn, span-aligned)
+err_span, err_cnt = extract_unique_fn_span(proto_code, "extract_result_error")
+if not err_span:
+    errors.append(f"src/mcp/protocol.rs must define unique `fn extract_result_error` (found {err_cnt})")
+else:
+    err_body_code = proto_code[err_span[0]:err_span[1]]
+    err_body_clean = proto_clean[err_span[0]:err_span[1]]
+    if not re.search(r"\bextract_error_field\s*\(\s*v\s*\)", err_body_code):
+        errors.append("extract_result_error must invoke `extract_error_field(v)`")
+    sc_m = re.search(r'\bv\.get\s*\(\s*"\s*"\s*\)\s*\.and_then\s*\(\s*extract_error_field\s*\)', err_body_code)
+    if not sc_m or '"structuredContent"' not in err_body_clean[sc_m.start():sc_m.end()]:
+        errors.append('extract_result_error must check `v.get("structuredContent").and_then(extract_error_field)`')
+
+# 4. Unconditional non-ignored regression tests in src/mcp/ergonomics_tests.rs
+for test_fn in (
+    "extract_result_error_reads_nested_error_object_top_level_and_in_content_json",
+    "extract_result_error_reads_mcp_structured_content_error",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", tests_clean)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or re.search(r"#\[\s*(?:ignore\b|cfg\s*\(|cfg_attr\s*\()", attrs):
+        errors.append(f"src/mcp/ergonomics_tests.rs missing unconditional non-ignored `#[test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"mcp/protocol/ergonomics_tests split + nested error & structuredContent extraction verified "
+    f"(mcp.rs {mcp_loc}/520L, protocol.rs {proto_loc}/280L, ergonomics_tests.rs {tests_loc}/260L)"
+)
+PY
+)"; then
+  pass "162/162: mcp.rs Modular Split, Nested Error Objects & MCP structuredContent Extraction ($MODULAR_HARDENING_162_OUT)"
+else
+  fail "162/162: mcp.rs Modular Split, Nested Error Objects & MCP structuredContent Extraction check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 161 guardrails PASSED."
+echo "All 162 guardrails PASSED."
 

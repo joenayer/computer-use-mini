@@ -1,10 +1,12 @@
 mod batch;
 pub mod prompts;
+mod protocol;
 mod tool_defs;
 
 pub use tool_defs::{filtered_tool_definitions, tool_definitions};
 
 use self::batch::*;
+use self::protocol::*;
 use crate::browser::BrowserEngine;
 use crate::desktop::CuaClient;
 use crate::fs_ops::{self, RollbackStore};
@@ -31,112 +33,6 @@ pub struct AppState {
     pub secret_path: String,
     pub oauth_upstream: Option<String>,
     pub http_client: reqwest::Client,
-}
-
-fn levenshtein(a: &str, b: &str) -> usize {
-    let b_chars: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
-    let mut curr = vec![0usize; b_chars.len() + 1];
-    for (i, ca) in a.chars().enumerate() {
-        curr[0] = i + 1;
-        for (j, &cb) in b_chars.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b_chars.len()]
-}
-
-fn suggest_closest_tool_in(name: &str, defs: &Value) -> Option<String> {
-    let needle = name.trim().to_ascii_lowercase();
-    if needle.is_empty() {
-        return None;
-    }
-    let arr = defs.as_array()?;
-    let mut best: Option<(usize, usize, &str)> = None;
-    for t in arr {
-        let Some(cand) = t.get("name").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let cand_lower = cand.to_ascii_lowercase();
-        let dist = levenshtein(&needle, &cand_lower);
-        let is_substr =
-            needle.len() >= 3 && (cand_lower.contains(&needle) || needle.contains(&cand_lower));
-        if dist <= 4 || is_substr {
-            let tier = if dist <= 4 { 0 } else { 1 };
-            let key = (tier, dist, cand);
-            match best {
-                Some(b) if key >= b => {}
-                _ => best = Some(key),
-            }
-        }
-    }
-    best.map(|(_, _, cand)| cand.to_string())
-}
-
-#[cfg(test)]
-fn suggest_closest_tool(name: &str) -> Option<String> {
-    let defs = tool_definitions();
-    suggest_closest_tool_in(name, &defs)
-}
-
-fn unknown_tool_error(name: &str) -> String {
-    let defs = tool_definitions();
-    let total = defs.as_array().map(|a| a.len()).unwrap_or(21);
-    if let Some(best) = suggest_closest_tool_in(name, &defs) {
-        format!(
-            "unknown tool '{name}' (did you mean '{best}'? Call tools/list to see all {total} tools)"
-        )
-    } else {
-        format!("unknown tool '{name}' (call tools/list to see available tools)")
-    }
-}
-
-fn result_is_blocked(v: &Value) -> bool {
-    v.get("blocked").and_then(|b| b.as_bool()) == Some(true)
-        || v.get("policy_denied").and_then(|b| b.as_bool()) == Some(true)
-}
-
-fn result_is_error(v: &Value) -> bool {
-    result_is_blocked(v) || v.get("isError").and_then(|b| b.as_bool()) == Some(true)
-}
-
-fn extract_result_error(v: &Value) -> Option<String> {
-    for key in ["error", "reason", "message"] {
-        if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    if let Some(arr) = v.get("content").and_then(|c| c.as_array()) {
-        for block in arr {
-            if block.get("type").and_then(|t| t.as_str()) != Some("text") {
-                continue;
-            }
-            let Some(txt) = block.get("text").and_then(|t| t.as_str()) else {
-                continue;
-            };
-            let trimmed = txt.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-                for key in ["error", "reason", "message"] {
-                    if let Some(s) = parsed.get(key).and_then(|x| x.as_str()) {
-                        let inner = s.trim();
-                        if !inner.is_empty() {
-                            return Some(inner.to_string());
-                        }
-                    }
-                }
-            }
-            return Some(trimmed.to_string());
-        }
-    }
-    None
 }
 
 const MAX_SYSTEM_INFO_SECTIONS: usize = 32;
@@ -185,24 +81,6 @@ fn negotiate_protocol_version(params: &Value) -> Result<&'static str, &'static s
             _ => Ok("2025-06-18"),
         },
         Some(_) => Err("Invalid params: 'protocolVersion' must be a string"),
-    }
-}
-
-fn is_valid_jsonrpc_id(v: &Value) -> bool {
-    v.is_string() || v.is_number() || v.is_null()
-}
-
-fn inject_browser_agent_identity(
-    policy: &PolicyStore,
-    agent_id: Option<&str>,
-    effective_args: &mut Value,
-) {
-    if let Some(obj) = effective_args.as_object_mut() {
-        if let Some(aid) = agent_id {
-            obj.insert("agent_id".to_string(), Value::String(aid.to_string()));
-        }
-        let effective_aid = obj.get("agent_id").and_then(|v| v.as_str()).or(agent_id);
-        obj.insert("_visual".to_string(), policy.visual_identity(effective_aid));
     }
 }
 
@@ -365,87 +243,6 @@ async fn dispatch_single(
         .metrics
         .record_activity(agent_id, name, ok, elapsed_us / 1000, &summary);
     res
-}
-
-enum RpcEnvelope<'a> {
-    Notification,
-    Error(Value),
-    Request {
-        id: Value,
-        method: &'a str,
-        params: Value,
-    },
-}
-
-fn parse_rpc_envelope(req: &Value) -> RpcEnvelope<'_> {
-    if !req.is_object() {
-        return RpcEnvelope::Error(json!({
-            "jsonrpc": "2.0",
-            "id": Value::Null,
-            "error": {"code": -32600, "message": "Invalid Request: expected JSON object"}
-        }));
-    }
-
-    let raw_id = req.get("id");
-    if let Some(id_val) = raw_id {
-        if !is_valid_jsonrpc_id(id_val) {
-            return RpcEnvelope::Error(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": {"code": -32600, "message": "Invalid Request: 'id' must be string, number, or null"}
-            }));
-        }
-    }
-    let id_for_err = raw_id.cloned().unwrap_or(Value::Null);
-
-    if req.get("jsonrpc").and_then(|v| v.as_str()) != Some("2.0") {
-        return RpcEnvelope::Error(json!({
-            "jsonrpc": "2.0",
-            "id": id_for_err,
-            "error": {"code": -32600, "message": "Invalid Request: jsonrpc must be '2.0'"}
-        }));
-    }
-
-    let Some(method) = req
-        .get("method")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return RpcEnvelope::Error(json!({
-            "jsonrpc": "2.0",
-            "id": id_for_err,
-            "error": {"code": -32600, "message": "Invalid Request: missing 'method'"}
-        }));
-    };
-
-    if let Some(p) = req.get("params") {
-        if !p.is_object() && !p.is_array() && !p.is_null() {
-            return RpcEnvelope::Error(json!({
-                "jsonrpc": "2.0",
-                "id": id_for_err,
-                "error": {"code": -32600, "message": "Invalid Request: 'params' must be structured"}
-            }));
-        }
-    }
-
-    // JSON-RPC 2.0 §4.1: any valid request object without an `id` is a notification.
-    let Some(id) = raw_id.cloned() else {
-        return RpcEnvelope::Notification;
-    };
-
-    let params = match req.get("params") {
-        None | Some(Value::Null) => json!({}),
-        Some(p) if p.is_object() => p.clone(),
-        Some(_) => {
-            return RpcEnvelope::Error(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": -32602, "message": "Invalid params: expected JSON object"}
-            }));
-        }
-    };
-
-    RpcEnvelope::Request { id, method, params }
 }
 
 pub async fn handle_rpc_for_agent(
@@ -685,155 +482,5 @@ pub(crate) fn coalesce_text_content_blocks(val: &mut Value) {
 mod tests;
 
 #[cfg(test)]
-mod ergonomics_tests {
-    use super::*;
-
-    #[test]
-    fn unknown_tool_suggests_closest_match_or_tools_list() {
-        // Typo within Levenshtein distance <= 4
-        assert_eq!(suggest_closest_tool("fs_reed").as_deref(), Some("fs_read"));
-        let msg = unknown_tool_error("fs_reed");
-        assert_eq!(
-            msg,
-            "unknown tool 'fs_reed' (did you mean 'fs_read'? Call tools/list to see all 21 tools)"
-        );
-
-        // Substring match even when distance > 4
-        assert_eq!(suggest_closest_tool("shell").as_deref(), Some("shell_exec"));
-        let msg_sub = unknown_tool_error("shell");
-        assert!(msg_sub.contains("did you mean 'shell_exec'?"));
-        assert!(msg_sub.contains("Call tools/list to see all 21 tools"));
-
-        // Case-insensitive typo match
-        assert_eq!(
-            suggest_closest_tool("BROWSER_TAB").as_deref(),
-            Some("browser_tabs")
-        );
-
-        // Unrelated / empty name -> generic tools/list hint
-        assert_eq!(suggest_closest_tool("completely_unrelated_xyz_tool"), None);
-        assert_eq!(
-            unknown_tool_error("completely_unrelated_xyz_tool"),
-            "unknown tool 'completely_unrelated_xyz_tool' (call tools/list to see available tools)"
-        );
-        assert_eq!(suggest_closest_tool(""), None);
-    }
-
-    #[test]
-    fn coalesce_merges_multiple_text_blocks_preserving_interleaved_image() {
-        let mut val = json!({
-            "content": [
-                {"type": "text", "text": "window tree line 1\nwindow tree line 2"},
-                {"type": "image", "data": "base64png==", "mimeType": "image/png"},
-                {"type": "text", "text": "Invalidated snapshots s00000039: their element_tokens are stale."}
-            ]
-        });
-        coalesce_text_content_blocks(&mut val);
-        assert_eq!(
-            val,
-            json!({
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "window tree line 1\nwindow tree line 2\nInvalidated snapshots s00000039: their element_tokens are stale."
-                    },
-                    {"type": "image", "data": "base64png==", "mimeType": "image/png"}
-                ]
-            })
-        );
-    }
-
-    #[test]
-    fn coalesce_preserves_first_text_position_and_all_non_text_order() {
-        let mut val = json!({
-            "content": [
-                {"type": "image", "data": "img0", "mimeType": "image/png"},
-                {"type": "text", "text": "part A"},
-                {"type": "audio", "data": "aud1", "mimeType": "audio/wav"},
-                {"type": "text", "text": "part B"},
-                {"type": "resource", "resource": {"uri": "file:///tmp/x"}}
-            ]
-        });
-        coalesce_text_content_blocks(&mut val);
-        assert_eq!(
-            val,
-            json!({
-                "content": [
-                    {"type": "image", "data": "img0", "mimeType": "image/png"},
-                    {"type": "text", "text": "part A\npart B"},
-                    {"type": "audio", "data": "aud1", "mimeType": "audio/wav"},
-                    {"type": "resource", "resource": {"uri": "file:///tmp/x"}}
-                ]
-            })
-        );
-    }
-
-    #[test]
-    fn coalesce_leaves_single_text_block_unchanged() {
-        let original = json!({
-            "content": [
-                {"type": "text", "text": "only one block", "annotations": {"audience": ["user"]}}
-            ]
-        });
-        let mut val = original.clone();
-        coalesce_text_content_blocks(&mut val);
-        assert_eq!(val, original);
-    }
-
-    #[test]
-    fn coalesce_skips_empty_and_whitespace_secondary_text_blocks() {
-        let mut val = json!({
-            "content": [
-                {"type": "text", "text": "primary tree"},
-                {"type": "text", "text": "   \n\t  "},
-                {"type": "text", "text": ""}
-            ]
-        });
-        coalesce_text_content_blocks(&mut val);
-        assert_eq!(
-            val,
-            json!({
-                "content": [
-                    {"type": "text", "text": "primary tree"}
-                ]
-            })
-        );
-    }
-
-    #[test]
-    fn extract_result_error_reads_structured_and_mcp_content_errors() {
-        assert_eq!(
-            extract_result_error(&json!({
-                "content": [{"type": "text", "text": "Background delivery is not available for Chrome"}],
-                "isError": true
-            }))
-            .as_deref(),
-            Some("Background delivery is not available for Chrome")
-        );
-        assert_eq!(
-            extract_result_error(&json!({
-                "content": [{"type": "text", "text": "{\"ok\":false,\"error\":\"tab 42 closed\"}"}],
-                "isError": true
-            }))
-            .as_deref(),
-            Some("tab 42 closed")
-        );
-        assert_eq!(
-            extract_result_error(&json!({"error": "invalid params"})).as_deref(),
-            Some("invalid params")
-        );
-        assert_eq!(extract_result_error(&json!({"ok": true})), None);
-    }
-
-    #[test]
-    fn coalesce_leaves_image_only_content_unchanged() {
-        let original = json!({
-            "content": [
-                {"type": "image", "data": "abc123", "mimeType": "image/png"}
-            ]
-        });
-        let mut val = original.clone();
-        coalesce_text_content_blocks(&mut val);
-        assert_eq!(val, original);
-    }
-}
+#[path = "mcp/ergonomics_tests.rs"]
+mod ergonomics_tests;
