@@ -394,6 +394,8 @@ impl CuaClient {
     /// Tool: desktop_act
     pub async fn act(&self, args: &Value) -> Result<Value> {
         let confirm = validate::opt_bool(args, "confirm_destructive", false, "desktop_act")?;
+        let allow_browser_desktop =
+            validate::opt_bool(args, "allow_browser_desktop", false, "desktop_act")?;
         let raw_top_action = validate::opt_str(args, "action", "desktop_act")?;
         let single_action_hint = raw_top_action.map(str::trim).filter(|s| !s.is_empty());
         let raw_steps = match args.get("steps").filter(|v| !v.is_null()) {
@@ -409,6 +411,9 @@ impl CuaClient {
             && single_action_hint.is_some_and(|a| a.eq_ignore_ascii_case("resume"))
         {
             return Ok(self.takeover.resume());
+        }
+        if let Some(blocked) = validate::check_browser_window_guard(args, allow_browser_desktop) {
+            return Ok(blocked);
         }
 
         if let Some(raw_steps) = raw_steps {
@@ -470,6 +475,7 @@ impl CuaClient {
             let build_clean_run_steps_base = || {
                 let mut base = args.as_object().cloned().unwrap_or_default();
                 base.remove("confirm_destructive");
+                base.remove("allow_browser_desktop");
                 base.remove("expected_title");
                 base.remove("expected_frame_id");
                 base.remove("action");
@@ -630,7 +636,10 @@ impl CuaClient {
             return Ok(last_res);
         }
 
-        let normalized = normalize_step(args);
+        let mut normalized = normalize_step(args);
+        if let Some(obj) = normalized.as_object_mut() {
+            obj.remove("allow_browser_desktop");
+        }
         let action = normalized
             .get("action")
             .and_then(|v| v.as_str())

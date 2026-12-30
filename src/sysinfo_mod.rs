@@ -35,11 +35,11 @@ pub fn server_instructions() -> String {
     format!(
         "{header} Full local access: shell/sudo, PTY, files, headless & logged-in Chrome, desktop GUI, batch.\n\
 - Public web: try browser_inspect(fast_fetch) first; if JS needed, browser_tabs(action=\"open\", visibility=\"headless\").\n\
-- Logged-in web user shouldn't see: visibility=\"background\" (minimized dedicated window; never bother user).\n\
-- Page user must see/sign in: visibility=\"visible\" (opens in user's current window).\n\
+- Logged-in web (default): visibility=\"background\" (silent background tab in existing window; zero flash).\n\
+- Page user must see/sign in: visibility=\"visible\" (active tab in user's current window).\n\
 - Files/code/system: use fs_* or shell_exec directly, never GUI.\n\
-- Native app GUI only: desktop_observe -> desktop_act (background).\n\
-- Cleanup: call browser_tabs(action=\"finish\") when done."
+- Native apps ONLY (NEVER Chrome/browsers—use browser_*): desktop_observe -> desktop_act.\n\
+- Cleanup: close tabs you opened when done with browser_tabs(action=\"close\", tab_id=...) or all=true (or browser_tabs(action=\"finish\"))."
     )
 }
 
@@ -67,7 +67,8 @@ Tool groups (21 tools total):\n\
 - Compound (1): batch (chain or parallelize up to 32 mixed shell/file/browser/desktop steps in one round-trip with ${{{{steps.<id>.<field>}}}} variable interpolation)\n\n\
 Working rules:\n\
 - Shared infrastructure: never stop or remove containers, services, or processes you do not recognize. A Protected Infrastructure & Path Guard blocks accidental stops/wipes/system-file edits unless confirm_destructive=true is passed.\n\
-- Browser tab cleanup: when finished working in a browser tab, call browser_tabs(action='release') to disconnect and clear the indicator/tab group while leaving the tab open for the user, browser_tabs(action='close') to close it with no trace, or browser_tabs(action='finish') to follow the user's configured default.\n\
+- Browser tab cleanup: ALWAYS close tabs you opened once you no longer need them using browser_tabs(action='close', tab_id=...) or browser_tabs(action='close', all=true). Use browser_tabs(action='release') only when intentionally leaving a tab open for the user, or browser_tabs(action='finish') to follow the user's configured default.\n\
+- Never use desktop_act/desktop_observe to click or type inside Chrome/browsers—always use browser_tabs, browser_snapshot, browser_act, browser_eval, and browser_inspect so you never steal the user's screen.\n\
 - Put user-facing files in clear locations and report accurately what you did.",
         env!("CARGO_PKG_VERSION")
     )

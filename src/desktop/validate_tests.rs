@@ -317,3 +317,56 @@ async fn desktop_observe_rejects_invalid_params_fail_fast() {
         "u64::MAX limit should pass validation, got: {err}"
     );
 }
+
+#[tokio::test]
+async fn desktop_act_browser_window_guard_blocks_chrome_and_allows_escape_hatch() {
+    let client = dead_client();
+
+    // Must block browser window titles, browser app launches, and steps targeting browsers
+    for blocked_args in [
+        json!({"action": "click", "window_title": "GitHub - Google Chrome", "x": 100, "y": 200}),
+        json!({"action": "type_text", "expected_title": "Inbox - Mozilla Firefox", "text": "hi"}),
+        json!({"action": "click", "window_title": "Docs - Microsoft Edge", "x": 50, "y": 50}),
+        json!({"action": "launch_app", "name": "chrome.exe"}),
+        json!({"action": "click", "app": "Google Chrome", "x": 10, "y": 10}),
+        json!({"steps": [{"action": "click", "window_title": "Settings - Brave", "x": 1, "y": 1}]}),
+    ] {
+        let res = client
+            .act(&blocked_args)
+            .await
+            .expect("browser guard should return structured blocked payload");
+        assert_eq!(
+            res["blocked"],
+            json!(true),
+            "expected block for {blocked_args}: {res}"
+        );
+        assert_eq!(
+            res["browser_guard"],
+            json!(true),
+            "expected browser_guard for {blocked_args}: {res}"
+        );
+        assert!(
+            res["hint"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("browser_"),
+            "expected browser_* redirect hint for {blocked_args}: {res}"
+        );
+    }
+
+    // Must NOT false-positive on ordinary native apps with words like "Edge" or "Arc" in titles
+    for allowed_args in [
+        json!({"action": "click", "window_title": "Edge Case Notes - Notepad", "x": 10, "y": 10}),
+        json!({"action": "click", "window_title": "Arc Reactor Design - Blender", "x": 10, "y": 10}),
+        // Escape hatch allows browser interaction when explicitly opted in
+        json!({"action": "click", "window_title": "Open File - Google Chrome", "x": 10, "y": 10, "allow_browser_desktop": true}),
+    ] {
+        let err = client.act(&allowed_args).await.expect_err(&format!(
+            "expected non-blocked request to reach dead driver for {allowed_args}"
+        ));
+        assert!(
+            !err.to_string().contains("browser_guard"),
+            "unexpected browser_guard block for {allowed_args}: {err}"
+        );
+    }
+}

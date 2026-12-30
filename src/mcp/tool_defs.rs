@@ -238,7 +238,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "browser_tabs",
-            "description": "Manage browser tabs (extension-first, CDP fallback). Cleanup: release, close, or finish; all=true for all agent tabs.",
+            "description": "Manage browser tabs (extension-first, CDP fallback). Opens silent background tabs by default (zero flash). Always close tabs you opened when done: action='close' (or all=true), or 'release'/'finish' to leave open.",
             "annotations": ann(false, false, false, true),
             "inputSchema": {
                 "type": "object",
@@ -255,7 +255,7 @@ fn build_tool_definitions() -> Value {
                     "visibility": {
                         "type": "string",
                         "enum": ["headless", "background", "visible"],
-                        "description": "headless (invisible --headless=new), background (minimized dedicated window), or visible (user's current window)"
+                        "description": "headless (invisible --headless=new), background (silent background tab in existing window; default), or visible (active tab in user's current window)"
                     },
                     "current_window": {"type": "boolean", "default": false},
                     "isolated_window": {"type": "boolean", "default": false},
@@ -423,7 +423,7 @@ fn build_tool_definitions() -> Value {
         },
         {
             "name": "desktop_act",
-            "description": "Background desktop actions (single or steps[]+observe; never steals focus). Supports expected_frame_id, resume, and select_tab.",
+            "description": "Background desktop actions for native apps only (NEVER use on Chrome/browsers—use browser_* instead). Single or steps[]+observe; never steals focus. Supports expected_frame_id, resume, and select_tab.",
             "annotations": ann(false, true, false, false),
             "inputSchema": {
                 "type": "object",
@@ -457,6 +457,7 @@ fn build_tool_definitions() -> Value {
                     "steps": {"type": "array", "items": {"type": "object", "required": ["action"], "additionalProperties": true}},
                     "observe": {"type": "object", "additionalProperties": true},
                     "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
+                    "allow_browser_desktop": {"type": "boolean", "default": false, "description": "Escape hatch to allow OS-level interaction with browser windows (e.g. native file picker)"},
                     "confirm_destructive": {"type": "boolean", "default": false}
                 }
             }

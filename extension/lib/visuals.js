@@ -1,7 +1,7 @@
 // Agent tab groups, visual cursor/border overlay, 3-state favicon badge, pause/take-control lifecycle, and tab cleanup.
 
 import {
-  activeDialogs, activeHandoffs, agentTabGroups, closingTabIds, debuggerAttachedTabs,
+  activeDialogs, activeHandoffs, agentOpenedTabs, agentTabGroups, closingTabIds, debuggerAttachedTabs,
   disconnectedTabs, hexToChromeGroupColor, lastSnapshots, logIgnored, pausedTabs,
   pendingSomCleanup, persistSessionControlState, releasingTabs, tabVisualEpoch, tabVisualMeta,
 } from "./state.js";
@@ -507,6 +507,7 @@ export function registerVisualListeners() {
   chrome.tabs.onRemoved.addListener((tabId) => {
     lastSnapshots.delete(String(tabId));
     closingTabIds.delete(tabId); releasingTabs.delete(tabId);
+    const hadAgentOpened = agentOpenedTabs.delete(tabId);
     tabVisualEpoch.delete(tabId); pendingSomCleanup.delete(tabId);
     const hadVisualMeta = tabVisualMeta.delete(tabId);
     disconnectedTabs.delete(tabId); debuggerAttachedTabs.delete(tabId); activeDialogs.delete(tabId);
@@ -514,7 +515,7 @@ export function registerVisualListeners() {
     if (paused) { pausedTabs.delete(tabId); paused.reject(new Error("Tab closed while paused")); }
     const handoff = activeHandoffs.get(tabId);
     if (handoff) { activeHandoffs.delete(tabId); sendJson({ type: "handoff_resolve", id: handoff.id, approved: false, reply: "Tab closed" }); }
-    if (hadVisualMeta || handoff) persistSessionControlState();
+    if (hadVisualMeta || handoff || hadAgentOpened) persistSessionControlState();
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {

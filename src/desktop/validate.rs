@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub(super) fn opt_bool(args: &Value, key: &str, default: bool, tool: &str) -> Result<bool> {
     match args.get(key) {
@@ -95,4 +95,124 @@ pub(super) fn opt_window_id(args: &Value, key: &str, tool: &str) -> Result<()> {
             "{tool} '{key}' must be a non-empty string or non-negative integer"
         )),
     }
+}
+
+fn is_browser_app_name(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&trimmed)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".app");
+    matches!(
+        base,
+        "chrome"
+            | "google chrome"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "google-chrome-beta"
+            | "google-chrome-unstable"
+            | "chromium"
+            | "chromium-browser"
+            | "msedge"
+            | "microsoft edge"
+            | "microsoft-edge"
+            | "firefox"
+            | "mozilla firefox"
+            | "brave"
+            | "brave-browser"
+            | "brave browser"
+            | "vivaldi"
+            | "opera"
+            | "safari"
+            | "arc"
+    )
+}
+
+fn is_browser_window_title(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if is_browser_app_name(&lower) {
+        return true;
+    }
+    const TITLE_MARKERS: &[&str] = &[
+        "google chrome",
+        "chromium",
+        "microsoft edge",
+        "mozilla firefox",
+        "brave browser",
+        "- chrome",
+        "— chrome",
+        "- edge",
+        "— edge",
+        "- firefox",
+        "— firefox",
+        "- brave",
+        "— brave",
+        "- vivaldi",
+        "— vivaldi",
+        "- opera",
+        "— opera",
+        "- safari",
+        "— safari",
+    ];
+    TITLE_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn find_browser_target_in_obj(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    for key in ["app", "name", "process"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+            if is_browser_app_name(s) {
+                return Some(s.trim().to_string());
+            }
+        }
+    }
+    for key in ["window_title", "expected_title"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+            if is_browser_window_title(s) {
+                return Some(s.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Prevent `desktop_act` from taking over the user's screen to click/type inside a web browser.
+/// Agents should use `browser_tabs`/`browser_snapshot`/`browser_act`/`browser_eval`/`browser_inspect`.
+/// Callers needing OS-level interaction with a native file picker/dialog can set `allow_browser_desktop=true`.
+pub(super) fn check_browser_window_guard(
+    args: &Value,
+    allow_browser_desktop: bool,
+) -> Option<Value> {
+    if allow_browser_desktop {
+        return None;
+    }
+    let obj = args.as_object()?;
+    let matched = find_browser_target_in_obj(obj).or_else(|| {
+        obj.get("steps")
+            .and_then(Value::as_array)?
+            .iter()
+            .find_map(|step| {
+                let s_obj = step.as_object()?;
+                if s_obj.get("allow_browser_desktop").and_then(Value::as_bool) == Some(true) {
+                    return None;
+                }
+                find_browser_target_in_obj(s_obj)
+            })
+    })?;
+    Some(json!({
+        "blocked": true,
+        "browser_guard": true,
+        "matched_target": matched,
+        "reason": format!(
+            "Blocked desktop_act on browser window/app '{matched}' to prevent taking over the user's screen."
+        ),
+        "hint": "Use browser_tabs, browser_snapshot, browser_act, browser_eval, or browser_inspect instead (runs silently in background without stealing focus). Pass allow_browser_desktop=true only for OS-level native file pickers or browser dialogs."
+    }))
 }

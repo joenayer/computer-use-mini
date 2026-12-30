@@ -153,6 +153,24 @@ pub(super) fn verify_tab_claim(
     Ok(expected_url.is_some() || expected_title.is_some())
 }
 
+/// Build `Target.createTarget` parameters so CDP opens silent background tabs by default
+/// (zero focus steal) unless `visibility="visible"` or `active=true` is explicitly requested.
+pub(super) fn cdp_create_target_params(
+    url: &str,
+    visibility: Option<&str>,
+    active: Option<bool>,
+) -> Value {
+    let open_active = if visibility.is_some_and(|v| v.eq_ignore_ascii_case("visible")) {
+        active.unwrap_or(true)
+    } else {
+        active.unwrap_or(false)
+    };
+    json!({
+        "url": url,
+        "background": !open_active,
+    })
+}
+
 /// For `action="open"` with `visibility="headless"`, force CDP + `profile="agent"`
 /// (`--headless=new`) so silent web tasks never touch or flash the user's Chrome window.
 pub(super) fn effective_tabs_args(requested_action: &str, args: &Value) -> Value {
@@ -227,7 +245,49 @@ impl BrowserEngine {
                 let wait_for_load = req.wait_for_load;
                 let wait_ms = req.wait_ms.unwrap_or(2500).min(15_000);
                 let (tid, mut title, mut final_url, ws_url_opt) =
-                    if let Some(ref base) = profile.http_base {
+                    if let Some(ref bws) = profile.browser_ws {
+                        // Create a blank background target first, then navigate via Page.navigate
+                        // after TabSession::connect + Page.enable so load events never race
+                        // ahead of session attach and fast pages never stall for full wait_ms.
+                        let create_params = cdp_create_target_params(
+                            "about:blank",
+                            req.visibility.as_deref(),
+                            req.active,
+                        );
+                        let v = match self
+                            .browser_ws_call(bws, "Target.createTarget", create_params)
+                            .await
+                        {
+                            Ok(v) => v,
+                            Err(first_err) => {
+                                // Fallback for older CDP endpoints that reject `background`.
+                                match self
+                                    .browser_ws_call(
+                                        bws,
+                                        "Target.createTarget",
+                                        json!({"url": "about:blank"}),
+                                    )
+                                    .await
+                                {
+                                    Ok(v) => v,
+                                    Err(_) => {
+                                        self.invalidate_profile_cache().await;
+                                        return Err(first_err);
+                                    }
+                                }
+                            }
+                        };
+                        let tid = v["targetId"].as_str().unwrap_or_default().to_string();
+                        let ws_url = if !tid.is_empty() {
+                            Some(format!(
+                                "ws://127.0.0.1:{}/devtools/page/{tid}",
+                                profile.cdp_port
+                            ))
+                        } else {
+                            None
+                        };
+                        (tid, String::new(), url.to_string(), ws_url)
+                    } else if let Some(ref base) = profile.http_base {
                         // Create a blank tab first, then navigate via Page.navigate after
                         // attaching Page.enable so URL encoding never breaks and load events
                         // cannot race ahead of session attach.
@@ -249,27 +309,6 @@ impl BrowserEngine {
                             v["url"].as_str().unwrap_or(url).to_string(),
                             v["webSocketDebuggerUrl"].as_str().map(|s| s.to_string()),
                         )
-                    } else if let Some(ref bws) = profile.browser_ws {
-                        let v = match self
-                            .browser_ws_call(bws, "Target.createTarget", json!({"url": url}))
-                            .await
-                        {
-                            Ok(v) => v,
-                            Err(e) => {
-                                self.invalidate_profile_cache().await;
-                                return Err(e);
-                            }
-                        };
-                        let tid = v["targetId"].as_str().unwrap_or_default().to_string();
-                        let ws_url = if !tid.is_empty() {
-                            Some(format!(
-                                "ws://127.0.0.1:{}/devtools/page/{tid}",
-                                profile.cdp_port
-                            ))
-                        } else {
-                            None
-                        };
-                        (tid, String::new(), url.to_string(), ws_url)
                     } else {
                         return Err(anyhow!("no CDP endpoint available"));
                     };
@@ -300,30 +339,28 @@ impl BrowserEngine {
                     };
                     if let Some(mut sess) = sess_maybe {
                         let before_gen = sess.load_gen.load(Ordering::SeqCst);
-                        // If tab was created via HTTP /json/new (blank), navigate cleanly via CDP
-                        if profile.http_base.is_some() {
-                            match self
-                                .call_tab_cdp(
-                                    &profile,
-                                    &tid,
-                                    &mut sess,
-                                    "Page.navigate",
-                                    json!({"url": url}),
-                                )
-                                .await
-                            {
-                                Ok(nav_res) => {
-                                    if let Some(et) =
-                                        nav_res.get("errorText").and_then(|v| v.as_str())
-                                    {
-                                        if !et.is_empty() {
-                                            nav_error = Some(et.to_string());
-                                        }
+                        // Navigate cleanly via CDP after Page.enable so load events never race
+                        match self
+                            .call_tab_cdp(
+                                &profile,
+                                &tid,
+                                &mut sess,
+                                "Page.navigate",
+                                json!({"url": url}),
+                            )
+                            .await
+                        {
+                            Ok(nav_res) => {
+                                if let Some(et) =
+                                    nav_res.get("errorText").and_then(|v| v.as_str())
+                                {
+                                    if !et.is_empty() {
+                                        nav_error = Some(et.to_string());
                                     }
                                 }
-                                Err(e) => {
-                                    nav_error = Some(e.to_string());
-                                }
+                            }
+                            Err(e) => {
+                                nav_error = Some(e.to_string());
                             }
                         }
                         if wait_for_load && wait_ms > 0 && nav_error.is_none() {
@@ -362,8 +399,12 @@ impl BrowserEngine {
                     }
                 }
 
-                Ok(json!({
+                let mut out = json!({
                     "opened": true,
+                    "opened_by_agent": true,
+                    "cleanup_hint": format!(
+                        "Close this tab when done: browser_tabs(action=\"close\", tab_id=\"{tid}\") (or action=\"close\", all=true for all agent tabs)."
+                    ),
                     "profile": profile.kind,
                     "attach_mode": profile.attach_mode,
                     "cdp_port": profile.cdp_port,
@@ -371,7 +412,11 @@ impl BrowserEngine {
                     "url": final_url,
                     "title": title,
                     "ready_state": ready_state
-                }))
+                });
+                if let Some(err_str) = nav_error {
+                    out["nav_error"] = json!(err_str);
+                }
+                Ok(out)
             }
             "navigate" => {
                 let url = req
@@ -874,5 +919,26 @@ mod tests {
         );
         assert!(bg.get("transport").is_none());
         assert!(bg.get("profile").is_none());
+    }
+
+    #[test]
+    fn cdp_create_target_params_defaults_to_background_and_respects_visibility_and_active() {
+        let def = cdp_create_target_params("https://example.com", None, None);
+        assert_eq!(def["url"], "https://example.com");
+        assert_eq!(def["background"], true);
+
+        let bg = cdp_create_target_params("https://example.com", Some("background"), None);
+        assert_eq!(bg["background"], true);
+
+        let vis = cdp_create_target_params("https://example.com", Some("visible"), None);
+        assert_eq!(vis["background"], false);
+
+        let vis_inactive =
+            cdp_create_target_params("https://example.com", Some("visible"), Some(false));
+        assert_eq!(vis_inactive["background"], true);
+
+        let bg_active =
+            cdp_create_target_params("https://example.com", Some("background"), Some(true));
+        assert_eq!(bg_active["background"], false);
     }
 }

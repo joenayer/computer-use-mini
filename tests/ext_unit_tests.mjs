@@ -18,7 +18,8 @@ import {
   verifyTabClaim,
 } from "../extension/lib/tabs.js";
 import { rpcSnapshot } from "../extension/lib/snapshot.js";
-import { activeDialogs, agentWindows } from "../extension/lib/state.js";
+import { activeDialogs, agentOpenedTabs, agentWindows, restoreAgentWindows } from "../extension/lib/state.js";
+import { registerVisualListeners } from "../extension/lib/visuals.js";
 
 let passed = 0;
 let failed = 0;
@@ -1888,7 +1889,9 @@ async function testAsync(name, fn) {
 async function withMockChrome(fn) {
   const savedChrome = globalThis.chrome;
   const savedWindows = new Map(agentWindows);
+  const savedOpened = new Map(agentOpenedTabs);
   agentWindows.clear();
+  agentOpenedTabs.clear();
   const calls = {
     windowsCreate: [],
     windowsUpdate: [],
@@ -2002,6 +2005,8 @@ async function withMockChrome(fn) {
   } finally {
     agentWindows.clear();
     for (const [k, v] of savedWindows.entries()) agentWindows.set(k, v);
+    agentOpenedTabs.clear();
+    for (const [k, v] of savedOpened.entries()) agentOpenedTabs.set(k, v);
     if (savedChrome === undefined) delete globalThis.chrome;
     else globalThis.chrome = savedChrome;
   }
@@ -2098,6 +2103,143 @@ await testAsync("tabs.js: ensureAgentWindow falls back cleanly if state: minimiz
     assert.equal(calls.windowsCreate[0].focused, false);
     assert.equal(calls.windowsCreate[0].width, 1280);
     assert.equal(res.visibility, "background");
+  });
+});
+
+await testAsync("tabs.js: open targets existing normal window (skipping popup/minimized) and tracks agentOpenedTabs for close(all=true)", async () => {
+  await withMockChrome(async ({ calls, tabsById, windowsById }) => {
+    const removedIds = [];
+    globalThis.chrome.tabs.remove = async (tid) => {
+      removedIds.push(tid);
+      tabsById.delete(tid);
+    };
+    windowsById.set(10, { id: 10, type: "popup", state: "normal", focused: true, tabs: [] });
+    windowsById.set(20, { id: 20, type: "normal", state: "minimized", focused: false, tabs: [] });
+    windowsById.set(30, { id: 30, type: "normal", state: "normal", focused: false, tabs: [] });
+    globalThis.chrome.windows.getAll = async () => Array.from(windowsById.values());
+
+    // Pre-existing user tab that must NOT be closed by close(all=true)
+    tabsById.set(101, {
+      id: 101,
+      windowId: 30,
+      url: "https://mail.google.com",
+      title: "User Mail",
+      active: true,
+      status: "complete",
+    });
+
+    const open1 = await rpcTabs({ action: "open", url: "https://a.example", wait_for_load: false });
+    const open2 = await rpcTabs({ action: "open", url: "https://b.example", wait_for_load: false });
+
+    assert.equal(calls.windowsCreate.length, 0);
+    assert.equal(calls.tabsCreate[0].windowId, 30);
+    assert.equal(calls.tabsCreate[0].active, false);
+    assert.equal(open1.opened_by_agent, true);
+    assert.ok(typeof open1.cleanup_hint === "string" && open1.cleanup_hint.includes("close"));
+
+    const listed = await rpcTabs({ action: "list" });
+    const userRow = listed.tabs.find((t) => t.tab_id === "101");
+    const agentRow1 = listed.tabs.find((t) => t.tab_id === open1.tab_id);
+    assert.equal(userRow.opened_by_agent, false);
+    assert.equal(agentRow1.opened_by_agent, true);
+
+    // Releasing open1 hands it to the user so close(all=true) will NOT close it
+    await rpcTabs({ action: "release", tab_id: open1.tab_id });
+    const closed = await rpcTabs({ action: "close", all: true });
+    assert.equal(closed.count, 1);
+    assert.deepEqual(closed.tab_ids, [open2.tab_id]);
+    assert.ok(tabsById.has(101));
+    assert.ok(tabsById.has(Number(open1.tab_id)));
+    assert.ok(!tabsById.has(Number(open2.tab_id)));
+    assert.deepEqual(removedIds, [Number(open2.tab_id)]);
+  });
+});
+
+await testAsync("tabs.js: findBestNormalWindowId avoids incognito, agentOpenedTabs scopes agent_id/_visual.id, onRemoved prunes, and restoreAgentWindows merges safely", async () => {
+  await withMockChrome(async ({ calls, tabsById, windowsById }) => {
+    const removedIds = [];
+    let onRemovedCb = null;
+    let persistedSnapshots = [];
+    globalThis.chrome.tabs.remove = async (tid) => {
+      removedIds.push(tid);
+      tabsById.delete(tid);
+    };
+    globalThis.chrome.tabs.onRemoved = {
+      addListener: (cb) => { onRemovedCb = cb; },
+      removeListener: () => {},
+    };
+    globalThis.chrome.storage.session.set = async (obj) => {
+      persistedSnapshots.push(obj);
+    };
+    // Focused incognito window vs unfocused normal window -> must pick non-incognito normal window 40
+    windowsById.set(35, { id: 35, type: "normal", state: "normal", focused: true, incognito: true, tabs: [] });
+    windowsById.set(40, { id: 40, type: "normal", state: "normal", focused: false, incognito: false, tabs: [] });
+    globalThis.chrome.windows.getAll = async () => Array.from(windowsById.values());
+
+    registerVisualListeners();
+
+    const a1 = await rpcTabs({
+      action: "open",
+      url: "https://a1.example",
+      agent_id: "agent-a",
+      _visual: { id: "vis-a", enabled: false },
+      wait_for_load: false,
+    });
+    const b1 = await rpcTabs({
+      action: "open",
+      url: "https://b1.example",
+      agent_id: "agent-b",
+      _visual: { id: "vis-b", enabled: false },
+      wait_for_load: false,
+    });
+    assert.equal(calls.tabsCreate[0].windowId, 40);
+    assert.equal(calls.tabsCreate[1].windowId, 40);
+
+    // close(all=true, agent_id="agent-a") must close ONLY agent-a's non-isolated background tab
+    const closedA = await rpcTabs({
+      action: "close",
+      all: true,
+      agent_id: "agent-a",
+      _visual: { id: "vis-a", enabled: false },
+    });
+    assert.equal(closedA.count, 1);
+    assert.deepEqual(closedA.tab_ids, [a1.tab_id]);
+    assert.ok(!tabsById.has(Number(a1.tab_id)));
+    assert.ok(tabsById.has(Number(b1.tab_id)));
+
+    // onRemoved prunes b1 from agentOpenedTabs
+    assert.equal(agentOpenedTabs.has(Number(b1.tab_id)), true);
+    onRemovedCb(Number(b1.tab_id));
+    assert.equal(agentOpenedTabs.has(Number(b1.tab_id)), false);
+
+    // restoreAgentWindows restores live tab 701, prunes dead tab 702, and preserves concurrently opened tab 703
+    tabsById.set(701, { id: 701, windowId: 40, url: "https://live.example", title: "Live", active: false, status: "complete" });
+    tabsById.set(703, { id: 703, windowId: 40, url: "https://concurrent.example", title: "Concurrent", active: false, status: "complete" });
+    agentOpenedTabs.set(703, { agentId: "live-agent", visualId: null });
+    globalThis.chrome.storage.session.get = async () => ({
+      agentOpenedTabs: [
+        [701, { agentId: "restored-agent", visualId: "v1" }],
+        [702, { agentId: "dead-agent", visualId: null }],
+      ],
+    });
+    await restoreAgentWindows();
+    assert.equal(agentOpenedTabs.has(701), true);
+    assert.equal(agentOpenedTabs.get(701).agentId, "restored-agent");
+    assert.equal(agentOpenedTabs.has(702), false);
+    assert.equal(agentOpenedTabs.has(703), true);
+    assert.ok(persistedSnapshots.length > 0);
+
+    // Parameter inference when action is omitted: url -> open, url + tab_id -> navigate
+    const inferredOpen = await rpcTabs({ url: "https://inferred.example", wait_for_load: false });
+    assert.equal(inferredOpen.action, "open");
+    assert.equal(inferredOpen.url, "https://inferred.example");
+    const inferredNav = await rpcTabs({
+      url: "https://inferred-nav.example",
+      tab_id: inferredOpen.tab_id,
+      wait_for_load: false,
+    });
+    assert.equal(inferredNav.action, "navigate");
+    assert.equal(inferredNav.url, "https://inferred-nav.example");
   });
 });
 

@@ -1,6 +1,7 @@
 // Per-agent window isolation, tab resolution/completion helpers, and RPC 'tabs' handler.
 
 import {
+  agentOpenedTabs,
   agentWindows,
   closingTabIds,
   lastSnapshots,
@@ -24,6 +25,33 @@ function isAgentWindow(windowId) {
     if (id === windowId) return true;
   }
   return false;
+}
+
+async function findBestNormalWindowId() {
+  if (!chrome.windows || typeof chrome.windows.getAll !== "function") {
+    return null;
+  }
+  try {
+    const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    if (!Array.isArray(wins) || wins.length === 0) return null;
+    const normalWins = wins.filter(
+      (w) => w && typeof w.id === "number" && (!w.type || w.type === "normal")
+    );
+    if (normalWins.length === 0) return null;
+    const nonIncognito = normalWins.filter((w) => !w.incognito);
+    const pool = nonIncognito.length > 0 ? nonIncognito : normalWins;
+    const nonAgent = pool.filter((w) => !isAgentWindow(w.id));
+    const nonAgentVisible = nonAgent.filter((w) => w.state !== "minimized");
+    const best =
+      nonAgentVisible.find((w) => w.focused) ||
+      nonAgentVisible[0] ||
+      nonAgent[0] ||
+      pool.find((w) => w.state !== "minimized") ||
+      pool[0];
+    return best ? best.id : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 async function getValidAgentWindowId(agentId) {
@@ -294,6 +322,7 @@ function serializeTab(tab) {
     url: tab.url || tab.pendingUrl || "",
     active: Boolean(tab.active),
     status: tab.status || "",
+    opened_by_agent: agentOpenedTabs.has(tab.id),
   };
 }
 
@@ -321,7 +350,11 @@ function validateTabsParams(params = {}) {
   validateOptionalTransport(params, "tabs");
   validateOptionalProfile(params, "tabs");
 
-  let action = "list";
+  const hasNonEmptyUrl = typeof params.url === "string" && params.url.trim() !== "";
+  const hasTabId =
+    (typeof params.tab_id === "string" && params.tab_id.trim() !== "") ||
+    (Number.isInteger(params.tab_id) && params.tab_id >= 0);
+  let action = hasNonEmptyUrl ? (hasTabId ? "navigate" : "open") : "list";
   if (params.action !== undefined && params.action !== null) {
     if (typeof params.action !== "string" || params.action.trim() === "") {
       throw new Error("tabs 'action' must be a non-empty string");
@@ -482,6 +515,7 @@ async function rpcTabs(params = {}) {
         visibility === "visible" ? req.active !== false : req.active === true;
 
       let tab;
+      let resolvedAgentKey = isolatedKey;
       if (isolatedKey) {
         const { windowId, created, initialTab } = await ensureAgentWindow(isolatedKey, url);
         if (created && initialTab) {
@@ -492,15 +526,29 @@ async function rpcTabs(params = {}) {
         }
       } else {
         try {
-          tab = await chrome.tabs.create({ url, active: openActive });
+          const targetWindowId = await findBestNormalWindowId();
+          const createOpts =
+            targetWindowId !== null
+              ? { windowId: targetWindowId, url, active: openActive }
+              : { url, active: openActive };
+          tab = await chrome.tabs.create(createOpts);
         } catch (_) {
-          const { initialTab } = await ensureAgentWindow(agentId || "__isolated__", url);
+          const fallbackKey = agentId || "__isolated__";
+          const { initialTab } = await ensureAgentWindow(fallbackKey, url);
           tab = initialTab;
-          if (!tab) {
+          if (tab) {
+            resolvedAgentKey = fallbackKey;
+          } else {
             const win = await chrome.windows.create({ url, focused: openActive, width: 1280, height: 840 });
             tab = win.tabs[0];
           }
         }
+      }
+
+      if (tab && typeof tab.id === "number") {
+        const visualId = params._visual?.id ? String(params._visual.id) : null;
+        agentOpenedTabs.set(tab.id, { agentId, visualId });
+        persistSessionControlState();
       }
 
       if (waitForLoad && tab && url !== "about:blank") {
@@ -512,11 +560,13 @@ async function rpcTabs(params = {}) {
         applyVisualIndicator(tab, params._visual, null).catch(() => {});
       }
 
+      const serialized = serializeTab(tab);
       return {
         action: "open",
-        agent_id: isolatedKey,
+        agent_id: resolvedAgentKey,
         visibility: visibility === "visible" ? "visible" : "background",
-        ...serializeTab(tab),
+        cleanup_hint: `Close this tab when done: browser_tabs(action="close", tab_id="${serialized.tab_id}") (or action="close", all=true for all agent tabs).`,
+        ...serialized,
       };
     }
 
@@ -585,11 +635,20 @@ async function rpcTabs(params = {}) {
             }
           }
         }
+        for (const [tid, meta] of agentOpenedTabs.entries()) {
+          if (closingTabIds.has(tid)) continue;
+          const matchesAgent = !agentId || meta?.agentId === agentId;
+          const matchesVisual = !visualId || !meta?.visualId || meta.visualId === visualId;
+          if (matchesAgent && matchesVisual) tabIds.add(tid);
+        }
         const releasedIds = [];
+        let clearedOpened = false;
         for (const tid of tabIds) {
           await cleanupTabVisualsAndDebugger(tid, { ungroup: true, markDisconnected: false });
+          if (agentOpenedTabs.delete(tid)) clearedOpened = true;
           releasedIds.push(String(tid));
         }
+        if (clearedOpened) persistSessionControlState();
         return {
           action: "release",
           released: true,
@@ -600,6 +659,7 @@ async function rpcTabs(params = {}) {
       }
       const target = await resolveTab(params);
       await cleanupTabVisualsAndDebugger(target.id, { ungroup: true, markDisconnected: false });
+      if (agentOpenedTabs.delete(target.id)) persistSessionControlState();
       return {
         action: "release",
         tab_id: String(target.id),
@@ -610,8 +670,9 @@ async function rpcTabs(params = {}) {
     }
 
     case "close": {
-      const closeOne = async (tabId, winId) => {
+      const closeOne = async (tabId, winId, { deferPersist = false } = {}) => {
         closingTabIds.add(tabId);
+        let removedOpened = false;
         try {
           const prevGroupId = await cleanupTabVisualsAndDebugger(tabId, {
             ungroup: false,
@@ -650,9 +711,12 @@ async function rpcTabs(params = {}) {
             }
           }
           await pruneEmptyTabGroup(prevGroupId);
+          removedOpened = agentOpenedTabs.delete(tabId);
+          if (removedOpened && !deferPersist) persistSessionControlState();
         } finally {
           closingTabIds.delete(tabId);
         }
+        return removedOpened;
       };
 
       if (req.all) {
@@ -672,7 +736,19 @@ async function rpcTabs(params = {}) {
             }
           }
         }
-        if (prunedStale) persistSessionControlState();
+        for (const [tid, meta] of Array.from(agentOpenedTabs.entries())) {
+          if (closingTabIds.has(tid) || targets.has(tid)) continue;
+          const matchesAgent = !agentId || meta?.agentId === agentId;
+          const matchesVisual = !visualId || !meta?.visualId || meta.visualId === visualId;
+          if (!matchesAgent || !matchesVisual) continue;
+          try {
+            const t = await chrome.tabs.get(tid);
+            targets.set(tid, t.windowId);
+          } catch (_) {
+            agentOpenedTabs.delete(tid);
+            prunedStale = true;
+          }
+        }
         if (agentId) {
           const scopedWinId = await getValidAgentWindowId(agentId);
           if (scopedWinId !== null) {
@@ -683,10 +759,14 @@ async function rpcTabs(params = {}) {
           }
         }
         const closedIds = [];
+        let clearedOpened = prunedStale;
         for (const [tid, wid] of targets.entries()) {
-          await closeOne(tid, wid);
+          if (await closeOne(tid, wid, { deferPersist: true })) {
+            clearedOpened = true;
+          }
           closedIds.push(String(tid));
         }
+        if (clearedOpened) persistSessionControlState();
         return {
           action: "close",
           closed: true,
