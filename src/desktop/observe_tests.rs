@@ -197,3 +197,40 @@ fn observe_null_max_image_dimension_and_float_timeout_handled() {
     assert_eq!(clamp_timeout_ms(&json!(1500.4)), Some(1500));
     assert_eq!(clamp_timeout_ms(&json!(50.0)), Some(MIN_OBSERVE_TIMEOUT_MS));
 }
+
+#[test]
+fn find_pid_for_window_id_ignores_prefixed_window_id_keys() {
+    let plain = json!({
+        "content": [{
+            "type": "text",
+            "text": "  parent_window_id=123 pid=9999 \"Dialog\"\n  owner_window_id: 123 pid=8888 \"Popup\"\n  window_id=123 pid=4321 \"Target\""
+        }]
+    });
+    assert_eq!(find_pid_for_window_id(&plain, &json!(123)), Some(4321));
+
+    let only_prefixed = json!({
+        "content": [{
+            "type": "text",
+            "text": "  parent_window_id=123 pid=9999 \"Dialog\""
+        }]
+    });
+    assert_eq!(find_pid_for_window_id(&only_prefixed, &json!(123)), None);
+}
+
+#[test]
+fn filter_apps_result_preserves_mcp_tool_error_payload_untouched() {
+    let err_res = json!({
+        "isError": true,
+        "content": [{"type": "text", "text": "driver connection refused"}]
+    });
+    let out = filter_apps_result(err_res.clone(), Some("chrome"), 10);
+    assert_eq!(out, err_res);
+
+    let json_err_res = json!({
+        "isError": true,
+        "structuredContent": {"error": "stale"},
+        "content": [{"type": "text", "text": "{\"apps\":[\"Chrome\"]}"}]
+    });
+    let json_out = filter_apps_result(json_err_res.clone(), Some("firefox"), 1);
+    assert_eq!(json_out, json_err_res);
+}
