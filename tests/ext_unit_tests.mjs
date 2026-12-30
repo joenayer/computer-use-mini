@@ -2257,6 +2257,23 @@ await testAsync("tabs.js: findBestNormalWindowId returns null when only incognit
   });
 });
 
+await testAsync("tabs_windows.js: !tab fallback after windows.create passes windowId: win.id", async () => {
+  await withMockChrome(async ({ calls, windowsById }) => {
+    windowsById.set(55, { id: 55, type: "normal", state: "normal", focused: true, incognito: true, tabs: [] });
+    globalThis.chrome.windows.getAll = async () => Array.from(windowsById.values());
+    globalThis.chrome.windows.create = async (opts) => {
+      calls.windowsCreate.push(opts);
+      return { id: 912, focused: false, tabs: [] };
+    };
+
+    await rpcTabs({ action: "open", url: "https://empty-win-tabs.example", wait_for_load: false });
+    assert.equal(calls.windowsCreate.length, 1);
+    assert.equal(calls.tabsCreate.length, 1);
+    assert.equal(calls.tabsCreate[0].windowId, 912);
+    assert.equal(calls.tabsCreate[0].active, false);
+  });
+});
+
 await testAsync("tabs.js: select and claim never focus window unless focused: true; focus defaults focused: true", async () => {
   await withMockChrome(async ({ calls, tabsById }) => {
     tabsById.set(77, { id: 77, windowId: 1, url: "https://user.app", title: "User Tab", active: false, status: "complete" });
