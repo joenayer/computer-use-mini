@@ -525,19 +525,9 @@ pub(super) fn select_auto_hybrid_window(payload: &Value) -> Option<AutoHybridWin
             pid,
             window_id,
             title: get_non_empty_str(win, &["title", "name", "window_title"]).map(str::to_string),
-            app: get_non_empty_str(
-                win,
-                &[
-                    "app",
-                    "app_name",
-                    "appName",
-                    "application",
-                    "process",
-                    "process_name",
-                    "wm_class",
-                ],
-            )
-            .map(str::to_string),
+            app: window_app_name(win)
+                .or_else(|| get_non_empty_str(win, &["wm_class", "wmClass"]))
+                .map(str::to_string),
             is_active,
         };
 

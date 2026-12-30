@@ -165,3 +165,51 @@ fn frontmost_summary_skips_empty_whitespace_and_null_app_for_aliases() {
         assert_eq!(parsed["frontmost_window"]["app"], json!(expected));
     }
 }
+
+#[test]
+fn select_auto_hybrid_window_uses_unified_window_app_name_aliases_and_wm_class_fallback() {
+    let base = |extra: Value| {
+        let mut obj = json!({
+            "pid": 1001,
+            "window_id": 2002,
+            "title": "Workspace",
+            "active": true,
+            "width": 1280,
+            "height": 800
+        });
+        if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        json!({ "windows": [obj] })
+    };
+
+    // processName must resolve (previously omitted from select_auto_hybrid_window)
+    let by_camel = select_auto_hybrid_window(&base(json!({ "processName": "Code.exe" }))).unwrap();
+    assert_eq!(by_camel.app.as_deref(), Some("Code.exe"));
+
+    // process_name must take precedence over process (matching window_app_name)
+    let by_prec = select_auto_hybrid_window(&base(json!({
+        "process": "generic",
+        "process_name": "Firefox"
+    })))
+    .unwrap();
+    assert_eq!(by_prec.app.as_deref(), Some("Firefox"));
+
+    // wm_class and camelCase wmClass remain fallbacks when none of window_app_name's aliases are set
+    let by_wm_class =
+        select_auto_hybrid_window(&base(json!({ "wm_class": "org.kde.dolphin" }))).unwrap();
+    assert_eq!(by_wm_class.app.as_deref(), Some("org.kde.dolphin"));
+
+    let by_wm_class_camel = select_auto_hybrid_window(&base(json!({ "wmClass": "Code" }))).unwrap();
+    assert_eq!(by_wm_class_camel.app.as_deref(), Some("Code"));
+
+    // whitespace-only primary alias falls through cleanly to wm_class / wmClass
+    let by_ws_fallback = select_auto_hybrid_window(&base(json!({
+        "process_name": "   ",
+        "wmClass": "Navigator"
+    })))
+    .unwrap();
+    assert_eq!(by_ws_fallback.app.as_deref(), Some("Navigator"));
+}
