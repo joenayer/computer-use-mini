@@ -516,3 +516,71 @@ fn plain_text_windows_fallback_matches_wid_plus_pid_and_prefers_active_for_pid()
     assert_eq!(pid_only.window_id, Some(102));
     assert_eq!(pid_only.pid, Some(4242));
 }
+
+#[test]
+fn read_cua_env_token_from_file_bounded_and_rejects_oversize_symlink_dir_and_fifo() {
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = TempDirGuard(std::env::temp_dir().join(format!(
+        "mini_mcp_cua_env_178_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+
+    let valid = dir.0.join("cua.env");
+    std::fs::write(&valid, "CUA_DRIVER_RS_MCP_HTTP_TOKEN=tok-slice-178\n").unwrap();
+    assert_eq!(
+        super::read_cua_env_token_from_file(&valid).as_deref(),
+        Some("tok-slice-178")
+    );
+
+    let oversize = dir.0.join("oversize.env");
+    let mut big = String::from("CUA_DRIVER_RS_MCP_HTTP_TOKEN=tok-big\n#");
+    big.push_str(&"x".repeat((super::MAX_CUA_ENV_BYTES as usize) + 64));
+    std::fs::write(&oversize, big).unwrap();
+    assert_eq!(
+        super::read_cua_env_token_from_file(&oversize),
+        None,
+        "oversize cua.env exceeding MAX_CUA_ENV_BYTES must fail closed"
+    );
+
+    let sub = dir.0.join("subdir");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert_eq!(super::read_cua_env_token_from_file(&sub), None);
+
+    #[cfg(unix)]
+    {
+        let link = dir.0.join("cua_link.env");
+        std::os::unix::fs::symlink(&valid, &link).unwrap();
+        assert_eq!(
+            super::read_cua_env_token_from_file(&link),
+            None,
+            "symlink cua.env must fail closed"
+        );
+
+        let fifo = dir.0.join("cua.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo should run on unix");
+        assert!(status.success(), "mkfifo must succeed");
+        let fifo_clone = fifo.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = super::read_cua_env_token_from_file(&fifo_clone);
+            let _ = tx.send(res);
+        });
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("read_cua_env_token_from_file must not block on a Unix FIFO");
+        assert_eq!(res, None, "Unix FIFO cua.env must fail closed");
+    }
+}

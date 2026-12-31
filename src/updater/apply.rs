@@ -49,22 +49,47 @@ pub fn is_auto_restart_enabled() -> bool {
     !watchdog_disabled_flag_path().is_some_and(|p| p.exists())
 }
 
-pub fn set_auto_restart_enabled(enabled: bool) -> Result<bool> {
-    let path = watchdog_disabled_flag_path()
-        .ok_or_else(|| anyhow!("could not determine install directory for auto-restart flag"))?;
+pub(crate) fn write_watchdog_disabled_flag(path: &Path, enabled: bool) -> Result<bool> {
     if enabled {
         if path.exists() {
-            fs::remove_file(&path)
+            fs::remove_file(path)
                 .with_context(|| format!("failed to remove {}", path.display()))?;
         }
     } else {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        fs::write(&path, b"paused\n")
+        crate::fs_ops::atomic_write(path, b"paused\n")
             .with_context(|| format!("failed to write {}", path.display()))?;
     }
     Ok(enabled)
+}
+
+pub fn set_auto_restart_enabled(enabled: bool) -> Result<bool> {
+    let path = watchdog_disabled_flag_path()
+        .ok_or_else(|| anyhow!("could not determine install directory for auto-restart flag"))?;
+    write_watchdog_disabled_flag(&path, enabled)
+}
+
+#[cfg(unix)]
+pub(crate) fn chmod_regular_file_0755(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::fs_ops::UNIX_NOFOLLOW_FLAGS)
+        .open(path)
+        .with_context(|| format!("chmod 0755 open failed for {}", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("chmod 0755 metadata failed for {}", path.display()))?;
+    if !meta.is_file() {
+        return Err(anyhow!(
+            "refusing to chmod non-regular file {}",
+            path.display()
+        ));
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("chmod 0755 failed for {}", path.display()))
 }
 
 pub(crate) fn binary_asset_name_for(os: &str, arch: &str) -> Result<&'static str> {
@@ -114,11 +139,7 @@ pub fn version_output_matches(stdout: &str, target_tag: &str) -> bool {
 
 pub async fn verify_staged_binary(staged_bin: &Path, target_tag: &str) -> Result<()> {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(staged_bin, fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("chmod 0755 failed for {}", staged_bin.display()))?;
-    }
+    chmod_regular_file_0755(staged_bin)?;
 
     let mut cmd = tokio::process::Command::new(staged_bin);
     cmd.arg("--version")
@@ -226,9 +247,7 @@ pub async fn apply_staged_binary_and_restart(
 
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&verified_staged_bin, fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("chmod 0755 failed for {}", verified_staged_bin.display()))?;
+        chmod_regular_file_0755(&verified_staged_bin)?;
 
         let backup_path = PathBuf::from(format!("{}.bak", current_exe.display()));
         if let Err(e) = fs::copy(&current_exe, &backup_path) {
