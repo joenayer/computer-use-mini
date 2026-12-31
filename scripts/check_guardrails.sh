@@ -12761,9 +12761,332 @@ else
   fail "164/164: Browser Inspect Modular Split (Downloads + Extractors) check failed"
 fi
 
+# 165. Guardrail #165: Shell Timeout Test Flake Prevention (CI Runner Contention)
+# Prevents sub-second/tight `timeout_ms` budgets in `src/shell/tests.rs` tests
+# that spawn a shell and assert partial stdout/stderr before timing out (e.g.
+# 300ms flaked on 2-vCPU GitHub Actions runners before `/bin/bash` flushed
+# `PARTIAL_OUT`). Requires >= 1500ms and intact partial-output assertions.
+if SHELL_TIMEOUT_165_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+tests_path = pathlib.Path("src/shell/tests.rs")
+if not tests_path.exists():
+    print("missing src/shell/tests.rs", file=sys.stderr)
+    sys.exit(1)
+
+src = tests_path.read_text(encoding="utf-8")
+
+CHAR_LIT_RE = re.compile(
+    r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|['\"\\nrt0])|[^'\\\n])'"
+)
+
+def strip_rust_comments(text: str, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if not prev_is_ident and ch == "b" and i + 1 < n and text[i + 1] == "'":
+            m = CHAR_LIT_RE.match(text, i + 1)
+            if m:
+                seg = text[i : m.end()]
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if ch == "'":
+            m = CHAR_LIT_RE.match(text, i)
+            if m:
+                seg = m.group(0)
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if not prev_is_ident and (
+            ch == "r" or (ch in ("b", "c") and i + 1 < n and text[i + 1] == "r")
+        ):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                j += 1
+                end_seq = '"' + ("#" * hashes)
+                end_idx = text.find(end_seq, j)
+                if end_idx == -1:
+                    raw_seg = text[start:]
+                    i = n
+                else:
+                    raw_seg = text[start : end_idx + len(end_seq)]
+                    i = end_idx + len(end_seq)
+                if mask_strings:
+                    out.append("".join("\n" if c == "\n" else " " for c in raw_seg))
+                else:
+                    out.append(raw_seg)
+                continue
+        if ch == '"' or (not prev_is_ident and ch in ("b", "c") and i + 1 < n and text[i + 1] == '"'):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif text[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            seg = text[start:j]
+            i = j
+            if mask_strings:
+                out.append("".join("\n" if c == "\n" else " " for c in seg))
+            else:
+                out.append(seg)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+# Note: both clean and masked have identical lengths because mask_strings
+# replaces string/char content 1:1 with spaces/newlines.
+clean = strip_rust_comments(src, mask_strings=False)
+masked = strip_rust_comments(src, mask_strings=True)
+assert len(clean) == len(masked), "tokenizer length invariant violated"
+
+MIN_PARTIAL_TIMEOUT_MS = 1500
+CANONICAL_TEST = "shell_exec_timeout_includes_diagnostics_partial_output_and_hint"
+errors = []
+
+# Extract every fn declaration with a body as (name, attr_block, fn_start, brace_start, brace_end).
+# Skips body-less declarations (`;` before `{`) and preserves duplicate names in nested mods.
+FN_RE = re.compile(
+    r"(?P<attrs>(?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\("
+)
+fn_entries = []
+fn_body_ranges = []
+for m in FN_RE.finditer(masked):
+    name = m.group("name")
+    attrs = m.group("attrs") or ""
+    # Walk from `(` to find the body `{`, stopping if `;` appears at top level (body-less fn).
+    brace_start = -1
+    p_depth = 0
+    for idx in range(m.end() - 1, len(masked)):
+        c = masked[idx]
+        if c == "(":
+            p_depth += 1
+        elif c == ")":
+            p_depth -= 1
+        elif p_depth == 0:
+            if c == ";":
+                break
+            if c == "{":
+                brace_start = idx
+                break
+    if brace_start == -1:
+        continue
+    depth = 0
+    brace_end = -1
+    for idx in range(brace_start, len(masked)):
+        c = masked[idx]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                brace_end = idx + 1
+                break
+    if brace_end != -1:
+        fn_entries.append((name, attrs, m.start(), brace_start, brace_end))
+        fn_body_ranges.append((brace_start, brace_end))
+
+def in_any_fn_body(pos: int) -> bool:
+    return any(s <= pos < e for s, e in fn_body_ranges)
+
+# Collect unambiguous module-level `const` integer bindings (outside fn bodies).
+CONST_INT_RE = re.compile(
+    r"\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*[A-Za-z0-9_<>]+\s*=\s*([0-9][0-9_]*)(?:u64|u32|usize)?\s*;"
+)
+module_consts = {}
+ambiguous_module_consts = set()
+for cm in CONST_INT_RE.finditer(masked):
+    if in_any_fn_body(cm.start()):
+        continue
+    cname = cm.group(1)
+    cval = int(cm.group(2).replace("_", ""))
+    if cname in module_consts:
+        ambiguous_module_consts.add(cname)
+    else:
+        module_consts[cname] = cval
+
+# Parse local `const`/`let` bindings inside a function body, tracking positions & rejecting duplicates/shadowing/mutation.
+LOCAL_BIND_RE = re.compile(
+    r"\b(?:const|let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[A-Za-z0-9_<>]+\s*)?=\s*([^;]+);"
+)
+INT_LIT_RE = re.compile(r"^([0-9][0-9_]*)(?:u64|u32|usize)?$")
+IDENT_ONLY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)$")
+
+def parse_local_bindings(body_masked: str):
+    bindings = {}       # name -> (int_val, pos)
+    ambiguous = set()   # shadowed, non-integer, or mutated
+    for bm in LOCAL_BIND_RE.finditer(body_masked):
+        bname = bm.group(1)
+        expr = bm.group(2).strip()
+        if bname in bindings or bname in ambiguous:
+            ambiguous.add(bname)
+            bindings.pop(bname, None)
+            continue
+        im = INT_LIT_RE.match(expr)
+        if im:
+            bindings[bname] = (int(im.group(1).replace("_", "")), bm.start())
+        else:
+            ambiguous.add(bname)
+    # Reject any `name = ...` or compound `name -= ...` reassignment (e.g. `let mut t = 2000; t -= 1700;`)
+    for bname in list(bindings.keys()):
+        if len(re.findall(rf"\b{re.escape(bname)}\s*(?::\s*[A-Za-z0-9_<>]+\s*)?(?:\+|-|\*|/|%|&|\||\^|<<|>>)?=(?!=)", body_masked)) > 1:
+            ambiguous.add(bname)
+            bindings.pop(bname, None)
+    return bindings, ambiguous
+
+def unwrap_json_macro(expr: str) -> str:
+    s = expr.strip()
+    m = re.match(r"^json!\s*\((.*)\)$", s, re.DOTALL)
+    return m.group(1).strip() if m else s
+
+def validate_timeout_expr(test_name: str, raw_expr: str, use_pos: int, local_bindings: dict, local_ambig: set):
+    expr = unwrap_json_macro(raw_expr)
+    im = INT_LIT_RE.match(expr)
+    if im:
+        val = int(im.group(1).replace("_", ""))
+    else:
+        idm = IDENT_ONLY_RE.match(expr)
+        if not idm:
+            errors.append(
+                f"src/shell/tests.rs::{test_name} uses non-literal/compound timeout_ms expression `{expr}`; require an explicit integer literal or unambiguous const >= {MIN_PARTIAL_TIMEOUT_MS}"
+            )
+            return
+        ident = idm.group(1)
+        if ident in local_ambig:
+            errors.append(
+                f"src/shell/tests.rs::{test_name} uses shadowed/ambiguous/mutated timeout_ms binding `{ident}`"
+            )
+            return
+        if ident in local_bindings:
+            val, bind_pos = local_bindings[ident]
+            if bind_pos > use_pos:
+                errors.append(
+                    f"src/shell/tests.rs::{test_name} references timeout_ms binding `{ident}` before its declaration"
+                )
+                return
+        elif ident in module_consts and ident not in ambiguous_module_consts:
+            val = module_consts[ident]
+        else:
+            errors.append(
+                f"src/shell/tests.rs::{test_name} uses non-constant timeout_ms `{ident}`; require an explicit integer >= {MIN_PARTIAL_TIMEOUT_MS}"
+            )
+            return
+    if val < MIN_PARTIAL_TIMEOUT_MS:
+        errors.append(
+            f"src/shell/tests.rs::{test_name} uses brittle timeout_ms={val} (< {MIN_PARTIAL_TIMEOUT_MS}ms floor for partial-output capture under 2-vCPU CI contention)"
+        )
+
+canonical_entries = [e for e in fn_entries if e[0] == CANONICAL_TEST]
+if not canonical_entries:
+    errors.append(f"src/shell/tests.rs missing canonical timeout test `{CANONICAL_TEST}`")
+elif len(canonical_entries) > 1:
+    errors.append(f"src/shell/tests.rs has duplicate `{CANONICAL_TEST}` definitions")
+else:
+    _, c_attrs, _, c_start, c_end = canonical_entries[0]
+    c_body_clean = clean[c_start:c_end]
+    c_body_masked = masked[c_start:c_end]
+    if not re.search(r"#\[(?:tokio::)?test\b", c_attrs):
+        errors.append(f"src/shell/tests.rs::{CANONICAL_TEST} must carry #[tokio::test] or #[test]")
+    if re.search(r"#\[ignore\b", c_attrs):
+        errors.append(f"src/shell/tests.rs::{CANONICAL_TEST} must not be #[ignore]")
+    if re.search(r"#\[cfg\s*\(", c_attrs):
+        errors.append(f"src/shell/tests.rs::{CANONICAL_TEST} must not be conditionally disabled via #[cfg(...)]")
+    if not re.search(r"\bshell_exec\s*\(", c_body_masked):
+        errors.append(f"src/shell/tests.rs::{CANONICAL_TEST} must invoke shell_exec(...)")
+    for req_tok in ("PARTIAL_OUT", "PARTIAL_ERR", '"timed_out"', '"hint"', '"timeout_ms"'):
+        if req_tok not in c_body_clean:
+            errors.append(f"src/shell/tests.rs::{CANONICAL_TEST} missing required assertion token {req_tok}")
+
+JSON_TIMEOUT_RE = re.compile(r'"timeout_ms"\s*:\s*([^,}\)\n]+)')
+INSERT_TIMEOUT_RE = re.compile(
+    r'\.insert\s*\(\s*"timeout_ms"(?:\.[A-Za-z_][A-Za-z0-9_]*\(\))?\s*,\s*(json!\s*\([^,\)\n]+\)|[^,\)\n]+)\s*\)'
+)
+INDEX_TIMEOUT_RE = re.compile(r'\[\s*"timeout_ms"\s*\]\s*=\s*([^;\n]+);')
+
+checked_tests = []
+for name, attrs, _, b_start, b_end in fn_entries:
+    body_clean = clean[b_start:b_end]
+    body_masked = masked[b_start:b_end]
+    if not re.search(r"\bshell_exec\s*\(", body_masked):
+        continue
+    # Only tests that assert BOTH a timeout and partial stdout/stderr capture are subject to the flush race.
+    has_timed_out = '"timed_out"' in body_clean
+    has_partial_io = any(tok in body_clean for tok in ('"stdout"', '"stderr"', "PARTIAL_OUT", "PARTIAL_ERR"))
+    if not (has_timed_out and has_partial_io):
+        continue
+
+    checked_tests.append(name)
+    if re.search(r"#\[ignore\b", attrs):
+        errors.append(f"src/shell/tests.rs::{name} must not be #[ignore]")
+    if re.search(r"#\[cfg\s*\(\s*(?:any\s*\(\s*\)|not\s*\()", attrs):
+        errors.append(f"src/shell/tests.rs::{name} must not be disabled via #[cfg(...)]")
+
+    local_bindings, local_ambig = parse_local_bindings(body_masked)
+    timeout_uses = []
+    for rx in (JSON_TIMEOUT_RE, INSERT_TIMEOUT_RE, INDEX_TIMEOUT_RE):
+        for tm in rx.finditer(body_clean):
+            timeout_uses.append((tm.group(1), tm.start()))
+    if not timeout_uses:
+        errors.append(
+            f"src/shell/tests.rs::{name} asserts timed_out + partial stdout/stderr without an explicit integer `timeout_ms` >= {MIN_PARTIAL_TIMEOUT_MS}"
+        )
+        continue
+    for raw_expr, use_pos in timeout_uses:
+        validate_timeout_expr(name, raw_expr, use_pos, local_bindings, local_ambig)
+
+if CANONICAL_TEST not in checked_tests:
+    errors.append(f"src/shell/tests.rs::{CANONICAL_TEST} was not exercised by Guardrail #165 timeout check")
+if not checked_tests:
+    errors.append("Guardrail #165 matched 0 partial-output timeout tests in src/shell/tests.rs")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"{len(checked_tests)} partial-output timeout test(s) verified >= {MIN_PARTIAL_TIMEOUT_MS}ms ({', '.join(checked_tests)})")
+PY
+)"; then
+  pass "165/165: Shell Timeout Test Flake Prevention ($SHELL_TIMEOUT_165_OUT)"
+else
+  fail "165/165: Shell Timeout Test Flake Prevention check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 164 guardrails PASSED."
+echo "All 165 guardrails PASSED."
 

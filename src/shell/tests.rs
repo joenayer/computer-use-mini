@@ -550,14 +550,17 @@ async fn shell_exec_timeout_includes_diagnostics_partial_output_and_hint() {
     #[cfg(windows)]
     let cmd = "Write-Output 'PARTIAL_OUT'; [Console]::Error.WriteLine('PARTIAL_ERR'); Start-Sleep -Seconds 30";
 
+    // Use >= 1500ms so `/bin/bash` (or Windows PowerShell) reliably spawns and
+    // flushes both streams even under 2-vCPU CI runner contention.
+    const TIMEOUT_MS: u64 = 2_000;
     let res = shell_exec(&json!({
         "command": cmd,
-        "timeout_ms": 300
+        "timeout_ms": TIMEOUT_MS
     }))
     .await
     .unwrap();
     assert_eq!(res["timed_out"], true);
-    assert_eq!(res["timeout_ms"], 300);
+    assert_eq!(res["timeout_ms"], TIMEOUT_MS);
     assert!(res["elapsed_ms"].as_u64().is_some());
     assert!(res["duration_ms"].as_u64().is_some());
     let hint = res["hint"].as_str().unwrap_or("");
