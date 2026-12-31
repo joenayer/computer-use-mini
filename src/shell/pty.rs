@@ -1,10 +1,10 @@
+#[path = "pty_io_ops.rs"]
+mod io_ops;
+
 #[cfg(windows)]
 use super::exec::resolve_windows_shell;
-use super::exec::{contains_sudo_word, fold_output, kill_process_group, strip_ansi_str};
-use super::pty_ring::{
-    check_split_line_guard, format_unknown_pty_session_err, pty_enter_bytes, update_pending_line,
-    PtyRing, MAX_PTY_BUFFER,
-};
+use super::exec::{contains_sudo_word, fold_output, kill_process_group};
+use super::pty_ring::{format_unknown_pty_session_err, PtyRing, MAX_PTY_BUFFER};
 use super::SENSITIVE_ENV_VARS;
 use crate::guard;
 use anyhow::{anyhow, Result};
@@ -12,26 +12,22 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(super) const MAX_PTY_SESSIONS: usize = 32;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 pub(super) struct PtySession {
     pub(super) id: String,
     pub(super) command: String,
     pub(super) pid: Option<u32>,
     pub(super) started_at: Instant,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    pub(super) writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    pub(super) master: Mutex<Box<dyn MasterPty + Send>>,
     pub(super) child: Mutex<Box<dyn Child + Send + Sync>>,
     pub(super) ring: Arc<Mutex<PtyRing>>,
-    pending_line: Mutex<String>,
+    pub(super) pending_line: Mutex<String>,
     /// Atomic slot reservation acquired before spawning; released on exit, kill, or Drop.
     slot_permit: Mutex<Option<OwnedSemaphorePermit>>,
 }
@@ -475,281 +471,31 @@ impl PtyManager {
             }
         };
 
-        if let Some(ref text) = input {
-            if !text.is_empty() {
-                let pending_snapshot = sess
-                    .pending_line
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if let Some(reason) = check_split_line_guard(&pending_snapshot, text, confirm) {
-                    let (preview, _) = fold_output(&format!("{pending_snapshot}{text}"), 1024);
-                    guard::log_audit(
-                        "pty_io_blocked",
-                        json!({
-                            "session_id": session_id,
-                            "input": preview,
-                            "reason": reason,
-                            "split_line": true
-                        }),
-                    );
-                    return Ok(json!({
-                        "blocked": true,
-                        "reason": reason,
-                        "session_id": session_id
-                    }));
-                }
-                let is_sudo = contains_sudo_word(text);
-                if confirm || is_sudo {
-                    guard::log_audit(
-                        "pty_io",
-                        json!({
-                            "session_id": session_id,
-                            "input_len": text.len(),
-                            "confirm_destructive": confirm,
-                            "sudo": is_sudo
-                        }),
-                    );
-                }
-            }
-        }
-
         if let Some(ref sig) = signal {
-            guard::log_audit(
-                "pty_signal",
-                json!({"session_id": session_id, "signal": sig, "pid": sess.pid}),
-            );
-            match sig.as_str() {
-                "SIGINT" => {
-                    sess.pending_line
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
-                    let sess_w = sess.clone();
-                    tokio::task::spawn_blocking(move || -> Result<()> {
-                        let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
-                        w.write_all(&[0x03])?;
-                        w.flush()?;
-                        Ok(())
-                    })
-                    .await??;
-                }
-                "EOF" => {
-                    sess.pending_line
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
-                    let sess_w = sess.clone();
-                    tokio::task::spawn_blocking(move || -> Result<()> {
-                        let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
-                        w.write_all(&[0x04])?;
-                        w.flush()?;
-                        Ok(())
-                    })
-                    .await??;
-                }
-                "SIGTERM" => {
-                    let sess_sig = sess.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let mut ch = sess_sig.child.lock().unwrap_or_else(|e| e.into_inner());
-                        if !matches!(ch.try_wait(), Ok(None)) {
-                            return;
-                        }
-                        if let Some(pid) = sess_sig.pid {
-                            if pid <= 1 {
-                                return;
-                            }
-                            #[cfg(unix)]
-                            {
-                                let _ = std::process::Command::new("/bin/kill")
-                                    .args(["-s", "TERM", "--", &pid.to_string()])
-                                    .stdout(Stdio::null())
-                                    .stderr(Stdio::null())
-                                    .status();
-                            }
-                            #[cfg(windows)]
-                            {
-                                use std::os::windows::process::CommandExt;
-                                let _ = std::process::Command::new("taskkill")
-                                    .args(["/T", "/PID", &pid.to_string()])
-                                    .creation_flags(CREATE_NO_WINDOW)
-                                    .stdout(Stdio::null())
-                                    .stderr(Stdio::null())
-                                    .status();
-                            }
-                        }
-                    })
-                    .await;
-                }
-                _ => {}
-            }
+            io_ops::dispatch_pty_signal(&sess, session_id, sig).await?;
         }
 
-        if let Some(text) = input {
-            {
-                let mut pending = sess.pending_line.lock().unwrap_or_else(|e| e.into_inner());
-                update_pending_line(&mut pending, &text, send_enter);
-            }
-            let sess_w = sess.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
-                w.write_all(text.as_bytes())?;
-                if send_enter {
-                    w.write_all(pty_enter_bytes())?;
-                }
-                w.flush()?;
-                Ok(())
-            })
-            .await??;
-        } else if send_enter {
-            let pending_snapshot = sess
-                .pending_line
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if !pending_snapshot.is_empty() {
-                if let Some(reason) = guard::check_command_guard(&pending_snapshot, confirm) {
-                    let (preview, _) = fold_output(&pending_snapshot, 1024);
-                    guard::log_audit(
-                        "pty_io_blocked",
-                        json!({
-                            "session_id": session_id,
-                            "input": preview,
-                            "reason": reason,
-                            "split_line": true
-                        }),
-                    );
-                    return Ok(json!({
-                        "blocked": true,
-                        "reason": reason,
-                        "session_id": session_id
-                    }));
-                }
-            }
-            sess.pending_line
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-            let sess_w = sess.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                let mut w = sess_w.writer.lock().unwrap_or_else(|e| e.into_inner());
-                w.write_all(pty_enter_bytes())?;
-                w.flush()?;
-                Ok(())
-            })
-            .await??;
+        if let Some(blocked) =
+            io_ops::write_pty_input_or_enter(&sess, session_id, input, send_enter, confirm).await?
+        {
+            return Ok(blocked);
         }
 
         if let (Some(cols), Some(rows)) = (resize_cols, resize_rows) {
-            let _ = sess
-                .master
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .resize(PtySize {
-                    rows: rows.clamp(2, 200) as u16,
-                    cols: cols.clamp(10, 500) as u16,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                });
+            io_ops::resize_pty(&sess, cols, rows);
         }
 
-        let mut matched_pattern = false;
-        let mut idle_reached = false;
-        if let Some(ref re) = wait_for_re {
-            let max_wait = wait_ms_explicit.unwrap_or(5_000).clamp(50, 30_000);
-            let deadline = Instant::now() + Duration::from_millis(max_wait);
-            loop {
-                let current_clean = {
-                    let ring = sess.ring.lock().unwrap_or_else(|e| e.into_inner());
-                    strip_ansi_str(&String::from_utf8_lossy(ring.peek_unread()))
-                };
-                if re.is_match(&current_clean) {
-                    matched_pattern = true;
-                    break;
-                }
-                let still_alive = sess
-                    .child
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .try_wait()
-                    .map(|status| status.is_none())
-                    .unwrap_or(false);
-                if !still_alive || Instant::now() >= deadline {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        } else if let Some(idle_ms) = wait_idle_ms {
-            let start = Instant::now();
-            let max_wait = wait_ms_explicit.unwrap_or(5_000).clamp(idle_ms, 30_000);
-            let deadline = start + Duration::from_millis(max_wait);
-            let idle_dur = Duration::from_millis(idle_ms);
-            loop {
-                let last_at = {
-                    let ring = sess.ring.lock().unwrap_or_else(|e| e.into_inner());
-                    ring.last_output_at()
-                };
-                let now = Instant::now();
-                let quiet_for = match last_at {
-                    Some(t) if t >= start => now.saturating_duration_since(t),
-                    _ => now.saturating_duration_since(start),
-                };
-                if quiet_for >= idle_dur {
-                    idle_reached = true;
-                    break;
-                }
-                let still_alive = sess
-                    .child
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .try_wait()
-                    .map(|status| status.is_none())
-                    .unwrap_or(false);
-                if !still_alive || now >= deadline {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        } else if wait_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-        }
+        let wait_state = io_ops::wait_for_pty_output(
+            &sess,
+            wait_for_re.as_ref(),
+            wait_idle_ms,
+            wait_ms_explicit,
+            wait_ms,
+        )
+        .await;
 
-        let alive = sess
-            .child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .try_wait()
-            .map(|status| status.is_none())
-            .unwrap_or(false);
-
-        let (slice, total_bytes) = {
-            let mut ring = sess.ring.lock().unwrap_or_else(|e| e.into_inner());
-            let total = ring.total_written();
-            let bytes = match read_mode {
-                "all" => ring.read_all(),
-                "tail" => ring.read_tail(max_chars),
-                _ => ring.read_new(),
-            };
-            (bytes, total)
-        };
-
-        let clean = strip_ansi_str(&String::from_utf8_lossy(&slice));
-        let (output, truncated) = fold_output(&clean, max_chars);
-
-        let mut resp = json!({
-            "session_id": session_id,
-            "pid": sess.pid,
-            "alive": alive,
-            "output": output,
-            "total_bytes": total_bytes,
-            "truncated": truncated
-        });
-        if wait_for_re.is_some() {
-            resp["matched_wait_for"] = json!(matched_pattern);
-        }
-        if wait_idle_ms.is_some() {
-            resp["idle_reached"] = json!(idle_reached);
-        }
-        Ok(resp)
+        Ok(io_ops::read_and_format_pty_output(
+            &sess, session_id, read_mode, max_chars, wait_state,
+        ))
     }
 }
