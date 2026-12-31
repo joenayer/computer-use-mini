@@ -1,6 +1,6 @@
 # Installing `computer-use-mini` (`mini-mcpd`)
 
-This guide is written for AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, OpenCode, Windsurf, VS Code, Zed, Cline) installing and configuring `computer-use-mini` (`v0.10.28`) on a user's machine.
+This guide is written for AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, OpenCode, Windsurf, VS Code, Zed, Cline) installing and configuring `computer-use-mini` (`v0.10.29`) on a user's machine.
 
 `mini-mcpd` is a single zero-`unsafe` Rust binary exposing 21 tools (`4,459 / 5,000` est. schema tokens, `~8–17 MB` RAM) over **Streamable HTTP MCP (`2025-06-18`)** using a constant-time high-entropy capability URL. It is registered in the Official MCP Registry as `io.github.joenayer/computer-use-mini` (with root `glama.json` for Glama discovery) and does **not** use `stdio` transport. You can also install the first-party Agent Skill directly via `npx skills add joenayer/computer-use-mini`.
 
