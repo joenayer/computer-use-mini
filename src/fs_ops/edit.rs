@@ -21,11 +21,11 @@ type EditOp = (PathBuf, String, String, usize, bool);
 const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
-pub(super) const UNIX_NOFOLLOW_FLAGS: i32 = 0x0100 | 0x0100_0000 | 0x0004; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+pub(crate) const UNIX_NOFOLLOW_FLAGS: i32 = 0x0100 | 0x0100_0000 | 0x0004; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
-pub(super) const UNIX_NOFOLLOW_FLAGS: i32 = 0x20000 | 0x80000 | 0x0800; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+pub(crate) const UNIX_NOFOLLOW_FLAGS: i32 = 0x20000 | 0x80000 | 0x0800; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub(super) const UNIX_NOFOLLOW_FLAGS: i32 = 0x8000 | 0x80000 | 0x0800; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+pub(crate) const UNIX_NOFOLLOW_FLAGS: i32 = 0x8000 | 0x80000 | 0x0800; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
 #[cfg(all(
     unix,
     not(any(

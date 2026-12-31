@@ -36,16 +36,49 @@ pub fn audit_log_path() -> PathBuf {
 }
 
 fn open_audit_writer(path: &Path) -> std::io::Result<(BufWriter<File>, u64)> {
+    #[cfg(not(unix))]
+    {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "refusing to write audit log to symlink or non-regular file {}",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(crate::fs_ops::UNIX_NOFOLLOW_FLAGS);
     }
     let file = opts.open(path)?;
-    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-    Ok((BufWriter::new(file), size))
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to write audit log to non-regular file {}",
+                path.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    Ok((BufWriter::new(file), meta.len()))
 }
 
 fn warn_rate_limited(last_warn: &mut Option<Instant>, path: &Path, op: &str, err: &std::io::Error) {
@@ -168,6 +201,95 @@ pub fn flush_audit() {
         let (ack_tx, ack_rx) = mpsc::sync_channel::<()>(1);
         if tx.send(AuditMsg::Flush(ack_tx)).is_ok() {
             let _ = ack_rx.recv_timeout(Duration::from_secs(5));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn open_audit_writer_creates_0600_regular_and_rejects_symlink_dir_and_unix_fifo() {
+        let dir = TempDirGuard(std::env::temp_dir().join(format!(
+            "mini_mcp_audit_writer_177_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        fs::create_dir_all(&dir.0).unwrap();
+
+        let regular = dir.0.join("audit.jsonl");
+        {
+            let (mut w, size) = open_audit_writer(&regular).expect("create regular audit log");
+            assert_eq!(size, 0);
+            writeln!(w, "{{\"ok\":true}}").unwrap();
+            w.flush().unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&regular).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "new audit log must be 0600");
+
+            // Existing overly permissive regular file must be tightened to 0600 via handle
+            fs::set_permissions(&regular, fs::Permissions::from_mode(0o644)).unwrap();
+            let (_w, size) = open_audit_writer(&regular).expect("reopen regular audit log");
+            assert!(size > 0);
+            let mode_after = fs::metadata(&regular).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode_after, 0o600,
+                "existing audit log must be tightened to 0600"
+            );
+        }
+
+        let sub = dir.0.join("subdir");
+        fs::create_dir_all(&sub).unwrap();
+        assert!(
+            open_audit_writer(&sub).is_err(),
+            "directory must be rejected by open_audit_writer"
+        );
+
+        #[cfg(unix)]
+        {
+            let victim = dir.0.join("victim.txt");
+            fs::write(&victim, b"untouched").unwrap();
+            let link = dir.0.join("audit_link.jsonl");
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            assert!(
+                open_audit_writer(&link).is_err(),
+                "symlink must be rejected by open_audit_writer"
+            );
+            assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+
+            let fifo = dir.0.join("audit.fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo should run on unix");
+            assert!(status.success(), "mkfifo must succeed");
+            let fifo_clone = fifo.clone();
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let res = open_audit_writer(&fifo_clone).map(|_| ());
+                let _ = tx.send(res);
+            });
+            let res = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("open_audit_writer must not block on a Unix FIFO");
+            assert!(
+                res.is_err(),
+                "Unix FIFO must be rejected by open_audit_writer"
+            );
         }
     }
 }

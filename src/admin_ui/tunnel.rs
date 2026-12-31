@@ -66,15 +66,19 @@ fn create_private_tunnel_config(dir: &Path, pid: u32) -> Result<PathBuf, String>
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600)
+            .custom_flags(crate::fs_ops::UNIX_NOFOLLOW_FLAGS);
     }
-    opts.open(&path)
+    let file = opts
+        .open(&path)
         .map_err(|e| format!("failed to create tunnel config {}: {e}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    let _ = file;
     Ok(path)
 }
 
