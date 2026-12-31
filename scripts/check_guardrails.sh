@@ -13084,9 +13084,310 @@ else
   fail "165/165: Shell Timeout Test Flake Prevention check failed"
 fi
 
+# 166. Guardrail #166: Updater Apply Modular Split (Windows + Unix)
+# Prevents `src/updater/apply.rs` from re-growing into a cross-platform
+# monolith by enforcing module boundaries and LOC ceilings across
+# `apply.rs`, `apply_windows.rs`, `apply_unix.rs`, and sibling `src/updater/`
+# modules, preserving the public/crate surface, quoting/BOM/path-guard
+# invariants, and zero `unsafe` across `src/updater/`.
+if UPDATER_SPLIT_166_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+caps = [
+    ("src/updater/apply.rs", 480),
+    ("src/updater/apply_windows.rs", 260),
+    ("src/updater/apply_unix.rs", 260),
+    ("src/updater/extract.rs", 640),
+    ("src/updater/github.rs", 780),
+    ("src/updater/mod.rs", 700),
+    ("src/updater/tests.rs", 540),
+]
+
+sources = {}
+locs = {}
+errors = []
+for rel, cap in caps:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        errors.append(f"missing {rel}")
+        continue
+    text = p.read_text(encoding="utf-8")
+    sources[rel] = text
+    loc = len(text.splitlines())
+    locs[rel] = loc
+    if loc > cap:
+        errors.append(f"{rel} is {loc}L > {cap}L cap")
+
+if len(sources) != len(caps):
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+CHAR_LIT_RE = re.compile(
+    r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|['\"\\nrt0])|[^'\\\n])'"
+)
+
+def strip_rust_comments(text: str, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if not prev_is_ident and ch == "b" and i + 1 < n and text[i + 1] == "'":
+            m = CHAR_LIT_RE.match(text, i + 1)
+            if m:
+                seg = text[i : m.end()]
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if ch == "'":
+            m = CHAR_LIT_RE.match(text, i)
+            if m:
+                seg = m.group(0)
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if not prev_is_ident and (
+            ch == "r" or (ch in ("b", "c") and i + 1 < n and text[i + 1] == "r")
+        ):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                j += 1
+                end_seq = '"' + ("#" * hashes)
+                end_idx = text.find(end_seq, j)
+                if end_idx == -1:
+                    raw_seg = text[start:]
+                    i = n
+                else:
+                    raw_seg = text[start : end_idx + len(end_seq)]
+                    i = end_idx + len(end_seq)
+                if mask_strings:
+                    out.append("".join("\n" if c == "\n" else " " for c in raw_seg))
+                else:
+                    out.append(raw_seg)
+                continue
+        if ch == '"' or (not prev_is_ident and ch in ("b", "c") and i + 1 < n and text[i + 1] == '"'):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif text[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            seg = text[start:j]
+            i = j
+            if mask_strings:
+                out.append("".join("\n" if c == "\n" else " " for c in seg))
+            else:
+                out.append(seg)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+DISABLED_CFG_RE = re.compile(
+    r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|not\s*\(\s*all\s*\(\s*\)\s*\)|false\b)"
+)
+
+def extract_active_fn_bodies(masked_src: str, fn_pat: str) -> list:
+    bodies = []
+    attr_prefix_re = re.compile(r"(?:#\[[^\]]*\]\s*)*\Z")
+    for m in re.finditer(fn_pat, masked_src):
+        prefix = masked_src[max(0, m.start() - 512) : m.start()]
+        am = attr_prefix_re.search(prefix)
+        attrs = am.group(0) if am else ""
+        if DISABLED_CFG_RE.search(attrs):
+            continue
+        brace_start = -1
+        p_depth = 0
+        for idx in range(m.end(), len(masked_src)):
+            c = masked_src[idx]
+            if c == "(":
+                p_depth += 1
+            elif c == ")":
+                if p_depth > 0:
+                    p_depth -= 1
+            elif c == "{" and p_depth == 0:
+                brace_start = idx
+                break
+            elif c == ";" and p_depth == 0:
+                break
+        if brace_start == -1:
+            continue
+        depth = 0
+        for idx in range(brace_start, len(masked_src)):
+            c = masked_src[idx]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append((brace_start, idx + 1, masked_src[brace_start : idx + 1]))
+                    break
+    return bodies
+
+apply_clean = strip_rust_comments(sources["src/updater/apply.rs"], mask_strings=False)
+win_clean = strip_rust_comments(sources["src/updater/apply_windows.rs"], mask_strings=False)
+masked_map = {rel: strip_rust_comments(src, mask_strings=True) for rel, src in sources.items()}
+apply_masked = masked_map["src/updater/apply.rs"]
+win_masked = masked_map["src/updater/apply_windows.rs"]
+unix_masked = masked_map["src/updater/apply_unix.rs"]
+assert len(apply_clean) == len(apply_masked), "apply.rs tokenizer length invariant violated"
+assert len(win_clean) == len(win_masked), "apply_windows.rs tokenizer length invariant violated"
+
+# 1. Module wiring in src/updater/apply.rs: scan apply_masked so raw/normal strings
+# cannot spoof `#[path = "..."] mod ...;`, then verify exact path & non-disabled cfg
+# on the matched outer attributes in apply_clean.
+for mod_file, mod_name in (
+    ("apply_windows.rs", "apply_windows"),
+    ("apply_unix.rs", "apply_unix"),
+):
+    mod_decl_re = re.compile(rf"((?:#\[[^\]]*\]\s*)*)\bmod\s+{mod_name}\s*;")
+    path_attr_re = re.compile(rf'#\[\s*path\s*=\s*"{re.escape(mod_file)}"\s*\]')
+    valid_wiring = False
+    for m in mod_decl_re.finditer(apply_masked):
+        attrs_clean = apply_clean[m.start(1) : m.end(1)]
+        if path_attr_re.search(attrs_clean) and not DISABLED_CFG_RE.search(attrs_clean):
+            valid_wiring = True
+            break
+    if not valid_wiring:
+        errors.append(
+            f'src/updater/apply.rs missing active module wiring `#[path = "{mod_file}"] mod {mod_name};`'
+        )
+
+# 2. Prevent re-inlining extracted Windows/Unix symbols back into src/updater/apply.rs
+for forbidden_pat, label in (
+    (r"\bfn\s+ps_single_quote\b", "fn ps_single_quote"),
+    (r"\bstruct\s+WindowsSwapSpec\b", "struct WindowsSwapSpec"),
+    (r"\bfn\s+build_windows_swap_script\b", "fn build_windows_swap_script"),
+    (r"\bfn\s+write_ps1_with_utf8_bom\b", "fn write_ps1_with_utf8_bom"),
+    (r"\bfn\s+is_managed_by_systemd_user_service\b", "fn is_managed_by_systemd_user_service"),
+    (r"\bfn\s+sh_single_quote\b", "fn sh_single_quote"),
+    (r"\bfn\s+build_unix_rollback_watchdog_script\b", "fn build_unix_rollback_watchdog_script"),
+    (r"\bfn\s+spawn_sh_script\b", "fn spawn_sh_script"),
+    (r"\bfn\s+spawn_unix_rollback_watchdog\b", "fn spawn_unix_rollback_watchdog"),
+    (r"\bfn\s+spawn_detached_unix_restart\b", "fn spawn_detached_unix_restart"),
+    (r"\bfn\s+wait_for_local_health\b", "fn wait_for_local_health"),
+    (r"\bfn\s+rollback_unix_backup\b", "fn rollback_unix_backup"),
+):
+    if re.search(forbidden_pat, apply_masked):
+        errors.append(f"src/updater/apply.rs must not re-inline `{label}` (keep it in its extracted platform submodule)")
+
+# 3. Verify extracted submodules own their symbols + scoped safety invariants
+for pat, label in (
+    (r"\bfn\s+ps_single_quote\b", "fn ps_single_quote"),
+    (r"\bpub\(crate\)\s+struct\s+WindowsSwapSpec\b", "pub(crate) struct WindowsSwapSpec"),
+    (r"\bpub\(crate\)\s+fn\s+build_windows_swap_script\b", "pub(crate) fn build_windows_swap_script"),
+    (r"\bpub\(crate\)\s+fn\s+write_ps1_with_utf8_bom\b", "pub(crate) fn write_ps1_with_utf8_bom"),
+):
+    if not re.search(pat, win_masked):
+        errors.append(f"src/updater/apply_windows.rs missing `{label}`")
+
+win_script_bodies = extract_active_fn_bodies(win_masked, r"\bpub\(crate\)\s+fn\s+build_windows_swap_script\b")
+if len(win_script_bodies) != 1 or not re.search(r"\bps_single_quote\s*\(", win_script_bodies[0][2]):
+    errors.append("src/updater/apply_windows.rs build_windows_swap_script must have 1 active definition invoking ps_single_quote(...)")
+
+bom_bodies = extract_active_fn_bodies(win_masked, r"\bpub\(crate\)\s+fn\s+write_ps1_with_utf8_bom\b")
+if len(bom_bodies) != 1:
+    errors.append("src/updater/apply_windows.rs write_ps1_with_utf8_bom must have 1 active definition")
+else:
+    b_start, b_end, b_masked = bom_bodies[0]
+    b_clean = win_clean[b_start:b_end]
+    has_bom_array = re.search(r"\[\s*0x[eE][fF]\s*,\s*0x[bB][bB]\s*,\s*0x[bB][fF]\s*\]", b_masked)
+    has_bom_bytes = re.search(r'b"\\x[eE][fF]\\x[bB][bB]\\x[bB][fF]"', b_clean)
+    if not (has_bom_array or has_bom_bytes):
+        errors.append("src/updater/apply_windows.rs write_ps1_with_utf8_bom must prepend UTF-8 BOM [0xEF, 0xBB, 0xBF]")
+
+for pat, label in (
+    (r"\bpub\(super\)\s+fn\s+is_managed_by_systemd_user_service\b", "pub(super) fn is_managed_by_systemd_user_service"),
+    (r"\bpub\(crate\)\s+fn\s+sh_single_quote\b", "pub(crate) fn sh_single_quote"),
+    (r"\bpub\(crate\)\s+fn\s+build_unix_rollback_watchdog_script\b", "pub(crate) fn build_unix_rollback_watchdog_script"),
+    (r"\bpub\(super\)\s+fn\s+spawn_unix_rollback_watchdog\b", "pub(super) fn spawn_unix_rollback_watchdog"),
+    (r"\bpub\(super\)\s+fn\s+spawn_detached_unix_restart\b", "pub(super) fn spawn_detached_unix_restart"),
+    (r"\bpub\(super\)\s+async\s+fn\s+wait_for_local_health\b", "pub(super) async fn wait_for_local_health"),
+    (r"\bpub\(super\)\s+fn\s+rollback_unix_backup\b", "pub(super) fn rollback_unix_backup"),
+):
+    if not re.search(pat, unix_masked):
+        errors.append(f"src/updater/apply_unix.rs missing `{label}`")
+
+unix_script_bodies = extract_active_fn_bodies(unix_masked, r"\bpub\(crate\)\s+fn\s+build_unix_rollback_watchdog_script\b")
+if len(unix_script_bodies) != 1 or not re.search(r"\bsh_single_quote\s*\(", unix_script_bodies[0][2]):
+    errors.append("src/updater/apply_unix.rs build_unix_rollback_watchdog_script must have 1 active definition invoking sh_single_quote(...)")
+
+# 4. Verify public / pub(crate) surface + scoped ensure_within_root guard in src/updater/apply.rs
+for pat, label in (
+    (r"\bpub\s+const\s+CHECKSUMS_ASSET_NAME\b", "pub const CHECKSUMS_ASSET_NAME"),
+    (r"\bpub\(crate\)\s+fn\s+resolve_install_root\b", "pub(crate) fn resolve_install_root"),
+    (r"\bpub\s+fn\s+watchdog_disabled_flag_path\b", "pub fn watchdog_disabled_flag_path"),
+    (r"\bpub\s+fn\s+is_auto_restart_enabled\b", "pub fn is_auto_restart_enabled"),
+    (r"\bpub\s+fn\s+set_auto_restart_enabled\b", "pub fn set_auto_restart_enabled"),
+    (r"\bpub\(crate\)\s+fn\s+binary_asset_name_for\b", "pub(crate) fn binary_asset_name_for"),
+    (r"\bpub\s+fn\s+platform_binary_asset_name\b", "pub fn platform_binary_asset_name"),
+    (r"\bpub\s+fn\s+create_staging_dir\b", "pub fn create_staging_dir"),
+    (r"\bpub\s+fn\s+version_output_matches\b", "pub fn version_output_matches"),
+    (r"\bpub\s+async\s+fn\s+verify_staged_binary\b", "pub async fn verify_staged_binary"),
+    (r"\bpub\s+fn\s+find_asset\b", "pub fn find_asset"),
+    (r"\bpub\s+async\s+fn\s+apply_staged_binary_and_restart\b", "pub async fn apply_staged_binary_and_restart"),
+):
+    if not re.search(pat, apply_masked):
+        errors.append(f"src/updater/apply.rs missing `{label}`")
+
+apply_fn_bodies = extract_active_fn_bodies(apply_masked, r"\bpub\s+async\s+fn\s+apply_staged_binary_and_restart\b")
+if len(apply_fn_bodies) != 1 or not re.search(r"\bensure_within_root\s*\(", apply_fn_bodies[0][2]):
+    errors.append("src/updater/apply.rs apply_staged_binary_and_restart must have 1 active definition invoking ensure_within_root(...)")
+
+# 5. Zero unsafe code in all seven src/updater/ modules
+for rel, m_src in masked_map.items():
+    if re.search(r"\bunsafe\b", m_src):
+        errors.append(f"{rel} must not contain `unsafe`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"apply.rs {locs['src/updater/apply.rs']}/480L + "
+    f"apply_windows.rs {locs['src/updater/apply_windows.rs']}/260L + "
+    f"apply_unix.rs {locs['src/updater/apply_unix.rs']}/260L, zero unsafe"
+)
+PY
+)"; then
+  pass "166/166: Updater Apply Modular Split (Windows + Unix) ($UPDATER_SPLIT_166_OUT)"
+else
+  fail "166/166: Updater Apply Modular Split (Windows + Unix) check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 165 guardrails PASSED."
+echo "All 166 guardrails PASSED."
 
