@@ -17436,8 +17436,247 @@ else
   fail "177/177: Fail-Closed Audit Writer & Handle-Based Tunnel Config Permissions check failed"
 fi
 
+# 178. Fail-Closed Updater Pause/Chmod & Bounded Desktop cua.env Read
+if UPDATER_DESKTOP_IO_178_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c in ("b", "c") and i + 1 < n and src[i + 1] == '"' and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            prefix = c
+            i += 2
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(f'{prefix}""')
+            continue
+        if (c == "r" or (c in ("b", "c") and i + 1 < n and src[i + 1] == "r")) and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            j = i + (2 if c in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + "#" * hashes
+                k = src.find(end_tok, j)
+                if k == -1:
+                    break
+                out.append("\n" * src[j:k].count("\n"))
+                out.append('""')
+                i = k + len(end_tok)
+                continue
+        if c == "'" and i + 1 < n:
+            if src[i + 1] == "\\":
+                j = i + 2
+                if j < n:
+                    j += 1
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append("''")
+                i += 3
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(src: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", src)
+
+def strip_cfg_test_mods(src: str) -> str:
+    out, pos = [], 0
+    pat = re.compile(
+        r"#\[\s*cfg\s*\(\s*test\s*\)\s*\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+    )
+    for m in pat.finditer(src):
+        if m.start() < pos:
+            continue
+        out.append(src[pos : m.start()])
+        depth, idx = 0, m.end() - 1
+        while idx < len(src):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        pos = idx
+    out.append(src[pos:])
+    return "".join(out)
+
+def extract_unique_fn_body(src: str, fn_name: str, file_label: str) -> str:
+    matches = list(re.finditer(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b[^{{]*\{{", src))
+    if len(matches) != 1:
+        errors.append(f"{file_label} expected exactly 1 `fn {fn_name}`, found {len(matches)}")
+        return ""
+    start = matches[0].end() - 1
+    depth = 0
+    for idx in range(start, len(src)):
+        if src[idx] == "{":
+            depth += 1
+        elif src[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    errors.append(f"{file_label} unterminated body for `fn {fn_name}`")
+    return ""
+
+def load_clean_prod(rel: str):
+    raw = pathlib.Path(rel).read_text(encoding="utf-8")
+    clean = normalize_raw_idents(strip_rust_comments_and_strings(raw))
+    prod = strip_cfg_test_mods(clean)
+    return clean, prod
+
+# 1. src/updater/apply.rs: atomic_write for watchdog pause flag + handle-based O_NOFOLLOW chmod 0755
+apply_clean, apply_prod = load_clean_prod("src/updater/apply.rs")
+wwf_body = extract_unique_fn_body(apply_prod, "write_watchdog_disabled_flag", "src/updater/apply.rs")
+if wwf_body:
+    wwf_norm = re.sub(r"\s+", "", wwf_body)
+    if "crate::fs_ops::atomic_write(path," not in wwf_norm:
+        errors.append("src/updater/apply.rs write_watchdog_disabled_flag must use crate::fs_ops::atomic_write(path, ...)")
+
+chmod_body = extract_unique_fn_body(apply_prod, "chmod_regular_file_0755", "src/updater/apply.rs")
+if chmod_body:
+    chmod_norm = re.sub(r"\s+", "", chmod_body)
+    for needle, desc in (
+        (".custom_flags(crate::fs_ops::UNIX_NOFOLLOW_FLAGS)", "O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK open flags"),
+        ("if!meta.is_file(){returnErr(", "post-open fstat is_file() rejection"),
+        ("file.set_permissions(fs::Permissions::from_mode(0o755))", "handle-based 0o755 chmod"),
+    ):
+        if needle not in chmod_norm:
+            errors.append(f"src/updater/apply.rs chmod_regular_file_0755 missing `{desc}`")
+
+for caller_fn, expected_call in (
+    ("set_auto_restart_enabled", "write_watchdog_disabled_flag(&path,enabled)"),
+    ("verify_staged_binary", "chmod_regular_file_0755(staged_bin)?"),
+    ("apply_staged_binary_and_restart", "chmod_regular_file_0755(&verified_staged_bin)?"),
+):
+    c_body = extract_unique_fn_body(apply_prod, caller_fn, "src/updater/apply.rs")
+    if c_body and expected_call not in re.sub(r"\s+", "", c_body):
+        errors.append(f"src/updater/apply.rs {caller_fn} must invoke `{expected_call}`")
+
+for banned_pat, desc in (
+    (r"(?<!\.)\bset_permissions\s*\(", "path-based set_permissions(...)"),
+    (r"\bfs::write\s*\(", "raw fs::write(...)"),
+    (r"\buse\s+std::fs::\{?[^;\n]*\b(?:write|set_permissions)\b", "bare std::fs::{write,set_permissions} import"),
+):
+    if re.search(banned_pat, apply_prod):
+        errors.append(f"src/updater/apply.rs production code contains forbidden `{desc}`")
+
+# 2. src/desktop/mod.rs: bounded non-blocking cua.env read via secret_io::read_bounded_regular_utf8
+desktop_clean, desktop_prod = load_clean_prod("src/desktop/mod.rs")
+cap_m = re.search(r"\bconst\s+MAX_CUA_ENV_BYTES\s*:\s*u64\s*=\s*([^;]+);", desktop_prod)
+if not cap_m:
+    errors.append("src/desktop/mod.rs missing `const MAX_CUA_ENV_BYTES: u64 = ...;`")
+else:
+    rhs = re.sub(r"[\s_]", "", cap_m.group(1))
+    if not re.fullmatch(r"\d+(?:\*\d+)*", rhs):
+        errors.append(f"src/desktop/mod.rs MAX_CUA_ENV_BYTES must be a simple numeric cap (got `{cap_m.group(1).strip()}`)")
+    else:
+        val = 1
+        for part in rhs.split("*"):
+            val *= int(part)
+        if not (1024 <= val <= 64 * 1024):
+            errors.append(f"src/desktop/mod.rs MAX_CUA_ENV_BYTES={val} outside [1024, 65536]")
+
+cua_body = extract_unique_fn_body(desktop_prod, "read_cua_env_token_from_file", "src/desktop/mod.rs")
+if cua_body:
+    cua_norm = re.sub(r"\s+", "", cua_body)
+    if "crate::secret_io::read_bounded_regular_utf8(path,MAX_CUA_ENV_BYTES)" not in cua_norm:
+        errors.append("src/desktop/mod.rs read_cua_env_token_from_file must use crate::secret_io::read_bounded_regular_utf8(path, MAX_CUA_ENV_BYTES)")
+
+new_body = extract_unique_fn_body(desktop_prod, "new", "src/desktop/mod.rs")
+if new_body and "read_cua_env_token_from_file(&env_path)" not in re.sub(r"\s+", "", new_body):
+    errors.append("src/desktop/mod.rs CuaClient::new must call read_cua_env_token_from_file(&env_path)")
+
+for banned_pat, desc in (
+    (r"\bfs::read_to_string\s*\(", "raw fs::read_to_string(...)"),
+    (r"\bfs::read\s*\(", "raw fs::read(...)"),
+    (r"\buse\s+std::fs::\{?[^;\n]*\b(?:read|read_to_string)\b", "bare std::fs::{read,read_to_string} import"),
+):
+    if re.search(banned_pat, desktop_prod):
+        errors.append(f"src/desktop/mod.rs production code contains forbidden `{desc}`")
+
+# 3. Active non-ignored, non-disabled TDD tests
+updater_tests_clean, _ = load_clean_prod("src/updater/io_tests.rs")
+desktop_tests_clean, _ = load_clean_prod("src/desktop/safety_tests.rs")
+for rel, clean_src, test_fn in (
+    ("src/updater/io_tests.rs", updater_tests_clean, "write_watchdog_disabled_flag_atomic_and_rejects_symlink_and_dir"),
+    ("src/updater/io_tests.rs", updater_tests_clean, "chmod_regular_file_0755_sets_mode_and_rejects_symlink_dir_and_fifo"),
+    ("src/desktop/safety_tests.rs", desktop_tests_clean, "read_cua_env_token_from_file_bounded_and_rejects_oversize_symlink_dir_and_fifo"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", clean_src)
+    attrs = m.group(1) if m else ""
+    if (
+        not m
+        or "#[test]" not in attrs
+        or re.search(r"#\[\s*(?:ignore\b|cfg_attr\([^]]*\bignore\b)", attrs)
+        or re.search(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]", attrs)
+    ):
+        errors.append(f"{rel} missing active non-ignored `#[test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("updater::apply (atomic_write pause flag + handle 0755 chmod) + desktop::read_cua_env_token_from_file (bounded 64 KiB) + 3 TDD tests verified")
+PY
+)"; then
+  pass "178/178: Fail-Closed Updater Pause/Chmod & Bounded Desktop cua.env Read ($UPDATER_DESKTOP_IO_178_OUT)"
+else
+  fail "178/178: Fail-Closed Updater Pause/Chmod & Bounded Desktop cua.env Read check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 177 guardrails PASSED."
+echo "All 178 guardrails PASSED."

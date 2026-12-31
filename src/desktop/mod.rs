@@ -1,7 +1,6 @@
 use anyhow::{anyhow, Result};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -19,7 +18,14 @@ mod win_tab;
 mod window_select;
 
 pub(super) const TRANSIENT_RETRY_DELAYS_MS: &[u64] = &[150, 350];
+pub(super) const MAX_CUA_ENV_BYTES: u64 = 64 * 1024;
 pub(crate) use steps::normalize_step;
+
+pub(super) fn read_cua_env_token_from_file(path: &std::path::Path) -> Option<String> {
+    crate::secret_io::read_bounded_regular_utf8(path, MAX_CUA_ENV_BYTES)
+        .ok()
+        .and_then(|s| parse_cua_env_token(&s))
+}
 
 #[cfg(test)]
 use observe::{
@@ -152,11 +158,7 @@ impl CuaClient {
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| std::env::var("CUA_TOKEN").ok().filter(|s| !s.is_empty()))
-            .or_else(|| {
-                fs::read_to_string(&env_path)
-                    .ok()
-                    .and_then(|s| parse_cua_env_token(&s))
-            })
+            .or_else(|| read_cua_env_token_from_file(&env_path))
             .unwrap_or_default();
         let url = std::env::var("CUA_MCP_URL")
             .ok()
