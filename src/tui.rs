@@ -1,16 +1,31 @@
-use crate::admin_ui::{detect_tunnel_providers, normalize_public_base_url, TunnelProviderStatus};
+use crate::admin_ui::{detect_tunnel_providers, normalize_public_base_url};
 use crate::policy::{PermissionSet, PolicyConfig, PolicyStore, ALL_TOOLS};
 use anyhow::{anyhow, Result};
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
-    style::{Color, ResetColor, SetForegroundColor},
-    terminal::{self, ClearType},
+    style::ResetColor,
+    terminal,
 };
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
+
+#[path = "tui_render.rs"]
+mod render;
+
+use render::{draw, DrawState};
+
+const MAX_ADMIN_HTTP_RESPONSE_BYTES: usize = 64 * 1024;
+
+fn read_bounded_http_response<R: Read>(reader: &mut R) -> String {
+    let mut raw = Vec::new();
+    let _ = reader
+        .take(MAX_ADMIN_HTTP_RESPONSE_BYTES as u64)
+        .read_to_end(&mut raw);
+    String::from_utf8_lossy(&raw).into_owned()
+}
 
 fn is_reload_http_ok(resp: &str) -> bool {
     let status_line = resp.lines().next().unwrap_or("").trim();
@@ -69,9 +84,7 @@ fn admin_http_request(
         "{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nOrigin: {origin}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes())?;
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    let resp = String::from_utf8_lossy(&raw).into_owned();
+    let resp = read_bounded_http_response(&mut stream);
     let ok = is_reload_http_ok(&resp);
     let body = resp
         .split_once("\r\n\r\n")
@@ -488,281 +501,6 @@ pub fn run_tui(base_url: &str, port: u16) -> Result<()> {
     Ok(())
 }
 
-struct DrawState<'a> {
-    cfg: &'a PolicyConfig,
-    tab: usize,
-    cursor_idx: usize,
-    base_url: &'a str,
-    port: u16,
-    live_tunnel: Option<&'a str>,
-    editing_url: Option<&'a str>,
-    providers: &'a TunnelProviderStatus,
-    dirty: bool,
-    status: &'a str,
-}
-
-fn draw(out: &mut io::Stdout, state: &DrawState<'_>) -> Result<()> {
-    let DrawState {
-        cfg,
-        tab,
-        cursor_idx,
-        base_url,
-        port,
-        live_tunnel,
-        editing_url,
-        providers,
-        dirty,
-        status,
-    } = *state;
-    execute!(
-        out,
-        terminal::Clear(ClearType::All),
-        cursor::MoveTo(0, 0),
-        SetForegroundColor(Color::Cyan)
-    )?;
-    write!(
-        out,
-        ">_ computer-use-mini v{} — TUI Control Center\r\n",
-        env!("CARGO_PKG_VERSION")
-    )?;
-    execute!(out, ResetColor)?;
-
-    let tabs = [
-        "[1] Tools (21)",
-        "[2] Scope",
-        if cfg!(target_os = "linux") {
-            "[3] Agents & Seats"
-        } else {
-            "[3] Agents"
-        },
-        "[4] URL & Tunnel",
-    ];
-    for (i, label) in tabs.iter().enumerate() {
-        if i == tab {
-            execute!(out, SetForegroundColor(Color::Green))?;
-            write!(out, " > {label} < ")?;
-            execute!(out, ResetColor)?;
-        } else {
-            write!(out, "   {label}   ")?;
-        }
-    }
-    write!(
-        out,
-        "\r\n────────────────────────────────────────────────────────────────────────\r\n"
-    )?;
-
-    match tab {
-        0 => {
-            for (i, &tool) in ALL_TOOLS.iter().enumerate() {
-                let lvl = cfg.global.level_for(tool);
-                let marker = if i == cursor_idx { "▶" } else { " " };
-                let color = match lvl.label() {
-                    "FULL" => Color::Green,
-                    "SCOPED" => Color::Cyan,
-                    "READ_ONLY" => Color::Yellow,
-                    _ => Color::Red,
-                };
-                write!(out, " {marker} {tool:<22} ")?;
-                execute!(out, SetForegroundColor(color))?;
-                write!(out, "[{:^9}]\r\n", lvl.label())?;
-                execute!(out, ResetColor)?;
-            }
-        }
-        1 => {
-            let mut rows = vec![format!(
-                "max_fs_depth            : {}",
-                cfg.global.max_fs_depth
-            )];
-            if cfg!(unix) {
-                rows.push(format!(
-                    "allow_sudo              : {}",
-                    cfg.global.allow_sudo
-                ));
-            }
-            rows.push(format!(
-                "allow_destructive       : {}",
-                cfg.global.allow_destructive
-            ));
-            rows.push(format!(
-                "allow_network_fetch     : {}",
-                cfg.global.allow_network_fetch
-            ));
-            rows.push(format!(
-                "default_browser_profile : {}",
-                cfg.global.default_browser_profile
-            ));
-            for (i, r) in rows.iter().enumerate() {
-                let marker = if i == cursor_idx { "▶" } else { " " };
-                write!(out, " {marker} {r}\r\n")?;
-            }
-            write!(
-                out,
-                "\r\n allowed_paths: {:?}\r\n denied_paths : {:?}\r\n",
-                cfg.global.allowed_paths, cfg.global.denied_paths
-            )?;
-        }
-        2 => {
-            if cfg.agents.is_empty() {
-                let hint = if cfg!(target_os = "linux") {
-                    " No extra agents yet. Press 'n' to provision a new agent + URL + MPX seat."
-                } else {
-                    " No extra agents yet. Press 'n' to provision a new agent + capability URL."
-                };
-                write!(out, "{hint}\r\n")?;
-            } else {
-                for (i, a) in cfg.agents.iter().enumerate() {
-                    let marker = if i == cursor_idx { "▶" } else { " " };
-                    let st = if a.enabled { "ON " } else { "OFF" };
-                    if cfg!(target_os = "linux") {
-                        let (seat_status, mon_status) = a.isolation_summary();
-                        write!(
-                            out,
-                            " {marker} [{st}] {} ({}) | seat: {} | mon: {}\r\n",
-                            a.name, a.preset, seat_status, mon_status
-                        )?;
-                    } else {
-                        write!(out, " {marker} [{st}] {} ({})\r\n", a.name, a.preset)?;
-                    }
-                    write!(out, "     URL: {base_url}{}\r\n", a.secret_path)?;
-                }
-            }
-        }
-        _ => {
-            let mode = if live_tunnel.is_some() {
-                "Quick Tunnel (ephemeral HTTPS — changes on restart)"
-            } else if base_url.starts_with("https://") {
-                "Permanent Public HTTPS"
-            } else {
-                "Localhost-only (works for Claude Desktop, Cursor, VS Code)"
-            };
-            write!(out, " Mode               : {mode}\r\n")?;
-            write!(out, " Effective Base URL : {base_url}\r\n")?;
-            write!(
-                out,
-                " Permanent URL      : {}\r\n",
-                cfg.public_base_url.as_deref().unwrap_or("(not set)")
-            )?;
-            write!(
-                out,
-                " Quick Tunnel       : {}\r\n\r\n",
-                live_tunnel.unwrap_or("Inactive")
-            )?;
-            write!(
-                out,
-                " Detected Providers : cloudflared={}  tailscale={}  ngrok={}\r\n",
-                if providers.cloudflared { "yes" } else { "no" },
-                if providers.tailscale { "yes" } else { "no" },
-                if providers.ngrok { "yes" } else { "no" }
-            )?;
-            if !providers.cloudflared {
-                write!(
-                    out,
-                    " Install cloudflared: {}\r\n",
-                    providers.cloudflared_install_cmd
-                )?;
-            }
-            if providers.tailscale {
-                write!(out, " Tailscale tip      : tailscale funnel {port}\r\n")?;
-            }
-            write!(out, "\r\n")?;
-            if let Some(buf) = editing_url {
-                execute!(out, SetForegroundColor(Color::Green))?;
-                write!(out, " ▶ Set Public Base URL: {buf}_\r\n")?;
-                execute!(out, ResetColor)?;
-            } else {
-                write!(
-                    out,
-                    " Press 'u' (or Enter) to set/clear Permanent Public Base URL\r\n"
-                )?;
-                write!(
-                    out,
-                    " Press 't' to {} Quick Tunnel\r\n",
-                    if live_tunnel.is_some() {
-                        "stop"
-                    } else {
-                        "start"
-                    }
-                )?;
-            }
-        }
-    }
-
-    write!(
-        out,
-        "────────────────────────────────────────────────────────────────────────\r\n"
-    )?;
-    execute!(out, SetForegroundColor(Color::Yellow))?;
-    if dirty {
-        write!(out, " {status}  [unsaved — press 's' to save]\r\n")?;
-    } else {
-        write!(out, " {status}\r\n")?;
-    }
-    execute!(out, ResetColor)?;
-    out.flush()?;
-    Ok(())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reload_http_status_parser_handles_standard_and_minimal_responses() {
-        assert!(is_reload_http_ok(
-            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
-        ));
-        assert!(is_reload_http_ok("HTTP/1.1 200\r\n\r\n"));
-        assert!(is_reload_http_ok("HTTP/1.1 204 No Content\r\n\r\n"));
-        assert!(is_reload_http_ok("HTTP/1.1 204\r\n\r\n"));
-        assert!(!is_reload_http_ok("HTTP/1.1 403 Forbidden\r\n\r\n"));
-        assert!(!is_reload_http_ok(
-            "HTTP/1.1 500 Internal Server Error\r\n\r\n"
-        ));
-        assert!(!is_reload_http_ok(""));
-        assert!(!is_reload_http_ok("garbage 200 OK"));
-    }
-
-    #[test]
-    fn save_public_base_url_only_preserves_unsaved_scope_edits() {
-        let dir = std::env::temp_dir().join(format!(
-            "mini-mcpd-tui-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = PolicyStore::load_from(dir.join("policy.json"));
-        let orig_depth = store.snapshot().global.max_fs_depth;
-
-        let mut in_memory = store.snapshot();
-        // Simulate an unsaved in-memory scope edit that has NOT been saved with 's'.
-        in_memory.global.max_fs_depth = orig_depth + 3;
-        in_memory.global.allow_destructive = !in_memory.global.allow_destructive;
-        let unsaved_destructive = in_memory.global.allow_destructive;
-
-        let saved_url = save_public_base_url_only(
-            &store,
-            &mut in_memory,
-            Some("https://mcp.example.com".to_string()),
-        )
-        .unwrap();
-
-        assert_eq!(saved_url.as_deref(), Some("https://mcp.example.com"));
-        assert_eq!(
-            in_memory.public_base_url.as_deref(),
-            Some("https://mcp.example.com")
-        );
-        // Unsaved in-memory edits remain intact in the TUI view...
-        assert_eq!(in_memory.global.max_fs_depth, orig_depth + 3);
-        assert_eq!(in_memory.global.allow_destructive, unsaved_destructive);
-
-        // ...but were NOT silently flushed to disk!
-        let persisted = store.snapshot();
-        assert_eq!(
-            persisted.public_base_url.as_deref(),
-            Some("https://mcp.example.com")
-        );
-        assert_eq!(persisted.global.max_fs_depth, orig_depth);
-        assert_ne!(persisted.global.allow_destructive, unsaved_destructive);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "tui_tests.rs"]
+mod tests;
