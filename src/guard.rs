@@ -8,9 +8,11 @@ pub use audit::{audit_log_path, flush_audit, log_audit, with_audit_agent};
 
 #[path = "guard_paths.rs"]
 mod paths;
+#[cfg(any(not(windows), test))]
+pub(crate) use paths::normalize_windows_path;
 pub use paths::{check_path_guard, PROTECTED_PATHS};
 use paths::{is_protected_target_arg, normalize_unix_target};
-pub(crate) use paths::{is_protected_windows_path, normalize_windows_path, resolve_canonical_path};
+pub(crate) use paths::{is_protected_windows_path, resolve_canonical_path};
 
 pub const PROTECTED_SERVICES: &[&str] = &[
     "cloudflared",

@@ -514,3 +514,82 @@ fn clamp_snippet_never_exceeds_max_chars_for_small_limits() {
     assert_eq!(clamp_snippet("abcdefghi", 4), "a...");
     assert_eq!(clamp_snippet("abc", 3), "abc");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fs_edit_rejects_unix_fifo_without_blocking() {
+    let dir = std::env::temp_dir().join(format!("mini_mcpd_edit_fifo_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("pipe.fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo should run on Unix");
+    assert!(status.success(), "mkfifo failed");
+
+    let store = RollbackStore::new();
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        fs_edit(
+            &json!({
+                "path": fifo.to_string_lossy(),
+                "old_string": "a",
+                "new_string": "b"
+            }),
+            &store,
+        ),
+    )
+    .await
+    .expect("fs_edit must not hang on a Unix FIFO");
+    let err = outcome
+        .expect_err("fs_edit must reject a Unix FIFO")
+        .to_string();
+    assert!(
+        err.contains("regular file"),
+        "expected non-regular file rejection, got: {err}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn read_edit_file_bounded_enforces_exact_size_utf8_and_non_regular_rejection() {
+    let dir = std::env::temp_dir().join(format!("mini_mcpd_edit_bnd_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let exact = dir.join("exact.txt");
+    fs::write(&exact, "12345").unwrap();
+    assert_eq!(read_edit_file_bounded(&exact, 5).unwrap(), "12345");
+
+    let over = dir.join("over.txt");
+    fs::write(&over, "123456").unwrap();
+    let over_err = read_edit_file_bounded(&over, 5).unwrap_err().to_string();
+    assert!(over_err.contains("MAX_EDIT_FILE_BYTES"), "got: {over_err}");
+
+    let bad_utf8 = dir.join("bad.bin");
+    fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
+    let utf8_err = read_edit_file_bounded(&bad_utf8, 16)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        utf8_err.contains("UTF-8") || utf8_err.contains("utf-8"),
+        "got: {utf8_err}"
+    );
+
+    let dir_err = read_edit_file_bounded(&dir, 16).unwrap_err().to_string();
+    assert!(
+        dir_err.contains("regular file") || dir_err.contains("failed to open"),
+        "got: {dir_err}"
+    );
+
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&exact, &link).unwrap();
+        let link_err = read_edit_file_bounded(&link, 16).unwrap_err().to_string();
+        assert!(
+            link_err.contains("failed to open"),
+            "symlink must fail O_NOFOLLOW, got: {link_err}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

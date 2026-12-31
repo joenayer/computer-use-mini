@@ -11234,7 +11234,7 @@ if not re.search(r'#\[path\s*=\s*"guard_paths\.rs"\]\s*mod\s+paths\s*;', guard_c
 if not re.search(r'#\[cfg\(test\)\]\s*#\[path\s*=\s*"guard_tests\.rs"\]\s*mod\s+tests\s*;', guard_clean):
     errors.append('src/guard.rs missing `#[cfg(test)] #[path = "guard_tests.rs"] mod tests;` wiring')
 for sym in ("check_path_guard", "PROTECTED_PATHS", "is_protected_windows_path", "normalize_windows_path", "resolve_canonical_path"):
-    if not re.search(rf"pub(?:\(crate\))?\s+use\s+paths::\{{[^}}]*\b{sym}\b[^}}]*\}}", guard_clean):
+    if not re.search(rf"pub(?:\(crate\))?\s+use\s+paths::(?:\{{[^}}]*\b{sym}\b[^}}]*\}}|{sym}\s*;)", guard_clean):
         errors.append(f"src/guard.rs missing re-export of `paths::{sym}`")
 
 # 2. matches_windows_destructive_rm must catch --force, --recursive, and combined Unix rm short-flag clusters
@@ -11727,8 +11727,8 @@ else:
         errors.append("fs_edit must canonicalize target paths via `fs::canonicalize(&p)`")
     if "guard::check_path_guard(&canon.to_string_lossy(), confirm)" not in edit_body:
         errors.append("fs_edit must re-check `guard::check_path_guard(&canon.to_string_lossy(), confirm)` on canonicalized paths")
-    if "fs::metadata(&canon)" not in edit_body or "resolved_ops.push((canon," not in edit_body:
-        errors.append("fs_edit must stat and stage edits by canonicalized path (`fs::metadata(&canon)` + `resolved_ops.push((canon, ...)`)")
+    if "read_edit_file_bounded(&p, MAX_EDIT_FILE_BYTES)" not in edit_body or "resolved_ops.push((canon," not in edit_body:
+        errors.append("fs_edit must stage edits by canonicalized path and read via `read_edit_file_bounded(&p, MAX_EDIT_FILE_BYTES)`")
 
 # 3. clamp_snippet must guard max_chars <= 3 and closest_line_hint must bound fuzzy char-diff
 clamp_body = extract_fn_body(hints_clean, "clamp_snippet")
@@ -16034,8 +16034,277 @@ else
   fail "171/171: fs_search/fs_list Split, Bounded Reads, Symlink Skip, Glob Cap & Exact Truncation check failed"
 fi
 
+# -----------------------------------------------------------------------------
+# 172. fs_edit Fail-Closed Bounded I/O, Windows Release Compile Gate & Cross-Target CI (Slice 172)
+# -----------------------------------------------------------------------------
+if FS_EDIT_WIN_172_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c == "r" and i + 1 < n and src[i + 1] in ('"', "#"):
+            j = i + 1
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + ("#" * hashes)
+                end = src.find(end_tok, j)
+                if end == -1:
+                    break
+                out.append('""')
+                i = end + len(end_tok)
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2
+                    continue
+                if src[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(s: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", s)
+
+def extract_fn_body(src: str, fn_name: str):
+    m = re.search(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b", src)
+    if not m:
+        return None
+    brace = src.find("{", m.end())
+    if brace == -1:
+        return None
+    depth = 0
+    for idx in range(brace, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[brace : idx + 1]
+    return None
+
+# 1. src/guard.rs must gate normalize_windows_path under #[cfg(any(not(windows), test))]
+guard_src = pathlib.Path("src/guard.rs").read_text(encoding="utf-8")
+guard_clean = normalize_raw_idents(strip_rust_comments_and_strings(guard_src))
+if not re.search(
+    r"#\[\s*cfg\s*\(\s*any\s*\(\s*(?:not\s*\(\s*windows\s*\)\s*,\s*test|test\s*,\s*not\s*\(\s*windows\s*\))\s*\)\s*\)\s*\]\s*pub\s*\(\s*crate\s*\)\s*use\s+paths::normalize_windows_path\s*;",
+    guard_clean,
+):
+    errors.append("src/guard.rs must gate `pub(crate) use paths::normalize_windows_path;` with `#[cfg(any(not(windows), test))]`")
+
+# 2. src/fs_ops/edit.rs fail-closed read_edit_file_bounded invariants
+edit_path = pathlib.Path("src/fs_ops/edit.rs")
+edit_raw = edit_path.read_text(encoding="utf-8")
+edit_clean = normalize_raw_idents(strip_rust_comments_and_strings(edit_raw))
+edit_loc = len(edit_raw.splitlines())
+if edit_loc > 340:
+    errors.append(f"src/fs_ops/edit.rs is {edit_loc} LOC (limit <= 340)")
+
+for plat_cfg, expected_flags in (
+    ('target_os = "macos"', "0x0100 | 0x0100_0000 | 0x0004"),
+    ('all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86"))', "0x20000 | 0x80000 | 0x0800"),
+    ('all(target_os = "linux", target_arch = "aarch64")', "0x8000 | 0x80000 | 0x0800"),
+):
+    if plat_cfg not in edit_raw or expected_flags not in edit_raw:
+        errors.append(f"src/fs_ops/edit.rs missing UNIX_NOFOLLOW_FLAGS definition for {plat_cfg}")
+
+if "compile_error!" not in edit_clean:
+    errors.append("src/fs_ops/edit.rs must guard unsupported Unix targets with `compile_error!`")
+
+if not re.search(
+    r"\bconst\s+MAX_EDIT_FILE_BYTES\s*:\s*u64\s*=\s*(?:16\s*\*\s*1024\s*\*\s*1024|16_777_216|16777216)\s*;",
+    edit_clean,
+):
+    errors.append("src/fs_ops/edit.rs must pin `const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;`")
+
+for alias_pat, desc in (
+    (r"\buse\s+(?:std::)?fs\s+as\b", "`use std::fs as ...` aliasing"),
+    (r"\buse\s+(?:std::)?fs::\{[^}]*\bas\b", "`use std::fs::{... as ...}` aliasing"),
+    (r"\buse\s+(?:std::)?fs::(?:read_to_string|read|metadata|File|OpenOptions)\b", "direct `std::fs::*` helper import"),
+    (r"\btokio::fs\b", "`tokio::fs` bypass"),
+):
+    if re.search(alias_pat, edit_clean):
+        errors.append(f"src/fs_ops/edit.rs contains forbidden {desc}")
+
+rb_body = extract_fn_body(edit_clean, "read_edit_file_bounded")
+if not rb_body:
+    errors.append("src/fs_ops/edit.rs missing `fn read_edit_file_bounded`")
+else:
+    rb_norm = re.sub(r"\s+", "", rb_body)
+    for needle, desc in (
+        ("OpenOptions::new()", "OpenOptions::new()"),
+        ("custom_flags(UNIX_NOFOLLOW_FLAGS)", "custom_flags(UNIX_NOFOLLOW_FLAGS)"),
+        ("!meta.is_file()", "!meta.is_file() regular-file check"),
+        ("meta.len()>max_bytes", "meta.len() > max_bytes pre-check"),
+        (".take(max_bytes.saturating_add(1))", ".take(max_bytes.saturating_add(1))"),
+        (".read_to_end(&mutbytes)", ".read_to_end(&mut bytes)"),
+        ("(bytes.len()asu64)>max_bytes", "post-read > max_bytes rejection"),
+        ("String::from_utf8(bytes)", "String::from_utf8(bytes)"),
+    ):
+        if needle not in rb_norm:
+            errors.append(f"read_edit_file_bounded missing `{desc}`")
+
+fs_edit_body = extract_fn_body(edit_clean, "fs_edit")
+if not fs_edit_body:
+    errors.append("src/fs_ops/edit.rs missing `fn fs_edit`")
+else:
+    fe_norm = re.sub(r"\s+", "", fs_edit_body)
+    if "read_edit_file_bounded(&p,MAX_EDIT_FILE_BYTES)" not in fe_norm:
+        errors.append("fs_edit must load files via `read_edit_file_bounded(&p, MAX_EDIT_FILE_BYTES)`")
+    if re.search(r"\b(?:const|let)\s+MAX_EDIT_FILE_BYTES\b", fs_edit_body):
+        errors.append("fs_edit must not shadow `MAX_EDIT_FILE_BYTES`")
+    for banned_pat, desc in (
+        (r"\bfs::read_to_string\b|::read_to_string\s*\(|\bread_to_string\s*\(", "raw read_to_string in fs_edit"),
+        (r"\bfs::read\b|::read\s*\(", "raw fs::read in fs_edit"),
+        (r"\bfs::metadata\b|::metadata\s*\(", "TOCTOU fs::metadata in fs_edit"),
+        (r"\bFile::open\b|::open\s*\(", "raw File::open in fs_edit"),
+        (r"\bOpenOptions::new\b|\bOpenOptions\b", "raw OpenOptions in fs_edit"),
+    ):
+        if re.search(banned_pat, fs_edit_body):
+            errors.append(f"fs_edit contains forbidden `{desc}`")
+
+# 3. Non-ignored TDD tests in src/fs_ops/edit_tests.rs
+tests_raw = pathlib.Path("src/fs_ops/edit_tests.rs").read_text(encoding="utf-8")
+tests_clean = normalize_raw_idents(strip_rust_comments_and_strings(tests_raw))
+for test_fn, attr_needle in (
+    ("fs_edit_rejects_unix_fifo_without_blocking", "#[tokio::test]"),
+    ("read_edit_file_bounded_enforces_exact_size_utf8_and_non_regular_rejection", "#[test]"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", tests_clean)
+    attrs = m.group(1) if m else ""
+    if not m or attr_needle not in attrs or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/fs_ops/edit_tests.rs missing non-ignored `{attr_needle}` for `{test_fn}`")
+
+# 4. .github/workflows/ci.yml must structurally enforce Windows release target check (-D warnings) in rust-lint
+ci_raw = pathlib.Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+def strip_yaml_comments(text: str) -> str:
+    cleaned = []
+    for line in text.splitlines():
+        in_sq = in_dq = False
+        cut = len(line)
+        for idx, ch in enumerate(line):
+            if ch == "'" and not in_dq:
+                in_sq = not in_sq
+            elif ch == '"' and not in_sq:
+                in_dq = not in_dq
+            elif ch == "#" and not in_sq and not in_dq and (idx == 0 or line[idx - 1].isspace()):
+                cut = idx
+                break
+        cleaned.append(line[:cut].rstrip())
+    return "\n".join(cleaned)
+
+ci_active = strip_yaml_comments(ci_raw)
+try:
+    import yaml  # type: ignore
+    wf = yaml.safe_load(ci_raw) or {}
+    job = (wf.get("jobs") or {}).get("rust-lint")
+    if not isinstance(job, dict):
+        errors.append(".github/workflows/ci.yml missing `jobs.rust-lint`")
+    else:
+        if job.get("continue-on-error") is True:
+            errors.append(".github/workflows/ci.yml `rust-lint` job must not set `continue-on-error: true`")
+        job_env = job.get("env") or {}
+        steps = job.get("steps") or []
+        has_win_target = False
+        has_win_check = False
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            with_cfg = step.get("with") or {}
+            targets_val = str(with_cfg.get("targets") or "")
+            if "x86_64-pc-windows-gnu" in targets_val.split() or "x86_64-pc-windows-gnu" in targets_val.replace(",", " ").split():
+                if step.get("continue-on-error") is not True:
+                    has_win_target = True
+            run_cmd = str(step.get("run") or "")
+            if re.search(r"cargo\s+check\s+--release\s+--locked\s+--target\s+x86_64-pc-windows-gnu\b", run_cmd):
+                if step.get("continue-on-error") is True:
+                    errors.append(".github/workflows/ci.yml Windows release check step must not set `continue-on-error: true`")
+                if re.search(r"\|\|\s*(?:true|:)\b|\bset\s+\+e\b", run_cmd):
+                    errors.append(".github/workflows/ci.yml Windows release check must not swallow errors (`|| true` / `set +e`)")
+                step_env = step.get("env") or {}
+                rustflags = str(step_env.get("RUSTFLAGS") or job_env.get("RUSTFLAGS") or "")
+                inline_rf = re.search(r'RUSTFLAGS\s*=\s*["\']?-D\s+warnings["\']?', run_cmd)
+                if "-D warnings" not in rustflags and not inline_rf:
+                    errors.append('.github/workflows/ci.yml Windows release check step must set `RUSTFLAGS: "-D warnings"`')
+                has_win_check = True
+        if not has_win_target:
+            errors.append(".github/workflows/ci.yml `rust-lint` must install `targets: x86_64-pc-windows-gnu`")
+        if not has_win_check:
+            errors.append(".github/workflows/ci.yml `rust-lint` must run `cargo check --release --locked --target x86_64-pc-windows-gnu`")
+except ImportError:
+    m_job = re.search(r"(?ms)^  rust-lint:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", ci_active)
+    if not m_job:
+        errors.append(".github/workflows/ci.yml missing `jobs.rust-lint`")
+    else:
+        job_txt = m_job.group(1)
+        if re.search(r"continue-on-error\s*:\s*true\b", job_txt, re.I):
+            errors.append(".github/workflows/ci.yml `rust-lint` must not set `continue-on-error: true`")
+        if not re.search(r"(?m)^\s+targets\s*:\s*[^\n]*\bx86_64-pc-windows-gnu\b", job_txt):
+            errors.append(".github/workflows/ci.yml `rust-lint` must install `targets: x86_64-pc-windows-gnu`")
+        step_blocks = re.split(r"(?m)^      - ", job_txt)[1:]
+        win_step = next(
+            (b for b in step_blocks if re.search(r"cargo\s+check\s+--release\s+--locked\s+--target\s+x86_64-pc-windows-gnu\b", b)),
+            None,
+        )
+        if not win_step:
+            errors.append(".github/workflows/ci.yml `rust-lint` must run `cargo check --release --locked --target x86_64-pc-windows-gnu`")
+        else:
+            if re.search(r"\|\|\s*(?:true|:)\b|\bset\s+\+e\b", win_step):
+                errors.append(".github/workflows/ci.yml Windows release check must not swallow errors (`|| true` / `set +e`)")
+            if not re.search(r'RUSTFLAGS\s*[:=]\s*["\']?-D\s+warnings["\']?', win_step):
+                errors.append('.github/workflows/ci.yml Windows release check step must set `RUSTFLAGS: "-D warnings"`')
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"edit.rs {edit_loc}/340L bounded O_NOFOLLOW I/O + guard.rs Windows cfg gate + ci.yml Windows -D warnings check verified")
+PY
+)"; then
+  pass "172/172: fs_edit Fail-Closed Bounded I/O, Windows Release Compile Gate & Cross-Target CI ($FS_EDIT_WIN_172_OUT)"
+else
+  fail "172/172: fs_edit Fail-Closed Bounded I/O, Windows Release Compile Gate & Cross-Target CI check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 171 guardrails PASSED."
+echo "All 172 guardrails PASSED."
