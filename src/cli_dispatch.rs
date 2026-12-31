@@ -173,7 +173,7 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
         "--help" | "-h" => {
             cli::ensure_no_extra_args(rest, flag)?;
             write_stdout_line(&format!(
-                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|claude-code|cursor|vscode|gemini|codex|antigravity|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n                           Print or safely merge config into an MCP client's config file (atomic write + .bak backup)\n      --export-mcp-json <path> [--agent <id>] [--local] [--port <port>] [--server-name <name>] [--dry-run] [--json]\n                           Export a standalone mcpServers JSON file for scoped CLI helpers\n  connect <claude|claude-code|cursor|vscode|gemini|codex|antigravity|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--export-mcp-json <path>] [--server-name <name>] [--json]\n                           One-command atomic registration into an AI client's native MCP config (.bak backup & rollback)\n      --init [--preset <gemini-safe|browser-desktop|claude-dev|readonly|full>] [--client <gemini|claude|claude-code|cursor|vscode|codex|antigravity|opencode|windsurf|zed|cline>] [--name <agent>] [--url <https://...>] [--port <port>] [--deny-path <dir>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
+                "computer-use-mini (mini-mcpd) {}\n\nUSAGE:\n  mini-mcpd [FLAG]\n\nFLAGS:\n  -V, --version            Print version\n      --status [--json] [--port <port>]\n                           Check live daemon health (exit 0 online, 1 offline)\n      --doctor [--strict] [--json]\n                           Run fast self-diagnostic checks (exit 1 if failed)\n  failures [--window 24h|7d|all] [--tool <name>] [--limit <N>] [--json]\n                           Summarize persistent tool failures from tool-failures.jsonl\n      --reload-extension [--port <port>]\n                           Trigger live MV3 browser extension reload via daemon\n      --update [--check] [--json] [--version <tag>] [--no-restart]\n                           Check for or apply a verified self-update (alias: update)\n      --check              Print schema/token budget JSON\n      --print-tools        Print full 21-tool JSON schema\n      --print-url          Print the ready-to-paste zero-step capability MCP URL\n      --mcp-config [--client <claude|claude-code|cursor|vscode|gemini|codex|antigravity|opencode|windsurf|zed|cline>] [--agent <id>] [--local] [--port <port>] [--write|--dry-run] [--output <path>] [--server-name <name>]\n                           Print or safely merge config into an MCP client's config file (atomic write + .bak backup)\n      --export-mcp-json <path> [--agent <id>] [--local] [--port <port>] [--server-name <name>] [--dry-run] [--json]\n                           Export a standalone mcpServers JSON file for scoped CLI helpers\n  connect <claude|claude-code|cursor|vscode|gemini|codex|antigravity|opencode|windsurf|zed|cline> [--agent <id>] [--local] [--port <port>] [--dry-run] [--rollback|--disconnect] [--output <path>] [--export-mcp-json <path>] [--server-name <name>] [--json]\n                           One-command atomic registration into an AI client's native MCP config (.bak backup & rollback)\n      --init [--preset <gemini-safe|browser-desktop|claude-dev|readonly|full>] [--client <gemini|claude|claude-code|cursor|vscode|codex|antigravity|opencode|windsurf|zed|cline>] [--name <agent>] [--url <https://...>] [--port <port>] [--deny-path <dir>] [--non-interactive]\n                           30-second guided setup wizard (provisions agent & prints 1-URL link)\n      --tui                Launch native terminal Control Center (tools, scope, agents, URL & tunnel)\n      --gui                Open localhost Web Control Center in app window\n  -h, --help               Print this help message",
                 env!("CARGO_PKG_VERSION")
             ))?;
             Ok(true)
@@ -233,6 +233,28 @@ pub(crate) async fn try_dispatch_cli(cli_args: &[String]) -> anyhow::Result<bool
             let code = cli::run_doctor(opts).await;
             if code != 0 {
                 std::process::exit(code);
+            }
+            Ok(true)
+        }
+        "failures" | "--failures" => {
+            let opts = crate::failure_log::parse_failures_cli_args(rest)?;
+            if opts.help {
+                write_stdout_line(
+                    "USAGE:\n  mini-mcpd failures [--window 24h|7d|all] [--tool <name>] [--limit <N>] [--json]\n\nSummarize persisted agent tool failures from tool-failures.jsonl.",
+                )?;
+                return Ok(true);
+            }
+            let report = crate::failure_log::summarize_failures(
+                opts.window,
+                opts.limit,
+                opts.tool.as_deref(),
+            );
+            if opts.json {
+                write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
+            } else {
+                write_stdout_line(
+                    crate::failure_log::format_failure_report_text(&report).trim_end(),
+                )?;
             }
             Ok(true)
         }

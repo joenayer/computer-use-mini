@@ -19,20 +19,35 @@ enum AuditMsg {
 static AUDIT_TX: OnceLock<SyncSender<AuditMsg>> = OnceLock::new();
 static AUDIT_DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
 
-pub fn audit_log_path() -> PathBuf {
+pub(crate) fn log_dir() -> PathBuf {
     let dir = std::env::var("MINI_MCP_LOG_DIR")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            super::user_home_dir()
-                .join(".config")
-                .join("computer-use-mini")
-                .join("logs")
+            #[cfg(test)]
+            {
+                std::env::temp_dir().join(format!("mini-mcpd-test-logs-{}", std::process::id()))
+            }
+            #[cfg(not(test))]
+            {
+                super::user_home_dir()
+                    .join(".config")
+                    .join("computer-use-mini")
+                    .join("logs")
+            }
         });
     let _ = create_dir_all(&dir);
-    dir.join("audit.jsonl")
+    dir
+}
+
+pub fn audit_log_path() -> PathBuf {
+    log_dir().join("audit.jsonl")
+}
+
+pub(crate) fn open_log_writer(path: &Path) -> std::io::Result<(BufWriter<File>, u64)> {
+    open_audit_writer(path)
 }
 
 fn open_audit_writer(path: &Path) -> std::io::Result<(BufWriter<File>, u64)> {

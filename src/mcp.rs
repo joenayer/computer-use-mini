@@ -9,6 +9,7 @@ use self::batch::*;
 use self::protocol::*;
 use crate::browser::BrowserEngine;
 use crate::desktop::CuaClient;
+use crate::failure_log;
 use crate::fs_ops::{self, RollbackStore};
 use crate::metrics::Metrics;
 use crate::policy::{self, PermissionSet, PolicyStore};
@@ -105,6 +106,7 @@ async fn dispatch_single(
             elapsed_us / 1000,
             &summarize_tool_call(name, args, false, Some(&msg)),
         );
+        failure_log::record_tool_failure(agent_id, name, false, elapsed_us / 1000, args, &msg);
         return Err(anyhow::anyhow!("{msg}"));
     }
     let mut effective_args = args.clone();
@@ -126,6 +128,7 @@ async fn dispatch_single(
             elapsed_us / 1000,
             &summarize_tool_call(name, args, true, Some(&reason)),
         );
+        failure_log::record_tool_failure(agent_id, name, true, elapsed_us / 1000, args, &reason);
         return Ok(json!({
             "blocked": true,
             "policy_denied": true,
@@ -242,6 +245,17 @@ async fn dispatch_single(
     state
         .metrics
         .record_activity(agent_id, name, ok, elapsed_us / 1000, &summary);
+    if !ok || blocked {
+        let err_detail = reason_or_err.as_deref().unwrap_or(&summary);
+        crate::failure_log::record_tool_failure(
+            agent_id,
+            name,
+            blocked,
+            elapsed_us / 1000,
+            args,
+            err_detail,
+        );
+    }
     res
 }
 
@@ -321,6 +335,14 @@ pub async fn handle_rpc_for_agent(
                         false,
                         elapsed_us / 1000,
                         &summarize_tool_call("batch", &args, true, Some(&reason)),
+                    );
+                    failure_log::record_tool_failure(
+                        agent_id,
+                        "batch",
+                        true,
+                        elapsed_us / 1000,
+                        &args,
+                        &reason,
                     );
                     return Some(json!({
                         "jsonrpc": "2.0",

@@ -231,6 +231,40 @@ pub(super) async fn handle_audit(query_str: Option<&str>) -> AdminResponse {
     }))
 }
 
+pub(super) async fn handle_failures(query: Option<&str>) -> AdminResponse {
+    let params = parse_query_params(query);
+    let window =
+        match crate::failure_log::FailureWindow::parse(params.get("window").map(String::as_str)) {
+            Ok(w) => w,
+            Err(msg) => return AdminResponse::json_err(StatusCode::BAD_REQUEST, msg),
+        };
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(crate::failure_log::DEFAULT_FAILURE_LIMIT)
+        .clamp(1, crate::failure_log::MAX_FAILURE_LIMIT);
+    let tool = params
+        .get("tool")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let report = tokio::task::spawn_blocking(move || {
+        crate::failure_log::summarize_failures(window, limit, tool.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        json!({
+            "window": window.as_str(),
+            "total_failures": 0,
+            "by_tool": [],
+            "by_category": [],
+            "top_patterns": [],
+            "recent": [],
+            "path": crate::failure_log::failure_log_path().display().to_string(),
+        })
+    });
+    AdminResponse::json_ok(report)
+}
+
 pub(super) async fn handle_guard_test(
     state: &Arc<AppState>,
     headers: &HeaderMap,

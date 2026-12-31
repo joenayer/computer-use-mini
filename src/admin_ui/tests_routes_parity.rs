@@ -168,4 +168,43 @@ mod route_parity_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn admin_failures_route_returns_summary_and_rejects_invalid_window() {
+        let (state, dir) = make_test_state();
+
+        let (st_ok, val) = call_admin(
+            state.clone(),
+            Method::GET,
+            "/api/admin/failures?window=24h&limit=10",
+            None,
+        )
+        .await;
+        assert_eq!(st_ok, StatusCode::OK);
+        assert_eq!(val["window"], json!("24h"));
+        assert!(val["by_tool"].is_array());
+        assert!(val["top_patterns"].is_array());
+        assert!(val["recent"].is_array());
+
+        let (st_7d, val_7d) = call_admin(
+            state.clone(),
+            Method::GET,
+            "/api/admin/failures?window=7d",
+            None,
+        )
+        .await;
+        assert_eq!(st_7d, StatusCode::OK);
+        assert_eq!(val_7d["window"], json!("7d"));
+
+        let (st_bad, _) = call_admin(
+            state.clone(),
+            Method::GET,
+            "/api/admin/failures?window=99y",
+            None,
+        )
+        .await;
+        assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

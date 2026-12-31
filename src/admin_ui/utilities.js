@@ -1,6 +1,6 @@
 // Shared state, formatting/DOM primitives, and top-level event wiring for Activity & Settings.
 const utilityActivitySections = [
-  ['recent', 'Recent'], ['audit', 'Audit log'], ['ptys', 'Terminals'],
+  ['recent', 'Recent'], ['failures', 'Failures'], ['audit', 'Audit log'], ['ptys', 'Terminals'],
   ['tabs', 'Browser tabs'], ['rollbacks', 'File restores'], ['doctor', 'Diagnostics'],
 ];
 const utilitySettingsSections = [
@@ -8,7 +8,7 @@ const utilitySettingsSections = [
   ['access', 'Access rules', 'shield'], ['updates', 'Updates', 'refresh'], ['computer', 'This computer', 'screen'],
 ];
 const utilityActivityPaths = {
-  audit: '/audit', ptys: '/ptys', tabs: '/browser-tabs', rollbacks: '/rollbacks', doctor: '/doctor',
+  failures: '/failures', audit: '/audit', ptys: '/ptys', tabs: '/browser-tabs', rollbacks: '/rollbacks', doctor: '/doctor',
 };
 const utilityActivityData = new Map();
 const utilityDrafts = new Map();
@@ -16,7 +16,7 @@ const utilitySaving = new Set();
 let utilityActivitySection = 'recent';
 let utilitySettingsSection = 'connections';
 let previewAgentId = 'primary';
-let utilityFilters = { query: '', agent: '', status: '', category: '' };
+let utilityFilters = { query: '', agent: '', status: '', category: '', window: '24h' };
 let utilitySearchTimer;
 let utilityCurrentPage;
 let utilityUpdateBusy = '';
@@ -182,6 +182,8 @@ function utilityHandleInput(event) {
       } else {
         utilityLoadActivity('audit');
       }
+    } else if (utilityActivitySection === 'failures') {
+      utilityLoadActivity('failures', true);
     }
   }
   const section = input.form?.dataset.utilSettingsForm;

@@ -8,6 +8,7 @@ mod cli_init;
 mod confirm_gate;
 mod desktop;
 mod ext_bridge;
+mod failure_log;
 mod fs_ops;
 mod guard;
 mod handoff;
@@ -715,6 +716,7 @@ async fn async_main() -> anyhow::Result<()> {
             tracing::warn!("Browser shutdown timed out after 5s during graceful shutdown");
         }
         guard::flush_audit();
+        failure_log::flush_failure_log();
     })
     .await?;
     Ok(())

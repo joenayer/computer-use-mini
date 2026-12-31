@@ -603,6 +603,7 @@ pub(super) async fn handle_service_shutdown(state: &Arc<AppState>) -> AdminRespo
         json!({ "source": "control_center", "auto_restart_enabled": auto_restart_enabled }),
     );
     crate::guard::flush_audit();
+    crate::failure_log::flush_failure_log();
 
     let updater = state.updater.clone();
     tokio::spawn(async move {

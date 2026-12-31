@@ -325,6 +325,14 @@ pub async fn enforce_dispatch_gate(
                 elapsed_us / 1000,
                 &crate::mcp_activity::summarize_tool_call(name, args, true, Some(&reason)),
             );
+            crate::failure_log::record_tool_failure(
+                agent_id,
+                name,
+                true,
+                elapsed_us / 1000,
+                args,
+                &reason,
+            );
             Some(serde_json::json!({
                 "blocked": true,
                 "confirm_gate_denied": true,
@@ -353,6 +361,14 @@ pub async fn enforce_dispatch_gate(
                 false,
                 elapsed_us / 1000,
                 &crate::mcp_activity::summarize_tool_call(name, args, true, Some(&reason)),
+            );
+            crate::failure_log::record_tool_failure(
+                agent_id,
+                name,
+                true,
+                elapsed_us / 1000,
+                args,
+                &reason,
             );
             Some(serde_json::json!({
                 "blocked": true,
@@ -391,6 +407,7 @@ pub fn record_gate_locked(
         elapsed_us / 1000,
         &crate::mcp_activity::summarize_tool_call(name, args, true, Some(reason)),
     );
+    crate::failure_log::record_tool_failure(agent_id, name, true, elapsed_us / 1000, args, reason);
     serde_json::json!({
         "blocked": true,
         "confirm_gate_locked": true,

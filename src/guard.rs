@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 #[path = "guard_audit.rs"]
 mod audit;
 pub use audit::{audit_log_path, flush_audit, log_audit, with_audit_agent};
+pub(crate) use audit::{log_dir, open_log_writer};
 
 #[path = "guard_paths.rs"]
 mod paths;
