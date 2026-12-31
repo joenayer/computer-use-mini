@@ -16428,12 +16428,12 @@ def extract_fn_body(src: str, fn_name: str) -> str:
                 return src[start : idx + 1]
     return ""
 
-# 1. src/fs_ops/edit.rs exports pub(super) const UNIX_NOFOLLOW_FLAGS across all 3 platforms
+# 1. src/fs_ops/edit.rs exports pub(super|crate) const UNIX_NOFOLLOW_FLAGS across all 3 platforms
 edit_raw = pathlib.Path("src/fs_ops/edit.rs").read_text(encoding="utf-8")
 edit_clean = normalize_raw_idents(strip_rust_comments_and_strings(edit_raw))
-pub_flags_count = len(re.findall(r"\bpub\s*\(\s*super\s*\)\s+const\s+UNIX_NOFOLLOW_FLAGS\s*:\s*i32\b", edit_clean))
+pub_flags_count = len(re.findall(r"\bpub\s*\(\s*(?:super|crate)\s*\)\s+const\s+UNIX_NOFOLLOW_FLAGS\s*:\s*i32\b", edit_clean))
 if pub_flags_count != 3:
-    errors.append(f"src/fs_ops/edit.rs must define 3 `pub(super) const UNIX_NOFOLLOW_FLAGS: i32` constants (found {pub_flags_count})")
+    errors.append(f"src/fs_ops/edit.rs must define 3 `pub(super|crate) const UNIX_NOFOLLOW_FLAGS: i32` constants (found {pub_flags_count})")
 
 # 2. src/fs_ops/mod.rs fail-closed invariants
 mod_raw = pathlib.Path("src/fs_ops/mod.rs").read_text(encoding="utf-8")
@@ -16997,11 +16997,6 @@ else
   fail "175/175: Fail-Closed Browser File I/O (atomic_write_bytes & Bounded Non-Blocking DevToolsActivePort Read) check failed"
 fi
 
-if [ "$FAIL" -ne 0 ]; then
-  echo "Guardrails FAILED." >&2
-  exit 1
-fi
-
 # 176. Fail-Closed Admin UI & Updater File I/O (Non-Blocking Audit/SHA-256 Reads & Atomic Symlink-Safe Updater Writes)
 if ADMIN_UPDATER_IO_176_OUT="$(python3 - <<'PY'
 import pathlib, re, sys
@@ -17241,8 +17236,208 @@ else
   fail "176/176: Fail-Closed Admin UI & Updater File I/O check failed"
 fi
 
+# 177. Fail-Closed Audit Writer (O_NOFOLLOW/O_NONBLOCK + fstat + Handle 0600) & Handle-Based Tunnel Config Permissions
+if AUDIT_TUNNEL_IO_177_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c in ("b", "c") and i + 1 < n and src[i + 1] == '"' and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            prefix = c
+            i += 2
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(f'{prefix}""')
+            continue
+        if (c == "r" or (c in ("b", "c") and i + 1 < n and src[i + 1] == "r")) and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            j = i + (2 if c in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + "#" * hashes
+                k = src.find(end_tok, j)
+                if k == -1:
+                    break
+                out.append("\n" * src[j:k].count("\n"))
+                out.append('""')
+                i = k + len(end_tok)
+                continue
+        if c == "'" and i + 1 < n:
+            if src[i + 1] == "\\":
+                j = i + 2
+                if j < n:
+                    j += 1
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append("''")
+                i += 3
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(src: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", src)
+
+def strip_cfg_test_mods(src: str) -> str:
+    out, pos = [], 0
+    pat = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
+    for m in pat.finditer(src):
+        if m.start() < pos:
+            continue
+        out.append(src[pos : m.start()])
+        depth, idx = 0, m.end() - 1
+        while idx < len(src):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        pos = idx
+    out.append(src[pos:])
+    return "".join(out)
+
+def extract_unique_fn_body(src: str, fn_name: str, file_label: str) -> str:
+    matches = list(re.finditer(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b[^{{]*\{{", src))
+    if len(matches) != 1:
+        errors.append(f"{file_label} expected exactly 1 `fn {fn_name}`, found {len(matches)}")
+        return ""
+    start = matches[0].end() - 1
+    depth = 0
+    for idx in range(start, len(src)):
+        if src[idx] == "{":
+            depth += 1
+        elif src[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    errors.append(f"{file_label} unterminated body for `fn {fn_name}`")
+    return ""
+
+def load_clean_prod(rel: str):
+    raw = pathlib.Path(rel).read_text(encoding="utf-8")
+    clean = normalize_raw_idents(strip_rust_comments_and_strings(raw))
+    prod = strip_cfg_test_mods(clean)
+    return clean, prod
+
+# 1. src/guard_audit.rs: open_audit_writer must use UNIX_NOFOLLOW_FLAGS + non-Unix symlink_metadata + fstat is_file + handle 0o600
+audit_clean, audit_prod = load_clean_prod("src/guard_audit.rs")
+oaw_body = extract_unique_fn_body(audit_prod, "open_audit_writer", "src/guard_audit.rs")
+if oaw_body:
+    oaw_norm = re.sub(r"\s+", "", oaw_body)
+    for needle, desc in (
+        ("fs::symlink_metadata(path)", "non-Unix symlink_metadata check"),
+        ("meta.file_type().is_symlink()||!meta.is_file()", "symlink/non-regular file rejection"),
+        (".custom_flags(crate::fs_ops::UNIX_NOFOLLOW_FLAGS)", "O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK open flags"),
+        ("letmeta=file.metadata()?;if!meta.is_file(){returnErr(", "post-open fstat is_file() error return"),
+        ("file.set_permissions(fs::Permissions::from_mode(0o600))", "handle-based 0o600 chmod"),
+    ):
+        if needle not in oaw_norm:
+            errors.append(f"src/guard_audit.rs open_audit_writer missing `{desc}`")
+for banned_pat, desc in (
+    (r"\bfs::set_permissions\s*\(", "path-based fs::set_permissions(...)"),
+    (r"\bfs::write\s*\(", "raw fs::write(...)"),
+):
+    if re.search(banned_pat, audit_prod):
+        errors.append(f"src/guard_audit.rs production code contains forbidden `{desc}`")
+
+# 2. src/admin_ui/tunnel.rs: create_private_tunnel_config must use UNIX_NOFOLLOW_FLAGS + handle-based 0o600 chmod
+tunnel_clean, tunnel_prod = load_clean_prod("src/admin_ui/tunnel.rs")
+cptc_body = extract_unique_fn_body(tunnel_prod, "create_private_tunnel_config", "src/admin_ui/tunnel.rs")
+if cptc_body:
+    cptc_norm = re.sub(r"\s+", "", cptc_body)
+    for needle, desc in (
+        (".create_new(true)", "O_EXCL create_new(true)"),
+        (".custom_flags(crate::fs_ops::UNIX_NOFOLLOW_FLAGS)", "O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK open flags"),
+        ("file.set_permissions(fs::Permissions::from_mode(0o600))", "handle-based 0o600 chmod"),
+    ):
+        if needle not in cptc_norm:
+            errors.append(f"src/admin_ui/tunnel.rs create_private_tunnel_config missing `{desc}`")
+if re.search(r"\bfs::set_permissions\s*\(", tunnel_prod):
+    errors.append("src/admin_ui/tunnel.rs production code contains forbidden path-based `fs::set_permissions(...)`")
+
+# 3. Active non-ignored, non-disabled TDD tests
+for rel, clean_src, test_fn in (
+    ("src/guard_audit.rs", audit_clean, "open_audit_writer_creates_0600_regular_and_rejects_symlink_dir_and_unix_fifo"),
+    ("src/admin_ui/tunnel.rs", tunnel_clean, "quick_tunnel_config_path_permissions_and_cleanup"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", clean_src)
+    attrs = m.group(1) if m else ""
+    if (
+        not m
+        or "#[test]" not in attrs
+        or re.search(r"#\[\s*(?:ignore\b|cfg_attr\([^]]*\bignore\b)", attrs)
+        or re.search(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]", attrs)
+    ):
+        errors.append(f"{rel} missing active non-ignored `#[test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("guard_audit::open_audit_writer (O_NOFOLLOW/O_NONBLOCK + fstat + handle 0600) + tunnel::create_private_tunnel_config handle chmod + 2 TDD tests verified")
+PY
+)"; then
+  pass "177/177: Fail-Closed Audit Writer & Handle-Based Tunnel Config Permissions ($AUDIT_TUNNEL_IO_177_OUT)"
+else
+  fail "177/177: Fail-Closed Audit Writer & Handle-Based Tunnel Config Permissions check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 176 guardrails PASSED."
+echo "All 177 guardrails PASSED."

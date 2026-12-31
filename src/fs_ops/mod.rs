@@ -4,6 +4,8 @@ mod search;
 mod validate;
 
 pub use edit::fs_edit;
+#[cfg(unix)]
+pub(crate) use edit::UNIX_NOFOLLOW_FLAGS;
 pub use read::fs_read;
 pub(crate) use read::open_regular_file_nonblocking;
 pub use search::{fs_list, fs_search};
