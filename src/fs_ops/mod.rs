@@ -5,6 +5,7 @@ mod validate;
 
 pub use edit::fs_edit;
 pub use read::fs_read;
+pub(crate) use read::open_regular_file_nonblocking;
 pub use search::{fs_list, fs_search};
 
 use crate::browser::BrowserEngine;
@@ -162,7 +163,7 @@ pub fn expand_path(p: &str) -> PathBuf {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let existing_perms = match fs::symlink_metadata(path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_file() {

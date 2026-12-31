@@ -16768,8 +16768,237 @@ else
   fail "174/174: Fail-Closed fs_read (Non-Blocking Regular-File Guard for Plain, Image, PDF & Office Reads) check failed"
 fi
 
+# 175. Fail-Closed Browser File I/O (atomic_write_bytes symlink/non-regular guard + bounded non-blocking DevToolsActivePort read)
+if BROWSER_IO_175_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c in ("b", "c") and i + 1 < n and src[i + 1] == '"' and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            prefix = c
+            i += 2
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(f'{prefix}""')
+            continue
+        if (c == "r" or (c in ("b", "c") and i + 1 < n and src[i + 1] == "r")) and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            j = i + (2 if c in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + "#" * hashes
+                k = src.find(end_tok, j)
+                if k == -1:
+                    break
+                out.append("\n" * src[j:k].count("\n"))
+                out.append('""')
+                i = k + len(end_tok)
+                continue
+        if c == "'" and i + 1 < n:
+            if src[i + 1] == "\\":
+                j = i + 2
+                if j < n:
+                    j += 1
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append("''")
+                i += 3
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(src: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", src)
+
+def strip_cfg_test_mods(src: str) -> str:
+    out, pos = [], 0
+    pat = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
+    for m in pat.finditer(src):
+        if m.start() < pos:
+            continue
+        out.append(src[pos : m.start()])
+        depth, idx = 0, m.end() - 1
+        while idx < len(src):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        pos = idx
+    out.append(src[pos:])
+    return "".join(out)
+
+def extract_unique_fn_body(src: str, fn_name: str, file_label: str) -> str:
+    matches = list(re.finditer(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b[^{{]*\{{", src))
+    if len(matches) != 1:
+        errors.append(f"{file_label} expected exactly 1 `fn {fn_name}`, found {len(matches)}")
+        return ""
+    start = matches[0].end() - 1
+    depth = 0
+    for idx in range(start, len(src)):
+        if src[idx] == "{":
+            depth += 1
+        elif src[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    errors.append(f"{file_label} unterminated body for `fn {fn_name}`")
+    return ""
+
+BARE_FS_IMPORT_RE = r"\buse\s+(?:std|tokio)::fs::[^\n;]*\b(?:write|read|read_to_string|rename|OpenOptions|File|metadata)\b"
+
+# 1. src/browser/mod.rs atomic_write_bytes must delegate directly to crate::fs_ops::atomic_write with zero raw file I/O
+mod_raw = pathlib.Path("src/browser/mod.rs").read_text(encoding="utf-8")
+mod_clean = normalize_raw_idents(strip_rust_comments_and_strings(mod_raw))
+mod_prod = strip_cfg_test_mods(mod_clean)
+awb_body = extract_unique_fn_body(mod_prod, "atomic_write_bytes", "src/browser/mod.rs")
+if awb_body:
+    awb_norm = re.sub(r"\s+", "", awb_body)
+    if awb_norm != "{crate::fs_ops::atomic_write(path,bytes)}":
+        errors.append("atomic_write_bytes must delegate directly to `{ crate::fs_ops::atomic_write(path, bytes) }`")
+
+for banned_pat, desc in (
+    (BARE_FS_IMPORT_RE, "bare std/tokio::fs item import"),
+    (r"\bfs::write\s*\(", "raw fs::write(...)"),
+    (r"\bfs::rename\s*\(", "raw fs::rename(...)"),
+    (r"\bOpenOptions\b", "raw OpenOptions"),
+    (r"\bFile::(?:create(?:_new)?|open|options)\b", "raw File::create/create_new/open/options"),
+    (r"\b(?:fs::)?metadata\s*\(", "raw fs::metadata(...)"),
+):
+    if re.search(banned_pat, mod_prod):
+        errors.append(f"src/browser/mod.rs production code contains forbidden `{desc}`")
+
+# 2. src/browser/cdp/launcher.rs read_active_port_bounded & probe_user_chrome
+launcher_raw = pathlib.Path("src/browser/cdp/launcher.rs").read_text(encoding="utf-8")
+launcher_clean = normalize_raw_idents(strip_rust_comments_and_strings(launcher_raw))
+launcher_prod = strip_cfg_test_mods(launcher_clean)
+
+if not re.search(
+    r"\bconst\s+MAX_ACTIVE_PORT_BYTES\s*:\s*u64\s*=\s*(?:16\s*\*\s*1024|16_?384|0x4000)\s*;",
+    launcher_prod,
+):
+    errors.append("src/browser/cdp/launcher.rs missing `const MAX_ACTIVE_PORT_BYTES: u64 = 16 * 1024;`")
+
+if re.search(BARE_FS_IMPORT_RE, launcher_prod):
+    errors.append("src/browser/cdp/launcher.rs production code contains forbidden bare std/tokio::fs item import")
+
+rap_body = extract_unique_fn_body(launcher_prod, "read_active_port_bounded", "src/browser/cdp/launcher.rs")
+if rap_body:
+    rap_norm = re.sub(r"\s+", "", rap_body)
+    for needle, desc in (
+        ("let(file,meta)=crate::fs_ops::open_regular_file_nonblocking(path)?;", "open_regular_file_nonblocking(path)? binding"),
+        ("ifmeta.len()>MAX_ACTIVE_PORT_BYTES{returnErr(", "pre-read meta.len() > MAX_ACTIVE_PORT_BYTES error return"),
+        ("file.take(MAX_ACTIVE_PORT_BYTES+1).read_to_end(&mutbuf)?;", "bounded file.take(MAX_ACTIVE_PORT_BYTES + 1).read_to_end"),
+        ("ifbuf.len()asu64>MAX_ACTIVE_PORT_BYTES{returnErr(", "post-read buf.len() > MAX_ACTIVE_PORT_BYTES error return"),
+    ):
+        if needle not in rap_norm:
+            errors.append(f"read_active_port_bounded missing `{desc}`")
+    for banned_pat, desc in (
+        (r"\bfs::read(?:_to_string)?\s*\(", "raw fs::read/read_to_string"),
+        (r"\bFile::(?:create(?:_new)?|open|options)\b", "raw File::create/create_new/open/options"),
+        (r"\bOpenOptions\b", "raw OpenOptions"),
+        (r"\b(?:fs::)?metadata\s*\(", "raw fs::metadata(...)"),
+    ):
+        if re.search(banned_pat, rap_body):
+            errors.append(f"read_active_port_bounded contains forbidden `{desc}`")
+
+puc_body = extract_unique_fn_body(launcher_prod, "probe_user_chrome", "src/browser/cdp/launcher.rs")
+if puc_body:
+    puc_norm = re.sub(r"\s+", "", puc_body)
+    if "read_active_port_bounded(&active_port_file)" not in puc_norm:
+        errors.append("probe_user_chrome must read DevToolsActivePort via `read_active_port_bounded(&active_port_file)`")
+    for banned_pat, desc in (
+        (r"\bfs::read(?:_to_string)?\s*\(", "raw fs::read/read_to_string"),
+        (r"\bFile::(?:create(?:_new)?|open|options)\b", "raw File::create/create_new/open/options"),
+        (r"\bOpenOptions\b", "raw OpenOptions"),
+        (r"\b(?:fs::)?metadata\s*\(", "raw fs::metadata(...)"),
+    ):
+        if re.search(banned_pat, puc_body):
+            errors.append(f"probe_user_chrome contains forbidden `{desc}`")
+
+# 3. Non-ignored, non-disabled TDD tests in src/browser/mod.rs and src/browser/cdp/launcher.rs
+for rel, clean_src, test_fn in (
+    ("src/browser/mod.rs", mod_clean, "atomic_write_bytes_writes_regular_file_and_rejects_symlinks_and_dirs"),
+    ("src/browser/cdp/launcher.rs", launcher_clean, "read_active_port_bounded_reads_valid_rejects_oversized_and_unix_fifo"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", clean_src)
+    attrs = m.group(1) if m else ""
+    if (
+        not m
+        or "#[test]" not in attrs
+        or re.search(r"#\[\s*(?:ignore\b|cfg_attr\([^]]*\bignore\b)", attrs)
+        or re.search(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]", attrs)
+    ):
+        errors.append(f"{rel} missing active non-ignored `#[test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("browser::atomic_write_bytes -> fs_ops::atomic_write + read_active_port_bounded (O_NONBLOCK + 16 KiB cap) + 2 TDD tests verified")
+PY
+)"; then
+  pass "175/175: Fail-Closed Browser File I/O (atomic_write_bytes & Bounded Non-Blocking DevToolsActivePort Read) ($BROWSER_IO_175_OUT)"
+else
+  fail "175/175: Fail-Closed Browser File I/O (atomic_write_bytes & Bounded Non-Blocking DevToolsActivePort Read) check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 174 guardrails PASSED."
+echo "All 175 guardrails PASSED."
