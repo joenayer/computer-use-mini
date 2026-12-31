@@ -1,4 +1,5 @@
 mod batch;
+mod ergonomics;
 pub mod prompts;
 mod protocol;
 mod tool_defs;
@@ -6,6 +7,7 @@ mod tool_defs;
 pub use tool_defs::{filtered_tool_definitions, tool_definitions};
 
 use self::batch::*;
+use self::ergonomics::{attach_recovery_hint, enrich_error_result, normalize_tool_args};
 use self::protocol::*;
 use crate::browser::BrowserEngine;
 use crate::desktop::CuaClient;
@@ -110,25 +112,9 @@ async fn dispatch_single(
         return Err(anyhow::anyhow!("{msg}"));
     }
     let mut effective_args = args.clone();
+    normalize_tool_args(name, &mut effective_args);
     if let Err(reason) = policy::enforce_tool_policy(perms, name, &mut effective_args) {
-        crate::guard::log_audit(
-            "tool_policy_blocked",
-            json!({
-                "agent_id": agent_id.unwrap_or("primary"),
-                "tool": name,
-                "reason": reason
-            }),
-        );
-        let elapsed_us = t0.elapsed().as_micros() as u64;
-        state.metrics.record_call(name, false, true, elapsed_us);
-        state.metrics.record_activity(
-            agent_id,
-            name,
-            false,
-            elapsed_us / 1000,
-            &summarize_tool_call(name, args, true, Some(&reason)),
-        );
-        failure_log::record_tool_failure(agent_id, name, true, elapsed_us / 1000, args, &reason);
+        record_policy_denied(state, agent_id, name, &effective_args, &reason, t0);
         return Ok(json!({
             "blocked": true,
             "policy_denied": true,
@@ -318,32 +304,9 @@ pub async fn handle_rpc_for_agent(
             if name == "batch" {
                 let t0 = Instant::now();
                 let mut batch_args = args.clone();
+                normalize_tool_args("batch", &mut batch_args);
                 if let Err(reason) = policy::enforce_tool_policy(perms, "batch", &mut batch_args) {
-                    crate::guard::log_audit(
-                        "tool_policy_blocked",
-                        json!({
-                            "agent_id": agent_id.unwrap_or("primary"),
-                            "tool": "batch",
-                            "reason": reason
-                        }),
-                    );
-                    let elapsed_us = t0.elapsed().as_micros() as u64;
-                    state.metrics.record_call("batch", false, true, elapsed_us);
-                    state.metrics.record_activity(
-                        agent_id,
-                        "batch",
-                        false,
-                        elapsed_us / 1000,
-                        &summarize_tool_call("batch", &args, true, Some(&reason)),
-                    );
-                    failure_log::record_tool_failure(
-                        agent_id,
-                        "batch",
-                        true,
-                        elapsed_us / 1000,
-                        &args,
-                        &reason,
-                    );
+                    record_policy_denied(state, agent_id, "batch", &batch_args, &reason, t0);
                     return Some(json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -423,6 +386,9 @@ pub async fn handle_rpc_for_agent(
                         let is_blocked = result_is_blocked(&val);
                         let is_err = result_is_error(&val);
                         if val.get("content").and_then(|c| c.as_array()).is_some() {
+                            if is_err && !is_blocked {
+                                enrich_error_result(name, &mut val);
+                            }
                             coalesce_text_content_blocks(&mut val);
                             if is_blocked {
                                 if let Some(obj) = val.as_object_mut() {
@@ -431,9 +397,14 @@ pub async fn handle_rpc_for_agent(
                             }
                             Ok(val)
                         } else {
-                            let text = match val {
+                            let raw_text = match val {
                                 Value::String(s) => s,
                                 other => serde_json::to_string(&other).unwrap_or_default(),
+                            };
+                            let text = if is_err && !is_blocked {
+                                attach_recovery_hint(name, &raw_text)
+                            } else {
+                                raw_text
                             };
                             Ok(json!({
                                 "content": [{"type": "text", "text": text}],
@@ -442,7 +413,7 @@ pub async fn handle_rpc_for_agent(
                         }
                     }
                     Err(e) => Ok(json!({
-                        "content": [{"type": "text", "text": format!("Error: {e}")}],
+                        "content": [{"type": "text", "text": format!("Error: {}", attach_recovery_hint(name, &e.to_string()))}],
                         "isError": true
                     })),
                 }
@@ -458,6 +429,30 @@ pub async fn handle_rpc_for_agent(
         }
     };
     Some(resp)
+}
+
+fn record_policy_denied(
+    state: &AppState,
+    agent_id: Option<&str>,
+    tool: &str,
+    args: &Value,
+    reason: &str,
+    t0: Instant,
+) {
+    crate::guard::log_audit(
+        "tool_policy_blocked",
+        json!({"agent_id": agent_id.unwrap_or("primary"), "tool": tool, "reason": reason}),
+    );
+    let elapsed_us = t0.elapsed().as_micros() as u64;
+    state.metrics.record_call(tool, false, true, elapsed_us);
+    state.metrics.record_activity(
+        agent_id,
+        tool,
+        false,
+        elapsed_us / 1000,
+        &summarize_tool_call(tool, args, true, Some(reason)),
+    );
+    failure_log::record_tool_failure(agent_id, tool, true, elapsed_us / 1000, args, reason);
 }
 
 /// Coalesce multiple `"type": "text"` blocks in a pre-formatted MCP `content`
