@@ -18080,8 +18080,65 @@ else
   fail "181/181: Forgiving Input Normalization & Self-Healing Error Hints check failed"
 fi
 
+# 182. Action Aliases, Semantic Tool Suggestions & Batch/Hint Polish (Slice 182)
+if ALIASES_182_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    return pathlib.Path(rel).read_text(encoding="utf-8", errors="ignore")
+
+errors = []
+al = read_text("src/mcp/ergonomics_aliases.rs")
+al_tests = read_text("src/mcp/ergonomics_aliases_tests.rs")
+erg = read_text("src/mcp/ergonomics.rs")
+proto = read_text("src/mcp/protocol.rs")
+
+al_lines = len(al.splitlines())
+al_test_lines = len(al_tests.splitlines())
+if al_lines > 180:
+    errors.append(f"src/mcp/ergonomics_aliases.rs exceeds 180L modular ceiling ({al_lines}L)")
+if al_test_lines > 180:
+    errors.append(f"src/mcp/ergonomics_aliases_tests.rs exceeds 180L modular ceiling ({al_test_lines}L)")
+
+for needle, desc in (
+    ("pub(crate) fn semantic_tool_alias", "semantic unknown-tool alias mapper"),
+    ("pub(super) fn normalize_action_alias", "action enum alias normalizer"),
+):
+    if needle not in al:
+        errors.append(f"src/mcp/ergonomics_aliases.rs missing {desc} (`{needle}`)")
+
+if "semantic_tool_alias(&needle)" not in proto:
+    errors.append("src/mcp/protocol.rs must consult semantic_tool_alias in suggest_closest_tool_in")
+if ".map(str::trim)" not in erg:
+    errors.append("src/mcp/ergonomics.rs must trim batch sub_tool before normalization")
+if 'low.contains("\\"hint\\":")' not in erg:
+    errors.append('src/mcp/ergonomics.rs must check "\\"hint\\":" alongside "hint:" in enrich_error_result')
+
+for test_fn in (
+    "normalize_action_aliases_across_fs_browser_desktop_and_pty",
+    "normalize_batch_trims_sub_tool_and_enforces_policy_precheck",
+    "enrich_error_result_dedupes_json_hint_in_content_blocks",
+    "semantic_tool_alias_suggests_canonical_and_respects_filtered_defs",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", al_tests)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or "ignore" in attrs:
+        errors.append(f"src/mcp/ergonomics_aliases_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"action aliases + semantic tool suggestions + batch/hint polish verified (ergonomics_aliases.rs {al_lines}/180L, ergonomics_aliases_tests.rs {al_test_lines}/180L)")
+PY
+)"; then
+  pass "182/182: Action Aliases, Semantic Tool Suggestions & Batch/Hint Polish ($ALIASES_182_OUT)"
+else
+  fail "182/182: Action Aliases, Semantic Tool Suggestions & Batch/Hint Polish check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 181 guardrails PASSED."
+echo "All 182 guardrails PASSED."
