@@ -4,7 +4,7 @@ description: Install, connect, operate, and troubleshoot computer-use-mini (mini
 license: MIT OR Apache-2.0
 metadata:
   author: joenayer
-  version: "0.10.28"
+  version: "0.10.29"
   repository: https://github.com/joenayer/computer-use-mini
 ---
 

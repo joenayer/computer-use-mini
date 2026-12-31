@@ -3,6 +3,36 @@
 All notable changes to `computer-use-mini` (`mini-mcpd`) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.10.29] - 2026-12-31
+
+### Added
+- **Windows PE `VersionInfo`, icon, manifest & Authenticode release CI (`build.rs`, `.github/workflows/release-windows.yml`, `#86`)**: Embedded full PE `VersionInfo` metadata, multi-size icon, and `asInvoker` / `PerMonitorV2` / UTF-8 manifest into `mini-mcpd.exe`, plus automated GitHub Actions Windows release packaging and Authenticode signing support.
+- **Hardened GitHub Actions PR/push CI workflow (`.github/workflows/ci.yml`, Guardrail #163, `#207`)**: Added public GitHub Actions CI running Rust formatting/clippy, full Rust test suite (`601` tests), Chrome extension + Admin Portal unit tests (`84` tests), syntax verification, and all `171` mechanical guardrails.
+- **Scoped browser snapshots (`root_ref` + `interactive_only`), custom port persistence & extra `connect` targets (`#86`, `#89`)**: Cut extension snapshot payload size by ~2×, added MV3/CDP parity for `root_ref` and `interactive_only`, persisted `listen_port` in `policy.json`, added `--preset browser-desktop` / `--port` / `--deny-path` to `--init`, and added `antigravity`, zero-clobber `codex` TOML, and `--export-mcp-json` targets.
+
+### Security & Hardening
+- **125 new mechanical guardrails (`46/46` → `171/171`, `scripts/check_guardrails.sh`)**:
+  - **Confirm Gate exec-wrapper & shell hardening (`#127`–`#192`)**: Recursively unwraps and classifies 100+ Unix, Linux, container, Kubernetes, VM, SSH, cloud/PaaS, s6, skarnet execline, and GTFOBins exec wrappers plus `find -exec`/`-delete`, `xargs`, `env -S`, and top-level `batch` lockouts.
+  - **Fail-fast parameter & policy validation parity (`#90`–`#126`)**: Enforced strict CDP/MV3 request validation parity across all browser tools, fail-fast validation across `fs_ops`, `shell`, `desktop`, `batch`, and `mcp`, plus hardened SSRF URL/IP, TOML, secret-path stability (`#85`), and admin policy PUT validation.
+  - **Deep reliability & security module splits (`#193`–`#215`, including PRs `#202`–`#215`)**:
+    - `#202` (Guardrail #158): Split `guard_paths.rs` and hardened Windows `rm`/path checks.
+    - `#203` (Guardrail #159): Split `act_steps` state helpers and hardened micro-delta/frame-ref checks.
+    - `#204` (Guardrail #160): Split `fs_ops` edit hints/tests and coalesced canonical multi-edit paths.
+    - `#205` (Guardrail #161): Split `desktop/observe` parsing.
+    - `#206` (Guardrail #162): Split MCP protocol & ergonomics tests.
+    - `#207` (Guardrail #163): Hardened GitHub Actions PR/push CI workflow.
+    - `#208` (Guardrail #164): Split browser inspect downloads & extractors.
+    - `#209` (Guardrail #165): Eliminated 2-vCPU CI shell timeout test flake.
+    - `#210` (Guardrail #166): Split `updater/apply.rs` into Windows/Unix modules.
+    - `#211` (Guardrail #167): Split `handoff` desktop notifications & tests.
+    - `#212` (Guardrail #168): Split TUI render/tests, capped admin HTTP reads, and sanitized TUI output.
+    - `#213` (Guardrail #169): Split PTY I/O ops and closed pending-line guard bypasses.
+    - `#214` (Guardrail #170): Split `fs_read` rich-format readers, bounded image/office I/O, and isolated Python `-I`.
+    - `#215` (Guardrail #171): Split `fs_ops/search` tests, replaced TOCTOU `fs::read` with `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` bounded reads + NUL rejection, capped glob length/regex memory, and fixed exact-boundary truncation in `fs_search` and `fs_list`.
+
+### Performance & Reliability
+- **Lighter binary, pooled SSRF HTTP client & zombie WS recovery (`#88`, `#89`, `#193`–`#196`)**: Switched release builds to `opt-level = "s"` with LTO, dropped unused `reqwest` `brotli` and pinned uncompressed HTML RSS, added 90s daemon idle watchdog + extension missed-pong recovery, bounded extension snapshot diff cache (64 LRU), zero-flash background tabs, and eliminated `executeScript` timeout misreporting.
+
 ## [0.10.28] - 2026-12-23
 
 ### Added
