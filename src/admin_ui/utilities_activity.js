@@ -3,6 +3,7 @@ function utilityActivityControls() {
   const section = utilityActivitySection;
   const help = {
     recent:'Open a request to see what happened. The latest 50 requests appear here until the app restarts.',
+    failures:'Review failed and blocked tool calls saved to tool-failures.jsonl to spot patterns and fix rough edges.',
     audit:'Search the saved log for agent changes and selected actions. Some events have no agent listed.',
     ptys:'These commands run in the background. Stopping a terminal ends the work in it.',
     tabs:'These tabs are visible through the connected browser. Refresh after opening or closing a tab.',
@@ -10,6 +11,7 @@ function utilityActivityControls() {
     doctor:'Check how this computer connects to your apps. Run the checks again after making a change.'
   };
   const hasFilters = ['recent', 'audit'].includes(section);
+  const isFailures = section === 'failures';
   const agents = utilityAgents();
   if (utilityFilters.agent && !agents.some(([id]) => id === utilityFilters.agent)) {
     agents.push([utilityFilters.agent, 'Former agent']);
@@ -27,6 +29,10 @@ function utilityActivityControls() {
       <select class="utility-input" aria-label="Filter by status" data-util-filter="status">${utilityOptions([
         ['', 'All results'], ...results, ['issues', 'Failed or blocked'], ['blocked', 'Blocked'], ['error', 'Failed'],
       ], utilityFilters.status)}</select>
+    </div>` : isFailures ? `<div class="utility-controls">
+      <select class="utility-input" aria-label="Filter failure window" data-util-filter="window">${utilityOptions([
+        ['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['all', 'All recorded'],
+      ], utilityFilters.window || '24h')}</select>
     </div>` : ''}
     ${utilityButton('util-activity-refresh', section === 'doctor' ? 'Run checks' : 'Refresh')}
   </div>`;
@@ -96,7 +102,30 @@ function utilityDiagnostics(data) {
   </div>`;
 }
 
+function utilityFailures(data) {
+  const total = data?.total_failures ?? 0;
+  const win = data?.window || '24h';
+  const tools = data?.by_tool ?? [];
+  const patterns = data?.top_patterns ?? [];
+  const recent = data?.recent ?? [];
+  const footer = data?.path
+    ? `<details class="utility-details"><summary>Where is the failure log saved?</summary><code>${esc(data.path)}</code></details>`
+    : '';
+  if (!total) {
+    return utilityEmpty(`No failed tool calls recorded in the ${win} window.`) + footer;
+  }
+  return `${utilityPairs([['Window', win], ['Total failures', String(total)], ['Distinct tools', String(tools.length)]])}
+    ${tools.length ? `<h3>Top failing tools</h3>${utilityTable(['Tool', 'Failures', 'Top category', 'Avg time'],
+      tools.map(row => [`<code>${esc(row.tool)}</code>`, esc(String(row.count)), esc(row.top_category || '—'), `${esc(String(row.avg_duration_ms ?? 0))} ms`]))}` : ''}
+    ${patterns.length ? `<h3>Top failure patterns</h3>${utilityTable(['Count', 'Tool', 'Category', 'Pattern'],
+      patterns.map(row => [esc(String(row.count)), `<code>${esc(row.tool)}</code>`, esc(row.category || '—'), activityText(row.pattern || '')]))}` : ''}
+    ${recent.length ? `<h3>Recent failures</h3>${utilityTable(['Time', 'Agent', 'Tool', 'Category', 'Error'],
+      recent.slice(0, 25).map(row => [esc(utilityTime(row.ts)), esc(row.agent_id || 'primary'), `<code>${esc(row.tool)}</code>`, esc(row.category || '—'), activityText(row.error || '')]))}` : ''}
+    ${footer}`;
+}
+
 function utilityActivityKey(section) {
+  if (section === 'failures') return `failures:${utilityFilters.window || '24h'}`;
   if (section !== 'audit') return section;
   return `audit:${utilityFilters.query.trim()}|${utilityFilters.agent}|${utilityFilters.category}|${utilityFilters.status}`;
 }
@@ -112,9 +141,11 @@ function utilityActivityResults() {
     if (!stale) return utilityEmpty('Loading…');
     if (section === 'audit') return utilityLogRows(stale.entries ?? [], true)
       + (stale.path ? `<details class="utility-details"><summary>Where is the log saved?</summary><code>${esc(stale.path)}</code></details>` : '');
+    if (section === 'failures') return utilityFailures(stale);
   }
   if (item?.error) return utilityEmpty(item.error);
   const data = item.data;
+  if (section === 'failures') return utilityFailures(data);
   if (section === 'audit') {
     lastAuditData = data;
     return utilityLogRows(data.entries ?? [], true)
@@ -150,7 +181,10 @@ async function utilityLoadActivity(section, force = false) {
   if (section === utilityActivitySection) utilityPaintActivity();
   try {
     let query = '';
-    if (section === 'audit') {
+    if (section === 'failures') {
+      const params = new URLSearchParams({ window: utilityFilters.window || '24h', limit: '25' });
+      query = '?' + params.toString();
+    } else if (section === 'audit') {
       const params = new URLSearchParams({ limit: '100' });
       if (utilityFilters.query.trim()) params.set('q', utilityFilters.query.trim());
       if (utilityFilters.agent) params.set('agent', utilityFilters.agent);
@@ -171,7 +205,7 @@ async function utilityLoadActivity(section, force = false) {
 function utilitiesOpenActivity(section = 'recent', agent = '') {
   if (!utilityActivitySections.some(([id]) => id === section)) return;
   utilityActivitySection = section;
-  utilityFilters = { query: '', agent, status: '', category: '' };
+  utilityFilters = { query: '', agent, status: '', category: '', window: '24h' };
   utilityActivityData.delete(utilityActivityKey(section));
 }
 
@@ -204,7 +238,7 @@ async function utilitiesActivityAction(action, button) {
       return true;
     case 'util-clear-filters':
       clearTimeout(utilitySearchTimer);
-      utilityFilters = {query:'',agent:'',status:'',category:''};
+      utilityFilters = {query:'',agent:'',status:'',category:'',window:utilityFilters.window || '24h'};
       render();
       document.querySelector('[data-util-filter="query"]')?.focus();
       return true;

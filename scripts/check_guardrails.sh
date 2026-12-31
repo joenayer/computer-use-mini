@@ -17921,8 +17921,91 @@ else
   fail "179/179: Handle-Based Temp Permissions & Atomic Non-Blocking Cross-Device Move check failed"
 fi
 
+# 180. Guardrail #180: On-Disk Failed-Action Telemetry, Secret Redaction & Test-Log Isolation
+if FAILURE_LOG_180_OUT="$(python3 - << 'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+def read_text(rel: str) -> str:
+    p = root / rel
+    if not p.is_file():
+        errors.append(f"missing required file: {rel}")
+        return ""
+    return p.read_text(encoding="utf-8")
+
+# 1. Test-log isolation in src/guard_audit.rs
+ga = read_text("src/guard_audit.rs")
+if "#[cfg(test)]" not in ga or "mini-mcpd-test-logs-" not in ga:
+    errors.append("src/guard_audit.rs must isolate default #[cfg(test)] logs into temp_dir() (mini-mcpd-test-logs-)")
+
+# 2. src/failure_log.rs + src/failure_log_tests.rs ceilings and core invariants
+fl = read_text("src/failure_log.rs")
+flt = read_text("src/failure_log_tests.rs")
+fl_lines = len(fl.splitlines())
+flt_lines = len(flt.splitlines())
+if fl_lines > 650:
+    errors.append(f"src/failure_log.rs exceeds 650L modular ceiling ({fl_lines}L)")
+if flt_lines > 300:
+    errors.append(f"src/failure_log_tests.rs exceeds 300L modular ceiling ({flt_lines}L)")
+
+for needle, desc in (
+    ("crate::guard::open_log_writer", "0o600/O_NOFOLLOW open_log_writer"),
+    ("crate::fs_ops::open_regular_file_nonblocking", "non-blocking regular-file tail reader"),
+    ("redact_error_text", "secret redaction"),
+    ("classify_failure", "failure categorization"),
+    ("extract_arg_keys", "key-only argument logging"),
+    ("tool-failures.jsonl", "dedicated tool-failures.jsonl log"),
+):
+    if needle not in fl:
+        errors.append(f"src/failure_log.rs missing `{desc}` ({needle})")
+
+# 3. Wiring across mcp, confirm_gate, shutdown, CLI, and Admin UI
+for rel, needle, desc in (
+    ("src/mcp.rs", "failure_log::record_tool_failure", "MCP dispatch failure hook"),
+    ("src/confirm_gate.rs", "failure_log::record_tool_failure", "Confirm Gate failure hook"),
+    ("src/main.rs", "failure_log::flush_failure_log", "shutdown failure log flush"),
+    ("src/admin_ui/handlers_update.rs", "failure_log::flush_failure_log", "admin shutdown failure log flush"),
+    ("src/cli_dispatch.rs", '"failures" | "--failures"', "CLI failures subcommand"),
+    ("src/admin_ui/mod.rs", '"/api/admin/failures"', "Admin UI /api/admin/failures route"),
+    ("src/admin_ui/utilities.js", "failures: '/failures'", "Admin UI failures panel route"),
+    ("src/admin_ui/utilities_activity.js", 'data-util-filter="window"', "Admin UI failures window selector"),
+    ("src/admin_ui/utilities_activity.js", "failures:'Review failed", "Admin UI failures help text"),
+    ("src/cli_dispatch.rs", "failures [--window 24h|7d|all]", "CLI --help failures entry"),
+):
+    txt = read_text(rel)
+    if needle not in txt:
+        errors.append(f"{rel} missing {desc} (`{needle}`)")
+
+# 4. Active non-ignored TDD tests
+routes_tests = read_text("src/admin_ui/tests_routes_parity.rs")
+for rel, src, test_fn in (
+    ("src/failure_log_tests.rs", flt, "test_log_isolation_never_targets_real_home_config"),
+    ("src/failure_log_tests.rs", flt, "redact_error_text_strips_secrets_urls_and_caps_length"),
+    ("src/failure_log_tests.rs", flt, "summarize_failures_filters_by_window_groups_patterns_and_formats_text"),
+    ("src/failure_log_tests.rs", flt, "record_tool_failure_persists_redacted_jsonl_to_isolated_test_log"),
+    ("src/admin_ui/tests_routes_parity.rs", routes_tests, "admin_failures_route_returns_summary_and_rejects_invalid_window"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", src)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"{rel} missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"tool-failures.jsonl + redaction + test isolation + CLI/Admin UI verified (failure_log.rs {fl_lines}/650L, failure_log_tests.rs {flt_lines}/300L)")
+PY
+)"; then
+  pass "180/180: On-Disk Failed-Action Telemetry, Secret Redaction & Test-Log Isolation ($FAILURE_LOG_180_OUT)"
+else
+  fail "180/180: On-Disk Failed-Action Telemetry, Secret Redaction & Test-Log Isolation check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 179 guardrails PASSED."
+echo "All 180 guardrails PASSED."

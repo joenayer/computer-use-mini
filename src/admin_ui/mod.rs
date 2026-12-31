@@ -193,6 +193,9 @@ impl AdminControl {
             (&Method::GET, "/api/admin/audit") => {
                 handlers::handle_audit(query_str.as_deref()).await
             }
+            (&Method::GET, "/api/admin/failures") => {
+                handlers::handle_failures(query_str.as_deref()).await
+            }
             (&Method::POST, "/api/admin/guard-test") => {
                 handlers::handle_guard_test(&self.state, &headers, req.into_body()).await
             }
