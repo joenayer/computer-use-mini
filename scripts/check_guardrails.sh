@@ -17675,8 +17675,254 @@ else
   fail "178/178: Fail-Closed Updater Pause/Chmod & Bounded Desktop cua.env Read check failed"
 fi
 
+# 179. Handle-Based Temp Permissions & Atomic Non-Blocking Cross-Device Move
+if FS_SECRET_IO_179_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c in ("b", "c") and i + 1 < n and src[i + 1] == '"' and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            prefix = c
+            i += 2
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(f'{prefix}""')
+            continue
+        if (c == "r" or (c in ("b", "c") and i + 1 < n and src[i + 1] == "r")) and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            j = i + (2 if c in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + "#" * hashes
+                k = src.find(end_tok, j)
+                if k == -1:
+                    break
+                out.append("\n" * src[j:k].count("\n"))
+                out.append('""')
+                i = k + len(end_tok)
+                continue
+        if c == "'" and i + 1 < n:
+            if src[i + 1] == "\\":
+                j = i + 2
+                if j < n:
+                    j += 1
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append("''")
+                i += 3
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(src: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", src)
+
+def strip_cfg_test_mods(src: str) -> str:
+    out, pos = [], 0
+    pat = re.compile(
+        r"#\[\s*cfg\s*\(\s*test\s*\)\s*\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
+    )
+    for m in pat.finditer(src):
+        if m.start() < pos:
+            continue
+        out.append(src[pos : m.start()])
+        depth, idx = 0, m.end() - 1
+        while idx < len(src):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        pos = idx
+    out.append(src[pos:])
+    return "".join(out)
+
+def extract_unique_fn_body(src: str, fn_name: str, file_label: str) -> str:
+    matches = list(re.finditer(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b[^{{]*\{{", src))
+    if len(matches) != 1:
+        errors.append(f"{file_label} expected exactly 1 `fn {fn_name}`, found {len(matches)}")
+        return ""
+    start = matches[0].end() - 1
+    depth = 0
+    for idx in range(start, len(src)):
+        if src[idx] == "{":
+            depth += 1
+        elif src[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    errors.append(f"{file_label} unterminated body for `fn {fn_name}`")
+    return ""
+
+def load_clean_prod(rel: str):
+    raw = pathlib.Path(rel).read_text(encoding="utf-8")
+    clean = normalize_raw_idents(strip_rust_comments_and_strings(raw))
+    prod = strip_cfg_test_mods(clean)
+    return clean, prod
+
+# 1. src/fs_ops/mod.rs: handle-based temp permissions in atomic_write + atomic non-blocking move_cross_device_safe
+fs_clean, fs_prod = load_clean_prod("src/fs_ops/mod.rs")
+aw_body = extract_unique_fn_body(fs_prod, "atomic_write", "src/fs_ops/mod.rs")
+if aw_body:
+    aw_norm = re.sub(r"\s+", "", aw_body)
+    for needle, desc in (
+        ("opts.custom_flags(edit::UNIX_NOFOLLOW_FLAGS)", "O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK temp open"),
+        ("f.set_permissions(perms)", "handle-based f.set_permissions(perms)"),
+        ("f.sync_all()?", "f.sync_all()?"),
+    ):
+        if needle not in aw_norm:
+            errors.append(f"src/fs_ops/mod.rs atomic_write missing `{desc}`")
+    p1 = aw_norm.find("f.set_permissions(perms)")
+    p2 = aw_norm.find("f.sync_all()?")
+    if p1 != -1 and p2 != -1 and p1 > p2:
+        errors.append("src/fs_ops/mod.rs atomic_write must apply f.set_permissions(perms) before f.sync_all()")
+
+mv_body = extract_unique_fn_body(fs_prod, "move_cross_device_safe", "src/fs_ops/mod.rs")
+if mv_body:
+    mv_norm = re.sub(r"\s+", "", mv_body)
+    for needle, desc in (
+        ("open_regular_file_nonblocking(path)", "non-blocking O_NOFOLLOW regular-file source open"),
+        (".create_new(true)", "create_new(true) sibling temp file"),
+        ("opts.custom_flags(edit::UNIX_NOFOLLOW_FLAGS)", "O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK temp open"),
+        ("std::io::copy(&mutsrc_file,&muttmp_file)?", "stream copy from open handle"),
+        ("tmp_file.set_permissions(src_open_meta.permissions())", "handle-based temp permissions"),
+        ("tmp_file.sync_all()?", "temp file sync_all"),
+        ("drop(src_file);", "explicit drop(src_file) before remove_file(path)"),
+        ("fs::rename(&tmp_path,dest)", "atomic rename into dest"),
+    ):
+        if needle not in mv_norm:
+            errors.append(f"src/fs_ops/mod.rs move_cross_device_safe missing `{desc}`")
+    m1 = mv_norm.find("tmp_file.set_permissions(src_open_meta.permissions())")
+    m2 = mv_norm.find("tmp_file.sync_all()?")
+    m3 = mv_norm.find("drop(src_file);")
+    m4 = mv_norm.find("fs::rename(&tmp_path,dest)")
+    m5 = mv_norm.find("fs::remove_file(path)")
+    if m1 != -1 and m2 != -1 and m1 > m2:
+        errors.append("src/fs_ops/mod.rs move_cross_device_safe must apply tmp_file.set_permissions before tmp_file.sync_all()")
+    if m2 != -1 and m4 != -1 and m2 > m4:
+        errors.append("src/fs_ops/mod.rs move_cross_device_safe must call tmp_file.sync_all() before fs::rename")
+    if m3 != -1 and m5 != -1 and m3 > m5:
+        errors.append("src/fs_ops/mod.rs move_cross_device_safe must drop(src_file) before fs::remove_file(path)")
+
+for banned_pat, desc in (
+    (r"(?<!\.)\bset_permissions\s*\(", "path-based set_permissions(...)"),
+    (r"\bfs::copy\s*\(", "raw fs::copy(...)"),
+    (r"\buse\s+std::fs::(?:\*|\{?[^;]*\b(?:set_permissions|copy)\b)", "bare/glob std::fs::{set_permissions,copy,*} import"),
+):
+    if re.search(banned_pat, fs_prod):
+        errors.append(f"src/fs_ops/mod.rs production code contains forbidden `{desc}`")
+
+# 2. src/secret_io.rs: handle-based 0o600 permissions before write_all & sync_all in persist_secret_path_atomic
+sec_clean, sec_prod = load_clean_prod("src/secret_io.rs")
+ps_body = extract_unique_fn_body(sec_prod, "persist_secret_path_atomic", "src/secret_io.rs")
+if ps_body:
+    ps_norm = re.sub(r"\s+", "", ps_body)
+    for needle, desc in (
+        ("f.set_permissions(fs::Permissions::from_mode(0o600))?", "fail-closed handle-based f.set_permissions(0o600)?"),
+        ("f.write_all(", "f.write_all(...)"),
+        ("f.sync_all()", "f.sync_all()"),
+    ):
+        if needle not in ps_norm:
+            errors.append(f"src/secret_io.rs persist_secret_path_atomic missing `{desc}`")
+    s1 = ps_norm.find("f.set_permissions(fs::Permissions::from_mode(0o600))?")
+    s2 = ps_norm.find("f.write_all(")
+    s3 = ps_norm.find("f.sync_all()")
+    if s1 != -1 and s2 != -1 and s1 > s2:
+        errors.append("src/secret_io.rs persist_secret_path_atomic must apply f.set_permissions(0o600) before f.write_all")
+    if s2 != -1 and s3 != -1 and s2 > s3:
+        errors.append("src/secret_io.rs persist_secret_path_atomic must call f.write_all before f.sync_all")
+
+for banned_pat, desc in (
+    (r"(?<!\.)\bset_permissions\s*\(", "path-based set_permissions(...)"),
+    (r"\buse\s+std::fs::(?:\*|\{?[^;]*\bset_permissions\b)", "bare/glob std::fs::{set_permissions,*} import"),
+):
+    if re.search(banned_pat, sec_prod):
+        errors.append(f"src/secret_io.rs production code contains forbidden `{desc}`")
+
+# 3. Active non-ignored, non-disabled TDD tests
+for rel, clean_src, test_fn in (
+    ("src/fs_ops/mod.rs", fs_clean, "move_cross_device_safe_replaces_readonly_dest_atomically_preserves_mode_and_rejects_fifo"),
+    ("src/fs_ops/mod.rs", fs_clean, "atomic_write_preserves_existing_mode_via_open_handle"),
+    ("src/secret_io.rs", sec_clean, "persist_secret_path_atomic_sets_0600_on_open_handle_and_replaces_readonly_target"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", clean_src)
+    attrs = m.group(1) if m else ""
+    if (
+        not m
+        or "#[test]" not in attrs
+        or re.search(r"#\[\s*(?:ignore\b|cfg_attr\([^]]*\bignore\b)", attrs)
+        or re.search(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]", attrs)
+    ):
+        errors.append(f"{rel} missing active non-ignored `#[test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("fs_ops (handle-based atomic_write + atomic non-blocking move_cross_device_safe) + secret_io (handle 0600) + 3 TDD tests verified")
+PY
+)"; then
+  pass "179/179: Handle-Based Temp Permissions & Atomic Non-Blocking Cross-Device Move ($FS_SECRET_IO_179_OUT)"
+else
+  fail "179/179: Handle-Based Temp Permissions & Atomic Non-Blocking Cross-Device Move check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 178 guardrails PASSED."
+echo "All 179 guardrails PASSED."
