@@ -18,7 +18,6 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -99,31 +98,7 @@ pub(super) fn drain_ring_events(
 }
 
 pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    let tmp_name = format!(
-        ".{}.tmp.{}",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("mcp"),
-        &uuid::Uuid::new_v4().to_string()[..8]
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    match fs::write(&tmp_path, bytes) {
-        Ok(()) => {
-            if fs::rename(&tmp_path, path).is_ok() {
-                return Ok(());
-            }
-            let _ = fs::remove_file(&tmp_path);
-            fs::write(path, bytes)?;
-            Ok(())
-        }
-        Err(_) => {
-            fs::write(path, bytes)?;
-            Ok(())
-        }
-    }
+    crate::fs_ops::atomic_write(path, bytes)
 }
 
 #[derive(Clone)]
@@ -550,5 +525,48 @@ mod tests {
             ),
             transport::SelectedTransport::Cdp
         );
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn atomic_write_bytes_writes_regular_file_and_rejects_symlinks_and_dirs() {
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("mini-mcp-browser-atomic-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let file = dir.0.join("out.pdf");
+        atomic_write_bytes(&file, b"hello").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"hello");
+        atomic_write_bytes(&file, b"updated").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"updated");
+
+        let sub = dir.0.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let dir_err = atomic_write_bytes(&sub, b"nope").unwrap_err().to_string();
+        assert!(
+            dir_err.contains("symlink or non-regular file"),
+            "expected non-regular error for directory, got: {dir_err}"
+        );
+
+        #[cfg(unix)]
+        {
+            let victim = dir.0.join("victim.txt");
+            std::fs::write(&victim, b"untouched").unwrap();
+            let link = dir.0.join("evil.pdf");
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            let link_err = atomic_write_bytes(&link, b"pwned").unwrap_err().to_string();
+            assert!(
+                link_err.contains("symlink or non-regular file"),
+                "expected symlink refusal, got: {link_err}"
+            );
+            assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        }
     }
 }

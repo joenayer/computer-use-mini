@@ -3,7 +3,8 @@ use anyhow::{anyhow, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
@@ -11,6 +12,26 @@ use tokio_tungstenite::tungstenite::Message;
 
 const DEFAULT_CDP_PORT: u16 = 9222;
 const PROFILE_CACHE_TTL: Duration = Duration::from_secs(10);
+const MAX_ACTIVE_PORT_BYTES: u64 = 16 * 1024;
+
+/// Read Chrome's `DevToolsActivePort` via non-blocking regular-file open and a strict byte cap
+/// so a FIFO, device, or oversized file cannot hang or OOM `probe_user_chrome`.
+fn read_active_port_bounded(path: &Path) -> Result<String> {
+    let (file, meta) = crate::fs_ops::open_regular_file_nonblocking(path)?;
+    if meta.len() > MAX_ACTIVE_PORT_BYTES {
+        return Err(anyhow!(
+            "DevToolsActivePort exceeds {MAX_ACTIVE_PORT_BYTES} byte cap"
+        ));
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX_ACTIVE_PORT_BYTES as usize));
+    file.take(MAX_ACTIVE_PORT_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_ACTIVE_PORT_BYTES {
+        return Err(anyhow!(
+            "DevToolsActivePort exceeds {MAX_ACTIVE_PORT_BYTES} byte cap"
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| anyhow!("DevToolsActivePort invalid UTF-8: {e}"))
+}
 
 #[derive(Clone, Debug)]
 pub(in crate::browser) struct ActiveProfile {
@@ -170,7 +191,7 @@ impl BrowserEngine {
             .join("Chrome")
             .join("User Data")
             .join("DevToolsActivePort");
-        let content = fs::read_to_string(&active_port_file).ok()?;
+        let content = read_active_port_bounded(&active_port_file).ok()?;
         let mut lines = content.lines();
         let port: u16 = lines.next()?.trim().parse().ok()?;
         let ws_path = lines
@@ -377,5 +398,74 @@ impl BrowserEngine {
             "attach_mode": profile.attach_mode,
             "cdp_port": profile.cdp_port
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn read_active_port_bounded_reads_valid_rejects_oversized_and_unix_fifo() {
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("mini-mcp-active-port-{}", uuid::Uuid::new_v4())),
+        );
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let valid = dir.0.join("DevToolsActivePort");
+        std::fs::write(&valid, "9222\n/devtools/browser/test-id\n").unwrap();
+        assert_eq!(
+            read_active_port_bounded(&valid).unwrap(),
+            "9222\n/devtools/browser/test-id\n"
+        );
+
+        let exact_cap = dir.0.join("DevToolsActivePort.exact");
+        let exact_payload = "A".repeat(MAX_ACTIVE_PORT_BYTES as usize);
+        std::fs::write(&exact_cap, &exact_payload).unwrap();
+        assert_eq!(read_active_port_bounded(&exact_cap).unwrap(), exact_payload);
+
+        let over_one = dir.0.join("DevToolsActivePort.over1");
+        std::fs::write(&over_one, vec![b'A'; MAX_ACTIVE_PORT_BYTES as usize + 1]).unwrap();
+        let over1_err = read_active_port_bounded(&over_one).unwrap_err().to_string();
+        assert!(
+            over1_err.contains("exceeds"),
+            "expected byte-cap refusal at MAX+1, got: {over1_err}"
+        );
+
+        let bad_utf8 = dir.0.join("DevToolsActivePort.badutf8");
+        std::fs::write(&bad_utf8, [0xffu8, 0xfe]).unwrap();
+        let utf8_err = read_active_port_bounded(&bad_utf8).unwrap_err().to_string();
+        assert!(
+            utf8_err.contains("invalid UTF-8"),
+            "expected invalid UTF-8 refusal, got: {utf8_err}"
+        );
+
+        let dir_err = read_active_port_bounded(&dir.0).unwrap_err().to_string();
+        assert!(
+            dir_err.contains("directory"),
+            "expected directory refusal, got: {dir_err}"
+        );
+
+        #[cfg(unix)]
+        {
+            let fifo = dir.0.join("DevToolsActivePort.fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo should run on unix");
+            assert!(status.success(), "mkfifo failed");
+            let fifo_err = read_active_port_bounded(&fifo).unwrap_err().to_string();
+            assert!(
+                fifo_err.contains("non-regular file"),
+                "expected non-regular file refusal for FIFO, got: {fifo_err}"
+            );
+        }
     }
 }

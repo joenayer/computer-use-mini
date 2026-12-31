@@ -42,7 +42,7 @@ compile_error!("UNIX_READ_NONBLOCK_FLAGS must be defined for this Unix target");
 /// Open a read target non-blocking on Unix (`O_CLOEXEC | O_NONBLOCK`) so FIFOs/devices
 /// cannot hang the blocking worker thread, and verify via the open handle (`fstat`) that
 /// it is a regular file (allowing symlinks that resolve to regular files).
-pub(super) fn open_regular_file_nonblocking(
+pub(crate) fn open_regular_file_nonblocking(
     path: &std::path::Path,
 ) -> Result<(fs::File, fs::Metadata)> {
     let mut opts = fs::OpenOptions::new();
