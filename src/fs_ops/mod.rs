@@ -191,20 +191,24 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     );
     let tmp_path = path.with_file_name(tmp_name);
     let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(edit::UNIX_NOFOLLOW_FLAGS);
+        }
+        let mut f = opts.open(&tmp_path)?;
         f.write_all(bytes)?;
+        if let Some(perms) = existing_perms {
+            let _ = f.set_permissions(perms);
+        }
         f.sync_all()?;
         Ok(())
     })();
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(e.into());
-    }
-    if let Some(perms) = existing_perms {
-        let _ = fs::set_permissions(&tmp_path, perms);
     }
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
@@ -275,7 +279,9 @@ fn is_cross_device_error(e: &std::io::Error) -> bool {
     }
 }
 
-/// Fail-closed cross-device move fallback: allows only regular files and refuses symlinks/non-regular targets.
+/// Fail-closed cross-device move fallback: opens source non-blocking (`O_NOFOLLOW | O_NONBLOCK`),
+/// streams into a `create_new` sibling temp file with handle-based permissions, atomically renames
+/// into place, and removes source.
 fn move_cross_device_safe(path: &Path, dest: &Path) -> Result<()> {
     let src_meta = path
         .symlink_metadata()
@@ -286,19 +292,63 @@ fn move_cross_device_safe(path: &Path, dest: &Path) -> Result<()> {
             path.display()
         ));
     }
-    match dest.symlink_metadata() {
-        Ok(dest_meta) => {
-            if dest_meta.file_type().is_symlink() || !dest_meta.is_file() {
-                return Err(anyhow!(
-                    "refusing to overwrite symlink or non-regular destination {}",
-                    dest.display()
-                ));
+    let check_dest = || -> Result<()> {
+        match dest.symlink_metadata() {
+            Ok(dest_meta) => {
+                if dest_meta.file_type().is_symlink() || !dest_meta.is_file() {
+                    return Err(anyhow!(
+                        "refusing to overwrite symlink or non-regular destination {}",
+                        dest.display()
+                    ));
+                }
+                Ok(())
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    };
+    check_dest()?;
+
+    let (mut src_file, src_open_meta) = open_regular_file_nonblocking(path).map_err(|e| {
+        anyhow!(
+            "cross-device move only supports regular files: {} ({e})",
+            path.display()
+        )
+    })?;
+
+    let tmp_name = format!(
+        ".{}.mvtmp.{}",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("mcp"),
+        &uuid::Uuid::new_v4().to_string()[..8]
+    );
+    let tmp_path = dest.with_file_name(tmp_name);
+    let copy_res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(edit::UNIX_NOFOLLOW_FLAGS);
+        }
+        let mut tmp_file = opts.open(&tmp_path)?;
+        std::io::copy(&mut src_file, &mut tmp_file)?;
+        let _ = tmp_file.set_permissions(src_open_meta.permissions());
+        tmp_file.sync_all()?;
+        Ok(())
+    })();
+    drop(src_file);
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
     }
-    fs::copy(path, dest)?;
+    if let Err(e) = check_dest() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
     fs::remove_file(path)?;
     Ok(())
 }
@@ -778,5 +828,109 @@ mod tests {
         assert!(!src.exists(), "source should be removed after move");
         assert_eq!(fs::read_to_string(&dest).unwrap(), "payload");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_cross_device_safe_replaces_readonly_dest_atomically_preserves_mode_and_rejects_fifo() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(entries) = fs::read_dir(&self.0) {
+                        for entry in entries.flatten() {
+                            let _ = fs::set_permissions(
+                                entry.path(),
+                                fs::Permissions::from_mode(0o644),
+                            );
+                        }
+                    }
+                }
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("mini_mcpd_mv_179_{}", uuid::Uuid::new_v4())),
+        );
+        fs::create_dir_all(&dir.0).unwrap();
+
+        let src = dir.0.join("src.txt");
+        let dest = dir.0.join("dest.txt");
+        fs::write(&src, "moved-payload-179").unwrap();
+        fs::write(&dest, "old-readonly").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o640)).unwrap();
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o444)).unwrap();
+        }
+
+        move_cross_device_safe(&src, &dest)
+            .expect("atomic cross-device move must replace read-only regular destination");
+        assert!(!src.exists(), "source must be removed after atomic move");
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "moved-payload-179");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640, "moved file must preserve source mode 0o640");
+
+            let fifo = dir.0.join("src.fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo should run on unix");
+            assert!(status.success(), "mkfifo must succeed");
+            let fifo_clone = fifo.clone();
+            let dest_clone = dest.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let res = move_cross_device_safe(&fifo_clone, &dest_clone);
+                let _ = tx.send(res);
+            });
+            let res = rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("move_cross_device_safe must not block on a Unix FIFO");
+            assert!(res.is_err(), "Unix FIFO source must fail closed");
+            assert_eq!(
+                fs::read_to_string(&dest).unwrap(),
+                "moved-payload-179",
+                "existing dest must remain untouched when FIFO source is rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn atomic_write_preserves_existing_mode_via_open_handle() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("mini_mcpd_aw_179_{}", uuid::Uuid::new_v4())),
+        );
+        fs::create_dir_all(&dir.0).unwrap();
+        let target = dir.0.join("config.txt");
+        fs::write(&target, "v1").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        atomic_write(&target, b"v2-slice-179").expect("atomic_write should succeed");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "v2-slice-179");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode, 0o640,
+                "atomic_write must preserve existing mode 0o640"
+            );
+        }
     }
 }

@@ -216,19 +216,20 @@ pub(crate) fn persist_secret_path_atomic(path: &Path, secret: &str) -> io::Resul
             opts.custom_flags(UNIX_CREATE_FLAGS);
         }
         let mut f = opts.open(&tmp)?;
-        if let Err(e) = f
-            .write_all(format!("{secret}\n").as_bytes())
-            .and_then(|()| f.sync_all())
-        {
+        let write_and_lock_res = (|| -> io::Result<()> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            f.write_all(format!("{secret}\n").as_bytes())?;
+            f.sync_all()
+        })();
+        if let Err(e) = write_and_lock_res {
             drop(f);
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
     if let Err(e) = ensure_target_safe_to_replace(path) {
         let _ = fs::remove_file(&tmp);
@@ -581,6 +582,41 @@ mod tests {
                 None,
                 "expected split_capability_url('{bad_url}') to return None"
             );
+        }
+    }
+
+    #[test]
+    fn persist_secret_path_atomic_sets_0600_on_open_handle_and_replaces_readonly_target() {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDirGuard(
+            std::env::temp_dir().join(format!("mini_mcpd_sec_179_{}", uuid::Uuid::new_v4())),
+        );
+        fs::create_dir_all(&dir.0).unwrap();
+
+        let target = dir.0.join("secret-path");
+        persist_secret_path_atomic(&target, "/mcp-first179").expect("initial secret write");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "/mcp-first179\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "secret file must be created with 0o600");
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o400)).unwrap();
+        }
+
+        persist_secret_path_atomic(&target, "/mcp-second179")
+            .expect("atomic replacement of read-only secret file must succeed");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "/mcp-second179\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "replaced secret file must enforce 0o600");
         }
     }
 }
