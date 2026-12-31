@@ -16303,8 +16303,245 @@ else
   fail "172/172: fs_edit Fail-Closed Bounded I/O, Windows Release Compile Gate & Cross-Target CI check failed"
 fi
 
+# 173. Fail-Closed fs_write (append O_NOFOLLOW/O_NONBLOCK + Windows symlink guard, atomic_write, EXDEV move guard)
+if FS_WRITE_173_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and nxt == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c == "b" and nxt == "r" and i + 2 < n and src[i + 2] in ('#', '"'):
+            j = i + 2
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + ("#" * hashes)
+                end_pos = src.find(end_tok, j)
+                if end_pos == -1:
+                    break
+                out.append('""')
+                i = end_pos + len(end_tok)
+                continue
+        if c == "r" and nxt in ('#', '"'):
+            j = i + 1
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + ("#" * hashes)
+                end_pos = src.find(end_tok, j)
+                if end_pos == -1:
+                    break
+                out.append('""')
+                i = end_pos + len(end_tok)
+                continue
+        # Handle Rust char/byte-char literals ('a', '\n', '\'', '"', '\x7f', '\u{...}') without touching lifetimes ('a)
+        if c == "'" and i + 1 < n:
+            if src[i + 1] == "\\" and i + 2 < n:
+                j = i + 3
+                while j < n and src[j] not in ("'", "\n"):
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append("''")
+                i += 3
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(src: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", src)
+
+def strip_cfg_test_mods(src: str) -> str:
+    out, pos = [], 0
+    pat = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
+    for m in pat.finditer(src):
+        if m.start() < pos:
+            continue
+        out.append(src[pos : m.start()])
+        depth, idx = 0, m.end() - 1
+        while idx < len(src):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        pos = idx
+    out.append(src[pos:])
+    return "".join(out)
+
+def extract_fn_body(src: str, fn_name: str) -> str:
+    m = re.search(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b[^{{]*\{{", src)
+    if not m:
+        return ""
+    start = m.end() - 1
+    depth = 0
+    for idx in range(start, len(src)):
+        if src[idx] == "{":
+            depth += 1
+        elif src[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return ""
+
+# 1. src/fs_ops/edit.rs exports pub(super) const UNIX_NOFOLLOW_FLAGS across all 3 platforms
+edit_raw = pathlib.Path("src/fs_ops/edit.rs").read_text(encoding="utf-8")
+edit_clean = normalize_raw_idents(strip_rust_comments_and_strings(edit_raw))
+pub_flags_count = len(re.findall(r"\bpub\s*\(\s*super\s*\)\s+const\s+UNIX_NOFOLLOW_FLAGS\s*:\s*i32\b", edit_clean))
+if pub_flags_count != 3:
+    errors.append(f"src/fs_ops/edit.rs must define 3 `pub(super) const UNIX_NOFOLLOW_FLAGS: i32` constants (found {pub_flags_count})")
+
+# 2. src/fs_ops/mod.rs fail-closed invariants
+mod_raw = pathlib.Path("src/fs_ops/mod.rs").read_text(encoding="utf-8")
+mod_clean = normalize_raw_idents(strip_rust_comments_and_strings(mod_raw))
+mod_prod = strip_cfg_test_mods(mod_clean)
+
+for alias_pat, desc in (
+    (r"\buse\s+(?:std::)?fs\s+as\b", "`use std::fs as ...` aliasing"),
+    (r"\buse\s+std::\{[^}]*\bfs\s+as\b", "`use std::{..., fs as ...}` aliasing"),
+    (r"\buse\s+(?:std::)?fs::\{[^}]*\bas\b", "`use std::fs::{... as ...}` aliasing"),
+    (r"\buse\s+(?:std::)?fs::[A-Za-z_][A-Za-z0-9_]*\s+as\b", "`use std::fs::X as Y` aliasing"),
+    (r"\buse\s+(?:std::)?fs::(?:metadata|OpenOptions|File|write|copy)\b", "direct `std::fs::*` helper import"),
+    (r"\btokio::fs\b", "`tokio::fs` bypass"),
+):
+    if re.search(alias_pat, mod_prod):
+        errors.append(f"src/fs_ops/mod.rs contains forbidden {desc}")
+
+aw_body = extract_fn_body(mod_prod, "atomic_write")
+if not aw_body:
+    errors.append("src/fs_ops/mod.rs missing `fn atomic_write`")
+else:
+    aw_norm = re.sub(r"\s+", "", aw_body)
+    if "fs::symlink_metadata(path)" not in aw_norm and "path.symlink_metadata()" not in aw_norm:
+        errors.append("atomic_write must inspect target via `symlink_metadata`")
+    if "meta.file_type().is_symlink()||!meta.is_file()" not in aw_norm:
+        errors.append("atomic_write must reject symlinks and non-regular files")
+    if re.search(r"\.\s*metadata\s*\(|\bmetadata\s*\(", aw_body):
+        errors.append("atomic_write must not call symlink-following `metadata(...)`")
+
+af_body = extract_fn_body(mod_prod, "append_file_safe")
+if not af_body:
+    errors.append("src/fs_ops/mod.rs missing `fn append_file_safe`")
+else:
+    af_norm = re.sub(r"\s+", "", af_body)
+    for needle, desc in (
+        ("#[cfg(not(unix))]", "#[cfg(not(unix))] Windows symlink pre-check"),
+        ("fs::symlink_metadata(path)", "non-Unix fs::symlink_metadata(path)"),
+        ("meta.file_type().is_symlink()||!meta.is_file()", "non-Unix symlink/non-regular rejection"),
+        ("OpenOptions::new()", "OpenOptions::new()"),
+        (".create(true)", ".create(true)"),
+        (".append(true)", ".append(true)"),
+        ("custom_flags(edit::UNIX_NOFOLLOW_FLAGS)", "custom_flags(edit::UNIX_NOFOLLOW_FLAGS)"),
+        ("!meta.is_file()", "!meta.is_file() post-open regular-file check"),
+        (".write_all(bytes)", ".write_all(bytes)"),
+        (".sync_all()", ".sync_all()"),
+    ):
+        if needle not in af_norm:
+            errors.append(f"append_file_safe missing `{desc}`")
+
+mv_body = extract_fn_body(mod_prod, "move_cross_device_safe")
+if not mv_body:
+    errors.append("src/fs_ops/mod.rs missing `fn move_cross_device_safe`")
+else:
+    mv_norm = re.sub(r"\s+", "", mv_body)
+    for needle, desc in (
+        ("path.symlink_metadata()", "source path.symlink_metadata()"),
+        ("src_meta.file_type().is_symlink()||!src_meta.is_file()", "EXDEV source symlink/non-regular check"),
+        ("dest.symlink_metadata()", "destination dest.symlink_metadata()"),
+        ("dest_meta.file_type().is_symlink()||!dest_meta.is_file()", "EXDEV destination symlink/non-regular check"),
+    ):
+        if needle not in mv_norm:
+            errors.append(f"move_cross_device_safe missing `{desc}`")
+    if re.search(r"\.\s*metadata\s*\(|\bmetadata\s*\(", mv_body):
+        errors.append("move_cross_device_safe must not call symlink-following `metadata(...)`")
+
+fw_body = extract_fn_body(mod_prod, "fs_write")
+if not fw_body:
+    errors.append("src/fs_ops/mod.rs missing `fn fs_write`")
+else:
+    fw_norm = re.sub(r"\s+", "", fw_body)
+    if "append_file_safe(&path,content.as_bytes())" not in fw_norm:
+        errors.append("fs_write append arm must delegate to `append_file_safe(&path, content.as_bytes())`")
+    if "move_cross_device_safe(&path,&dest)" not in fw_norm:
+        errors.append("fs_write cross-device move fallback must delegate to `move_cross_device_safe(&path, &dest)`")
+    for banned_pat, desc in (
+        (r"\bOpenOptions\b", "raw OpenOptions in fs_write"),
+        (r"\bFile::(?:open|create|options)\b", "raw File::open/create/options in fs_write"),
+        (r"\b(?:fs::)?(?:write|copy)\s*\(", "raw fs::write/copy in fs_write"),
+    ):
+        if re.search(banned_pat, fw_body):
+            errors.append(f"fs_write contains forbidden `{desc}`")
+
+# 3. Non-ignored TDD tests in src/fs_ops/mod.rs
+for test_fn in (
+    "fs_write_append_rejects_unix_fifo_and_symlink_without_blocking",
+    "atomic_write_rejects_non_regular_files_and_symlinks",
+    "fs_write_append_creates_and_appends_regular_file",
+    "move_cross_device_safe_rejects_symlinks_and_non_regular_files_and_moves_regular_file",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", mod_clean)
+    attrs = m.group(1) if m else ""
+    if not m or "#[tokio::test]" not in attrs or re.search(r"#\[\s*(?:ignore\b|cfg_attr\([^]]*\bignore\b)", attrs):
+        errors.append(f"src/fs_ops/mod.rs missing non-ignored `#[tokio::test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("append_file_safe O_NOFOLLOW/O_NONBLOCK+Win + atomic_write + move_cross_device_safe + 4 TDD tests verified")
+PY
+)"; then
+  pass "173/173: Fail-Closed fs_write (append O_NOFOLLOW/O_NONBLOCK, atomic_write & EXDEV Move Guard) ($FS_WRITE_173_OUT)"
+else
+  fail "173/173: Fail-Closed fs_write (append O_NOFOLLOW/O_NONBLOCK, atomic_write & EXDEV Move Guard) check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 172 guardrails PASSED."
+echo "All 173 guardrails PASSED."
