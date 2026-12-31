@@ -3,6 +3,8 @@ mod extract;
 pub mod github;
 
 #[cfg(test)]
+mod io_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::ext_bridge::ExtensionBridge;

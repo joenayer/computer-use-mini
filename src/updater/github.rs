@@ -225,10 +225,19 @@ pub fn sha256_hex(data: &[u8]) -> String {
     s
 }
 
-/// Stream-hash a file in 64 KiB chunks without loading the entire file into memory.
+/// Stream-hash a regular file in 64 KiB chunks without loading the entire file into memory,
+/// opening non-blocking (`O_NONBLOCK`) and rejecting FIFOs, directories, and device nodes.
 pub fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
+    let (mut file, _meta) = crate::fs_ops::open_regular_file_nonblocking(path).map_err(|e| {
+        let msg = e.to_string();
+        let kind = if msg.starts_with("file not found:") {
+            std::io::ErrorKind::NotFound
+        } else {
+            std::io::ErrorKind::InvalidInput
+        };
+        std::io::Error::new(kind, msg)
+    })?;
     let mut hasher = Sha256Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     loop {

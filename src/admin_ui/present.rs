@@ -5,7 +5,6 @@
 
 use regex::Regex;
 use serde_json::Value;
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -310,10 +309,7 @@ pub(super) fn read_audit_entries_filtered(
     filter: &AuditFilter,
     max_tail_bytes: u64,
 ) -> Vec<Value> {
-    let Ok(mut file) = File::open(path) else {
-        return Vec::new();
-    };
-    let Ok(meta) = file.metadata() else {
+    let Ok((mut file, meta)) = crate::fs_ops::open_regular_file_nonblocking(path) else {
         return Vec::new();
     };
     let len = meta.len();
@@ -382,5 +378,63 @@ mod tests {
         normalize_audit_entry_tool(&mut entry);
         assert_eq!(entry["tool"], "Unknown tool");
         assert_eq!(entry["details"]["raw_tool"], "no such tool");
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn read_audit_entries_filtered_reads_regular_and_rejects_dir_and_unix_fifo() {
+        let dir = TempDirGuard(std::env::temp_dir().join(format!(
+            "mini_mcp_audit_present_176_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let regular = dir.0.join("audit.jsonl");
+        std::fs::write(
+            &regular,
+            "{\"tool\":\"fs_read\",\"ok\":true,\"summary\":\"ok\"}\n",
+        )
+        .unwrap();
+        let rows = read_audit_entries_filtered(&regular, 10, &AuditFilter::default(), 1024);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["tool"], "fs_read");
+
+        let sub = dir.0.join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(
+            read_audit_entries_filtered(&sub, 10, &AuditFilter::default(), 1024).is_empty(),
+            "directory must return empty audit list"
+        );
+
+        #[cfg(unix)]
+        {
+            let fifo = dir.0.join("audit.fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo should run on unix");
+            assert!(status.success(), "mkfifo must succeed");
+            let fifo_clone = fifo.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let res =
+                    read_audit_entries_filtered(&fifo_clone, 10, &AuditFilter::default(), 1024);
+                let _ = tx.send(res);
+            });
+            let res = rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("read_audit_entries_filtered must not block on a Unix FIFO");
+            assert!(res.is_empty(), "Unix FIFO must fail closed with empty Vec");
+        }
     }
 }

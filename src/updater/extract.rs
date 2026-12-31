@@ -562,7 +562,7 @@ pub async fn update_extension_if_enabled(
     }
 
     let zip_path = staging_dir.join(EXTENSION_ASSET_NAME);
-    fs::write(&zip_path, &bytes)?;
+    crate::fs_ops::atomic_write(&zip_path, &bytes)?;
     let ext_stage = staging_dir.join("ext_extract");
     extract_archive(&zip_path, &ext_stage).await?;
     let src_root = find_extracted_entry(&ext_stage, "manifest.json")
@@ -575,6 +575,6 @@ pub async fn update_extension_if_enabled(
     if let Some(parent) = marker.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(&marker, format!("{}\n", release.tag_name));
+    let _ = crate::fs_ops::atomic_write(&marker, format!("{}\n", release.tag_name).as_bytes());
     Ok(true)
 }
