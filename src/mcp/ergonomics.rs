@@ -1,40 +1,10 @@
+#[path = "ergonomics_aliases.rs"]
+pub(super) mod aliases;
+
+use self::aliases::{normalize_browser_act_obj, normalize_fs_edit_obj, promote_alias};
 use super::protocol::{extract_result_error, result_is_blocked};
 use super::tool_defs::tool_definitions;
-use serde_json::{json, Map, Value};
-
-fn promote_alias(obj: &mut Map<String, Value>, canonical: &str, aliases: &[&str]) {
-    if obj.get(canonical).is_some_and(|v| !v.is_null()) {
-        return;
-    }
-    for &alias in aliases {
-        if obj.get(alias).is_some_and(|v| !v.is_null()) {
-            if let Some(val) = obj.remove(alias) {
-                obj.insert(canonical.to_string(), val);
-                return;
-            }
-        }
-    }
-}
-
-fn normalize_fs_edit_obj(obj: &mut Map<String, Value>) {
-    promote_alias(obj, "path", &["file_path", "filepath", "file"]);
-    promote_alias(obj, "old_string", &["old_text", "search", "find"]);
-    promote_alias(obj, "new_string", &["new_text", "replace", "replacement"]);
-}
-
-fn normalize_browser_act_obj(obj: &mut Map<String, Value>) {
-    promote_alias(obj, "selector", &["css"]);
-    let action = obj
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if action == "fill" || action == "type" {
-        promote_alias(obj, "text", &["value"]);
-    } else if action == "press_key" {
-        promote_alias(obj, "key", &["key_name"]);
-    }
-}
+use serde_json::{json, Value};
 
 /// Normalizes unambiguous parameter aliases into canonical tool schema keys
 /// before policy enforcement and Confirm Gate classification.
@@ -68,6 +38,7 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             promote_alias(obj, "path", &["file_path", "filepath", "file"]);
         }
         "fs_write" => {
+            aliases::normalize_action_alias("fs_write", obj);
             promote_alias(obj, "path", &["file_path", "filepath", "file"]);
             promote_alias(obj, "content", &["text", "body", "data"]);
             promote_alias(obj, "destination", &["dest", "target", "to"]);
@@ -105,11 +76,16 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
         "browser_inspect" => {
             promote_alias(obj, "mode", &["type"]);
         }
+        "browser_tabs" => aliases::normalize_action_alias("browser_tabs", obj),
+        "desktop_clipboard" => aliases::normalize_action_alias("desktop_clipboard", obj),
+        "pty_manage" => aliases::normalize_action_alias("pty_manage", obj),
         "desktop_act" => {
+            aliases::normalize_action_alias("desktop_act", obj);
             promote_alias(obj, "app", &["app_name"]);
             if let Some(steps) = obj.get_mut("steps").and_then(Value::as_array_mut) {
                 for step in steps {
                     if let Some(step_obj) = step.as_object_mut() {
+                        aliases::normalize_action_alias("desktop_act", step_obj);
                         promote_alias(step_obj, "app", &["app_name"]);
                     }
                 }
@@ -122,6 +98,7 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
                         let sub_tool = call_obj
                             .get("tool")
                             .and_then(Value::as_str)
+                            .map(str::trim)
                             .unwrap_or("")
                             .to_string();
                         if !sub_tool.is_empty() && sub_tool != "batch" {
@@ -279,9 +256,10 @@ pub(crate) fn enrich_error_result(tool: &str, val: &mut Value) {
     };
     if let Some(arr) = val.get_mut("content").and_then(Value::as_array_mut) {
         let already_has_hint = arr.iter().any(|b| {
-            b.get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.to_ascii_lowercase().contains("hint:"))
+            b.get("text").and_then(Value::as_str).is_some_and(|t| {
+                let low = t.to_ascii_lowercase();
+                low.contains("hint:") || low.contains("\"hint\":")
+            })
         });
         if !already_has_hint {
             arr.push(json!({"type": "text", "text": format!("Hint: {hint}")}));

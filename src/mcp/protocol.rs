@@ -23,6 +23,14 @@ pub(super) fn suggest_closest_tool_in(name: &str, defs: &Value) -> Option<String
         return None;
     }
     let arr = defs.as_array()?;
+    if let Some(alias) = super::ergonomics::aliases::semantic_tool_alias(&needle) {
+        if arr
+            .iter()
+            .any(|t| t.get("name").and_then(|v| v.as_str()) == Some(alias))
+        {
+            return Some(alias.to_string());
+        }
+    }
     let mut best: Option<(usize, usize, &str)> = None;
     for t in arr {
         let Some(cand) = t.get("name").and_then(|v| v.as_str()) else {
