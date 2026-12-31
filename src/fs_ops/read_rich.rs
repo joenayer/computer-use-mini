@@ -2,7 +2,6 @@ use super::truncate_utf8_chars;
 use anyhow::{anyhow, Result};
 use base64::Engine;
 use serde_json::{json, Value};
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,7 +48,7 @@ pub(super) fn read_image_file(path: &Path, ext: &str) -> Result<Value> {
 }
 
 pub(super) fn read_image_file_bounded(path: &Path, ext: &str, max_bytes: u64) -> Result<Value> {
-    let file = fs::File::open(path)?;
+    let (file, _) = super::open_regular_file_nonblocking(path)?;
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
