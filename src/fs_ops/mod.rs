@@ -163,6 +163,19 @@ pub fn expand_path(p: &str) -> PathBuf {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let existing_perms = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(anyhow!(
+                    "refusing to overwrite symlink or non-regular file {}",
+                    path.display()
+                ));
+            }
+            Some(meta.permissions())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -187,13 +200,103 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp_path);
         return Err(e.into());
     }
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = fs::set_permissions(&tmp_path, meta.permissions());
+    if let Some(perms) = existing_perms {
+        let _ = fs::set_permissions(&tmp_path, perms);
     }
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e.into());
     }
+    Ok(())
+}
+
+/// Append bytes to a regular file fail-closed without following symlinks or blocking on Unix FIFOs.
+fn append_file_safe(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(not(unix))]
+    {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(anyhow!(
+                        "refusing to append to symlink or non-regular file {}",
+                        path.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(edit::UNIX_NOFOLLOW_FLAGS);
+    }
+    let mut f = opts
+        .open(path)
+        .map_err(|e| anyhow!("failed to open {} for append: {e}", path.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| anyhow!("failed to stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(anyhow!(
+            "refusing to append to non-regular file {}",
+            path.display()
+        ));
+    }
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+fn is_cross_device_error(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(18) // EXDEV
+    }
+    #[cfg(windows)]
+    {
+        e.raw_os_error() == Some(17) // ERROR_NOT_SAME_DEVICE
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// Fail-closed cross-device move fallback: allows only regular files and refuses symlinks/non-regular targets.
+fn move_cross_device_safe(path: &Path, dest: &Path) -> Result<()> {
+    let src_meta = path
+        .symlink_metadata()
+        .map_err(|err| anyhow!("failed to stat move source {}: {err}", path.display()))?;
+    if src_meta.file_type().is_symlink() || !src_meta.is_file() {
+        return Err(anyhow!(
+            "cross-device move only supports regular files: {}",
+            path.display()
+        ));
+    }
+    match dest.symlink_metadata() {
+        Ok(dest_meta) => {
+            if dest_meta.file_type().is_symlink() || !dest_meta.is_file() {
+                return Err(anyhow!(
+                    "refusing to overwrite symlink or non-regular destination {}",
+                    dest.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    fs::copy(path, dest)?;
+    fs::remove_file(path)?;
     Ok(())
 }
 
@@ -270,9 +373,8 @@ pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
                     fs::create_dir_all(parent)?;
                 }
                 if let Err(e) = fs::rename(&path, &dest) {
-                    if e.raw_os_error() == Some(18) {
-                        fs::copy(&path, &dest)?;
-                        fs::remove_file(&path)?;
+                    if is_cross_device_error(&e) {
+                        move_cross_device_safe(&path, &dest)?;
                     } else {
                         return Err(e.into());
                     }
@@ -288,14 +390,7 @@ pub async fn fs_write(args: &Value, browser: &BrowserEngine) -> Result<Value> {
                     return Ok(json!({"blocked": true, "reason": reason}));
                 }
                 let content = content_opt.ok_or_else(|| anyhow!("missing 'content'"))?;
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut f = fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)?;
-                f.write_all(content.as_bytes())?;
+                append_file_safe(&path, content.as_bytes())?;
                 Ok(json!({
                     "appended": true,
                     "path": path.to_string_lossy(),
@@ -462,6 +557,223 @@ mod tests {
         .unwrap();
         assert_eq!(ok["written"], json!(true));
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_write_append_rejects_unix_fifo_and_symlink_without_blocking() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_app_sec_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let browser = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+
+        // 1. FIFO without reader must fail fast without hanging
+        let fifo = dir.join("pipe.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo should run on Unix");
+        assert!(status.success(), "mkfifo failed");
+        let no_reader = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            fs_write(
+                &json!({
+                    "action": "append",
+                    "path": fifo.to_string_lossy(),
+                    "content": "boom"
+                }),
+                &browser,
+            ),
+        )
+        .await
+        .expect("fs_write(append) must not hang on a Unix FIFO");
+        assert!(
+            no_reader.is_err(),
+            "fs_write(append) must reject FIFO without reader"
+        );
+
+        // 2. FIFO with an open non-blocking reader must still be rejected as non-regular
+        use std::os::unix::fs::OpenOptionsExt;
+        let _reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(edit::UNIX_NOFOLLOW_FLAGS)
+            .open(&fifo)
+            .unwrap();
+        let with_reader_err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            fs_write(
+                &json!({
+                    "action": "append",
+                    "path": fifo.to_string_lossy(),
+                    "content": "boom"
+                }),
+                &browser,
+            ),
+        )
+        .await
+        .expect("fs_write(append) must not hang on a FIFO with reader")
+        .expect_err("fs_write(append) must reject FIFO even with reader")
+        .to_string();
+        assert!(
+            with_reader_err.contains("non-regular file"),
+            "expected non-regular file rejection, got: {with_reader_err}"
+        );
+
+        // 3. Symlink must be rejected via O_NOFOLLOW without modifying target
+        let target = dir.join("real.txt");
+        fs::write(&target, "orig").unwrap();
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let link_err = fs_write(
+            &json!({
+                "action": "append",
+                "path": link.to_string_lossy(),
+                "content": "injected"
+            }),
+            &browser,
+        )
+        .await
+        .expect_err("fs_write(append) must reject symlink via O_NOFOLLOW")
+        .to_string();
+        assert!(
+            link_err.contains("failed to open"),
+            "expected O_NOFOLLOW open failure, got: {link_err}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "orig");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn atomic_write_rejects_non_regular_files_and_symlinks() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_aw_sec_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let dir_err = atomic_write(&dir, b"nope")
+            .expect_err("atomic_write must reject directory")
+            .to_string();
+        assert!(
+            dir_err.contains("non-regular file"),
+            "expected non-regular file rejection, got: {dir_err}"
+        );
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("real.txt");
+            fs::write(&target, "safe").unwrap();
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let link_err = atomic_write(&link, b"pwned")
+                .expect_err("atomic_write must reject symlink")
+                .to_string();
+            assert!(
+                link_err.contains("symlink"),
+                "expected symlink rejection, got: {link_err}"
+            );
+            assert_eq!(fs::read_to_string(&target).unwrap(), "safe");
+
+            let fifo = dir.join("pipe.fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo should run on Unix");
+            assert!(status.success(), "mkfifo failed");
+            let fifo_err = atomic_write(&fifo, b"nope")
+                .expect_err("atomic_write must reject FIFO")
+                .to_string();
+            assert!(
+                fifo_err.contains("non-regular file"),
+                "expected non-regular file rejection, got: {fifo_err}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn fs_write_append_creates_and_appends_regular_file() {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_app_ok_{}", uuid::Uuid::new_v4()));
+        let nested = dir.join("sub").join("log.txt");
+        let browser = BrowserEngine::with_extension(crate::ext_bridge::ExtensionBridge::new());
+
+        let r1 = fs_write(
+            &json!({
+                "action": "append",
+                "path": nested.to_string_lossy(),
+                "content": "line1\n"
+            }),
+            &browser,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1["appended"], json!(true));
+        let r2 = fs_write(
+            &json!({
+                "action": "append",
+                "path": nested.to_string_lossy(),
+                "content": "line2\n"
+            }),
+            &browser,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r2["appended"], json!(true));
+        assert_eq!(fs::read_to_string(&nested).unwrap(), "line1\nline2\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn move_cross_device_safe_rejects_symlinks_and_non_regular_files_and_moves_regular_file()
+    {
+        let dir = std::env::temp_dir().join(format!("mini_mcpd_mv_sec_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let subdir = dir.join("sub");
+        fs::create_dir_all(&subdir).unwrap();
+        let dest = dir.join("dest.txt");
+
+        let dir_err = move_cross_device_safe(&subdir, &dest)
+            .expect_err("cross-device move must reject directory source")
+            .to_string();
+        assert!(dir_err.contains("only supports regular files"), "{dir_err}");
+
+        let src = dir.join("src.txt");
+        fs::write(&src, "payload").unwrap();
+        let dest_dir_err = move_cross_device_safe(&src, &subdir)
+            .expect_err("cross-device move must reject directory destination")
+            .to_string();
+        assert!(
+            dest_dir_err.contains("non-regular destination"),
+            "{dest_dir_err}"
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("src_link.txt");
+            std::os::unix::fs::symlink(&src, &link).unwrap();
+            let link_src_err = move_cross_device_safe(&link, &dest)
+                .expect_err("cross-device move must reject symlink source")
+                .to_string();
+            assert!(
+                link_src_err.contains("only supports regular files"),
+                "{link_src_err}"
+            );
+
+            let dest_link = dir.join("dest_link.txt");
+            let real_dest = dir.join("real_dest.txt");
+            fs::write(&real_dest, "keep").unwrap();
+            std::os::unix::fs::symlink(&real_dest, &dest_link).unwrap();
+            let link_dest_err = move_cross_device_safe(&src, &dest_link)
+                .expect_err("cross-device move must reject symlink destination")
+                .to_string();
+            assert!(
+                link_dest_err.contains("symlink or non-regular destination"),
+                "{link_dest_err}"
+            );
+            assert_eq!(fs::read_to_string(&real_dest).unwrap(), "keep");
+        }
+
+        move_cross_device_safe(&src, &dest).expect("regular file cross-device move should succeed");
+        assert!(!src.exists(), "source should be removed after move");
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "payload");
         let _ = fs::remove_dir_all(&dir);
     }
 }
