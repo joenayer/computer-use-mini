@@ -12515,9 +12515,255 @@ else
   fail "163/163: GitHub Actions PR & Push CI Workflow Integrity check failed"
 fi
 
+# ── 164. src/browser/inspect.rs Modular Split (Downloads + Extractors) ──────────────────────
+if MODULAR_HARDENING_164_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+inspect_path = pathlib.Path("src/browser/inspect.rs")
+downloads_path = pathlib.Path("src/browser/inspect_downloads.rs")
+extractors_path = pathlib.Path("src/browser/inspect_extractors.rs")
+validate_path = pathlib.Path("src/browser/inspect_validate.rs")
+tests_path = pathlib.Path("src/browser/inspect_tests.rs")
+
+errors = []
+for p in (inspect_path, downloads_path, extractors_path, validate_path, tests_path):
+    if not p.is_file():
+        errors.append(f"missing required file: {p}")
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+inspect_src = inspect_path.read_text(encoding="utf-8")
+downloads_src = downloads_path.read_text(encoding="utf-8")
+extractors_src = extractors_path.read_text(encoding="utf-8")
+validate_src = validate_path.read_text(encoding="utf-8")
+tests_src = tests_path.read_text(encoding="utf-8")
+
+inspect_loc = len(inspect_src.splitlines())
+downloads_loc = len(downloads_src.splitlines())
+extractors_loc = len(extractors_src.splitlines())
+validate_loc = len(validate_src.splitlines())
+tests_loc = len(tests_src.splitlines())
+
+if inspect_loc > 520:
+    errors.append(f"src/browser/inspect.rs exceeded 520 lines ({inspect_loc}L)")
+if downloads_loc > 260:
+    errors.append(f"src/browser/inspect_downloads.rs exceeded 260 lines ({downloads_loc}L)")
+if extractors_loc > 240:
+    errors.append(f"src/browser/inspect_extractors.rs exceeded 240 lines ({extractors_loc}L)")
+if validate_loc > 300:
+    errors.append(f"src/browser/inspect_validate.rs exceeded 300 lines ({validate_loc}L)")
+if tests_loc > 680:
+    errors.append(f"src/browser/inspect_tests.rs exceeded 680 lines ({tests_loc}L)")
+
+CHAR_LIT_RE = re.compile(
+    r"'(?:[^'\\\n]|\\(?:[nrt0'\"\\]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'"
+)
+
+def strip_rust_comments(src: str, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        prev_is_ident = i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        # Byte char literal: b'...'
+        if not prev_is_ident and ch == "b" and i + 1 < n and src[i + 1] == "'":
+            m = CHAR_LIT_RE.match(src, i + 1)
+            if m:
+                seg = src[i : m.end()]
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        # Char literal: '...' (never consumes lifetimes like 'a or 'static)
+        if ch == "'":
+            m = CHAR_LIT_RE.match(src, i)
+            if m:
+                seg = m.group(0)
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        # Raw strings: r#"..."#, br#"..."#, cr#"..."#
+        if not prev_is_ident and (
+            ch == "r" or (ch in ("b", "c") and i + 1 < n and src[i + 1] == "r")
+        ):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_seq = '"' + ("#" * hashes)
+                end_idx = src.find(end_seq, j)
+                if end_idx == -1:
+                    raw_seg = src[start:]
+                    i = n
+                else:
+                    raw_seg = src[start : end_idx + len(end_seq)]
+                    i = end_idx + len(end_seq)
+                if mask_strings:
+                    out.append("".join("\n" if c == "\n" else " " for c in raw_seg))
+                else:
+                    out.append(raw_seg)
+                continue
+        # Normal strings: "...", b"...", c"..."
+        if ch == '"' or (not prev_is_ident and ch in ("b", "c") and i + 1 < n and src[i + 1] == '"'):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            while j < n:
+                if src[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif src[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            seg = src[start:j]
+            i = j
+            if mask_strings:
+                out.append("".join("\n" if c == "\n" else " " for c in seg))
+            else:
+                out.append(seg)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+def extract_fn_body(masked_src: str, fn_pat: str) -> str:
+    m = re.search(fn_pat, masked_src)
+    if not m:
+        return ""
+    brace_start = masked_src.find("{", m.end())
+    if brace_start == -1:
+        return ""
+    depth = 0
+    for idx in range(brace_start, len(masked_src)):
+        c = masked_src[idx]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return masked_src[brace_start : idx + 1]
+    return ""
+
+inspect_clean = strip_rust_comments(inspect_src, mask_strings=False)
+inspect_masked = strip_rust_comments(inspect_src, mask_strings=True)
+downloads_masked = strip_rust_comments(downloads_src, mask_strings=True)
+extractors_masked = strip_rust_comments(extractors_src, mask_strings=True)
+validate_masked = strip_rust_comments(validate_src, mask_strings=True)
+tests_masked = strip_rust_comments(tests_src, mask_strings=True)
+
+# 1. Module wiring in src/browser/inspect.rs (allows intermediate #[...] attributes)
+for mod_file, mod_name in (
+    ("inspect_downloads.rs", "downloads"),
+    ("inspect_extractors.rs", "extractors"),
+    ("inspect_validate.rs", "validate"),
+    ("inspect_tests.rs", "tests"),
+):
+    pat = rf'#\[path\s*=\s*"{re.escape(mod_file)}"\](?:\s*#\[[^\]]*\])*\s*mod\s+{mod_name}\s*;'
+    if not re.search(pat, inspect_clean):
+        errors.append(f"src/browser/inspect.rs missing module wiring `#[path = \"{mod_file}\"] mod {mod_name};`")
+
+# 2. Prevent re-inlining extracted symbols back into src/browser/inspect.rs (string-masked)
+for forbidden_pat, label in (
+    (r"\bstruct\s+DownloadEntry\b", "struct DownloadEntry"),
+    (r"\bfn\s+is_in_progress_download\b", "fn is_in_progress_download"),
+    (r"\bfn\s+resolve_downloads_dir\b", "fn resolve_downloads_dir"),
+    (r"\bfn\s+scan_downloads_sync\b", "fn scan_downloads_sync"),
+    (r"\basync\s+fn\s+inspect_downloads\b", "async fn inspect_downloads"),
+    (r"\bfn\s+youtube_transcript_js\b", "fn youtube_transcript_js"),
+    (r"\bfn\s+workspace_export_js\b", "fn workspace_export_js"),
+    (r"\bconst\s+WEBMCP_INSPECT_JS\b", "const WEBMCP_INSPECT_JS"),
+):
+    if re.search(forbidden_pat, inspect_masked):
+        errors.append(f"src/browser/inspect.rs must not re-inline `{label}` (keep it in its extracted submodule)")
+
+# 3. Verify extracted submodules own their symbols + scoped check_path_guard inside resolve_downloads_dir
+for pat, label in (
+    (r"\bstruct\s+DownloadEntry\b", "struct DownloadEntry"),
+    (r"\bfn\s+is_in_progress_download\b", "fn is_in_progress_download"),
+    (r"\bpub\(super\)\s+fn\s+resolve_downloads_dir\b", "pub(super) fn resolve_downloads_dir"),
+    (r"\bfn\s+scan_downloads_sync\b", "fn scan_downloads_sync"),
+    (r"\bpub\(super\)\s+async\s+fn\s+inspect_downloads\b", "pub(super) async fn inspect_downloads"),
+):
+    if not re.search(pat, downloads_masked):
+        errors.append(f"src/browser/inspect_downloads.rs missing `{label}`")
+
+resolve_body = extract_fn_body(downloads_masked, r"\bpub\(super\)\s+fn\s+resolve_downloads_dir\b")
+if not resolve_body or not re.search(r"\bcheck_path_guard\s*\(", resolve_body):
+    errors.append("src/browser/inspect_downloads.rs resolve_downloads_dir must invoke check_path_guard(...)")
+
+for pat, label in (
+    (r"\bpub\(super\)\s+fn\s+youtube_transcript_js\b", "pub(super) fn youtube_transcript_js"),
+    (r"\bpub\(super\)\s+fn\s+workspace_export_js\b", "pub(super) fn workspace_export_js"),
+    (r"\bpub\(super\)\s+const\s+WEBMCP_INSPECT_JS\b", "pub(super) const WEBMCP_INSPECT_JS"),
+):
+    if not re.search(pat, extractors_masked):
+        errors.append(f"src/browser/inspect_extractors.rs missing `{label}`")
+
+# 4. Verify public surface remains intact in src/browser/inspect.rs (tolerates rustfmt wrapping)
+for pat, label in (
+    (r"\bpub\(super\)\s+enum\s+EvalRequest\b", "pub(super) enum EvalRequest"),
+    (r"\bpub\(super\)\s+fn\s+validate_eval_request\b", "pub(super) fn validate_eval_request"),
+    (r"\bpub\s+async\s+fn\s+eval\s*\(\s*&self\s*,\s*args\s*:\s*&Value\s*,?\s*\)\s*->\s*Result<Value>", "pub async fn eval"),
+    (r"\bpub\s+async\s+fn\s+inspect\s*\(\s*&self\s*,\s*args\s*:\s*&Value\s*,?\s*\)\s*->\s*Result<Value>", "pub async fn inspect"),
+):
+    if not re.search(pat, inspect_masked):
+        errors.append(f"src/browser/inspect.rs missing `{label}`")
+
+# 5. Zero unsafe code in all five browser/inspect modules
+for fname, masked in (
+    ("src/browser/inspect.rs", inspect_masked),
+    ("src/browser/inspect_downloads.rs", downloads_masked),
+    ("src/browser/inspect_extractors.rs", extractors_masked),
+    ("src/browser/inspect_validate.rs", validate_masked),
+    ("src/browser/inspect_tests.rs", tests_masked),
+):
+    if re.search(r"\bunsafe\b", masked):
+        errors.append(f"{fname} must not contain `unsafe`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"inspect.rs {inspect_loc}/520L + inspect_downloads.rs {downloads_loc}/260L + "
+    f"inspect_extractors.rs {extractors_loc}/240L + inspect_validate.rs {validate_loc}/300L + "
+    f"inspect_tests.rs {tests_loc}/680L, zero unsafe"
+)
+PY
+)"; then
+  pass "164/164: Browser Inspect Modular Split (Downloads + Extractors) ($MODULAR_HARDENING_164_OUT)"
+else
+  fail "164/164: Browser Inspect Modular Split (Downloads + Extractors) check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 163 guardrails PASSED."
+echo "All 164 guardrails PASSED."
 
