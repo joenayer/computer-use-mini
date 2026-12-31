@@ -13832,9 +13832,545 @@ else
   fail "167/167: Handoff Modular Split & Desktop Notification Hardening check failed"
 fi
 
+# 168. Guardrail #168: TUI Modular Split, Bounded Admin HTTP Reads & Terminal Sanitization
+# Prevents `src/tui.rs` from re-growing into a monolith by enforcing module
+# boundaries and LOC ceilings across `tui.rs`, `tui_render.rs`, and `tui_tests.rs`,
+# preserving bounded admin HTTP response reads (`MAX_ADMIN_HTTP_RESPONSE_BYTES`),
+# terminal escape-sequence/control-character sanitization in `tui_render.rs`,
+# active public surface (`run_tui`, `notify_daemon_reload`), and zero `unsafe`.
+if TUI_SPLIT_168_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+caps = [
+    ("src/tui.rs", 560),
+    ("src/tui_render.rs", 300),
+    ("src/tui_tests.rs", 240),
+]
+
+sources = {}
+locs = {}
+errors = []
+for rel, cap in caps:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        errors.append(f"missing {rel}")
+        continue
+    text = p.read_text(encoding="utf-8")
+    sources[rel] = text
+    loc = len(text.splitlines())
+    locs[rel] = loc
+    if loc > cap:
+        errors.append(f"{rel} is {loc}L > {cap}L cap")
+
+if len(sources) != len(caps):
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+CHAR_LIT_RE = re.compile(
+    r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|['\"\\nrt0])|[^'\\\n])'"
+)
+
+def strip_rust_comments(text: str, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            out.append(" ")
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if not prev_is_ident and ch == "b" and i + 1 < n and text[i + 1] == "'":
+            m = CHAR_LIT_RE.match(text, i + 1)
+            if m:
+                seg = text[i : m.end()]
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if ch == "'":
+            m = CHAR_LIT_RE.match(text, i)
+            if m:
+                seg = m.group(0)
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if not prev_is_ident and (
+            ch == "r" or (ch in ("b", "c") and i + 1 < n and text[i + 1] == "r")
+        ):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                j += 1
+                end_seq = '"' + ("#" * hashes)
+                end_idx = text.find(end_seq, j)
+                if end_idx == -1:
+                    raw_seg = text[start:]
+                    i = n
+                else:
+                    raw_seg = text[start : end_idx + len(end_seq)]
+                    i = end_idx + len(end_seq)
+                if mask_strings:
+                    out.append("".join("\n" if c == "\n" else " " for c in raw_seg))
+                else:
+                    out.append(raw_seg)
+                continue
+        if ch == '"' or (not prev_is_ident and ch in ("b", "c") and i + 1 < n and text[i + 1] == '"'):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif text[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            seg = text[start:j]
+            i = j
+            if mask_strings:
+                out.append("".join("\n" if c == "\n" else " " for c in seg))
+            else:
+                out.append(seg)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+def extract_cfg_exprs(attr_block: str) -> list:
+    exprs = []
+    for m in re.finditer(r"#\[\s*cfg\s*\(", attr_block):
+        start = m.end()
+        depth = 1
+        i = start
+        n = len(attr_block)
+        in_str = False
+        while i < n and depth > 0:
+            c = attr_block[i]
+            if in_str:
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == '"':
+                    in_str = False
+            else:
+                if c == '"':
+                    in_str = True
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        exprs.append(attr_block[start:i])
+                        break
+            i += 1
+    return exprs
+
+def _split_top_level_commas(s: str) -> list:
+    parts = []
+    buf = []
+    depth = 0
+    in_str = False
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if in_str:
+            buf.append(c)
+            if c == "\\" and i + 1 < n:
+                buf.append(s[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+        else:
+            if c == '"':
+                in_str = True
+                buf.append(c)
+            elif c == "(":
+                depth += 1
+                buf.append(c)
+            elif c == ")":
+                if depth > 0:
+                    depth -= 1
+                buf.append(c)
+            elif c == "," and depth == 0:
+                item = "".join(buf).strip()
+                if item:
+                    parts.append(item)
+                buf = []
+                i += 1
+                continue
+            else:
+                buf.append(c)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+def _eval_cfg(expr: str, non_test_mode: bool = False):
+    e = expr.strip()
+    if not e:
+        return None
+    if e == "false":
+        return False
+    if e == "true":
+        return True
+    if non_test_mode and e == "test":
+        return False
+    m = re.match(r"^(all|any|not)\s*\((.*)\)\s*$", e, re.S)
+    if m:
+        op = m.group(1)
+        args = _split_top_level_commas(m.group(2))
+        if op == "not":
+            if len(args) != 1:
+                return None
+            v = _eval_cfg(args[0], non_test_mode)
+            return None if v is None else (not v)
+        if op == "any":
+            if not args:
+                return False
+            vals = [_eval_cfg(a, non_test_mode) for a in args]
+            if any(v is True for v in vals):
+                return True
+            if all(v is False for v in vals):
+                return False
+            return None
+        if op == "all":
+            if not args:
+                return True
+            vals = [_eval_cfg(a, non_test_mode) for a in args]
+            if any(v is False for v in vals):
+                return False
+            os_vals = set()
+            fam_vals = set()
+            pos_atoms = set()
+            neg_atoms = set()
+            for a in args:
+                a_norm = re.sub(r"\s+", "", a)
+                om = re.match(r'^target_os="([^"]+)"$', a_norm)
+                if om:
+                    os_vals.add(om.group(1))
+                fm = re.match(r'^target_family="([^"]+)"$', a_norm)
+                if fm:
+                    fam_vals.add(fm.group(1))
+                if a_norm == "unix":
+                    fam_vals.add("unix")
+                elif a_norm == "windows":
+                    fam_vals.add("windows")
+                nm = re.match(r"^not\((.+)\)$", a_norm)
+                if nm:
+                    neg_atoms.add(nm.group(1))
+                else:
+                    pos_atoms.add(a_norm)
+            if len(os_vals) > 1 or len(fam_vals) > 1 or (pos_atoms & neg_atoms):
+                return False
+            if ("windows" in fam_vals and (os_vals - {"windows"})) or (
+                "unix" in fam_vals and "windows" in os_vals
+            ):
+                return False
+            if all(v is True for v in vals):
+                return True
+            return None
+    return None
+
+def preceding_attr_spans(masked_src: str, pos: int) -> list:
+    spans = []
+    cur = pos
+    while cur > 0:
+        i = cur - 1
+        while i >= 0 and masked_src[i].isspace():
+            i -= 1
+        if i < 0 or masked_src[i] != "]":
+            break
+        attr_end = i + 1
+        depth = 1
+        i -= 1
+        while i >= 0 and depth > 0:
+            if masked_src[i] == "]":
+                depth += 1
+            elif masked_src[i] == "[":
+                depth -= 1
+            i -= 1
+        if depth != 0 or i < 0 or masked_src[i] != "#":
+            break
+        spans.append((i, attr_end))
+        cur = i
+    spans.reverse()
+    return spans
+
+def _single_attr_disables(masked_attr: str, clean_attr: str, disallow_test: bool) -> bool:
+    if re.match(r"^#!?\[\s*cfg\s*\(", masked_attr):
+        for expr in extract_cfg_exprs(clean_attr.replace("#![", "#[", 1)):
+            if _eval_cfg(expr, non_test_mode=disallow_test) is False:
+                return True
+    elif re.match(r"^#!?\[\s*cfg_attr\s*\(", masked_attr):
+        inner_m = re.match(r"^#!?\[\s*cfg_attr\s*\((.*)\)\s*\]\s*$", clean_attr, re.S)
+        if inner_m:
+            parts = _split_top_level_commas(inner_m.group(1))
+            if parts:
+                cond_val = _eval_cfg(parts[0], non_test_mode=disallow_test)
+                if cond_val is not False:
+                    for meta in parts[1:]:
+                        if re.match(r"^cfg\s*\(", meta.strip()):
+                            return True
+    return False
+
+def has_disabling_attrs(masked_src: str, clean_src: str, pos: int, disallow_test: bool = False) -> bool:
+    for a_start, a_end in preceding_attr_spans(masked_src, pos):
+        if _single_attr_disables(masked_src[a_start:a_end], clean_src[a_start:a_end], disallow_test):
+            return True
+    return False
+
+def has_disabling_inner_cfg(masked_src: str, clean_src: str, disallow_test: bool = True) -> bool:
+    for m in re.finditer(r"#!\[\s*(?:cfg|cfg_attr)\s*\(", masked_src):
+        start = m.start()
+        depth = 0
+        end = start
+        for idx in range(start + 2, len(masked_src)):
+            c = masked_src[idx]
+            if c == "[":
+                depth += 1
+            elif c == "]":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        if end > start and _single_attr_disables(masked_src[start:end], clean_src[start:end], disallow_test):
+            return True
+    return False
+
+def has_exact_path_attr(masked_src: str, clean_src: str, pos: int, expected_file: str) -> bool:
+    for a_start, a_end in preceding_attr_spans(masked_src, pos):
+        m_attr = masked_src[a_start:a_end].strip()
+        if not re.match(r"^#\[\s*path\s*=", m_attr):
+            continue
+        c_attr = clean_src[a_start:a_end].strip()
+        if re.fullmatch(rf'#\[\s*path\s*=\s*"{re.escape(expected_file)}"\s*\]', c_attr):
+            return True
+    return False
+
+def brace_depth_at(masked_src: str, pos: int) -> int:
+    prefix = masked_src[:pos]
+    return prefix.count("{") - prefix.count("}")
+
+def extract_active_fn_bodies(masked_src: str, clean_src: str, fn_pat: str, disallow_test: bool = True) -> list:
+    bodies = []
+    for m in re.finditer(fn_pat, masked_src):
+        if has_disabling_attrs(masked_src, clean_src, m.start(), disallow_test=disallow_test):
+            continue
+        brace_start = -1
+        p_depth = 0
+        for idx in range(m.end(), len(masked_src)):
+            c = masked_src[idx]
+            if c == "(":
+                p_depth += 1
+            elif c == ")":
+                if p_depth > 0:
+                    p_depth -= 1
+            elif c == "{" and p_depth == 0:
+                brace_start = idx
+                break
+            elif c == ";" and p_depth == 0:
+                break
+        if brace_start == -1:
+            continue
+        depth = 0
+        for idx in range(brace_start, len(masked_src)):
+            c = masked_src[idx]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append((brace_start, idx + 1, masked_src[brace_start : idx + 1]))
+                    break
+    return bodies
+
+clean_map = {rel: strip_rust_comments(src, mask_strings=False) for rel, src in sources.items()}
+masked_map = {rel: strip_rust_comments(src, mask_strings=True) for rel, src in sources.items()}
+for rel in sources:
+    assert len(clean_map[rel]) == len(masked_map[rel]), f"{rel} tokenizer length invariant violated"
+
+tui_clean = clean_map["src/tui.rs"]
+tui_masked = masked_map["src/tui.rs"]
+render_clean = clean_map["src/tui_render.rs"]
+render_masked = masked_map["src/tui_render.rs"]
+
+# 0. Reject disabling inner #![cfg(...)] / #![cfg_attr(...)] in production modules
+for rel, m_src, c_src in (
+    ("src/tui.rs", tui_masked, tui_clean),
+    ("src/tui_render.rs", render_masked, render_clean),
+):
+    if has_disabling_inner_cfg(m_src, c_src, disallow_test=True):
+        errors.append(f"{rel} must not contain disabling inner `#![cfg(...)]` / `#![cfg_attr(...)]`")
+
+# 1. Active root-level module wiring in src/tui.rs (parses individual attributes, rejects doc-string spoofs)
+for mod_file, mod_name, disallow_test in (
+    ("tui_render.rs", "render", True),
+    ("tui_tests.rs", "tests", False),
+):
+    mod_decl_re = re.compile(rf"\bmod\s+{mod_name}\s*;")
+    valid_wiring = False
+    for m in mod_decl_re.finditer(tui_masked):
+        if brace_depth_at(tui_masked, m.start()) != 0:
+            continue
+        if has_exact_path_attr(tui_masked, tui_clean, m.start(), mod_file) and not has_disabling_attrs(
+            tui_masked, tui_clean, m.start(), disallow_test=disallow_test
+        ):
+            valid_wiring = True
+            break
+    if not valid_wiring:
+        errors.append(
+            f'src/tui.rs missing active root-level module wiring `#[path = "{mod_file}"] mod {mod_name};`'
+        )
+
+# 2. Prevent re-inlining renderer or inline mod tests back into src/tui.rs
+for forbidden_pat, label in (
+    (r"\bstruct\s+DrawState\b", "struct DrawState"),
+    (r"\bfn\s+draw\b", "fn draw"),
+    (r"\bfn\s+sanitize_terminal_text\b", "fn sanitize_terminal_text"),
+    (r"\bmod\s+tests\s*\{", "inline mod tests { ... }"),
+):
+    if re.search(forbidden_pat, tui_masked):
+        errors.append(f"src/tui.rs must not re-inline `{label}`")
+
+# 3. Verify bounded admin HTTP response read in src/tui.rs (rejects shadowing & unguarded reads)
+const_matches = list(
+    re.finditer(
+        r"\bconst\s+MAX_ADMIN_HTTP_RESPONSE_BYTES\s*:\s*usize\s*=\s*([^;]+);",
+        tui_masked,
+    )
+)
+root_const_valid = False
+for cm in const_matches:
+    if brace_depth_at(tui_masked, cm.start()) != 0:
+        errors.append("src/tui.rs must not shadow MAX_ADMIN_HTTP_RESPONSE_BYTES inside a nested scope")
+        continue
+    if has_disabling_attrs(tui_masked, tui_clean, cm.start(), disallow_test=True):
+        errors.append("src/tui.rs MAX_ADMIN_HTTP_RESPONSE_BYTES must not be cfg-disabled")
+        continue
+    expr_txt = cm.group(1).replace("_", "").strip()
+    if not re.fullmatch(r"[0-9]+(?:\s*\*\s*[0-9]+)*", expr_txt):
+        errors.append(f"src/tui.rs MAX_ADMIN_HTTP_RESPONSE_BYTES must be a simple integer product, got `{expr_txt}`")
+        continue
+    val = 1
+    for tok in re.split(r"\s*\*\s*", expr_txt):
+        val *= int(tok)
+    if val <= 0 or val > 1024 * 1024:
+        errors.append(f"src/tui.rs MAX_ADMIN_HTTP_RESPONSE_BYTES={val} outside (0, 1 MiB]")
+        continue
+    root_const_valid = True
+if not root_const_valid:
+    errors.append("src/tui.rs missing active root-level `const MAX_ADMIN_HTTP_RESPONSE_BYTES: usize = ...;`")
+
+bounded_bodies = extract_active_fn_bodies(tui_masked, tui_clean, r"\bfn\s+read_bounded_http_response\b", disallow_test=True)
+if len(bounded_bodies) != 1:
+    errors.append("src/tui.rs read_bounded_http_response must have 1 active definition")
+else:
+    b_body = bounded_bodies[0][2]
+    if not re.search(r"\.take\s*\(\s*MAX_ADMIN_HTTP_RESPONSE_BYTES\s+as\s+u64\s*\)\s*\.read_to_end\s*\(", b_body):
+        errors.append("src/tui.rs read_bounded_http_response must chain .take(MAX_ADMIN_HTTP_RESPONSE_BYTES as u64).read_to_end(...)")
+    if len(re.findall(r"\.read_to_end\s*\(", b_body)) != 1:
+        errors.append("src/tui.rs read_bounded_http_response must have exactly 1 bounded .read_to_end(...) call")
+    if re.search(r"(?:\.read_to_string|::read_to_end|::read_to_string)\s*\(", b_body):
+        errors.append("src/tui.rs read_bounded_http_response must not call unguarded read_to_string/UFCS read_to_end")
+
+req_bodies = extract_active_fn_bodies(tui_masked, tui_clean, r"\bfn\s+admin_http_request\b", disallow_test=True)
+if len(req_bodies) != 1:
+    errors.append("src/tui.rs admin_http_request must have 1 active definition")
+else:
+    r_body = req_bodies[0][2]
+    if not re.search(r"\bread_bounded_http_response\s*\(\s*&mut\s+stream\s*\)", r_body):
+        errors.append("src/tui.rs admin_http_request must invoke read_bounded_http_response(&mut stream)")
+    if re.search(r"(?:\.read_to_end|\.read_to_string|::read_to_end|::read_to_string)\s*\(", r_body):
+        errors.append("src/tui.rs admin_http_request must not call unbounded read_to_end/read_to_string directly")
+
+# 4. Verify terminal escape sanitization in src/tui_render.rs (rejects no-op bodies)
+san_bodies = extract_active_fn_bodies(render_masked, render_clean, r"\bpub\(super\)\s+fn\s+sanitize_terminal_text\b", disallow_test=True)
+if len(san_bodies) != 1:
+    errors.append("src/tui_render.rs sanitize_terminal_text must have 1 active definition")
+else:
+    s_start, s_end, s_masked = san_bodies[0]
+    s_clean = render_clean[s_start:s_end]
+    if not re.search(r"\bc\s+if\s+c\.is_control\s*\(\s*\)\s*=>\s*\{\s*\}", s_masked):
+        errors.append("src/tui_render.rs sanitize_terminal_text must drop control chars via `c if c.is_control() => {}`")
+    if not re.search(r"'\\r'[^=]*'\\n'[^=]*=>\s*out\.push\s*\(\s*' '\s*\)", s_clean):
+        errors.append("src/tui_render.rs sanitize_terminal_text must normalize CR/LF line breaks to spaces")
+
+draw_bodies = extract_active_fn_bodies(render_masked, render_clean, r"\bpub\(super\)\s+fn\s+draw\b", disallow_test=True)
+if len(draw_bodies) != 1:
+    errors.append("src/tui_render.rs draw must have 1 active definition")
+else:
+    d_body = draw_bodies[0][2]
+    if not (
+        re.search(r"\bsanitize_terminal_text\s*\(\s*status\s*\)", d_body)
+        and re.search(r"\bsanitize_terminal_text\s*\(\s*base_url\s*\)", d_body)
+        and len(re.findall(r"\bsanitize_terminal_text\s*\(", d_body)) >= 4
+    ):
+        errors.append("src/tui_render.rs draw must sanitize status, base_url, and dynamic display strings via sanitize_terminal_text(...)")
+
+# 5. Verify active root-level public surface in src/tui.rs
+for pat, label in (
+    (r"\bpub\s+fn\s+run_tui\b", "pub fn run_tui"),
+    (r"\bpub\(crate\)\s+fn\s+notify_daemon_reload\b", "pub(crate) fn notify_daemon_reload"),
+):
+    found_active = False
+    for m in re.finditer(pat, tui_masked):
+        if brace_depth_at(tui_masked, m.start()) != 0:
+            continue
+        if not has_disabling_attrs(tui_masked, tui_clean, m.start(), disallow_test=True):
+            found_active = True
+            break
+    if not found_active:
+        errors.append(f"src/tui.rs missing active root-level `{label}`")
+
+# 6. Zero unsafe code in all three src/tui*.rs modules
+for rel, m_src in masked_map.items():
+    if re.search(r"\bunsafe\b", m_src):
+        errors.append(f"{rel} must not contain `unsafe`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"tui.rs {locs['src/tui.rs']}/560L + "
+    f"tui_render.rs {locs['src/tui_render.rs']}/300L + "
+    f"tui_tests.rs {locs['src/tui_tests.rs']}/240L, zero unsafe"
+)
+PY
+)"; then
+  pass "168/168: TUI Modular Split, Bounded Admin HTTP Reads & Terminal Sanitization ($TUI_SPLIT_168_OUT)"
+else
+  fail "168/168: TUI Modular Split, Bounded Admin HTTP Reads & Terminal Sanitization check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 167 guardrails PASSED."
+echo "All 168 guardrails PASSED."
 
