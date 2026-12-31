@@ -16899,7 +16899,7 @@ def extract_unique_fn_body(src: str, fn_name: str, file_label: str) -> str:
     errors.append(f"{file_label} unterminated body for `fn {fn_name}`")
     return ""
 
-BARE_FS_IMPORT_RE = r"\buse\s+(?:std|tokio)::fs::[^\n;]*\b(?:write|read|read_to_string|rename|OpenOptions|File|metadata)\b"
+BARE_FS_IMPORT_RE = r"\buse\s+(?:std|tokio)::fs::[^;]*\b(?:write|read|read_to_string|rename|OpenOptions|File|metadata)\b"
 
 # 1. src/browser/mod.rs atomic_write_bytes must delegate directly to crate::fs_ops::atomic_write with zero raw file I/O
 mod_raw = pathlib.Path("src/browser/mod.rs").read_text(encoding="utf-8")
@@ -17001,4 +17001,248 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 175 guardrails PASSED."
+
+# 176. Fail-Closed Admin UI & Updater File I/O (Non-Blocking Audit/SHA-256 Reads & Atomic Symlink-Safe Updater Writes)
+if ADMIN_UPDATER_IO_176_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c in ("b", "c") and i + 1 < n and src[i + 1] == '"' and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            prefix = c
+            i += 2
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(f'{prefix}""')
+            continue
+        if (c == "r" or (c in ("b", "c") and i + 1 < n and src[i + 1] == "r")) and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            j = i + (2 if c in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + "#" * hashes
+                k = src.find(end_tok, j)
+                if k == -1:
+                    break
+                out.append("\n" * src[j:k].count("\n"))
+                out.append('""')
+                i = k + len(end_tok)
+                continue
+        if c == "'" and i + 1 < n:
+            if src[i + 1] == "\\":
+                j = i + 2
+                if j < n:
+                    j += 1
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append("''")
+                i += 3
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(src: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", src)
+
+def strip_cfg_test_mods(src: str) -> str:
+    out, pos = [], 0
+    pat = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
+    for m in pat.finditer(src):
+        if m.start() < pos:
+            continue
+        out.append(src[pos : m.start()])
+        depth, idx = 0, m.end() - 1
+        while idx < len(src):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        pos = idx
+    out.append(src[pos:])
+    return "".join(out)
+
+def extract_unique_fn_body(src: str, fn_name: str, file_label: str) -> str:
+    matches = list(re.finditer(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b[^{{]*\{{", src))
+    if len(matches) != 1:
+        errors.append(f"{file_label} expected exactly 1 `fn {fn_name}`, found {len(matches)}")
+        return ""
+    start = matches[0].end() - 1
+    depth = 0
+    for idx in range(start, len(src)):
+        if src[idx] == "{":
+            depth += 1
+        elif src[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    errors.append(f"{file_label} unterminated body for `fn {fn_name}`")
+    return ""
+
+BARE_FS_IMPORT_RE = r"\buse\s+(?:std|tokio)::fs::[^;]*\b(?:write|read|read_to_string|rename|OpenOptions|File|metadata)\b"
+
+def load_clean_prod(rel: str):
+    raw = pathlib.Path(rel).read_text(encoding="utf-8")
+    clean = normalize_raw_idents(strip_rust_comments_and_strings(raw))
+    prod = strip_cfg_test_mods(clean)
+    return clean, prod
+
+# 1. src/admin_ui/present.rs: read_audit_entries_filtered must use open_regular_file_nonblocking
+present_clean, present_prod = load_clean_prod("src/admin_ui/present.rs")
+raef_body = extract_unique_fn_body(present_prod, "read_audit_entries_filtered", "src/admin_ui/present.rs")
+if raef_body:
+    raef_norm = re.sub(r"\s+", "", raef_body)
+    if "letOk((mutfile,meta))=crate::fs_ops::open_regular_file_nonblocking(path)else{returnVec::new();};" not in raef_norm:
+        errors.append("read_audit_entries_filtered must open audit log via `crate::fs_ops::open_regular_file_nonblocking(path)`")
+for banned_pat, desc in (
+    (BARE_FS_IMPORT_RE, "bare std/tokio::fs item import"),
+    (r"\bfs::read(?:_to_string)?\s*\(", "raw fs::read/read_to_string"),
+    (r"\bFile::(?:create(?:_new)?|open|options)\b", "raw File::create/create_new/open/options"),
+    (r"\bOpenOptions\b", "raw OpenOptions"),
+    (r"\b(?:fs::)?metadata\s*\(", "raw fs::metadata(...)"),
+):
+    if re.search(banned_pat, present_prod):
+        errors.append(f"src/admin_ui/present.rs production code contains forbidden `{desc}`")
+
+# 2. src/updater/github.rs: sha256_file_hex must use open_regular_file_nonblocking & preserve NotFound
+github_clean, github_prod = load_clean_prod("src/updater/github.rs")
+sha_body = extract_unique_fn_body(github_prod, "sha256_file_hex", "src/updater/github.rs")
+if sha_body:
+    sha_norm = re.sub(r"\s+", "", sha_body)
+    if "let(mutfile,_meta)=crate::fs_ops::open_regular_file_nonblocking(path)" not in sha_norm:
+        errors.append("sha256_file_hex must open target via `crate::fs_ops::open_regular_file_nonblocking(path)`")
+    if "ErrorKind::NotFound" not in sha_norm:
+        errors.append("sha256_file_hex must preserve `ErrorKind::NotFound` when mapping open_regular_file_nonblocking errors")
+for banned_pat, desc in (
+    (BARE_FS_IMPORT_RE, "bare std/tokio::fs item import"),
+    (r"\bfs::read(?:_to_string)?\s*\(", "raw fs::read/read_to_string"),
+    (r"\bFile::(?:create(?:_new)?|open|options)\b", "raw File::create/create_new/open/options"),
+    (r"\bOpenOptions\b", "raw OpenOptions"),
+):
+    if re.search(banned_pat, github_prod):
+        errors.append(f"src/updater/github.rs production code contains forbidden `{desc}`")
+
+# 3. src/updater/apply_windows.rs: write_ps1_with_utf8_bom must use crate::fs_ops::atomic_write
+aw_clean, aw_prod = load_clean_prod("src/updater/apply_windows.rs")
+wp_body = extract_unique_fn_body(aw_prod, "write_ps1_with_utf8_bom", "src/updater/apply_windows.rs")
+if wp_body:
+    wp_norm = re.sub(r"\s+", "", wp_body)
+    if "crate::fs_ops::atomic_write(path,&bytes)" not in wp_norm:
+        errors.append("write_ps1_with_utf8_bom must write via `crate::fs_ops::atomic_write(path, &bytes)`")
+for banned_pat, desc in (
+    (BARE_FS_IMPORT_RE, "bare std/tokio::fs item import"),
+    (r"\bfs::write\s*\(", "raw fs::write(...)"),
+    (r"\bfs::rename\s*\(", "raw fs::rename(...)"),
+    (r"\bFile::(?:create(?:_new)?|open|options)\b", "raw File::create/create_new/open/options"),
+    (r"\bOpenOptions\b", "raw OpenOptions"),
+):
+    if re.search(banned_pat, aw_prod):
+        errors.append(f"src/updater/apply_windows.rs production code contains forbidden `{desc}`")
+
+# 4. src/updater/extract.rs: update_extension_if_enabled must use atomic_write for zip & reload marker
+ext_clean, ext_prod = load_clean_prod("src/updater/extract.rs")
+ue_body = extract_unique_fn_body(ext_prod, "update_extension_if_enabled", "src/updater/extract.rs")
+if ue_body:
+    ue_norm = re.sub(r"\s+", "", ue_body)
+    if "crate::fs_ops::atomic_write(&zip_path,&bytes)?;" not in ue_norm:
+        errors.append("update_extension_if_enabled must write extension zip via `crate::fs_ops::atomic_write(&zip_path, &bytes)?;`")
+    if "crate::fs_ops::atomic_write(&marker," not in ue_norm:
+        errors.append("update_extension_if_enabled must write reload marker via `crate::fs_ops::atomic_write(&marker, ...)`")
+for banned_pat, desc in (
+    (r"\buse\s+(?:std|tokio)::fs::[^;]*\bwrite\b", "bare std/tokio::fs::write import"),
+    (r"\bfs::write\s*\(", "raw fs::write(...)"),
+):
+    if re.search(banned_pat, ext_prod):
+        errors.append(f"src/updater/extract.rs production code contains forbidden `{desc}`")
+
+# 5. Active non-ignored, non-disabled TDD tests (and io_tests module wiring)
+updater_mod_clean, _ = load_clean_prod("src/updater/mod.rs")
+if not re.search(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*mod\s+io_tests\s*;", updater_mod_clean):
+    errors.append("src/updater/mod.rs missing `#[cfg(test)] mod io_tests;`")
+updater_tests_clean, _ = load_clean_prod("src/updater/io_tests.rs")
+for rel, clean_src, test_fn in (
+    ("src/admin_ui/present.rs", present_clean, "read_audit_entries_filtered_reads_regular_and_rejects_dir_and_unix_fifo"),
+    ("src/updater/io_tests.rs", updater_tests_clean, "write_ps1_with_utf8_bom_rejects_symlinks_and_dirs"),
+    ("src/updater/io_tests.rs", updater_tests_clean, "sha256_file_hex_hashes_regular_and_rejects_missing_dir_and_unix_fifo"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", clean_src)
+    attrs = m.group(1) if m else ""
+    if (
+        not m
+        or "#[test]" not in attrs
+        or re.search(r"#\[\s*(?:ignore\b|cfg_attr\([^]]*\bignore\b)", attrs)
+        or re.search(r"#\[\s*cfg\s*\(\s*(?:any\s*\(\s*\)|false)\s*\)\s*\]", attrs)
+    ):
+        errors.append(f"{rel} missing active non-ignored `#[test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("present::read_audit_entries_filtered + github::sha256_file_hex (O_NONBLOCK) + apply_windows/extract atomic_write + 3 TDD tests verified")
+PY
+)"; then
+  pass "176/176: Fail-Closed Admin UI & Updater File I/O ($ADMIN_UPDATER_IO_176_OUT)"
+else
+  fail "176/176: Fail-Closed Admin UI & Updater File I/O check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 176 guardrails PASSED."

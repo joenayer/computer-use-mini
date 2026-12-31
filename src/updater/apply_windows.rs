@@ -1,7 +1,6 @@
 //! Windows self-update atomic swap and PowerShell watchdog script builders.
 
 use anyhow::{Context, Result};
-use std::fs;
 use std::path::Path;
 
 #[cfg(any(windows, test))]
@@ -206,5 +205,6 @@ pub(crate) fn write_ps1_with_utf8_bom(path: &Path, script: &str) -> Result<()> {
     let mut bytes = Vec::with_capacity(3 + script.len());
     bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     bytes.extend_from_slice(script.as_bytes());
-    fs::write(path, bytes).with_context(|| format!("failed to write {}", path.display()))
+    crate::fs_ops::atomic_write(path, &bytes)
+        .with_context(|| format!("failed to write {}", path.display()))
 }
