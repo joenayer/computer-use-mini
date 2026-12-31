@@ -12,9 +12,75 @@ use serde_json::{json, Value};
 use similar::TextDiff;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 type EditOp = (PathBuf, String, String, usize, bool);
+
+/// Maximum file size `fs_edit` will load into memory (16 MiB).
+const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[cfg(target_os = "macos")]
+const UNIX_NOFOLLOW_FLAGS: i32 = 0x0100 | 0x0100_0000 | 0x0004; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+const UNIX_NOFOLLOW_FLAGS: i32 = 0x20000 | 0x80000 | 0x0800; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const UNIX_NOFOLLOW_FLAGS: i32 = 0x8000 | 0x80000 | 0x0800; // O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+        )
+    ))
+))]
+compile_error!("UNIX_NOFOLLOW_FLAGS must be defined for this Unix target");
+
+/// Open a canonical edit target fail-closed without following symlinks or blocking on FIFOs,
+/// verify it is a regular file via the open handle, and read at most `max_bytes` of UTF-8 text.
+fn read_edit_file_bounded(path: &Path, max_bytes: u64) -> Result<String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_NOFOLLOW_FLAGS);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| anyhow!("failed to open {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| anyhow!("failed to stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(anyhow!(
+            "refusing to edit non-regular file {}",
+            path.display()
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(anyhow!(
+            "file {} is {} bytes (exceeds MAX_EDIT_FILE_BYTES = {} bytes); use targeted shell/stream tools for huge files",
+            path.display(),
+            meta.len(),
+            max_bytes
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| anyhow!("failed to read {}: {e}", path.display()))?;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(anyhow!(
+            "file {} exceeds MAX_EDIT_FILE_BYTES = {} bytes; use targeted shell/stream tools for huge files",
+            path.display(),
+            max_bytes
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| anyhow!("file {} is not valid UTF-8: {e}", path.display()))
+}
 
 pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
     let confirm = validate::opt_bool(args, "confirm_destructive", false, "fs_edit")?;
@@ -113,10 +179,9 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
             return Ok(json!({"rolled_back": true, "rollback_id": rb_id, "files": restored}));
         }
 
-        // Guard-check, canonicalize, and stat all target paths before reading or modifying anything.
+        // Guard-check and canonicalize all target paths before reading or modifying anything.
         // Canonicalization both blocks symlink escapes past path guards and coalesces aliased paths
         // (e.g. `a.txt`, `./a.txt`, `sub/../a.txt`) onto a single staged entry.
-        const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
         let mut resolved_ops: Vec<EditOp> = Vec::with_capacity(ops.len());
         for (p, old_s, new_s, expected, replace_all) in ops {
             if let Some(reason) = guard::check_path_guard(&p.to_string_lossy(), confirm) {
@@ -129,16 +194,6 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
                     return Ok(json!({"blocked": true, "reason": reason}));
                 }
             }
-            let meta = fs::metadata(&canon)
-                .map_err(|e| anyhow!("failed to stat {}: {e}", canon.display()))?;
-            if meta.len() > MAX_EDIT_FILE_BYTES {
-                return Err(anyhow!(
-                    "file {} is {} bytes (exceeds MAX_EDIT_FILE_BYTES = {} bytes); use targeted shell/stream tools for huge files",
-                    canon.display(),
-                    meta.len(),
-                    MAX_EDIT_FILE_BYTES
-                ));
-            }
             resolved_ops.push((canon, old_s, new_s, expected, replace_all));
         }
 
@@ -148,8 +203,7 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
 
         for (idx, (p, old_s, new_s, expected, replace_all)) in resolved_ops.into_iter().enumerate() {
             if !originals.contains_key(&p) {
-                let content = fs::read_to_string(&p)
-                    .map_err(|e| anyhow!("failed to read {}: {e}", p.display()))?;
+                let content = read_edit_file_bounded(&p, MAX_EDIT_FILE_BYTES)?;
                 originals.insert(p.clone(), content.clone());
                 staged.insert(p.clone(), content);
             }
