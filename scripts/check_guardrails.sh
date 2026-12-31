@@ -14368,9 +14368,538 @@ else
   fail "168/168: TUI Modular Split, Bounded Admin HTTP Reads & Terminal Sanitization check failed"
 fi
 
+# 169. PTY I/O Modular Split & Pending-Line Empty-Input / Line-Discipline Guard
+if PTY_SPLIT_169_OUT="$(python3 - <<'PY'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(".")
+files = {
+    "src/shell/pty.rs": 560,
+    "src/shell/pty_io_ops.rs": 380,
+    "src/shell/pty_io_ops_tests.rs": 220,
+}
+
+def strip_rust_comments(src: str, *, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and nxt == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            out.append(" ")
+            continue
+        if c in ("r", "b", "c") and (
+            (c == "r" and (nxt == '"' or nxt == "#"))
+            or (c in ("b", "c") and nxt == "r" and i + 2 < n and src[i + 2] in ('"', "#"))
+        ):
+            start = i
+            j = i + (2 if c in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                closing = '"' + ("#" * hashes)
+                end_pos = src.find(closing, j)
+                end = (end_pos + len(closing)) if end_pos != -1 else n
+                chunk = src[start:end]
+                if mask_strings:
+                    out.append("".join("\n" if ch == "\n" else " " for ch in chunk))
+                else:
+                    out.append(chunk)
+                i = end
+                continue
+        if c == '"' or (c in ("b", "c") and nxt == '"'):
+            start = i
+            j = i + (2 if c in ("b", "c") else 1)
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                elif src[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            chunk = src[start:j]
+            if mask_strings:
+                out.append("".join("\n" if ch == "\n" else " " for ch in chunk))
+            else:
+                out.append(chunk)
+            i = j
+            continue
+        if c == "'" or (c == "b" and nxt == "'"):
+            m_ch = re.match(r"b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'", src[i:])
+            if m_ch:
+                chunk = m_ch.group(0)
+                if mask_strings:
+                    out.append("".join("\n" if ch == "\n" else " " for ch in chunk))
+                else:
+                    out.append(chunk)
+                i += len(chunk)
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def brace_depth_at(masked_src: str, pos: int) -> int:
+    return masked_src[:pos].count("{") - masked_src[:pos].count("}")
+
+def preceding_attr_spans(masked_src: str, pos: int) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    cur = pos
+    while cur > 0:
+        j = cur - 1
+        while j >= 0 and masked_src[j].isspace():
+            j -= 1
+        if j < 0 or masked_src[j] != "]":
+            break
+        depth = 0
+        k = j
+        while k >= 0:
+            if masked_src[k] == "]":
+                depth += 1
+            elif masked_src[k] == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            k -= 1
+        if depth != 0:
+            break
+        p = k - 1
+        while p >= 0 and masked_src[p].isspace():
+            p -= 1
+        if p < 0 or masked_src[p] != "#":
+            break
+        # Reject inner attributes `#![...]`
+        if masked_src[p + 1 : k].strip() == "!":
+            break
+        spans.append((p, j + 1))
+        cur = p
+    spans.reverse()
+    return spans
+
+def _split_cfg_args(expr: str) -> list[str]:
+    parts, buf, depth = [], [], 0
+    for ch in expr:
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            item = "".join(buf).strip()
+            if item:
+                parts.append(item)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+def _eval_cfg(expr: str, *, disallow_test: bool) -> bool | None:
+    s = expr.strip()
+    if not s or s == "true":
+        return True
+    if s == "false":
+        return False
+    if s == "test":
+        return False if disallow_test else True
+    m = re.match(r"^(not|all|any)\s*\((.*)\)$", s, re.S)
+    if not m:
+        return None
+    op, inner = m.group(1), m.group(2).strip()
+    if op == "not":
+        v = _eval_cfg(inner, disallow_test=disallow_test)
+        return (not v) if v is not None else None
+    args = _split_cfg_args(inner)
+    if op == "all":
+        if not args:
+            return True
+        vals = [_eval_cfg(a, disallow_test=disallow_test) for a in args]
+        if any(v is False for v in vals):
+            return False
+        os_vals = set()
+        fam_vals = set()
+        single_kv: dict[str, set[str]] = {}
+        pos_atoms = set()
+        neg_atoms = set()
+        has_unix = False
+        has_windows = False
+        unix_oses = {
+            "linux", "macos", "freebsd", "openbsd", "netbsd",
+            "dragonfly", "solaris", "illumos", "haiku", "redox",
+            "android", "ios",
+        }
+        for a in args:
+            a_s = a.strip()
+            norm_a = re.sub(r"\s+", "", a_s)
+            mn = re.match(r"^not\s*\((.*)\)$", a_s, re.S)
+            if mn:
+                neg_atoms.add(re.sub(r"\s+", "", mn.group(1).strip()))
+            else:
+                pos_atoms.add(norm_a)
+            mo = re.match(r'^target_os\s*=\s*"([^"]+)"$', a_s)
+            if mo:
+                os_vals.add(mo.group(1))
+                if mo.group(1) == "windows":
+                    has_windows = True
+                elif mo.group(1) in unix_oses:
+                    has_unix = True
+            mf = re.match(r'^target_family\s*=\s*"([^"]+)"$', a_s)
+            if mf:
+                fam_vals.add(mf.group(1))
+                if mf.group(1) == "unix":
+                    has_unix = True
+                elif mf.group(1) == "windows":
+                    has_windows = True
+            mkv = re.match(
+                r'^(target_arch|target_endian|target_pointer_width|target_env|target_vendor)\s*=\s*"([^"]+)"$',
+                a_s,
+            )
+            if mkv:
+                single_kv.setdefault(mkv.group(1), set()).add(mkv.group(2))
+            if a_s == "unix":
+                has_unix = True
+            elif a_s == "windows":
+                has_windows = True
+        if (
+            len(os_vals) > 1
+            or len(fam_vals) > 1
+            or (has_unix and has_windows)
+            or bool(pos_atoms & neg_atoms)
+            or any(len(vs) > 1 for vs in single_kv.values())
+        ):
+            return False
+        return True if all(v is True for v in vals) else None
+    if op == "any":
+        if not args:
+            return False
+        vals = [_eval_cfg(a, disallow_test=disallow_test) for a in args]
+        if any(v is True for v in vals):
+            return True
+        if all(v is False for v in vals):
+            return False
+        return None
+    return None
+
+def _cfg_clause_disables(clause: str, *, disallow_test: bool) -> bool:
+    c = clause.strip()
+    if re.match(r"^cfg\s*\(", c):
+        so = c.find("(")
+        sc = c.rfind(")")
+        if so != -1 and sc > so:
+            return _eval_cfg(c[so + 1 : sc], disallow_test=disallow_test) is False
+    elif re.match(r"^cfg_attr\s*\(", c):
+        so = c.find("(")
+        sc = c.rfind(")")
+        if so != -1 and sc > so:
+            parts = _split_cfg_args(c[so + 1 : sc])
+            if len(parts) >= 2:
+                cond_val = _eval_cfg(parts[0], disallow_test=disallow_test)
+                if cond_val is not False:
+                    for sub in parts[1:]:
+                        if _cfg_clause_disables(sub, disallow_test=disallow_test):
+                            return True
+    return False
+
+def _single_attr_disables(masked_attr: str, clean_attr: str, *, disallow_test: bool) -> bool:
+    if re.match(r"^#\s*!?\s*\[\s*(?:cfg|cfg_attr)\s*\(", masked_attr):
+        lb = clean_attr.find("[")
+        rb = clean_attr.rfind("]")
+        if lb != -1 and rb > lb:
+            return _cfg_clause_disables(clean_attr[lb + 1 : rb], disallow_test=disallow_test)
+    return False
+
+def has_disabling_attrs(masked_src: str, clean_src: str, pos: int, *, disallow_test: bool) -> bool:
+    for a_s, a_e in preceding_attr_spans(masked_src, pos):
+        if _single_attr_disables(masked_src[a_s:a_e], clean_src[a_s:a_e], disallow_test=disallow_test):
+            return True
+    return False
+
+def has_exact_path_attr(masked_src: str, clean_src: str, pos: int, expected_file: str) -> bool:
+    pat_clean = re.compile(rf'^#\s*\[\s*path\s*=\s*"{re.escape(expected_file)}"\s*\]$')
+    for a_s, a_e in preceding_attr_spans(masked_src, pos):
+        m_attr = masked_src[a_s:a_e]
+        if re.match(r"^#\s*\[\s*path\s*=", m_attr):
+            if pat_clean.match(clean_src[a_s:a_e].strip()):
+                return True
+    return False
+
+def has_test_cfg_attr(masked_src: str, clean_src: str, pos: int) -> bool:
+    for a_s, a_e in preceding_attr_spans(masked_src, pos):
+        m_attr = masked_src[a_s:a_e]
+        if re.match(r"^#\s*\[\s*cfg\s*\(", m_attr):
+            if re.match(r"^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]$", clean_src[a_s:a_e].strip()):
+                return True
+    return False
+
+def has_disabling_inner_cfg(masked_src: str, clean_src: str, *, disallow_test: bool) -> bool:
+    for m in re.finditer(r"#\s*!\s*\[", masked_src):
+        if brace_depth_at(masked_src, m.start()) != 0:
+            continue
+        depth = 0
+        j = m.end() - 1
+        while j < len(masked_src):
+            if masked_src[j] == "[":
+                depth += 1
+            elif masked_src[j] == "]":
+                depth -= 1
+                if depth == 0:
+                    if _single_attr_disables(
+                        masked_src[m.start() : j + 1],
+                        clean_src[m.start() : j + 1],
+                        disallow_test=disallow_test,
+                    ):
+                        return True
+                    break
+            j += 1
+    return False
+
+def extract_active_fn_bodies(
+    masked_src: str,
+    clean_src: str,
+    fn_pat: str,
+    *,
+    disallow_test: bool,
+    require_depth: int | None = 0,
+) -> list[tuple[int, int, str]]:
+    bodies = []
+    for m in re.finditer(fn_pat, masked_src):
+        if require_depth is not None and brace_depth_at(masked_src, m.start()) != require_depth:
+            continue
+        if has_disabling_attrs(masked_src, clean_src, m.start(), disallow_test=disallow_test):
+            continue
+        brace = masked_src.find("{", m.end())
+        if brace == -1:
+            continue
+        depth = 0
+        j = brace
+        while j < len(masked_src):
+            if masked_src[j] == "{":
+                depth += 1
+            elif masked_src[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append((brace, j + 1, masked_src[brace : j + 1]))
+                    break
+            j += 1
+    return bodies
+
+errors = []
+locs = {}
+clean_map = {}
+masked_map = {}
+
+for rel, cap in files.items():
+    p = root / rel
+    if not p.exists():
+        errors.append(f"missing required PTY split module: {rel}")
+        continue
+    raw = p.read_text(encoding="utf-8")
+    loc = len(raw.splitlines())
+    locs[rel] = loc
+    if loc > cap:
+        errors.append(f"{rel} exceeds {cap}L ceiling ({loc}L)")
+    c_src = strip_rust_comments(raw, mask_strings=False)
+    m_src = strip_rust_comments(raw, mask_strings=True)
+    if len(c_src) != len(m_src):
+        errors.append(f"internal tokenizer invariant violated for {rel}")
+    clean_map[rel] = c_src
+    masked_map[rel] = m_src
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+pty_clean, pty_masked = clean_map["src/shell/pty.rs"], masked_map["src/shell/pty.rs"]
+ops_clean, ops_masked = clean_map["src/shell/pty_io_ops.rs"], masked_map["src/shell/pty_io_ops.rs"]
+
+# 0. Reject disabling inner #![cfg(...)] / #![cfg_attr(...)] in production modules
+if has_disabling_inner_cfg(pty_masked, pty_clean, disallow_test=True):
+    errors.append("src/shell/pty.rs must not contain a disabling inner #![cfg(...)] attribute")
+if has_disabling_inner_cfg(ops_masked, ops_clean, disallow_test=True):
+    errors.append("src/shell/pty_io_ops.rs must not contain a disabling inner #![cfg(...)] attribute")
+
+# 1. Verify root-level #[path = "pty_io_ops.rs"] mod io_ops; in src/shell/pty.rs
+io_ops_wired = False
+for m in re.finditer(r"\bmod\s+io_ops\s*;", pty_masked):
+    if brace_depth_at(pty_masked, m.start()) != 0:
+        continue
+    if has_exact_path_attr(pty_masked, pty_clean, m.start(), "pty_io_ops.rs") and not has_disabling_attrs(
+        pty_masked, pty_clean, m.start(), disallow_test=True
+    ):
+        io_ops_wired = True
+        break
+if not io_ops_wired:
+    errors.append('src/shell/pty.rs must wire root-level #[path = "pty_io_ops.rs"] mod io_ops; without disabling cfg')
+
+# 2. Verify root-level #[cfg(test)] #[path = "pty_io_ops_tests.rs"] mod tests; in src/shell/pty_io_ops.rs
+tests_wired = False
+for m in re.finditer(r"\bmod\s+tests\s*;", ops_masked):
+    if brace_depth_at(ops_masked, m.start()) != 0:
+        continue
+    if (
+        has_exact_path_attr(ops_masked, ops_clean, m.start(), "pty_io_ops_tests.rs")
+        and has_test_cfg_attr(ops_masked, ops_clean, m.start())
+        and not has_disabling_attrs(ops_masked, ops_clean, m.start(), disallow_test=False)
+    ):
+        tests_wired = True
+        break
+if not tests_wired:
+    errors.append('src/shell/pty_io_ops.rs must wire root-level #[cfg(test)] #[path = "pty_io_ops_tests.rs"] mod tests;')
+
+# 3. Forbid re-inlining extracted PTY I/O helpers in src/shell/pty.rs
+for pat, label in (
+    (r"\bwrite_all\s*\(\s*&\s*\[\s*0x03\s*\]", "inline SIGINT 0x03 write"),
+    (r"\bwrite_all\s*\(\s*&\s*\[\s*0x04\s*\]", "inline EOF 0x04 write"),
+    (r"\bpty_enter_bytes\s*\(", "inline pty_enter_bytes() write"),
+    (r"\.resize\s*\(\s*PtySize\b", "inline PtySize resize"),
+    (r'"/bin/kill"', "inline /bin/kill SIGTERM"),
+    (r'"taskkill"', "inline taskkill SIGTERM"),
+):
+    haystack = pty_clean if label.startswith("inline /") or label.startswith("inline taskkill") else pty_masked
+    if re.search(pat, haystack):
+        errors.append(f"src/shell/pty.rs must delegate to src/shell/pty_io_ops.rs rather than re-inlining {label}")
+
+# 4. Extract active root-level `impl PtyManager { ... }` blocks and verify start() & io() delegation
+impl_blocks = extract_active_fn_bodies(
+    pty_masked, pty_clean, r"\bimpl\s+PtyManager\s*(?=\{)", disallow_test=True, require_depth=0
+)
+if not impl_blocks:
+    errors.append("src/shell/pty.rs missing active root-level `impl PtyManager` block")
+
+io_bodies = []
+start_bodies = []
+for b_start, b_end, _ in impl_blocks:
+    im_m = pty_masked[b_start:b_end]
+    im_c = pty_clean[b_start:b_end]
+    io_bodies.extend(
+        extract_active_fn_bodies(im_m, im_c, r"\bpub\s+async\s+fn\s+io\s*\(", disallow_test=True, require_depth=1)
+    )
+    start_bodies.extend(
+        extract_active_fn_bodies(im_m, im_c, r"\bpub\s+async\s+fn\s+start\s*\(", disallow_test=True, require_depth=1)
+    )
+
+if len(io_bodies) != 1:
+    errors.append("src/shell/pty.rs must have 1 active `pub async fn io(` inside an active `impl PtyManager`")
+else:
+    io_body = io_bodies[0][2]
+    for fn_name in (
+        "dispatch_pty_signal",
+        "write_pty_input_or_enter",
+        "resize_pty",
+        "wait_for_pty_output",
+        "read_and_format_pty_output",
+    ):
+        if not re.search(rf"\bio_ops::{fn_name}\s*\(", io_body):
+            errors.append(f"src/shell/pty.rs PtyManager::io must delegate to io_ops::{fn_name}(...)")
+
+# 5. Verify write_pty_input_or_enter empty-input normalization & split-line/line-discipline guard invariant
+w_bodies = extract_active_fn_bodies(
+    ops_masked, ops_clean, r"\bpub\(super\)\s+async\s+fn\s+write_pty_input_or_enter\s*\(", disallow_test=True, require_depth=0
+)
+if len(w_bodies) != 1:
+    errors.append("src/shell/pty_io_ops.rs must have 1 active root-level `pub(super) async fn write_pty_input_or_enter(`")
+else:
+    w_start, w_end, w_masked = w_bodies[0]
+    w_clean = ops_clean[w_start:w_end]
+    m_norm = re.search(
+        r"\blet\s+input\s*=\s*input\.filter\s*\(\s*\|\s*([A-Za-z_]\w*)\s*\|\s*!\s*\1\.is_empty\s*\(\s*\)\s*\)\s*;",
+        w_masked,
+    )
+    m_if_input = re.search(r"\bif\s+let\s+Some\s*\(\s*text\s*\)\s*=\s*input\b", w_masked)
+    if not m_norm or not m_if_input or m_norm.start() >= m_if_input.start():
+        errors.append(
+            "src/shell/pty_io_ops.rs write_pty_input_or_enter must normalize empty input via `let input = input.filter(|s| !s.is_empty());` before `if let Some(text) = input`"
+        )
+    if re.search(r"\bcheck_command_guard\s*\(", w_masked):
+        errors.append("src/shell/pty_io_ops.rs write_pty_input_or_enter must use check_split_line_guard (not raw check_command_guard) so line-discipline decoys are cooked")
+    if len(re.findall(r"\bif\s+let\s+Some\s*\(\s*[A-Za-z_]\w*\s*\)\s*=\s*check_split_line_guard\s*\(", w_masked)) < 2:
+        errors.append("src/shell/pty_io_ops.rs write_pty_input_or_enter must inspect check_split_line_guard(...) via `if let Some(...)` in both input and bare send_enter branches")
+    m_else = re.search(r"\belse\s+if\s+send_enter\b", w_masked)
+    if not m_else:
+        errors.append("src/shell/pty_io_ops.rs write_pty_input_or_enter missing `else if send_enter` branch")
+    else:
+        else_tail_masked = w_masked[m_else.start():]
+        else_tail_clean = w_clean[m_else.start():]
+        m_bare_guard = re.search(
+            r"\bif\s+let\s+Some\s*\(\s*[A-Za-z_]\w*\s*\)\s*=\s*check_split_line_guard\s*\(\s*&\s*pending_snapshot\s*,([^,]+),\s*confirm\s*\)",
+            else_tail_masked,
+        )
+        if not m_bare_guard:
+            errors.append('src/shell/pty_io_ops.rs bare send_enter branch must inspect check_split_line_guard(&pending_snapshot, "", confirm) in executable code')
+        else:
+            arg2_clean = else_tail_clean[m_bare_guard.start(1) : m_bare_guard.end(1)].strip()
+            if arg2_clean != '""':
+                errors.append(f'src/shell/pty_io_ops.rs bare send_enter check_split_line_guard 2nd arg must be "", got {arg2_clean!r}')
+            g_pos = m_bare_guard.start()
+            e_pos = else_tail_masked.find("pty_enter_bytes()")
+            if e_pos == -1 or g_pos >= e_pos:
+                errors.append("src/shell/pty_io_ops.rs bare send_enter branch must run check_split_line_guard before pty_enter_bytes()")
+            if re.search(r"\bwrite_all\s*\(", else_tail_masked[:g_pos]):
+                errors.append("src/shell/pty_io_ops.rs bare send_enter branch must not call write_all(...) before check_split_line_guard")
+
+# 6. Verify active root-level PtyManager & start() public surface in src/shell/pty.rs
+found_mgr = False
+for m in re.finditer(r"\bpub\s+struct\s+PtyManager\b", pty_masked):
+    if brace_depth_at(pty_masked, m.start()) == 0 and not has_disabling_attrs(pty_masked, pty_clean, m.start(), disallow_test=True):
+        found_mgr = True
+        break
+if not found_mgr:
+    errors.append("src/shell/pty.rs missing active root-level `pub struct PtyManager`")
+
+if len(start_bodies) != 1:
+    errors.append("src/shell/pty.rs missing active `pub async fn start(` inside an active `impl PtyManager`")
+
+# 7. Zero unsafe code across all three PTY split files
+for rel, m_src in masked_map.items():
+    if re.search(r"\bunsafe\b", m_src):
+        errors.append(f"{rel} must not contain `unsafe`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"pty.rs {locs['src/shell/pty.rs']}/560L + "
+    f"pty_io_ops.rs {locs['src/shell/pty_io_ops.rs']}/380L + "
+    f"pty_io_ops_tests.rs {locs['src/shell/pty_io_ops_tests.rs']}/220L, zero unsafe"
+)
+PY
+)"; then
+  pass "169/169: PTY I/O Modular Split & Pending-Line Empty-Input/Line-Discipline Guard ($PTY_SPLIT_169_OUT)"
+else
+  fail "169/169: PTY I/O Modular Split & Pending-Line Empty-Input/Line-Discipline Guard check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 168 guardrails PASSED."
+echo "All 169 guardrails PASSED."
 
