@@ -1,17 +1,17 @@
-use super::expand_path;
+#[path = "read_rich.rs"]
+mod rich;
 #[cfg(test)]
-use crate::net_guard::is_blocked_ip;
+#[path = "read_tests.rs"]
+mod tests;
+
+use super::expand_path;
 use crate::net_guard::{build_ssrf_safe_client, is_redirect_status, validate_public_url};
 use anyhow::{anyhow, Result};
-use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
-use std::process::Command;
 
-const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_TAIL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_STREAM_SCAN_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LINE_BYTES: u64 = 1024 * 1024;
@@ -56,78 +56,7 @@ fn strip_line_ending(buf: &mut Vec<u8>) {
     }
 }
 
-fn extract_office_text(path: &Path, ext: &str) -> Result<String> {
-    let py_script = if ext == "docx" {
-        r#"import sys, zipfile, xml.etree.ElementTree as ET
-with zipfile.ZipFile(sys.argv[1]) as z:
-    xml_data = z.read('word/document.xml')
-root = ET.fromstring(xml_data)
-ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
-lines = []
-for p in root.findall('.//w:p', ns):
-    txt = ''.join(t.text or '' for t in p.findall('.//w:t', ns)).strip()
-    if txt:
-        lines.append(txt)
-print('\n'.join(lines))"#
-    } else {
-        r#"import sys, zipfile, json, xml.etree.ElementTree as ET
-with zipfile.ZipFile(sys.argv[1]) as z:
-    shared = []
-    if 'xl/sharedStrings.xml' in z.namelist():
-        sr = ET.fromstring(z.read('xl/sharedStrings.xml'))
-        for si in sr.findall('.//{*}si'):
-            shared.append(''.join(t.text or '' for t in si.findall('.//{*}t')))
-    sheets = sorted(n for n in z.namelist() if n.startswith('xl/worksheets/sheet') and n.endswith('.xml'))
-    out = {}
-    for sh in sheets[:10]:
-        root = ET.fromstring(z.read(sh))
-        rows = []
-        for row in root.findall('.//{*}row'):
-            vals = []
-            for c in row.findall('{*}c'):
-                t = c.attrib.get('t')
-                v = c.find('{*}v')
-                if v is None or v.text is None:
-                    vals.append('')
-                elif t == 's' and v.text.isdigit() and int(v.text) < len(shared):
-                    vals.append(shared[int(v.text)])
-                else:
-                    vals.append(v.text)
-            rows.append(vals)
-        out[sh.split('/')[-1]] = rows
-print(json.dumps(out, ensure_ascii=False))"#
-    };
-    #[cfg(windows)]
-    let candidates: &[&str] = &["python", "python3"];
-    #[cfg(not(windows))]
-    let candidates: &[&str] = &["python3"];
-
-    let mut last_err = None;
-    for &py in candidates {
-        let mut cmd = Command::new(py);
-        cmd.arg("-c").arg(py_script).arg(path);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        match cmd.output() {
-            Ok(out) if out.status.success() => {
-                return Ok(String::from_utf8_lossy(&out.stdout).to_string());
-            }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                last_err = Some(anyhow!("failed to extract .{ext} ({py}): {err}"));
-            }
-            Err(e) => {
-                last_err = Some(anyhow!("failed to spawn {py} for .{ext}: {e}"));
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| anyhow!("failed to extract .{ext}")))
-}
-
-fn truncate_utf8_chars(s: &str, max_chars: usize) -> (&str, bool) {
+pub(super) fn truncate_utf8_chars(s: &str, max_chars: usize) -> (&str, bool) {
     if max_chars == 0 || s.len() <= max_chars {
         return (s, false);
     }
@@ -156,10 +85,20 @@ fn read_single_file(
     mode: &str,
 ) -> Result<Value> {
     let path = expand_path(path_str);
-    if !path.exists() {
-        return Err(anyhow!("file not found: {}", path.display()));
+    let meta = fs::metadata(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow!("file not found: {}", path.display())
+        } else {
+            e.into()
+        }
+    })?;
+    if meta.is_dir() {
+        return Err(anyhow!(
+            "path is a directory (use fs_list instead): {}",
+            path.display()
+        ));
     }
-    let file_size = fs::metadata(&path)?.len();
+    let file_size = meta.len();
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -167,101 +106,13 @@ fn read_single_file(
         .to_lowercase();
 
     if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
-        if file_size > MAX_IMAGE_BYTES {
-            return Err(anyhow!(
-                "image file too large ({file_size} bytes, max {MAX_IMAGE_BYTES} bytes): {}",
-                path.display()
-            ));
-        }
-        let bytes = fs::read(&path)?;
-        let mime = match ext.as_str() {
-            "png" => "image/png",
-            "webp" => "image/webp",
-            "gif" => "image/gif",
-            _ => "image/jpeg",
-        };
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let meta = json!({
-            "path": path.to_string_lossy(),
-            "type": "image",
-            "mime_type": mime,
-            "bytes": bytes.len()
-        });
-        return Ok(json!({
-            "content": [
-                {"type": "text", "text": meta.to_string()},
-                {"type": "image", "data": b64, "mimeType": mime}
-            ],
-            "isError": false
-        }));
+        return rich::read_image_file(&path, &ext);
     }
-
     if ext == "pdf" {
-        let mut cmd = Command::new("pdftotext");
-        cmd.arg("-layout").arg(&path).arg("-");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let out = cmd.output()?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(anyhow!("pdftotext failed ({}): {err}", out.status));
-        }
-        let text = String::from_utf8_lossy(&out.stdout).to_string();
-        let lines: Vec<&str> = text.lines().collect();
-        let total = lines.len();
-        let start = if offset < 0 {
-            total.saturating_sub(offset.unsigned_abs() as usize)
-        } else {
-            (offset as usize).min(total)
-        };
-        let end = (start + limit).min(total);
-        let joined = lines[start..end].join("\n");
-        let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
-        let truncated = end < total || char_trunc;
-        let mut res = json!({
-            "path": path.to_string_lossy(),
-            "type": "pdf_text",
-            "total_lines": total,
-            "start_line": start,
-            "end_line": end,
-            "truncated": truncated,
-            "content": content
-        });
-        if end < total {
-            res["next_offset"] = json!(end);
-        }
-        return Ok(res);
+        return rich::read_pdf_file(&path, offset, limit, max_chars);
     }
-
     if matches!(ext.as_str(), "docx" | "xlsx") {
-        let text = extract_office_text(&path, &ext)?;
-        let lines: Vec<&str> = text.lines().collect();
-        let total = lines.len();
-        let start = if offset < 0 {
-            total.saturating_sub(offset.unsigned_abs() as usize)
-        } else {
-            (offset as usize).min(total)
-        };
-        let end = (start + limit).min(total);
-        let joined = lines[start..end].join("\n");
-        let (content, char_trunc) = truncate_utf8_chars(&joined, max_chars);
-        let truncated = end < total || char_trunc;
-        let mut res = json!({
-            "path": path.to_string_lossy(),
-            "type": ext,
-            "total_lines": total,
-            "start_line": start,
-            "end_line": end,
-            "truncated": truncated,
-            "content": content
-        });
-        if end < total {
-            res["next_offset"] = json!(end);
-        }
-        return Ok(res);
+        return rich::read_office_file(&path, &ext, offset, limit, max_chars);
     }
 
     let mut file = fs::File::open(&path)?;
@@ -321,7 +172,7 @@ fn read_single_file(
     }
 
     if offset < 0 {
-        let tail_count = offset.unsigned_abs() as usize;
+        let tail_count = offset.unsigned_abs().min(usize::MAX as u64) as usize;
         let capped = file_size > MAX_TAIL_BYTES;
         if capped {
             file.seek(SeekFrom::Start(file_size - MAX_TAIL_BYTES))?;
@@ -376,6 +227,7 @@ fn read_single_file(
     }
 
     let start = offset as usize;
+    let end_limit = start.saturating_add(limit);
     file.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(file);
     let mut buf = Vec::new();
@@ -394,7 +246,7 @@ fn read_single_file(
         if line_idx >= start && collected.len() < limit {
             strip_line_ending(&mut buf);
             collected.push(String::from_utf8_lossy(&buf).into_owned());
-        } else if line_idx >= start + limit {
+        } else if line_idx >= end_limit {
             has_more = true;
             if file_size > MAX_STREAM_SCAN_BYTES {
                 partial_scan = true;
@@ -583,168 +435,4 @@ pub async fn fs_read(args: &Value, _http_client: &reqwest::Client) -> Result<Val
 
     tokio::task::spawn_blocking(move || read_single_file(&path, offset, limit, max_chars, &mode))
         .await?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ssrf_ip_blocking() {
-        assert!(is_blocked_ip("127.0.0.1".parse().unwrap()));
-        assert!(is_blocked_ip("169.254.169.254".parse().unwrap()));
-        assert!(is_blocked_ip("10.0.0.1".parse().unwrap()));
-        assert!(is_blocked_ip("172.16.0.1".parse().unwrap()));
-        assert!(is_blocked_ip("192.168.1.1".parse().unwrap()));
-        assert!(is_blocked_ip("100.64.0.1".parse().unwrap()));
-        assert!(is_blocked_ip("0.0.0.0".parse().unwrap()));
-        assert!(is_blocked_ip("224.0.0.1".parse().unwrap()));
-        assert!(is_blocked_ip("::1".parse().unwrap()));
-        assert!(is_blocked_ip("::".parse().unwrap()));
-        assert!(is_blocked_ip("fe80::1".parse().unwrap()));
-        assert!(is_blocked_ip("fc00::1".parse().unwrap()));
-        assert!(is_blocked_ip("ff02::1".parse().unwrap()));
-        assert!(is_blocked_ip("::ffff:127.0.0.1".parse().unwrap()));
-        assert!(is_blocked_ip("::ffff:169.254.169.254".parse().unwrap()));
-
-        assert!(!is_blocked_ip("8.8.8.8".parse().unwrap()));
-        assert!(!is_blocked_ip("1.1.1.1".parse().unwrap()));
-        assert!(!is_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
-    }
-
-    #[tokio::test]
-    async fn fs_read_outline_and_max_chars_utf8() {
-        let dir = std::env::temp_dir().join(format!("mini_mcpd_read_{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let rs_file = dir.join("sample.rs");
-        fs::write(
-            &rs_file,
-            "use std::io;\n\npub struct Config {\n    x: i32,\n}\n\npub async fn run() {\n    let msg = \"hello 🚀 world\";\n}\n",
-        )
-        .unwrap();
-
-        let client = reqwest::Client::new();
-        let outline = fs_read(
-            &json!({
-                "path": rs_file.to_string_lossy(),
-                "mode": "outline"
-            }),
-            &client,
-        )
-        .await
-        .unwrap();
-        assert_eq!(outline["mode"], json!("outline"));
-        assert_eq!(outline["matched_lines"], json!(2));
-        let outline_content = outline["content"].as_str().unwrap();
-        assert!(outline_content.contains("3: pub struct Config"));
-        assert!(outline_content.contains("7: pub async fn run()"));
-        assert!(!outline_content.contains("use std::io;"));
-
-        let utf8_file = dir.join("utf8.txt");
-        fs::write(&utf8_file, "alpha 🚀🚀🚀 beta\nline2\nline3\n").unwrap();
-        let capped = fs_read(
-            &json!({
-                "path": utf8_file.to_string_lossy(),
-                "max_chars": 10
-            }),
-            &client,
-        )
-        .await
-        .unwrap();
-        assert_eq!(capped["truncated"], json!(true));
-        let content = capped["content"].as_str().unwrap();
-        assert!(content.len() <= 10);
-        assert!(content.starts_with("alpha "));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn fs_read_rejects_invalid_parameter_types_and_paths() {
-        let dir = std::env::temp_dir().join(format!("mini_mcpd_rd_val_{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("sample.txt");
-        fs::write(&file, "hello\nworld\n").unwrap();
-        let client = reqwest::Client::new();
-
-        for (case, args, expect) in [
-            (
-                "non-int offset",
-                json!({"path": file.to_string_lossy(), "offset": "5"}),
-                "'offset' must be an integer",
-            ),
-            (
-                "negative limit",
-                json!({"path": file.to_string_lossy(), "limit": -1}),
-                "'limit' must be a non-negative integer",
-            ),
-            (
-                "non-int max_chars",
-                json!({"path": file.to_string_lossy(), "max_chars": "100"}),
-                "'max_chars' must be a non-negative integer",
-            ),
-            (
-                "non-string mode",
-                json!({"path": file.to_string_lossy(), "mode": 123}),
-                "'mode' must be a string",
-            ),
-            (
-                "non-string url",
-                json!({"url": 123}),
-                "'url' must be a string",
-            ),
-            (
-                "blank url",
-                json!({"url": "   "}),
-                "'url' must be a non-empty string",
-            ),
-            (
-                "non-array paths",
-                json!({"paths": file.to_string_lossy()}),
-                "'paths' must be an array",
-            ),
-            (
-                "empty paths array",
-                json!({"paths": []}),
-                "'paths' array must not be empty",
-            ),
-            (
-                "non-string paths element",
-                json!({"paths": [file.to_string_lossy(), 42]}),
-                "'paths[1]' must be a non-empty string",
-            ),
-            (
-                "blank paths element",
-                json!({"paths": ["   "]}),
-                "'paths[0]' must be a non-empty string",
-            ),
-            (
-                "blank path",
-                json!({"path": "   "}),
-                "'path' must be a non-empty string",
-            ),
-        ] {
-            let err = fs_read(&args, &client)
-                .await
-                .expect_err(&format!("expected error for {case}"))
-                .to_string();
-            assert!(err.contains(expect), "{case}: got {err}");
-        }
-
-        // Trimmed mode and explicit null optional fields must succeed
-        let trimmed = fs_read(
-            &json!({
-                "path": file.to_string_lossy(),
-                "mode": " outline ",
-                "offset": null,
-                "limit": null,
-                "max_chars": null
-            }),
-            &client,
-        )
-        .await
-        .unwrap();
-        assert_eq!(trimmed["mode"], json!("outline"));
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

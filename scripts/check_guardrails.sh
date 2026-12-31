@@ -14901,5 +14901,564 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 169 guardrails PASSED."
+
+# 170. fs_read Rich-Format Modular Split, Bounded Image/Office Reads & Python -I Isolation
+if FS_READ_170_OUT="$(python3 - <<'PY'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(".")
+files = {
+    "src/fs_ops/read.rs": 500,
+    "src/fs_ops/read_rich.rs": 260,
+    "src/fs_ops/read_tests.rs": 400,
+}
+
+def strip_rust_comments(src: str, *, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and nxt == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            out.append(" ")
+            continue
+        if c in ("r", "b", "c") and (
+            (c == "r" and (nxt == '"' or nxt == "#"))
+            or (c in ("b", "c") and nxt == "r" and i + 2 < n and src[i + 2] in ('"', "#"))
+        ):
+            start = i
+            j = i + (2 if c in ("b", "c") else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                closing = '"' + ("#" * hashes)
+                end_pos = src.find(closing, j)
+                end = (end_pos + len(closing)) if end_pos != -1 else n
+                chunk = src[start:end]
+                if mask_strings:
+                    out.append("".join("\n" if ch == "\n" else " " for ch in chunk))
+                else:
+                    out.append(chunk)
+                i = end
+                continue
+        if c == '"' or (c in ("b", "c") and nxt == '"'):
+            start = i
+            j = i + (2 if c in ("b", "c") else 1)
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                elif src[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            chunk = src[start:j]
+            if mask_strings:
+                out.append("".join("\n" if ch == "\n" else " " for ch in chunk))
+            else:
+                out.append(chunk)
+            i = j
+            continue
+        if c == "'" or (c == "b" and nxt == "'"):
+            m_ch = re.match(r"b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'", src[i:])
+            if m_ch:
+                chunk = m_ch.group(0)
+                if mask_strings:
+                    out.append("".join("\n" if ch == "\n" else " " for ch in chunk))
+                else:
+                    out.append(chunk)
+                i += len(chunk)
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def brace_depth_at(masked_src: str, pos: int) -> int:
+    return masked_src[:pos].count("{") - masked_src[:pos].count("}")
+
+def preceding_attr_spans(masked_src: str, pos: int) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    cur = pos
+    while cur > 0:
+        j = cur - 1
+        while j >= 0 and masked_src[j].isspace():
+            j -= 1
+        if j < 0 or masked_src[j] != "]":
+            break
+        depth = 0
+        k = j
+        while k >= 0:
+            if masked_src[k] == "]":
+                depth += 1
+            elif masked_src[k] == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            k -= 1
+        if depth != 0:
+            break
+        p = k - 1
+        while p >= 0 and masked_src[p].isspace():
+            p -= 1
+        if p < 0 or masked_src[p] != "#":
+            break
+        if masked_src[p + 1 : k].strip() == "!":
+            break
+        spans.append((p, j + 1))
+        cur = p
+    spans.reverse()
+    return spans
+
+def _split_cfg_args(expr: str) -> list[str]:
+    parts, buf, depth = [], [], 0
+    for ch in expr:
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            item = "".join(buf).strip()
+            if item:
+                parts.append(item)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+def _eval_cfg(expr: str, *, disallow_test: bool) -> bool | None:
+    s = expr.strip()
+    if not s or s == "true":
+        return True
+    if s == "false":
+        return False
+    if s == "test":
+        return False if disallow_test else True
+    m = re.match(r"^(not|all|any)\s*\((.*)\)$", s, re.S)
+    if not m:
+        return None
+    op, inner = m.group(1), m.group(2).strip()
+    if op == "not":
+        v = _eval_cfg(inner, disallow_test=disallow_test)
+        return (not v) if v is not None else None
+    args = _split_cfg_args(inner)
+    if op == "all":
+        if not args:
+            return True
+        vals = [_eval_cfg(a, disallow_test=disallow_test) for a in args]
+        if any(v is False for v in vals):
+            return False
+        os_vals, fam_vals = set(), set()
+        single_kv: dict[str, set[str]] = {}
+        pos_atoms, neg_atoms = set(), set()
+        has_unix = has_windows = False
+        neg_unix = neg_windows = False
+        unix_oses = {
+            "linux", "macos", "freebsd", "openbsd", "netbsd",
+            "dragonfly", "solaris", "illumos", "haiku", "redox",
+            "android", "ios",
+        }
+        for a in args:
+            a_s = a.strip()
+            norm_a = re.sub(r"\s+", "", a_s)
+            mn = re.match(r"^not\s*\((.*)\)$", a_s, re.S)
+            if mn:
+                neg_inner = mn.group(1).strip()
+                neg_norm = re.sub(r"\s+", "", neg_inner)
+                neg_atoms.add(neg_norm)
+                if neg_inner == "unix" or re.match(r'^target_family\s*=\s*"unix"$', neg_inner):
+                    neg_unix = True
+                elif neg_inner == "windows" or re.match(r'^target_family\s*=\s*"windows"$', neg_inner):
+                    neg_windows = True
+            else:
+                pos_atoms.add(norm_a)
+            mo = re.match(r'^target_os\s*=\s*"([^"]+)"$', a_s)
+            if mo:
+                os_vals.add(mo.group(1))
+                if mo.group(1) == "windows":
+                    has_windows = True
+                elif mo.group(1) in unix_oses:
+                    has_unix = True
+            mf = re.match(r'^target_family\s*=\s*"([^"]+)"$', a_s)
+            if mf:
+                fam_vals.add(mf.group(1))
+                if mf.group(1) == "unix":
+                    has_unix = True
+                elif mf.group(1) == "windows":
+                    has_windows = True
+            mkv = re.match(
+                r'^(target_arch|target_endian|target_pointer_width|target_env|target_vendor)\s*=\s*"([^"]+)"$',
+                a_s,
+            )
+            if mkv:
+                single_kv.setdefault(mkv.group(1), set()).add(mkv.group(2))
+            if a_s == "unix":
+                has_unix = True
+            elif a_s == "windows":
+                has_windows = True
+        if (
+            len(os_vals) > 1
+            or len(fam_vals) > 1
+            or (has_unix and has_windows)
+            or (has_unix and neg_unix)
+            or (has_windows and neg_windows)
+            or bool(pos_atoms & neg_atoms)
+            or any(len(vs) > 1 for vs in single_kv.values())
+        ):
+            return False
+        return True if all(v is True for v in vals) else None
+    if op == "any":
+        if not args:
+            return False
+        vals = [_eval_cfg(a, disallow_test=disallow_test) for a in args]
+        if any(v is True for v in vals):
+            return True
+        if all(v is False for v in vals):
+            return False
+        return None
+    return None
+
+def _cfg_clause_disables(clause: str, *, disallow_test: bool) -> bool:
+    c = clause.strip()
+    if re.match(r"^cfg\s*\(", c):
+        so, sc = c.find("("), c.rfind(")")
+        if so != -1 and sc > so:
+            return _eval_cfg(c[so + 1 : sc], disallow_test=disallow_test) is False
+    elif re.match(r"^cfg_attr\s*\(", c):
+        so, sc = c.find("("), c.rfind(")")
+        if so != -1 and sc > so:
+            parts = _split_cfg_args(c[so + 1 : sc])
+            if len(parts) >= 2:
+                cond_val = _eval_cfg(parts[0], disallow_test=disallow_test)
+                if cond_val is not False:
+                    for sub in parts[1:]:
+                        if _cfg_clause_disables(sub, disallow_test=disallow_test):
+                            return True
+    return False
+
+def _single_attr_disables(masked_attr: str, clean_attr: str, *, disallow_test: bool) -> bool:
+    if re.match(r"^#\s*!?\s*\[\s*(?:cfg|cfg_attr)\s*\(", masked_attr):
+        b_open = clean_attr.find("[")
+        b_close = clean_attr.rfind("]")
+        if b_open != -1 and b_close > b_open:
+            return _cfg_clause_disables(clean_attr[b_open + 1 : b_close], disallow_test=disallow_test)
+    return False
+
+def has_disabling_attrs(masked_src: str, clean_src: str, pos: int, *, disallow_test: bool) -> bool:
+    for s, e in preceding_attr_spans(masked_src, pos):
+        if _single_attr_disables(masked_src[s:e], clean_src[s:e], disallow_test=disallow_test):
+            return True
+    return False
+
+def has_disabling_inner_cfg(masked_src: str, clean_src: str, *, disallow_test: bool) -> bool:
+    for m in re.finditer(r"#\s*!\s*\[", masked_src):
+        if brace_depth_at(masked_src, m.start()) != 0:
+            continue
+        depth = 0
+        k = m.end() - 1
+        while k < len(masked_src):
+            if masked_src[k] == "[":
+                depth += 1
+            elif masked_src[k] == "]":
+                depth -= 1
+                if depth == 0:
+                    if _single_attr_disables(
+                        masked_src[m.start() : k + 1],
+                        clean_src[m.start() : k + 1],
+                        disallow_test=disallow_test,
+                    ):
+                        return True
+                    break
+            k += 1
+    return False
+
+def extract_active_root_fns(masked_src: str, clean_src: str, fn_sig_re: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for m in re.finditer(fn_sig_re, masked_src):
+        if brace_depth_at(masked_src, m.start()) != 0:
+            continue
+        if has_disabling_attrs(masked_src, clean_src, m.start(), disallow_test=True):
+            continue
+        b_open = masked_src.find("{", m.end())
+        if b_open == -1:
+            continue
+        depth = 0
+        k = b_open
+        while k < len(masked_src):
+            if masked_src[k] == "{":
+                depth += 1
+            elif masked_src[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    out.append((masked_src[b_open : k + 1], clean_src[b_open : k + 1]))
+                    break
+            k += 1
+    return out
+
+errors: list[str] = []
+locs: dict[str, int] = {}
+clean_map: dict[str, str] = {}
+masked_map: dict[str, str] = {}
+
+for rel, max_lines in files.items():
+    p = root / rel
+    if not p.is_file():
+        errors.append(f"missing required split file: {rel}")
+        continue
+    raw = p.read_text(encoding="utf-8")
+    loc = len(raw.splitlines())
+    locs[rel] = loc
+    if loc > max_lines:
+        errors.append(f"{rel} exceeds {max_lines} LOC ceiling (got {loc})")
+    clean_map[rel] = strip_rust_comments(raw, mask_strings=False)
+    masked_map[rel] = strip_rust_comments(raw, mask_strings=True)
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+r_clean, r_masked = clean_map["src/fs_ops/read.rs"], masked_map["src/fs_ops/read.rs"]
+rr_clean, rr_masked = clean_map["src/fs_ops/read_rich.rs"], masked_map["src/fs_ops/read_rich.rs"]
+
+# 1. No disabling inner #![cfg(...)] on read.rs or read_rich.rs
+for rel in ("src/fs_ops/read.rs", "src/fs_ops/read_rich.rs"):
+    if has_disabling_inner_cfg(masked_map[rel], clean_map[rel], disallow_test=True):
+        errors.append(f"{rel} must not contain a disabling inner #![cfg(...)] attribute")
+
+# 2. Root-level module wiring in src/fs_ops/read.rs + no inline mod tests
+found_rich_mod = False
+for m in re.finditer(r"\bmod\s+rich\s*;", r_masked):
+    if brace_depth_at(r_masked, m.start()) != 0:
+        continue
+    if has_disabling_attrs(r_masked, r_clean, m.start(), disallow_test=True):
+        continue
+    attrs_clean = [r_clean[s:e] for s, e in preceding_attr_spans(r_masked, m.start())]
+    if any(re.search(r'\bpath\s*=\s*"read_rich\.rs"', a) for a in attrs_clean):
+        found_rich_mod = True
+        break
+if not found_rich_mod:
+    errors.append('src/fs_ops/read.rs missing active root-level `#[path = "read_rich.rs"] mod rich;`')
+
+found_tests_mod = False
+for m in re.finditer(r"\bmod\s+tests\s*;", r_masked):
+    if brace_depth_at(r_masked, m.start()) != 0:
+        continue
+    if has_disabling_attrs(r_masked, r_clean, m.start(), disallow_test=False):
+        continue
+    attrs_clean = [r_clean[s:e] for s, e in preceding_attr_spans(r_masked, m.start())]
+    if any(re.search(r'\bpath\s*=\s*"read_tests\.rs"', a) for a in attrs_clean) and any(
+        re.search(r"\bcfg\s*\(\s*test\s*\)", a) for a in attrs_clean
+    ):
+        found_tests_mod = True
+        break
+if not found_tests_mod:
+    errors.append('src/fs_ops/read.rs missing root-level `#[cfg(test)] #[path = "read_tests.rs"] mod tests;`')
+
+if re.search(r"\bmod\s+tests\s*\{", r_masked):
+    errors.append("src/fs_ops/read.rs must not contain inline `mod tests {` after extraction")
+
+# 3. Active fs_read and read_single_file invariants in src/fs_ops/read.rs
+fs_read_fns = extract_active_root_fns(r_masked, r_clean, r"\bpub\s+async\s+fn\s+fs_read\s*\(")
+if len(fs_read_fns) != 1:
+    errors.append("src/fs_ops/read.rs missing active root-level `pub async fn fs_read(`")
+
+rsf_fns = extract_active_root_fns(r_masked, r_clean, r"\bfn\s+read_single_file\s*\(")
+if len(rsf_fns) != 1:
+    errors.append("src/fs_ops/read.rs missing active root-level `fn read_single_file(`")
+else:
+    rsf_m, _ = rsf_fns[0]
+    rsf_norm = re.sub(r"\s+", "", rsf_m)
+    for needle, desc in [
+        ("meta.is_dir()", "directory rejection (`meta.is_dir()`)"),
+        ("rich::read_image_file(", "rich image delegation"),
+        ("rich::read_pdf_file(", "rich PDF delegation"),
+        ("rich::read_office_file(", "rich Office delegation"),
+        ("start.saturating_add(limit)", "overflow-safe `start.saturating_add(limit)`"),
+    ]:
+        if needle not in rsf_norm:
+            errors.append(f"src/fs_ops/read.rs read_single_file missing {desc}")
+    if re.search(r"\bstart\s*\+\s*limit\b", rsf_m):
+        errors.append("src/fs_ops/read.rs read_single_file must not use unchecked `start + limit`")
+
+# 4. Zero unbounded fs::read / read_to_string / aliased imports across read.rs and read_rich.rs
+for rel in ("src/fs_ops/read.rs", "src/fs_ops/read_rich.rs"):
+    m_src = masked_map[rel]
+    if re.search(r"\bfs::read(?:_to_string)?\s*(?:\(|::)", m_src) or re.search(
+        r"\buse\s+(?:std::)?fs::read(?:_to_string)?\b", m_src
+    ):
+        errors.append(f"{rel} must not use unbounded `fs::read` / `fs::read_to_string`")
+
+def extract_rust_raw_strings(clean_src: str) -> list[str]:
+    out_s: list[str] = []
+    i = 0
+    n = len(clean_src)
+    while i < n:
+        if clean_src[i] == "r" and (i == 0 or not (clean_src[i - 1].isalnum() or clean_src[i - 1] == "_")):
+            j = i + 1
+            hashes = 0
+            while j < n and clean_src[j] == "#":
+                hashes += 1
+                j += 1
+            if hashes > 0 and j < n and clean_src[j] == '"':
+                j += 1
+                closing = '"' + ("#" * hashes)
+                end_pos = clean_src.find(closing, j)
+                if end_pos != -1:
+                    out_s.append(clean_src[j:end_pos])
+                    i = end_pos + len(closing)
+                    continue
+        i += 1
+    return out_s
+
+def strip_py_comments(py_src: str) -> str:
+    out_p: list[str] = []
+    i = 0
+    n = len(py_src)
+    while i < n:
+        ch = py_src[i]
+        if ch in ("'", '"'):
+            q = py_src[i : i + 3] if py_src[i : i + 3] in ("'''", '"""') else ch
+            out_p.append(q)
+            i += len(q)
+            while i < n:
+                if py_src[i] == "\\" and i + 1 < n:
+                    out_p.append(py_src[i : i + 2])
+                    i += 2
+                elif py_src[i : i + len(q)] == q:
+                    out_p.append(q)
+                    i += len(q)
+                    break
+                else:
+                    out_p.append(py_src[i])
+                    i += 1
+            continue
+        if ch == "#":
+            while i < n and py_src[i] != "\n":
+                i += 1
+            continue
+        out_p.append(ch)
+        i += 1
+    return "".join(out_p)
+
+# 5. Active bounded/isolated rich-format helpers in src/fs_ops/read_rich.rs
+img_fns = extract_active_root_fns(rr_masked, rr_clean, r"\bpub\s*\(\s*super\s*\)\s+fn\s+read_image_file\s*\(")
+if len(img_fns) != 1 or "read_image_file_bounded(path,ext,MAX_IMAGE_BYTES)" not in re.sub(r"\s+", "", img_fns[0][0]):
+    errors.append("src/fs_ops/read_rich.rs read_image_file must delegate to read_image_file_bounded(..., MAX_IMAGE_BYTES)")
+
+img_b_fns = extract_active_root_fns(rr_masked, rr_clean, r"\bpub\s*\(\s*super\s*\)\s+fn\s+read_image_file_bounded\s*\(")
+if len(img_b_fns) != 1 or ".take(max_bytes.saturating_add(1)).read_to_end(" not in re.sub(r"\s+", "", img_b_fns[0][0]):
+    errors.append("src/fs_ops/read_rich.rs read_image_file_bounded must enforce `.take(max_bytes.saturating_add(1)).read_to_end(`")
+
+pdf_fns = extract_active_root_fns(rr_masked, rr_clean, r"\bpub\s*\(\s*super\s*\)\s+fn\s+read_pdf_file\s*\(")
+if len(pdf_fns) != 1:
+    errors.append("src/fs_ops/read_rich.rs missing active `read_pdf_file`")
+else:
+    pdf_norm = re.sub(r"\s+", "", pdf_fns[0][0])
+    if "safe_cli_path(path)" not in pdf_norm or "paginate_extracted_text(" not in pdf_norm:
+        errors.append("src/fs_ops/read_rich.rs read_pdf_file must call safe_cli_path(path) and paginate_extracted_text(")
+
+off_fns = extract_active_root_fns(rr_masked, rr_clean, r"\bpub\s*\(\s*super\s*\)\s+fn\s+read_office_file\s*\(")
+if len(off_fns) != 1:
+    errors.append("src/fs_ops/read_rich.rs missing active `read_office_file`")
+else:
+    off_norm = re.sub(r"\s+", "", off_fns[0][0])
+    if "extract_office_text_bounded(path,ext,MAX_OFFICE_XML_BYTES)" not in off_norm or "paginate_extracted_text(" not in off_norm:
+        errors.append("src/fs_ops/read_rich.rs read_office_file must call extract_office_text_bounded(..., MAX_OFFICE_XML_BYTES) and paginate_extracted_text(")
+
+ext_fns = extract_active_root_fns(rr_masked, rr_clean, r"\bpub\s*\(\s*super\s*\)\s+fn\s+extract_office_text_bounded\s*\(")
+if len(ext_fns) != 1:
+    errors.append("src/fs_ops/read_rich.rs missing active `extract_office_text_bounded`")
+else:
+    ext_m, ext_c = ext_fns[0]
+    # Verify actual Command::new(py) -> cmd.arg("-I").arg("-c").arg(py_script) chain on masked spans
+    m_chain = re.search(
+        r"\blet\s+mut\s+(\w+)\s*=\s*Command::new\s*\(\s*py\s*\)\s*;.*?\b\1\s*\.arg\s*\(([^)]*)\)\s*\.arg\s*\(([^)]*)\)\s*\.arg\s*\(\s*py_script\s*\)",
+        ext_m,
+        re.S,
+    )
+    if not m_chain:
+        errors.append('src/fs_ops/read_rich.rs extract_office_text_bounded missing `Command::new(py)` -> `.arg("-I").arg("-c").arg(py_script)` chain')
+    else:
+        arg1_c = ext_c[m_chain.start(2) : m_chain.end(2)].strip()
+        arg2_c = ext_c[m_chain.start(3) : m_chain.end(3)].strip()
+        if arg1_c != '"-I"' or arg2_c != '"-c"':
+            errors.append(
+                f'src/fs_ops/read_rich.rs extract_office_text_bounded Command chain must pass `"-I"` then `"-c"` before `py_script` (got {arg1_c!r}, {arg2_c!r})'
+            )
+
+    py_scripts = extract_rust_raw_strings(ext_c)
+    if len(py_scripts) != 2:
+        errors.append(f"src/fs_ops/read_rich.rs extract_office_text_bounded must embed exactly 2 raw Python scripts (docx + xlsx, got {len(py_scripts)})")
+    else:
+        docx_py, xlsx_py = (strip_py_comments(s) for s in py_scripts)
+        for label, py_body in (("docx", docx_py), ("xlsx", xlsx_py)):
+            py_norm = re.sub(r"\s+", "", py_body)
+            if "sys.stdout.reconfigure(encoding='utf-8',errors='replace')" not in py_norm:
+                errors.append(f"src/fs_ops/read_rich.rs {label} script missing UTF-8 stdout reconfigure for Windows `-I`")
+            if "defread_capped(" not in py_norm or "f.read(budget+1)" not in py_norm:
+                errors.append(f"src/fs_ops/read_rich.rs {label} script missing `def read_capped` with `f.read(budget + 1)`")
+            if "b'<!doctype'inlow" not in py_norm or "b'<!entity'inlow" not in py_norm:
+                errors.append(f"src/fs_ops/read_rich.rs {label} script missing DTD/entity rejection in `read_capped`")
+            if re.search(r"\.\s*read\b(?!\s*\(\s*budget\s*\+\s*1\s*\))", py_body):
+                errors.append(f"src/fs_ops/read_rich.rs {label} script contains unbudgeted or aliased `.read` call")
+        if "read_capped(z,'word/document.xml',max_bytes)" not in re.sub(r"\s+", "", docx_py):
+            errors.append("src/fs_ops/read_rich.rs docx script must read `word/document.xml` via `read_capped`")
+        xlsx_norm = re.sub(r"\s+", "", xlsx_py)
+        if "read_capped(z,'xl/sharedStrings.xml')" not in xlsx_norm or "read_capped(z,sh)" not in xlsx_norm:
+            errors.append("src/fs_ops/read_rich.rs xlsx script must read `xl/sharedStrings.xml` and sheets via `read_capped`")
+
+# 6. Zero unsafe code across all three files
+for rel, m_src in masked_map.items():
+    if re.search(r"\bunsafe\b", m_src):
+        errors.append(f"{rel} must not contain `unsafe`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"read.rs {locs['src/fs_ops/read.rs']}/500L + "
+    f"read_rich.rs {locs['src/fs_ops/read_rich.rs']}/260L + "
+    f"read_tests.rs {locs['src/fs_ops/read_tests.rs']}/400L, zero unsafe"
+)
+PY
+)"; then
+  pass "170/170: fs_read Rich-Format Split, Bounded Image/Office Reads & Python -I Isolation ($FS_READ_170_OUT)"
+else
+  fail "170/170: fs_read Rich-Format Split, Bounded Image/Office Reads & Python -I Isolation check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 170 guardrails PASSED."
 
