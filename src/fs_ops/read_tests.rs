@@ -80,70 +80,39 @@ async fn fs_read_rejects_invalid_parameter_types_and_paths() {
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("sample.txt");
     fs::write(&file, "hello\nworld\n").unwrap();
+    let p = file.to_string_lossy().into_owned();
     let client = reqwest::Client::new();
 
-    for (case, args, expect) in [
+    for (args, expect) in [
         (
-            "non-int offset",
-            json!({"path": file.to_string_lossy(), "offset": "5"}),
+            json!({"path": p, "offset": "5"}),
             "'offset' must be an integer",
         ),
         (
-            "negative limit",
-            json!({"path": file.to_string_lossy(), "limit": -1}),
+            json!({"path": p, "limit": -1}),
             "'limit' must be a non-negative integer",
         ),
         (
-            "non-int max_chars",
-            json!({"path": file.to_string_lossy(), "max_chars": "100"}),
+            json!({"path": p, "max_chars": "100"}),
             "'max_chars' must be a non-negative integer",
         ),
+        (json!({"path": p, "mode": 123}), "'mode' must be a string"),
+        (json!({"url": 123}), "'url' must be a string"),
+        (json!({"url": "   "}), "'url' must be a non-empty string"),
+        (json!({"paths": p}), "'paths' must be an array"),
+        (json!({"paths": []}), "'paths' array must not be empty"),
         (
-            "non-string mode",
-            json!({"path": file.to_string_lossy(), "mode": 123}),
-            "'mode' must be a string",
-        ),
-        (
-            "non-string url",
-            json!({"url": 123}),
-            "'url' must be a string",
-        ),
-        (
-            "blank url",
-            json!({"url": "   "}),
-            "'url' must be a non-empty string",
-        ),
-        (
-            "non-array paths",
-            json!({"paths": file.to_string_lossy()}),
-            "'paths' must be an array",
-        ),
-        (
-            "empty paths array",
-            json!({"paths": []}),
-            "'paths' array must not be empty",
-        ),
-        (
-            "non-string paths element",
-            json!({"paths": [file.to_string_lossy(), 42]}),
+            json!({"paths": [p, 42]}),
             "'paths[1]' must be a non-empty string",
         ),
         (
-            "blank paths element",
             json!({"paths": ["   "]}),
             "'paths[0]' must be a non-empty string",
         ),
-        (
-            "blank path",
-            json!({"path": "   "}),
-            "'path' must be a non-empty string",
-        ),
+        (json!({"path": "   "}), "'path' must be a non-empty string"),
     ] {
-        let err = fs_read(&args, &client)
-            .await
-            .expect_err(&format!("expected error for {case}"))
-            .to_string();
-        assert!(err.contains(expect), "{case}: got {err}");
+        let err = fs_read(&args, &client).await.unwrap_err().to_string();
+        assert!(err.contains(expect), "{args}: got {err}");
     }
 
     // Trimmed mode and explicit null optional fields must succeed
@@ -370,4 +339,47 @@ fn paginate_extracted_text_handles_bounds_and_truncation() {
     let trunc = paginate_extracted_text(p, "pdf_text", text, 0, 4, 3);
     assert_eq!(trunc["truncated"], json!(true));
     assert_eq!(trunc["content"], json!("a\nb"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fs_read_rejects_fifo_without_blocking_and_allows_regular_symlink() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("mini_mcpd_rd_fifo_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let (fifo, img_fifo, pdf_fifo) = (dir.join("p.txt"), dir.join("p.png"), dir.join("p.pdf"));
+    for p in [&fifo, &img_fifo, &pdf_fifo] {
+        assert!(std::process::Command::new("mkfifo")
+            .arg(p)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let (reg, link_reg, link_fifo) = (dir.join("r.txt"), dir.join("lr.txt"), dir.join("lf.txt"));
+    fs::write(&reg, "ok\n").unwrap();
+    symlink(&reg, &link_reg).unwrap();
+    symlink(&fifo, &link_fifo).unwrap();
+    let dev_null = std::path::PathBuf::from("/dev/null");
+    let client = reqwest::Client::new();
+    for p in [&fifo, &img_fifo, &pdf_fifo, &link_fifo, &dev_null] {
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            fs_read(&json!({"path": p.to_string_lossy()}), &client),
+        )
+        .await
+        .expect("fs_read hung on FIFO");
+        assert!(res
+            .expect_err("expected FIFO err")
+            .to_string()
+            .contains("non-regular file"));
+    }
+    assert!(read_image_file_bounded(&img_fifo, "png", 64)
+        .unwrap_err()
+        .to_string()
+        .contains("non-regular file"));
+    let ok = fs_read(&json!({"path": link_reg.to_string_lossy()}), &client)
+        .await
+        .unwrap();
+    assert_eq!(ok["content"], json!("ok"));
+    let _ = fs::remove_dir_all(&dir);
 }

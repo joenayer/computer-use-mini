@@ -16540,8 +16540,236 @@ else
   fail "173/173: Fail-Closed fs_write (append O_NOFOLLOW/O_NONBLOCK, atomic_write & EXDEV Move Guard) check failed"
 fi
 
+# 174. Fail-Closed fs_read: Non-Blocking Regular-File Guard for Plain, Image, PDF & Office Reads
+if FS_READ_174_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+errors = []
+
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if c == "b" and i + 1 < n and src[i + 1] == '"':
+            i += 2
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('b""')
+            continue
+        if (c == "r" or (c == "b" and i + 1 < n and src[i + 1] == "r")) and (
+            i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+        ):
+            j = i + (2 if c == "b" else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1; j += 1
+            if j < n and src[j] == '"':
+                j += 1
+                end_tok = '"' + "#" * hashes
+                k = src.find(end_tok, j)
+                if k == -1:
+                    break
+                out.append("\n" * src[j:k].count("\n"))
+                out.append('""')
+                i = k + len(end_tok)
+                continue
+        if c == "'" and i + 1 < n:
+            if src[i + 1] == "\\":
+                j = i + 2
+                if j < n:
+                    j += 1  # consume escaped char (handles '\'' and '\\')
+                while j < n and src[j] != "'" and src[j] != "\n":
+                    j += 1
+                if j < n and src[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append("''")
+                i += 3
+                continue
+        if c == '"':
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2; continue
+                if src[i] == '"':
+                    i += 1; break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append('""')
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+def normalize_raw_idents(src: str) -> str:
+    return re.sub(r"\br#([A-Za-z_][A-Za-z0-9_]*)", r"\1", src)
+
+def strip_cfg_test_mods(src: str) -> str:
+    out, pos = [], 0
+    pat = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
+    for m in pat.finditer(src):
+        if m.start() < pos:
+            continue
+        out.append(src[pos : m.start()])
+        depth, idx = 0, m.end() - 1
+        while idx < len(src):
+            if src[idx] == "{":
+                depth += 1
+            elif src[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    idx += 1
+                    break
+            idx += 1
+        pos = idx
+    out.append(src[pos:])
+    return "".join(out)
+
+def extract_fn_body(src: str, fn_name: str) -> str:
+    m = re.search(rf"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{fn_name}\b[^{{]*\{{", src)
+    if not m:
+        return ""
+    start = m.end() - 1
+    depth = 0
+    for idx in range(start, len(src)):
+        if src[idx] == "{":
+            depth += 1
+        elif src[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    return ""
+
+read_raw = pathlib.Path("src/fs_ops/read.rs").read_text(encoding="utf-8")
+read_clean = normalize_raw_idents(strip_rust_comments_and_strings(read_raw))
+read_prod = strip_cfg_test_mods(read_clean)
+
+rich_raw = pathlib.Path("src/fs_ops/read_rich.rs").read_text(encoding="utf-8")
+rich_clean = normalize_raw_idents(strip_rust_comments_and_strings(rich_raw))
+rich_prod = strip_cfg_test_mods(rich_clean)
+
+for rel, prod in (("src/fs_ops/read.rs", read_prod), ("src/fs_ops/read_rich.rs", rich_prod)):
+    for alias_pat, desc in (
+        (r"\buse\s+(?:std::)?fs\s+as\b", "`use std::fs as ...` aliasing"),
+        (r"\buse\s+std::\{[^}]*\bfs\s+as\b", "`use std::{..., fs as ...}` aliasing"),
+        (r"\buse\s+(?:std::)?fs::\{[^}]*\bas\b", "`use std::fs::{... as ...}` aliasing"),
+        (r"\buse\s+(?:std::)?fs::[A-Za-z_][A-Za-z0-9_]*\s+as\b", "`use std::fs::X as Y` aliasing"),
+        (r"\buse\s+(?:std::)?fs::(?:metadata|OpenOptions|File|read|read_to_string)\b", "direct `std::fs::*` helper import"),
+        (r"\btokio::fs\b", "`tokio::fs` bypass"),
+    ):
+        if re.search(alias_pat, prod):
+            errors.append(f"{rel} contains forbidden {desc}")
+
+# 1. Platform UNIX_READ_NONBLOCK_FLAGS constants + unsupported-Unix compile_error!
+read_norm = re.sub(r"\s+", "", read_prod)
+for needle, desc in (
+    ("constUNIX_READ_NONBLOCK_FLAGS:i32=0x0100_0000|0x0004;", "macOS UNIX_READ_NONBLOCK_FLAGS (O_CLOEXEC | O_NONBLOCK)"),
+    ("constUNIX_READ_NONBLOCK_FLAGS:i32=0x80000|0x0800;", "Linux UNIX_READ_NONBLOCK_FLAGS (O_CLOEXEC | O_NONBLOCK)"),
+    ("compile_error!(", "unsupported-Unix compile_error!"),
+):
+    if needle not in read_norm:
+        errors.append(f"src/fs_ops/read.rs missing `{desc}`")
+
+# 2. open_regular_file_nonblocking invariants
+op_body = extract_fn_body(read_prod, "open_regular_file_nonblocking")
+if not op_body:
+    errors.append("src/fs_ops/read.rs missing `fn open_regular_file_nonblocking`")
+else:
+    op_norm = re.sub(r"\s+", "", op_body)
+    for needle, desc in (
+        ("OpenOptions::new()", "OpenOptions::new()"),
+        (".read(true)", ".read(true)"),
+        ("custom_flags(UNIX_READ_NONBLOCK_FLAGS)", "custom_flags(UNIX_READ_NONBLOCK_FLAGS)"),
+        ("file.metadata()", "file.metadata() fstat check"),
+        ("meta.is_dir()", "meta.is_dir() directory check"),
+        ("!meta.is_file()", "!meta.is_file() non-regular rejection"),
+    ):
+        if needle not in op_norm:
+            errors.append(f"open_regular_file_nonblocking missing `{desc}`")
+
+# 3. read_single_file must delegate to open_regular_file_nonblocking with zero raw fs::metadata/File::open
+rsf_body = extract_fn_body(read_prod, "read_single_file")
+if not rsf_body:
+    errors.append("src/fs_ops/read.rs missing `fn read_single_file`")
+else:
+    rsf_norm = re.sub(r"\s+", "", rsf_body)
+    if "open_regular_file_nonblocking(&path)" not in rsf_norm:
+        errors.append("read_single_file must open target via `open_regular_file_nonblocking(&path)`")
+    for banned_pat, desc in (
+        (r"\b(?:fs::)?metadata\s*\(", "raw fs::metadata(...)"),
+        (r"\bFile::(?:open|options)\b", "raw File::open/options"),
+        (r"\bOpenOptions\b", "raw OpenOptions"),
+        (r"\bfs::read(?:_to_string)?\s*\(", "raw fs::read/read_to_string"),
+    ):
+        if re.search(banned_pat, rsf_body):
+            errors.append(f"read_single_file contains forbidden `{desc}`")
+
+# 4. read_rich.rs read_image_file_bounded must delegate to super::open_regular_file_nonblocking
+img_body = extract_fn_body(rich_prod, "read_image_file_bounded")
+if not img_body:
+    errors.append("src/fs_ops/read_rich.rs missing `fn read_image_file_bounded`")
+else:
+    img_norm = re.sub(r"\s+", "", img_body)
+    if "super::open_regular_file_nonblocking(path)" not in img_norm:
+        errors.append("read_image_file_bounded must open target via `super::open_regular_file_nonblocking(path)`")
+    for banned_pat, desc in (
+        (r"\bFile::(?:open|options)\b", "raw File::open/options"),
+        (r"\bOpenOptions\b", "raw OpenOptions"),
+        (r"\b(?:fs::)?metadata\s*\(", "raw fs::metadata(...)"),
+        (r"\bfs::read(?:_to_string)?\s*\(", "raw fs::read/read_to_string"),
+    ):
+        if re.search(banned_pat, img_body):
+            errors.append(f"read_image_file_bounded contains forbidden `{desc}`")
+
+# 5. Non-ignored TDD test in src/fs_ops/read_tests.rs
+tests_raw = pathlib.Path("src/fs_ops/read_tests.rs").read_text(encoding="utf-8")
+tests_clean = normalize_raw_idents(strip_rust_comments_and_strings(tests_raw))
+test_fn = "fs_read_rejects_fifo_without_blocking_and_allows_regular_symlink"
+m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", tests_clean)
+attrs = m.group(1) if m else ""
+if not m or "#[tokio::test]" not in attrs or re.search(r"#\[\s*(?:ignore\b|cfg_attr\([^]]*\bignore\b)", attrs):
+    errors.append(f"src/fs_ops/read_tests.rs missing non-ignored `#[tokio::test]` for `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("open_regular_file_nonblocking (O_CLOEXEC|O_NONBLOCK + fstat) wired across read.rs & read_rich.rs + FIFO/device TDD verified")
+PY
+)"; then
+  pass "174/174: Fail-Closed fs_read (Non-Blocking Regular-File Guard for Plain, Image, PDF & Office Reads) ($FS_READ_174_OUT)"
+else
+  fail "174/174: Fail-Closed fs_read (Non-Blocking Regular-File Guard for Plain, Image, PDF & Office Reads) check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 173 guardrails PASSED."
+echo "All 174 guardrails PASSED."

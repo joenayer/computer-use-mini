@@ -20,6 +20,66 @@ const MAX_BATCH_PATHS: usize = 32;
 const MAX_URL_BYTES: usize = 5 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
+#[cfg(target_os = "macos")]
+const UNIX_READ_NONBLOCK_FLAGS: i32 = 0x0100_0000 | 0x0004; // O_CLOEXEC | O_NONBLOCK
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+))]
+const UNIX_READ_NONBLOCK_FLAGS: i32 = 0x80000 | 0x0800; // O_CLOEXEC | O_NONBLOCK
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+        )
+    ))
+))]
+compile_error!("UNIX_READ_NONBLOCK_FLAGS must be defined for this Unix target");
+
+/// Open a read target non-blocking on Unix (`O_CLOEXEC | O_NONBLOCK`) so FIFOs/devices
+/// cannot hang the blocking worker thread, and verify via the open handle (`fstat`) that
+/// it is a regular file (allowing symlinks that resolve to regular files).
+pub(super) fn open_regular_file_nonblocking(
+    path: &std::path::Path,
+) -> Result<(fs::File, fs::Metadata)> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(UNIX_READ_NONBLOCK_FLAGS);
+    }
+    let file = opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow!("file not found: {}", path.display())
+        } else if path.is_dir() {
+            anyhow!(
+                "path is a directory (use fs_list instead): {}",
+                path.display()
+            )
+        } else {
+            e.into()
+        }
+    })?;
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(anyhow!(
+            "path is a directory (use fs_list instead): {}",
+            path.display()
+        ));
+    }
+    if !meta.is_file() {
+        return Err(anyhow!(
+            "refusing to read non-regular file (FIFO/device/socket): {}",
+            path.display()
+        ));
+    }
+    Ok((file, meta))
+}
+
 /// Read a single `\n`-delimited line capped at `MAX_LINE_BYTES` to prevent single-line OOM
 /// on multi-GB minified files, draining any overflow bytes up to the next newline.
 fn read_line_bounded<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> std::io::Result<usize> {
@@ -85,13 +145,7 @@ fn read_single_file(
     mode: &str,
 ) -> Result<Value> {
     let path = expand_path(path_str);
-    let meta = fs::metadata(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            anyhow!("file not found: {}", path.display())
-        } else {
-            e.into()
-        }
-    })?;
+    let (mut file, meta) = open_regular_file_nonblocking(&path)?;
     if meta.is_dir() {
         return Err(anyhow!(
             "path is a directory (use fs_list instead): {}",
@@ -106,16 +160,18 @@ fn read_single_file(
         .to_lowercase();
 
     if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        drop(file);
         return rich::read_image_file(&path, &ext);
     }
     if ext == "pdf" {
+        drop(file);
         return rich::read_pdf_file(&path, offset, limit, max_chars);
     }
     if matches!(ext.as_str(), "docx" | "xlsx") {
+        drop(file);
         return rich::read_office_file(&path, &ext, offset, limit, max_chars);
     }
 
-    let mut file = fs::File::open(&path)?;
     let mut probe = [0u8; 8192];
     let probe_len = file.read(&mut probe)?;
     if probe[..probe_len].contains(&0) {
