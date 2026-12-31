@@ -13385,9 +13385,456 @@ else
   fail "166/166: Updater Apply Modular Split (Windows + Unix) check failed"
 fi
 
+# 167. Guardrail #167: Handoff Modular Split & Desktop Notification Hardening
+# Prevents `src/handoff.rs` from re-growing into a monolith by enforcing module
+# boundaries and LOC ceilings across `handoff.rs`, `handoff_notify.rs`, and
+# `handoff_tests.rs`, preserving the public HandoffHub / Confirm Gate surface,
+# Linux `notify-send --` option-injection separation, macOS AppleScript
+# control-character/quote escaping, and zero `unsafe`.
+if HANDOFF_SPLIT_167_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+caps = [
+    ("src/handoff.rs", 620),
+    ("src/handoff_notify.rs", 120),
+    ("src/handoff_tests.rs", 300),
+]
+
+sources = {}
+locs = {}
+errors = []
+for rel, cap in caps:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        errors.append(f"missing {rel}")
+        continue
+    text = p.read_text(encoding="utf-8")
+    sources[rel] = text
+    loc = len(text.splitlines())
+    locs[rel] = loc
+    if loc > cap:
+        errors.append(f"{rel} is {loc}L > {cap}L cap")
+
+if len(sources) != len(caps):
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+CHAR_LIT_RE = re.compile(
+    r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|['\"\\nrt0])|[^'\\\n])'"
+)
+
+def strip_rust_comments(text: str, mask_strings: bool = False) -> str:
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if not prev_is_ident and ch == "b" and i + 1 < n and text[i + 1] == "'":
+            m = CHAR_LIT_RE.match(text, i + 1)
+            if m:
+                seg = text[i : m.end()]
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if ch == "'":
+            m = CHAR_LIT_RE.match(text, i)
+            if m:
+                seg = m.group(0)
+                i = m.end()
+                out.append(" " * len(seg) if mask_strings else seg)
+                continue
+        if not prev_is_ident and (
+            ch == "r" or (ch in ("b", "c") and i + 1 < n and text[i + 1] == "r")
+        ):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            hashes = 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                j += 1
+                end_seq = '"' + ("#" * hashes)
+                end_idx = text.find(end_seq, j)
+                if end_idx == -1:
+                    raw_seg = text[start:]
+                    i = n
+                else:
+                    raw_seg = text[start : end_idx + len(end_seq)]
+                    i = end_idx + len(end_seq)
+                if mask_strings:
+                    out.append("".join("\n" if c == "\n" else " " for c in raw_seg))
+                else:
+                    out.append(raw_seg)
+                continue
+        if ch == '"' or (not prev_is_ident and ch in ("b", "c") and i + 1 < n and text[i + 1] == '"'):
+            start = i
+            j = i + (2 if ch in ("b", "c") else 1)
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif text[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            seg = text[start:j]
+            i = j
+            if mask_strings:
+                out.append("".join("\n" if c == "\n" else " " for c in seg))
+            else:
+                out.append(seg)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+def extract_cfg_exprs(attr_block: str) -> list:
+    exprs = []
+    for m in re.finditer(r"#\[\s*cfg\s*\(", attr_block):
+        start = m.end()
+        depth = 1
+        i = start
+        n = len(attr_block)
+        in_str = False
+        while i < n and depth > 0:
+            c = attr_block[i]
+            if in_str:
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == '"':
+                    in_str = False
+            else:
+                if c == '"':
+                    in_str = True
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        exprs.append(attr_block[start:i])
+                        break
+            i += 1
+    return exprs
+
+def _split_top_level_commas(s: str) -> list:
+    parts = []
+    buf = []
+    depth = 0
+    in_str = False
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if in_str:
+            buf.append(c)
+            if c == "\\" and i + 1 < n:
+                buf.append(s[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+        else:
+            if c == '"':
+                in_str = True
+                buf.append(c)
+            elif c == "(":
+                depth += 1
+                buf.append(c)
+            elif c == ")":
+                if depth > 0:
+                    depth -= 1
+                buf.append(c)
+            elif c == "," and depth == 0:
+                item = "".join(buf).strip()
+                if item:
+                    parts.append(item)
+                buf = []
+                i += 1
+                continue
+            else:
+                buf.append(c)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+def _eval_cfg(expr: str, non_test_mode: bool = False):
+    e = expr.strip()
+    if not e:
+        return None
+    if e == "false":
+        return False
+    if e == "true":
+        return True
+    if non_test_mode and e == "test":
+        return False
+    m = re.match(r"^(all|any|not)\s*\((.*)\)\s*$", e, re.S)
+    if m:
+        op = m.group(1)
+        args = _split_top_level_commas(m.group(2))
+        if op == "not":
+            if len(args) != 1:
+                return None
+            v = _eval_cfg(args[0], non_test_mode)
+            return None if v is None else (not v)
+        if op == "any":
+            if not args:
+                return False
+            vals = [_eval_cfg(a, non_test_mode) for a in args]
+            if any(v is True for v in vals):
+                return True
+            if all(v is False for v in vals):
+                return False
+            return None
+        if op == "all":
+            if not args:
+                return True
+            vals = [_eval_cfg(a, non_test_mode) for a in args]
+            if any(v is False for v in vals):
+                return False
+            # Detect contradictory target_os = "..." or X + not(X) inside all(...)
+            os_vals = set()
+            pos_atoms = set()
+            neg_atoms = set()
+            for a in args:
+                a_norm = re.sub(r"\s+", "", a)
+                om = re.match(r'^target_os="([^"]+)"$', a_norm)
+                if om:
+                    os_vals.add(om.group(1))
+                nm = re.match(r"^not\((.+)\)$", a_norm)
+                if nm:
+                    neg_atoms.add(nm.group(1))
+                else:
+                    pos_atoms.add(a_norm)
+            if len(os_vals) > 1 or (pos_atoms & neg_atoms):
+                return False
+            if all(v is True for v in vals):
+                return True
+            return None
+    return None
+
+def has_disabling_cfg(attr_block: str, disallow_test: bool = False) -> bool:
+    for expr in extract_cfg_exprs(attr_block):
+        if _eval_cfg(expr, non_test_mode=disallow_test) is False:
+            return True
+    return False
+
+def preceding_attrs(masked_src: str, clean_src: str, pos: int) -> str:
+    end = pos
+    cur = pos
+    while cur > 0:
+        i = cur - 1
+        while i >= 0 and masked_src[i].isspace():
+            i -= 1
+        if i < 0 or masked_src[i] != "]":
+            break
+        depth = 1
+        i -= 1
+        while i >= 0 and depth > 0:
+            if masked_src[i] == "]":
+                depth += 1
+            elif masked_src[i] == "[":
+                depth -= 1
+            i -= 1
+        if depth != 0 or i < 0 or masked_src[i] != "#":
+            break
+        cur = i
+    return clean_src[cur:end]
+
+def brace_depth_at(masked_src: str, pos: int) -> int:
+    prefix = masked_src[:pos]
+    return prefix.count("{") - prefix.count("}")
+
+def extract_active_fn_bodies(masked_src: str, clean_src: str, fn_pat: str) -> list:
+    bodies = []
+    for m in re.finditer(fn_pat, masked_src):
+        attrs = preceding_attrs(masked_src, clean_src, m.start())
+        if has_disabling_cfg(attrs, disallow_test=False):
+            continue
+        brace_start = -1
+        p_depth = 0
+        for idx in range(m.end(), len(masked_src)):
+            c = masked_src[idx]
+            if c == "(":
+                p_depth += 1
+            elif c == ")":
+                if p_depth > 0:
+                    p_depth -= 1
+            elif c == "{" and p_depth == 0:
+                brace_start = idx
+                break
+            elif c == ";" and p_depth == 0:
+                break
+        if brace_start == -1:
+            continue
+        depth = 0
+        for idx in range(brace_start, len(masked_src)):
+            c = masked_src[idx]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    bodies.append((brace_start, idx + 1, masked_src[brace_start : idx + 1]))
+                    break
+    return bodies
+
+clean_map = {rel: strip_rust_comments(src, mask_strings=False) for rel, src in sources.items()}
+masked_map = {rel: strip_rust_comments(src, mask_strings=True) for rel, src in sources.items()}
+for rel in sources:
+    assert len(clean_map[rel]) == len(masked_map[rel]), f"{rel} tokenizer length invariant violated"
+
+handoff_clean = clean_map["src/handoff.rs"]
+handoff_masked = masked_map["src/handoff.rs"]
+notify_clean = clean_map["src/handoff_notify.rs"]
+notify_masked = masked_map["src/handoff_notify.rs"]
+
+# 1. Active root-level module wiring in src/handoff.rs (rejects disabled cfg & #[cfg(test)] on mod notify)
+for mod_file, mod_name, disallow_test in (
+    ("handoff_notify.rs", "notify", True),
+    ("handoff_tests.rs", "tests", False),
+):
+    mod_decl_re = re.compile(rf"\bmod\s+{mod_name}\s*;")
+    path_attr_re = re.compile(rf'#\[\s*path\s*=\s*"{re.escape(mod_file)}"\s*\]')
+    valid_wiring = False
+    for m in mod_decl_re.finditer(handoff_masked):
+        if brace_depth_at(handoff_masked, m.start()) != 0:
+            continue
+        attrs_clean = preceding_attrs(handoff_masked, handoff_clean, m.start())
+        if path_attr_re.search(attrs_clean) and not has_disabling_cfg(attrs_clean, disallow_test=disallow_test):
+            valid_wiring = True
+            break
+    if not valid_wiring:
+        errors.append(
+            f'src/handoff.rs missing active root-level module wiring `#[path = "{mod_file}"] mod {mod_name};`'
+        )
+
+# 2. Prevent re-inlining notification logic, direct notify-send/osascript calls, or inline mod tests into src/handoff.rs
+for forbidden_pat, src_view, label in (
+    (r"\bfn\s+send_desktop_notification\b", handoff_masked, "fn send_desktop_notification"),
+    (r"\bfn\s+escape_applescript_string\b", handoff_masked, "fn escape_applescript_string"),
+    (r"\bfn\s+build_macos_notification_script\b", handoff_masked, "fn build_macos_notification_script"),
+    (r"\bmod\s+tests\s*\{", handoff_masked, "inline mod tests { ... }"),
+    (r'Command::new\s*\(\s*"notify-send"\s*\)', handoff_clean, 'Command::new("notify-send")'),
+    (r'Command::new\s*\(\s*"osascript"\s*\)', handoff_clean, 'Command::new("osascript")'),
+):
+    if re.search(forbidden_pat, src_view):
+        errors.append(f"src/handoff.rs must not re-inline `{label}`")
+
+# 3. Verify src/handoff_notify.rs symbols + Linux `--` option-injection separation + macOS AppleScript escaping
+esc_bodies = extract_active_fn_bodies(notify_masked, notify_clean, r"\bpub\(super\)\s+fn\s+escape_applescript_string\b")
+if len(esc_bodies) != 1:
+    errors.append("src/handoff_notify.rs escape_applescript_string must have 1 active definition")
+else:
+    e_start, e_end, e_masked = esc_bodies[0]
+    e_clean = notify_clean[e_start:e_end]
+    if not re.search(r"\.is_control\s*\(\s*\)", e_masked):
+        errors.append("src/handoff_notify.rs escape_applescript_string must strip control chars via .is_control()")
+    if not (re.search(r"'\\\\'", e_clean) and re.search(r'"\\\\\\\\"', e_clean)):
+        errors.append("src/handoff_notify.rs escape_applescript_string must escape backslashes")
+    if not (re.search(r"'\"'", e_clean) and re.search(r'"\\\\\\\""', e_clean)):
+        errors.append("src/handoff_notify.rs escape_applescript_string must escape double quotes")
+
+macos_bodies = extract_active_fn_bodies(notify_masked, notify_clean, r"\bpub\(super\)\s+fn\s+build_macos_notification_script\b")
+if len(macos_bodies) != 1 or len(re.findall(r"\bescape_applescript_string\s*\(", macos_bodies[0][2])) < 2:
+    errors.append("src/handoff_notify.rs build_macos_notification_script must have 1 active definition escaping both title and body via escape_applescript_string(...)")
+
+send_bodies = extract_active_fn_bodies(notify_masked, notify_clean, r"\bpub\(super\)\s+fn\s+send_desktop_notification\b")
+if len(send_bodies) != 1:
+    errors.append("src/handoff_notify.rs send_desktop_notification must have 1 active definition")
+else:
+    s_start, s_end, s_masked = send_bodies[0]
+    s_clean = notify_clean[s_start:s_end]
+    if has_disabling_cfg(s_clean, disallow_test=True):
+        errors.append("src/handoff_notify.rs send_desktop_notification must not contain disabling #[cfg(...)] blocks")
+    notify_cmd_matches = list(re.finditer(r'Command::new\s*\(\s*"notify-send"\s*\)', s_clean))
+    if not notify_cmd_matches:
+        errors.append('src/handoff_notify.rs send_desktop_notification must invoke Command::new("notify-send")')
+    for idx_m, nm in enumerate(notify_cmd_matches):
+        seg_end = notify_cmd_matches[idx_m + 1].start() if idx_m + 1 < len(notify_cmd_matches) else len(s_clean)
+        stmt_end = s_clean.find(";", nm.end(), seg_end)
+        call_seg = s_clean[nm.start() : (stmt_end if stmt_end != -1 else seg_end)]
+        if not re.search(r'\.args\s*\(\s*\[\s*"--app-name=computer-use-mini"\s*,\s*"--"\s*,', call_seg):
+            errors.append('src/handoff_notify.rs every notify-send call must pass "--" end-of-options separator')
+    if not re.search(r"\bbuild_macos_notification_script\s*\(", s_masked):
+        errors.append("src/handoff_notify.rs send_desktop_notification must invoke build_macos_notification_script(...)")
+
+# 4. Verify active public HandoffHub / Confirm Gate surface in src/handoff.rs
+for pat, label, disallow_test in (
+    (r"\bpub\s+const\s+DEFAULT_HANDOFF_TIMEOUT_MS\b", "pub const DEFAULT_HANDOFF_TIMEOUT_MS", True),
+    (r"\bpub\s+struct\s+PendingHandoffView\b", "pub struct PendingHandoffView", True),
+    (r"\bpub\s+enum\s+ResolveResult\b", "pub enum ResolveResult", True),
+    (r"\bpub\s+struct\s+HandoffResolution\b", "pub struct HandoffResolution", True),
+    (r"\bpub\s+struct\s+HandoffRequest\b", "pub struct HandoffRequest", True),
+    (r"\bpub\s+struct\s+HandoffHub\b", "pub struct HandoffHub", True),
+    (r"\bpub\s+struct\s+HandoffOutcome\b", "pub struct HandoffOutcome", True),
+    (r"\bpub\s+fn\s+clamp_timeout_ms\b", "pub fn clamp_timeout_ms", True),
+    (r"\bpub\s+fn\s+list_pending\b", "pub fn list_pending", True),
+    (r"\bpub\s+fn\s+has_pending_confirm_gate\b", "pub fn has_pending_confirm_gate", True),
+    (r"\bpub\s+fn\s+resolve\b", "pub fn resolve", True),
+    (r"\bpub\s+fn\s+resolve_with_attestation\b", "pub fn resolve_with_attestation", True),
+    (r"\bpub\s+async\s+fn\s+request_with_bridge\b", "pub async fn request_with_bridge", True),
+    (r"\bpub\s+async\s+fn\s+request\b", "pub async fn request", False),
+    (r"\bpub\s+async\s+fn\s+request_confirm_gate\b", "pub async fn request_confirm_gate", True),
+    (r"\bpub\s+async\s+fn\s+handle_browser_ask_user\b", "pub async fn handle_browser_ask_user", True),
+):
+    found_active = False
+    for m in re.finditer(pat, handoff_masked):
+        attrs_clean = preceding_attrs(handoff_masked, handoff_clean, m.start())
+        if not has_disabling_cfg(attrs_clean, disallow_test=disallow_test):
+            found_active = True
+            break
+    if not found_active:
+        errors.append(f"src/handoff.rs missing active `{label}`")
+
+# 5. Zero unsafe code in all three src/handoff*.rs modules
+for rel, m_src in masked_map.items():
+    if re.search(r"\bunsafe\b", m_src):
+        errors.append(f"{rel} must not contain `unsafe`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(
+    f"handoff.rs {locs['src/handoff.rs']}/620L + "
+    f"handoff_notify.rs {locs['src/handoff_notify.rs']}/120L + "
+    f"handoff_tests.rs {locs['src/handoff_tests.rs']}/300L, zero unsafe"
+)
+PY
+)"; then
+  pass "167/167: Handoff Modular Split & Desktop Notification Hardening ($HANDOFF_SPLIT_167_OUT)"
+else
+  fail "167/167: Handoff Modular Split & Desktop Notification Hardening check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 166 guardrails PASSED."
+echo "All 167 guardrails PASSED."
 
