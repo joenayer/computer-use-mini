@@ -18004,8 +18004,84 @@ else
   fail "180/180: On-Disk Failed-Action Telemetry, Secret Redaction & Test-Log Isolation check failed"
 fi
 
+# 181. Forgiving Input Normalization & Self-Healing Error Hints (Slice 181)
+if ERGONOMICS_181_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    return pathlib.Path(rel).read_text(encoding="utf-8", errors="ignore")
+
+errors = []
+erg = read_text("src/mcp/ergonomics.rs")
+erg_tests = read_text("src/mcp/ergonomics_hints_tests.rs")
+mcp = read_text("src/mcp.rs")
+
+erg_lines = len(erg.splitlines())
+erg_test_lines = len(erg_tests.splitlines())
+if erg_lines > 300:
+    errors.append(f"src/mcp/ergonomics.rs exceeds 300L modular ceiling ({erg_lines}L)")
+if erg_test_lines > 240:
+    errors.append(f"src/mcp/ergonomics_hints_tests.rs exceeds 240L modular ceiling ({erg_test_lines}L)")
+
+for needle, desc in (
+    ("pub(crate) fn normalize_tool_args", "forgiving alias normalizer"),
+    ("pub(crate) fn recovery_hint_for_error", "actionable recovery hint classifier"),
+    ("pub(crate) fn attach_recovery_hint", "idempotent Err hint wrapper"),
+    ("pub(crate) fn enrich_error_result", "MCP content error hint enricher"),
+    ("result_is_blocked", "blocked payload skip guard"),
+):
+    if needle not in erg:
+        errors.append(f"src/mcp/ergonomics.rs missing {desc} (`{needle}`)")
+
+# Security invariant: normalize_tool_args must run BEFORE enforce_tool_policy in src/mcp.rs (single & batch)
+norm_pos = mcp.find("normalize_tool_args(name, &mut effective_args)")
+policy_pos = mcp.find("policy::enforce_tool_policy(perms, name, &mut effective_args)")
+if norm_pos < 0:
+    errors.append("src/mcp.rs missing normalize_tool_args(name, &mut effective_args) call")
+elif policy_pos < 0 or norm_pos > policy_pos:
+    errors.append("src/mcp.rs must run normalize_tool_args BEFORE policy::enforce_tool_policy")
+
+bnorm_pos = mcp.find('normalize_tool_args("batch", &mut batch_args)')
+bpolicy_pos = mcp.find('policy::enforce_tool_policy(perms, "batch", &mut batch_args)')
+if bnorm_pos < 0:
+    errors.append('src/mcp.rs missing normalize_tool_args("batch", &mut batch_args) call')
+elif bpolicy_pos < 0 or bnorm_pos > bpolicy_pos:
+    errors.append('src/mcp.rs must run normalize_tool_args("batch", ...) BEFORE batch policy check')
+
+for needle, desc in (
+    ("enrich_error_result(name, &mut val)", "structured isError hint enrichment"),
+    ("attach_recovery_hint(name,", "Err(e) hint attachment"),
+):
+    if needle not in mcp:
+        errors.append(f"src/mcp.rs missing {desc} (`{needle}`)")
+
+for test_fn in (
+    "normalize_tool_args_maps_common_aliases_without_overwriting_canonical",
+    "normalize_tool_args_preserves_canonical_and_runs_before_policy",
+    "normalize_tool_args_handles_browser_act_top_level_and_steps",
+    "recovery_hint_for_error_gives_actionable_guidance",
+    "attach_recovery_hint_is_idempotent_and_concise",
+    "enrich_error_result_adds_hint_and_skips_blocked_payloads",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", erg_tests)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or "ignore" in attrs:
+        errors.append(f"src/mcp/ergonomics_hints_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"alias normalization (pre-policy, single+batch) + self-healing hints verified (ergonomics.rs {erg_lines}/300L, ergonomics_hints_tests.rs {erg_test_lines}/240L)")
+PY
+)"; then
+  pass "181/181: Forgiving Input Normalization & Self-Healing Error Hints ($ERGONOMICS_181_OUT)"
+else
+  fail "181/181: Forgiving Input Normalization & Self-Healing Error Hints check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 180 guardrails PASSED."
+echo "All 181 guardrails PASSED."
