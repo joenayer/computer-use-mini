@@ -19570,7 +19570,7 @@ if m_helper:
         "pending_dialog_snapshot()",
         "call_tab_cdp_dialog_aware(",
         "is_cdp_timeout_error(",
-        "classify_simple_step_cdp_result(",
+        "classify_simple_step_cdp_result_with_fallback(",
     ):
         if needle not in hbody:
             errors.append(f"call_step_cdp_dialog_aware missing `{needle}`")
@@ -19948,7 +19948,7 @@ def strip_rust_comments(src: str) -> str:
     return src
 
 def strip_cfg_test_tail(src: str) -> str:
-    m = re.search(r"(?m)^\s*#\[cfg\(test\)\]", src)
+    m = re.search(r"(?m)^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\b", src)
     return src[:m.start()] if m else src
 
 for path in sorted((root / "src").rglob("*.rs")):
@@ -19992,13 +19992,97 @@ if errors:
 print("100% repo-wide canonical dialog_opened classification & empty-object fallback parity (zero raw .get(\"dialog_opened\") outside act_cdp_classify.rs + 3 active tests) verified")
 PY
 )"; then
-  pass "202/202: Canonical dialog_opened Classification & Fallback Parity ($DLG_202_OUT)"
+  pass "202/203: Canonical dialog_opened Classification & Fallback Parity ($DLG_202_OUT)"
 else
-  fail "202/202: Canonical dialog_opened Classification & Fallback Parity check failed"
+  fail "202/203: Canonical dialog_opened Classification & Fallback Parity check failed"
+fi
+
+if FILL_203_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+def strip_rust_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    src = re.sub(r"//[^\n]*", "", src)
+    return src
+
+def strip_cfg_test_tail(src: str) -> str:
+    m = re.search(r"(?m)^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\b", src)
+    return src[:m.start()] if m else src
+
+# 1. Verify zero discarded statement-level call_tab_cdp_dialog_aware(...).await?; calls across src/**/*.rs
+for path in sorted((root / "src").rglob("*.rs")):
+    rel = path.relative_to(root).as_posix()
+    if rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
+        continue
+    text = strip_rust_comments(strip_cfg_test_tail(path.read_text(encoding="utf-8")))
+    for m in re.finditer(r"(?m)^\s*self\s*\.\s*call_tab_cdp_dialog_aware\s*\(", text):
+        # Scan balanced parentheses from the opening `(` of call_tab_cdp_dialog_aware(...)
+        depth = 0
+        i = m.end() - 1
+        end = len(text)
+        while i < len(text):
+            ch = text[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+            i += 1
+        after = text[end:end + 32]
+        if re.match(r"\s*\.await\s*\?\s*;", after):
+            errors.append(f"{rel} has discarded statement-level self.call_tab_cdp_dialog_aware(...).await?;")
+
+# 2. Verify step_text_input routes Input.insertText and Input.dispatchKeyEvent through call_step_cdp_dialog_aware
+steps_rs = strip_rust_comments(strip_cfg_test_tail((root / "src/browser/act_steps.rs").read_text(encoding="utf-8")))
+m_fn = re.search(r"async fn step_text_input\b(.*?)(?=\n\s*(?:pub(?:\([^)]*\))?\s+)?async fn\s|\Z)", steps_rs, flags=re.S)
+if not m_fn:
+    errors.append("src/browser/act_steps.rs missing step_text_input")
+else:
+    body = m_fn.group(1)
+    if "call_tab_cdp_dialog_aware(" in body:
+        errors.append("step_text_input must not call raw call_tab_cdp_dialog_aware() directly")
+    for method in ('"Input.insertText"', '"Input.dispatchKeyEvent"'):
+        if not re.search(rf"call_step_cdp_dialog_aware\s*\([^;]*{re.escape(method)}", body, flags=re.S):
+            errors.append(f"step_text_input must route {method} through call_step_cdp_dialog_aware()")
+
+# 3. Verify call_step_cdp_dialog_aware wires live pending_dialog_snapshot() fallback
+classify_rs = strip_rust_comments(strip_cfg_test_tail((root / "src/browser/act_cdp_classify.rs").read_text(encoding="utf-8")))
+if "fn classify_simple_step_cdp_result_with_fallback(" not in classify_rs:
+    errors.append("src/browser/act_cdp_classify.rs missing `fn classify_simple_step_cdp_result_with_fallback(`")
+if not re.search(
+    r"fn call_step_cdp_dialog_aware\b.*?let\s+live\s*=\s*sess\.pending_dialog_snapshot\(\)\s*;.*?classify_simple_step_cdp_result_with_fallback\s*\(\s*action\s*,\s*&res\s*,\s*live\.as_ref\(\)",
+    classify_rs,
+    flags=re.S,
+):
+    errors.append("call_step_cdp_dialog_aware must bind live = sess.pending_dialog_snapshot() and pass live.as_ref() to classify_simple_step_cdp_result_with_fallback")
+
+# 4. Verify active non-ignored unit test
+tests_rs = (root / "src/browser/act_cdp_classify.rs").read_text(encoding="utf-8")
+test_fn = "fill_type_step_cdp_dialog_classifier_handles_object_bool_empty_fallback_and_clean"
+m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", tests_rs)
+attrs = m.group(1) if m else ""
+if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or re.search(r"#\[\s*ignore\b", attrs):
+    errors.append(f"src/browser/act_cdp_classify.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("zero discarded call_tab_cdp_dialog_aware results + fill/type call_step_cdp_dialog_aware parity + live fallback + active test verified")
+PY
+)"; then
+  pass "203/203: Fill/Type Dialog-Blocked Parity & Zero Discarded Dialog-Aware CDP Results ($FILL_203_OUT)"
+else
+  fail "203/203: Fill/Type Dialog-Blocked Parity & Zero Discarded Dialog-Aware CDP Results check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 202 guardrails PASSED."
+echo "All 203 guardrails PASSED."

@@ -574,12 +574,21 @@ pub(super) fn simple_step_dialog_blocked(action: &str, dlg: Option<&Value>) -> V
     super::build_dialog_blocked_payload(json!({"action": action, "ok": false}), dlg, false)
 }
 
-pub(super) fn classify_simple_step_cdp_result(action: &str, res: &Value) -> Option<Value> {
+pub(super) fn classify_simple_step_cdp_result_with_fallback(
+    action: &str,
+    res: &Value,
+    fallback: Option<&Value>,
+) -> Option<Value> {
     if is_dialog_opened(res) {
-        let dlg = dialog_opened_metadata(res, None);
+        let dlg = dialog_opened_metadata(res, fallback);
         return Some(simple_step_dialog_blocked(action, dlg));
     }
     None
+}
+
+#[cfg(test)]
+pub(super) fn classify_simple_step_cdp_result(action: &str, res: &Value) -> Option<Value> {
+    classify_simple_step_cdp_result_with_fallback(action, res, None)
 }
 
 pub(in crate::browser) fn format_frame_dialog_blocked_error(
@@ -662,7 +671,15 @@ impl super::BrowserEngine {
             }
             Err(e) => return Err(e),
         };
-        Ok(classify_simple_step_cdp_result(action, &res))
+        if !is_dialog_opened(&res) {
+            return Ok(None);
+        }
+        let live = sess.pending_dialog_snapshot();
+        Ok(classify_simple_step_cdp_result_with_fallback(
+            action,
+            &res,
+            live.as_ref(),
+        ))
     }
 }
 
@@ -735,5 +752,40 @@ mod tests {
             err.contains("f2") && err.contains("prompt") && err.contains("Enter token"),
             "expected fallback metadata in error, got: {err}"
         );
+    }
+
+    #[test]
+    fn fill_type_step_cdp_dialog_classifier_handles_object_bool_empty_fallback_and_clean() {
+        let cls = classify_simple_step_cdp_result_with_fallback;
+        let live = json!({"type": "confirm", "message": "Submit order?"});
+        let obj = json!({"dialog_opened": {"type": "alert", "message": "Invalid input"}});
+        let b = cls("fill", &obj, Some(&live)).unwrap();
+        assert_eq!(b["action"], "fill");
+        assert_eq!(b["ok"], false);
+        assert_eq!(b["blocked_by_dialog"], true);
+        assert_eq!(b["dialog_type"], "alert");
+        assert_eq!(b["pending_dialog"]["message"], "Invalid input");
+        for payload in [json!({"dialog_opened": true}), json!({"dialog_opened": {}})] {
+            let t = cls("type", &payload, Some(&live)).unwrap();
+            assert_eq!(t["action"], "type");
+            assert_eq!(t["ok"], false);
+            assert_eq!(t["blocked_by_dialog"], true);
+            assert_eq!(t["dialog_type"], "confirm");
+            assert_eq!(t["pending_dialog"]["message"], "Submit order?");
+        }
+        let empty_fb = json!({});
+        for fb in [Some(&empty_fb), None] {
+            let u = cls("fill", &json!({"dialog_opened": true}), fb).unwrap();
+            assert_eq!(u["blocked_by_dialog"], true);
+            assert_eq!(u["dialog_type"], "unknown");
+            assert!(u["pending_dialog"].is_object());
+        }
+        for clean in [
+            json!({}),
+            json!({"dialog_opened": null}),
+            json!({"dialog_opened": false}),
+        ] {
+            assert!(cls("fill", &clean, Some(&live)).is_none());
+        }
     }
 }
