@@ -19399,8 +19399,117 @@ else
   fail "196/196: Dialog-Aware browser_snapshot Visual/Hybrid/SoM Screenshot Parity check failed"
 fi
 
+# Guardrail 197: dialog-aware browser_inspect cookies & bypass_sw full CDP parity
+if INSPECT_197_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+inspect_rs = read_text("src/browser/inspect.rs")
+cookies_rs = read_text("src/browser/inspect_cookies.rs")
+
+for rel, src in (
+    ("src/browser/inspect.rs", inspect_rs),
+    ("src/browser/inspect_cookies.rs", cookies_rs),
+):
+    if re.search(r"\bcall_tab_cdp\s*\(", src):
+        errors.append(f"{rel} must not call raw call_tab_cdp() anywhere")
+
+for sym in (
+    "async fn call_inspect_cdp_dialog_aware(",
+    "fn classify_inspect_cdp_result(",
+    "fn format_inspect_cookies_response(",
+):
+    if sym not in cookies_rs:
+        errors.append(f"src/browser/inspect_cookies.rs missing `{sym}`")
+
+m_helper = re.search(r"async\s+fn\s+call_inspect_cdp_dialog_aware\s*\(", cookies_rs)
+if m_helper:
+    hbody = extract_brace_block(cookies_rs, m_helper.start())
+    for needle in ("pending_dialog_snapshot()", "call_tab_cdp_dialog_aware(", "is_cdp_timeout_error(", "classify_inspect_cdp_result("):
+        if needle not in hbody:
+            errors.append(f"call_inspect_cdp_dialog_aware missing `{needle}`")
+    pre_idx = hbody.find("pending_dialog_snapshot()")
+    cdp_idx = hbody.find("call_tab_cdp_dialog_aware(")
+    if pre_idx != -1 and cdp_idx != -1 and pre_idx > cdp_idx:
+        errors.append("call_inspect_cdp_dialog_aware must check pending_dialog_snapshot() before call_tab_cdp_dialog_aware()")
+
+for label, pattern, needle in (
+    ("bypass_sw", r"if\s+req\.bypass_sw\s*\{", "inspect_bypass_sw("),
+    ('mode "cookies"', r'"cookies"\s*=>\s*\{', "inspect_cookies("),
+    ('mode "set_cookies"', r'"set_cookies"\s*=>\s*\{', "inspect_set_cookies("),
+    ('mode "sync_cookies"', r'"sync_cookies"\s*=>\s*\{', "inspect_sync_cookies("),
+):
+    m = re.search(pattern, inspect_rs)
+    if not m:
+        errors.append(f"src/browser/inspect.rs missing `{label}` block")
+        continue
+    body = extract_brace_block(inspect_rs, m.start())
+    if needle not in body:
+        errors.append(f"inspect `{label}` block missing `{needle}`")
+
+for fn_name, min_calls, extra_needles in (
+    ("inspect_bypass_sw", 2, ()),
+    ("inspect_cookies", 1, ("format_inspect_cookies_response(",)),
+    ("inspect_set_cookies", 1, ()),
+    ("inspect_sync_cookies", 2, ()),
+):
+    m = re.search(rf"async\s+fn\s+{fn_name}\s*\(", cookies_rs)
+    if not m:
+        errors.append(f"src/browser/inspect_cookies.rs missing `{fn_name}`")
+        continue
+    body = extract_brace_block(cookies_rs, m.start())
+    calls = len(re.findall(r"\bcall_inspect_cdp_dialog_aware\s*\(", body))
+    if calls < min_calls:
+        errors.append(f"{fn_name} must call call_inspect_cdp_dialog_aware() at least {min_calls} time(s) (found {calls})")
+    for extra in extra_needles:
+        if extra not in body:
+            errors.append(f"{fn_name} missing `{extra}`")
+
+for test_fn in (
+    "inspect_cdp_dialog_classifier_blocks_on_dialog_and_passes_clean_results",
+    "inspect_cookies_response_blocks_on_dialog_and_filters_domain_when_clean",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", cookies_rs)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"src/browser/inspect_cookies.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("100% dialog-aware inspect.rs + inspect_cookies.rs CDP parity (zero raw call_tab_cdp + 2 active tests) verified")
+PY
+)"; then
+  pass "197/197: Dialog-Aware browser_inspect Cookies & bypass_sw Full CDP Parity ($INSPECT_197_OUT)"
+else
+  fail "197/197: Dialog-Aware browser_inspect Cookies & bypass_sw Full CDP Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 196 guardrails PASSED."
+echo "All 197 guardrails PASSED."

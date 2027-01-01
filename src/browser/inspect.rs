@@ -1,3 +1,5 @@
+#[path = "inspect_cookies.rs"]
+mod cookies;
 #[path = "inspect_downloads.rs"]
 mod downloads;
 #[path = "inspect_extractors.rs"]
@@ -237,18 +239,12 @@ impl BrowserEngine {
         base["tab_id"] = json!(tab_id);
 
         if req.bypass_sw {
-            let _ = self
-                .call_tab_cdp(&profile, &tab_id, &mut sess, "Network.enable", json!({}))
-                .await;
-            self.call_tab_cdp(
-                &profile,
-                &tab_id,
-                &mut sess,
-                "Network.setBypassServiceWorker",
-                json!({"bypass": true}),
-            )
-            .await?;
-            base["bypass_sw"] = json!(true);
+            if let Some(payload) = self
+                .inspect_bypass_sw(&profile, &tab_id, &mut sess, &mut base)
+                .await?
+            {
+                return Ok(payload);
+            }
         }
 
         match mode {
@@ -298,76 +294,23 @@ impl BrowserEngine {
                 Ok(base)
             }
             "cookies" => {
-                let res = self
-                    .call_tab_cdp(
-                        &profile,
-                        &tab_id,
-                        &mut sess,
-                        "Network.getCookies",
-                        json!({}),
-                    )
-                    .await?;
-                let cookies = res
-                    .get("cookies")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let filtered = fetch::filter_cookies_by_domain(cookies, req.domain.as_deref());
-                base["count"] = json!(filtered.len());
-                base["cookies"] = Value::Array(filtered);
-                Ok(base)
+                self.inspect_cookies(&profile, &tab_id, &mut sess, base, req.domain.as_deref())
+                    .await
             }
             "set_cookies" => {
-                let cookies = req
-                    .set_cookies
-                    .ok_or_else(|| anyhow!("missing 'cookies' array for mode='set_cookies'"))?;
-                let count = cookies.len();
-                self.call_tab_cdp(
+                self.inspect_set_cookies(&profile, &tab_id, &mut sess, base, req.set_cookies)
+                    .await
+            }
+            "sync_cookies" => {
+                self.inspect_sync_cookies(
                     &profile,
                     &tab_id,
                     &mut sess,
-                    "Network.setCookies",
-                    json!({"cookies": cookies}),
+                    base,
+                    &req.source_profile,
+                    req.domain.as_deref(),
                 )
-                .await?;
-                base["set"] = json!(count);
-                Ok(base)
-            }
-            "sync_cookies" => {
-                let src_profile = self
-                    .resolve_profile(&json!({"profile": req.source_profile}))
-                    .await?;
-                let (src_tab_id, mut src_sess) = self.get_tab_session(&src_profile, None).await?;
-                let res = self
-                    .call_tab_cdp(
-                        &src_profile,
-                        &src_tab_id,
-                        &mut src_sess,
-                        "Network.getCookies",
-                        json!({}),
-                    )
-                    .await?;
-                let cookies = res
-                    .get("cookies")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let filtered = fetch::filter_cookies_by_domain(cookies, req.domain.as_deref());
-                let count = filtered.len();
-                if !filtered.is_empty() {
-                    self.call_tab_cdp(
-                        &profile,
-                        &tab_id,
-                        &mut sess,
-                        "Network.setCookies",
-                        json!({"cookies": filtered}),
-                    )
-                    .await?;
-                }
-                base["synced"] = json!(count);
-                base["source_profile"] = json!(src_profile.kind);
-                base["target_profile"] = json!(profile.kind);
-                Ok(base)
+                .await
             }
             "perf" => {
                 if let Some(dlg) = sess.pending_dialog_snapshot() {
