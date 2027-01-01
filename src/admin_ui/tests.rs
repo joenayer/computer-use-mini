@@ -873,3 +873,58 @@ fn admin_ui_theme_switch_touch_targets_and_copy_feedback_wiring() {
         "utilities_settings.js must wire inline copy feedback for util-copy-extension"
     );
 }
+
+#[test]
+fn admin_ui_csp_hash_normalizes_crlf_and_cr_line_endings() {
+    let lf =
+        "<!doctype html><html><body><script>\nconst a = 1;\nconst b = 2;\n</script></body></html>";
+    let crlf = "<!doctype html><html><body><script>\r\nconst a = 1;\r\nconst b = 2;\r\n</script></body></html>";
+    let cr =
+        "<!doctype html><html><body><script>\rconst a = 1;\rconst b = 2;\r</script></body></html>";
+
+    let csp_lf = super::http::build_ui_csp(lf);
+    let csp_crlf = super::http::build_ui_csp(crlf);
+    let csp_cr = super::http::build_ui_csp(cr);
+
+    assert!(
+        csp_lf.contains("script-src 'sha256-"),
+        "expected sha256 CSP, got: {csp_lf}"
+    );
+    assert_eq!(
+        csp_crlf, csp_lf,
+        "WHATWG HTML5 input preprocessing normalizes CRLF to LF before CSP hashing"
+    );
+    assert_eq!(
+        csp_cr, csp_lf,
+        "WHATWG HTML5 input preprocessing normalizes bare CR to LF before CSP hashing"
+    );
+}
+
+#[test]
+fn admin_ui_render_html_contains_no_carriage_returns_and_matches_lf_csp() {
+    let html = render_admin_html();
+    assert!(
+        !html.contains('\r'),
+        "rendered Admin UI HTML must be LF-only (no CR/CRLF bytes)"
+    );
+    let start = html.find("<script>").expect("inline <script> tag") + "<script>".len();
+    let end = html[start..]
+        .find("</script>")
+        .expect("closing </script> tag")
+        + start;
+    let script_body = &html[start..end];
+    let digest = crate::updater::github::sha256_bytes(script_body.as_bytes());
+    let expected_hash = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, digest);
+
+    let ui_resp = AdminResponse::ui_bundle(&HeaderMap::new(), false).into_http_response();
+    let ui_csp = ui_resp
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        ui_csp.contains(&format!("script-src 'sha256-{expected_hash}'")),
+        "CSP header {ui_csp} must match LF-normalized inline script SHA-256 {expected_hash}"
+    );
+}

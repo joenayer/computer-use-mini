@@ -4,3 +4,7 @@ tests/** linguist-vendored
 benchmarks/** linguist-vendored
 scripts/** linguist-vendored
 docs/** linguist-documentation
+
+# Keep embedded Control Center assets LF-only on Windows checkouts so include_str!
+# produces identical HTML/CSS/JS across platforms.
+src/admin_ui/** text=auto eol=lf
