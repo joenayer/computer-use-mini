@@ -19118,8 +19118,111 @@ else
   fail "193/193: Dialog-Aware Page.navigate & errorText Parity check failed"
 fi
 
+# Guardrail 194: dialog-aware browser_tabs(open) & browser_inspect(pdf) parity
+if OPEN_PDF_194_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+tabs_rs = read_text("src/browser/tabs.rs")
+tabs_helpers = read_text("src/browser/tabs_helpers.rs")
+inspect_rs = read_text("src/browser/inspect.rs")
+inspect_extractors = read_text("src/browser/inspect_extractors.rs")
+
+for fn_name in (
+    "fn classify_tabs_open_navigate_result(",
+    "fn apply_tabs_open_dialog_overlay(",
+):
+    if fn_name not in tabs_helpers:
+        errors.append(f"src/browser/tabs_helpers.rs missing `{fn_name}`")
+
+m_open = re.search(r'"open"\s*=>\s*\{', tabs_rs)
+if not m_open:
+    errors.append('src/browser/tabs.rs missing `"open" => {` arm')
+else:
+    open_body = extract_brace_block(tabs_rs, m_open.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "classify_tabs_open_navigate_result(",
+        "apply_tabs_open_dialog_overlay(",
+    ):
+        if needle not in open_body:
+            errors.append(f'browser_tabs `"open"` arm missing `{needle}`')
+    if re.search(r"\bcall_tab_cdp\s*\(", open_body):
+        errors.append('browser_tabs `"open"` arm must not call raw call_tab_cdp()')
+
+if "fn classify_inspect_pdf_cdp_result(" not in inspect_extractors:
+    errors.append("src/browser/inspect_extractors.rs missing `fn classify_inspect_pdf_cdp_result(`")
+
+m_pdf = re.search(r'"pdf"\s*=>\s*\{', inspect_rs)
+if not m_pdf:
+    errors.append('src/browser/inspect.rs missing `"pdf" => {` arm')
+else:
+    pdf_body = extract_brace_block(inspect_rs, m_pdf.start())
+    for needle in (
+        "guard::check_path_guard(",
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "classify_inspect_pdf_cdp_result(",
+    ):
+        if needle not in pdf_body:
+            errors.append(f'browser_inspect `"pdf"` arm missing `{needle}`')
+    idx_guard = pdf_body.find("guard::check_path_guard(")
+    idx_snap = pdf_body.find("pending_dialog_snapshot()")
+    idx_cdp = pdf_body.find("call_tab_cdp_dialog_aware(")
+    if min(idx_guard, idx_snap, idx_cdp) != -1 and not (idx_guard < idx_snap < idx_cdp):
+        errors.append('browser_inspect `"pdf"` arm must run guard::check_path_guard before dialog check and CDP')
+    if re.search(r"\bcall_tab_cdp\s*\(", pdf_body):
+        errors.append('browser_inspect `"pdf"` arm must not call raw call_tab_cdp()')
+
+for path_label, content, test_fn in (
+    ("src/browser/tabs_helpers.rs", tabs_helpers, "tabs_open_navigate_result_classifies_dialog_error_and_success"),
+    ("src/browser/tabs_helpers.rs", tabs_helpers, "tabs_open_dialog_overlay_preserves_open_fields_and_dialog_metadata"),
+    ("src/browser/inspect_extractors.rs", inspect_extractors, "inspect_pdf_cdp_result_blocks_on_dialog_and_extracts_b64"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", content)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"{path_label} missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("dialog-aware browser_tabs(open) + browser_inspect(pdf) parity wired with 3 active tests verified")
+PY
+)"; then
+  pass "194/194: Dialog-Aware browser_tabs(open) & browser_inspect(pdf) Parity ($OPEN_PDF_194_OUT)"
+else
+  fail "194/194: Dialog-Aware browser_tabs(open) & browser_inspect(pdf) Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 193 guardrails PASSED."
+echo "All 194 guardrails PASSED."

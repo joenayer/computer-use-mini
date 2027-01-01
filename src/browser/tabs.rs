@@ -12,7 +12,8 @@ mod helpers;
 #[path = "tabs_validate.rs"]
 mod validate;
 use helpers::{
-    apply_tab_list_filter_and_limit, build_tab_list_response, format_tabs_navigate_response,
+    apply_tab_list_filter_and_limit, apply_tabs_open_dialog_overlay, build_tab_list_response,
+    classify_tabs_open_navigate_result, format_tabs_navigate_response,
     tabs_navigate_dialog_blocked, verify_tab_claim,
 };
 use validate::validate_tabs_request;
@@ -199,6 +200,7 @@ impl BrowserEngine {
 
                 let mut ready_state: Option<String> = None;
                 let mut nav_error: Option<String> = None;
+                let mut blocked_dialog: Option<Value> = None;
                 if !tid.is_empty() && url != "about:blank" {
                     let sess_maybe = match direct_sess {
                         Some(s) => Some(s),
@@ -210,60 +212,88 @@ impl BrowserEngine {
                     };
                     if let Some(mut sess) = sess_maybe {
                         let before_gen = sess.load_gen.load(Ordering::SeqCst);
-                        // Navigate cleanly via CDP after Page.enable so load events never race
-                        match self
-                            .call_tab_cdp(
-                                &profile,
-                                &tid,
-                                &mut sess,
-                                "Page.navigate",
-                                json!({"url": url}),
-                            )
-                            .await
-                        {
-                            Ok(nav_res) => {
-                                if let Some(et) =
-                                    nav_res.get("errorText").and_then(|v| v.as_str())
-                                {
-                                    if !et.is_empty() {
-                                        nav_error = Some(et.to_string());
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                nav_error = Some(e.to_string());
-                            }
-                        }
-                        if wait_for_load && wait_ms > 0 && nav_error.is_none() {
-                            sess.wait_for_load_after(before_gen, Duration::from_millis(wait_ms))
-                                .await;
-                            if let Ok(r) = self
-                                .call_tab_cdp(
+                        if let Some(dlg) = sess.pending_dialog_snapshot() {
+                            blocked_dialog = Some(dlg);
+                        } else {
+                            // Navigate cleanly via dialog-aware CDP after Page.enable so load events never race
+                            match self
+                                .call_tab_cdp_dialog_aware(
                                     &profile,
                                     &tid,
                                     &mut sess,
-                                    "Runtime.evaluate",
-                                    json!({
-                                        "expression": dom_js::READY_STATE_JS,
-                                        "returnByValue": true
-                                    }),
+                                    "Page.navigate",
+                                    json!({"url": url}),
                                 )
                                 .await
                             {
-                                if let Some(val) = r.pointer("/result/value") {
-                                    let rs = val["readyState"].as_str().unwrap_or_default();
-                                    let cur_url = val["url"].as_str().unwrap_or_default();
-                                    if !cur_url.is_empty() {
-                                        final_url = cur_url.to_string();
+                                Ok(nav_res) => {
+                                    let (dlg, err) = classify_tabs_open_navigate_result(&nav_res);
+                                    blocked_dialog = dlg;
+                                    nav_error = err;
+                                }
+                                Err(e) if is_cdp_timeout_error(&e) => {
+                                    if let Some(dlg) = sess.pending_dialog_snapshot() {
+                                        blocked_dialog = Some(dlg);
+                                    } else {
+                                        nav_error = Some(e.to_string());
                                     }
-                                    if let Some(t) = val["title"].as_str() {
-                                        if !t.is_empty() {
-                                            title = t.to_string();
+                                }
+                                Err(e) => {
+                                    nav_error = Some(e.to_string());
+                                }
+                            }
+                        }
+                        if wait_for_load
+                            && wait_ms > 0
+                            && nav_error.is_none()
+                            && blocked_dialog.is_none()
+                        {
+                            sess.wait_for_load_after(before_gen, Duration::from_millis(wait_ms))
+                                .await;
+                            if let Some(dlg) = sess.pending_dialog_snapshot() {
+                                blocked_dialog = Some(dlg);
+                            } else {
+                                match self
+                                    .call_tab_cdp_dialog_aware(
+                                        &profile,
+                                        &tid,
+                                        &mut sess,
+                                        "Runtime.evaluate",
+                                        json!({
+                                            "expression": dom_js::READY_STATE_JS,
+                                            "returnByValue": true
+                                        }),
+                                    )
+                                    .await
+                                {
+                                    Ok(r) => {
+                                        if let Some(dlg) =
+                                            r.get("dialog_opened").filter(|v| !v.is_null())
+                                        {
+                                            blocked_dialog = Some(dlg.clone());
+                                        } else if let Some(val) = r.pointer("/result/value") {
+                                            let rs =
+                                                val["readyState"].as_str().unwrap_or_default();
+                                            let cur_url = val["url"].as_str().unwrap_or_default();
+                                            if !cur_url.is_empty() {
+                                                final_url = cur_url.to_string();
+                                            }
+                                            if let Some(t) = val["title"].as_str() {
+                                                if !t.is_empty() {
+                                                    title = t.to_string();
+                                                }
+                                            }
+                                            if !rs.is_empty() {
+                                                ready_state = Some(rs.to_string());
+                                            }
                                         }
                                     }
-                                    if !rs.is_empty() {
-                                        ready_state = Some(rs.to_string());
+                                    Err(e) if is_cdp_timeout_error(&e) => {
+                                        if let Some(dlg) = sess.pending_dialog_snapshot() {
+                                            blocked_dialog = Some(dlg);
+                                        }
                                     }
+                                    Err(_) => {}
                                 }
                             }
                         }
@@ -288,6 +318,9 @@ impl BrowserEngine {
                 });
                 if let Some(err_str) = nav_error {
                     out["nav_error"] = json!(err_str);
+                }
+                if let Some(dlg) = blocked_dialog {
+                    return Ok(apply_tabs_open_dialog_overlay(out, Some(&dlg)));
                 }
                 Ok(out)
             }
