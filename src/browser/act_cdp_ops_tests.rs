@@ -950,3 +950,50 @@ fn upload_cdp_result_blocks_on_dialog_and_succeeds_when_clean() {
         assert!(ok.get("blocked_by_dialog").is_none());
     }
 }
+
+#[test]
+fn simple_step_cdp_result_blocks_on_dialog_object_and_bool_for_emulate_and_block_urls() {
+    let blocked_emulate = classify_simple_step_cdp_result(
+        "emulate",
+        &json!({
+            "dialog_opened": {"type": "alert", "message": "Resize blocked"}
+        }),
+    )
+    .expect("dialog_opened object should produce blocked emulate payload");
+    assert_eq!(blocked_emulate["action"], "emulate");
+    assert_eq!(blocked_emulate["ok"], false);
+    assert_eq!(blocked_emulate["blocked_by_dialog"], true);
+    assert_eq!(blocked_emulate["dialog_type"], "alert");
+    assert_eq!(blocked_emulate["dialog_message"], "Resize blocked");
+    assert_eq!(blocked_emulate["pending_dialog"]["type"], "alert");
+    assert!(blocked_emulate["hint"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    let blocked_urls =
+        classify_simple_step_cdp_result("block_urls", &json!({"dialog_opened": true}))
+            .expect("dialog_opened=true should produce blocked block_urls payload");
+    assert_eq!(blocked_urls["action"], "block_urls");
+    assert_eq!(blocked_urls["ok"], false);
+    assert_eq!(blocked_urls["blocked_by_dialog"], true);
+    assert_eq!(blocked_urls["dialog_type"], "unknown");
+    assert_eq!(blocked_urls["dialog_message"], "");
+    assert_eq!(blocked_urls["pending_dialog"]["type"], "unknown");
+    assert!(blocked_urls["hint"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[test]
+fn simple_step_cdp_result_returns_none_for_clean_and_false_dialog_payloads() {
+    for action in ["emulate", "block_urls"] {
+        for clean in [
+            json!({}),
+            json!({"dialog_opened": null}),
+            json!({"dialog_opened": false}),
+        ] {
+            assert!(
+                classify_simple_step_cdp_result(action, &clean).is_none(),
+                "expected None for clean {action} payload: {clean}"
+            );
+        }
+    }
+}

@@ -19508,8 +19508,124 @@ else
   fail "197/197: Dialog-Aware browser_inspect Cookies & bypass_sw Full CDP Parity check failed"
 fi
 
+# Guardrail 198: dialog-aware browser_act step_emulate & step_block_urls full CDP parity
+if ACT_198_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+ops_rs = read_text("src/browser/act_cdp_ops.rs")
+classify_rs = read_text("src/browser/act_cdp_classify.rs")
+ops_tests = read_text("src/browser/act_cdp_ops_tests.rs")
+
+raw_cdp_matches = list(re.finditer(r"\bcall_tab_cdp\s*\(", ops_rs))
+m_dlg = re.search(r"async\s+fn\s+step_dialog\s*\(", ops_rs)
+if not m_dlg:
+    errors.append("src/browser/act_cdp_ops.rs missing `async fn step_dialog(`")
+else:
+    dlg_block = extract_brace_block(ops_rs, m_dlg.start())
+    dlg_end = m_dlg.start() + len(dlg_block)
+    non_dialog_raw = [m for m in raw_cdp_matches if not (m_dlg.start() <= m.start() < dlg_end)]
+    if non_dialog_raw:
+        errors.append(f"src/browser/act_cdp_ops.rs must not call raw call_tab_cdp() outside step_dialog (found {len(non_dialog_raw)})")
+    if "Page.handleJavaScriptDialog" not in dlg_block:
+        errors.append("step_dialog must invoke Page.handleJavaScriptDialog")
+
+if re.search(r"\bcall_tab_cdp\s*\(", classify_rs):
+    errors.append("src/browser/act_cdp_classify.rs must not call raw call_tab_cdp()")
+
+for sym in (
+    "fn simple_step_dialog_blocked(",
+    "fn classify_simple_step_cdp_result(",
+    "async fn call_step_cdp_dialog_aware(",
+):
+    if sym not in classify_rs:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{sym}`")
+
+m_helper = re.search(r"async\s+fn\s+call_step_cdp_dialog_aware\s*\(", classify_rs)
+if m_helper:
+    hbody = extract_brace_block(classify_rs, m_helper.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "classify_simple_step_cdp_result(",
+    ):
+        if needle not in hbody:
+            errors.append(f"call_step_cdp_dialog_aware missing `{needle}`")
+    pre_idx = hbody.find("pending_dialog_snapshot()")
+    cdp_idx = hbody.find("call_tab_cdp_dialog_aware(")
+    if pre_idx != -1 and cdp_idx != -1 and pre_idx > cdp_idx:
+        errors.append("call_step_cdp_dialog_aware must check pending_dialog_snapshot() before call_tab_cdp_dialog_aware()")
+
+for fn_name, min_calls, cdp_methods in (
+    ("step_emulate", 2, ("Emulation.setDeviceMetricsOverride", "Emulation.setEmulatedMedia")),
+    ("step_block_urls", 1, ("Network.setBlockedURLs",)),
+):
+    m = re.search(rf"async\s+fn\s+{fn_name}\s*\(", ops_rs)
+    if not m:
+        errors.append(f"src/browser/act_cdp_ops.rs missing `{fn_name}`")
+        continue
+    body = extract_brace_block(ops_rs, m.start())
+    if re.search(r"\bcall_tab_cdp\s*\(", body):
+        errors.append(f"{fn_name} must not call raw call_tab_cdp()")
+    pre_idx = body.find("pending_dialog_snapshot()")
+    cdp_idx = body.find("call_step_cdp_dialog_aware(")
+    if pre_idx == -1:
+        errors.append(f"{fn_name} missing upfront pending_dialog_snapshot() pre-check")
+    elif cdp_idx != -1 and pre_idx > cdp_idx:
+        errors.append(f"{fn_name} must check pending_dialog_snapshot() before call_step_cdp_dialog_aware()")
+    calls = len(re.findall(r"\bcall_step_cdp_dialog_aware\s*\(", body))
+    if calls < min_calls:
+        errors.append(f"{fn_name} must call call_step_cdp_dialog_aware() at least {min_calls} time(s) (found {calls})")
+    for method in cdp_methods:
+        if method not in body:
+            errors.append(f"{fn_name} missing CDP method `{method}`")
+
+for test_fn in (
+    "simple_step_cdp_result_blocks_on_dialog_object_and_bool_for_emulate_and_block_urls",
+    "simple_step_cdp_result_returns_none_for_clean_and_false_dialog_payloads",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", ops_tests)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"src/browser/act_cdp_ops_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("100% dialog-aware non-dialog browser_act CDP parity (step_emulate + step_block_urls + 2 active tests) verified")
+PY
+)"; then
+  pass "198/198: Dialog-Aware browser_act step_emulate & step_block_urls Full CDP Parity ($ACT_198_OUT)"
+else
+  fail "198/198: Dialog-Aware browser_act step_emulate & step_block_urls Full CDP Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 197 guardrails PASSED."
+echo "All 198 guardrails PASSED."
