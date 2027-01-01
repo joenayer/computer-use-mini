@@ -18776,4 +18776,74 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 188 guardrails PASSED."
+
+# Guardrail 189: fs_edit multi-line anchor hint disambiguation & single-source inspect mode classification
+if EDIT_189_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+errors = []
+hints = read_text("src/fs_ops/edit_hints.rs")
+ml = read_text("src/fs_ops/edit_hints_multiline.rs")
+etests = read_text("src/fs_ops/edit_hints_tests.rs")
+transport = read_text("src/browser/transport.rs")
+itests = read_text("src/browser/inspect_tests.rs")
+
+for needle in (
+    "fn multiline_anchor_hint(",
+    "MAX_ANCHOR_PROBES",
+    "MAX_ANCHOR_CANDIDATES",
+    "MIN_DISTINCTIVE_ANCHOR_CHARS",
+):
+    if needle not in ml:
+        errors.append(f"src/fs_ops/edit_hints_multiline.rs missing `{needle}`")
+
+if "multiline::multiline_anchor_hint(" not in hints:
+    errors.append("src/fs_ops/edit_hints.rs must call multiline::multiline_anchor_hint() from closest_line_hint()")
+
+for needle in (
+    "enum InspectTransportSupport",
+    "fn classify_inspect_mode(",
+):
+    if needle not in transport:
+        errors.append(f"src/browser/transport.rs missing `{needle}`")
+
+if transport.count("classify_inspect_mode(") < 3:
+    errors.append("src/browser/transport.rs must use classify_inspect_mode() in both is_extension_inspect_mode() and is_cdp_only_inspect_mode()")
+
+for test_fn in (
+    "closest_line_hint_disambiguates_generic_first_line_in_multiline_needle",
+    "closest_line_hint_anchors_on_subsequent_line_when_first_line_drifted",
+    "closest_line_hint_reports_all_trimmed_lines_match_for_indentation_only_multiline_diff",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*fn\s+{test_fn}\b", etests)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or "ignore" in attrs:
+        errors.append(f"src/fs_ops/edit_hints_tests.rs missing active non-ignored test `{test_fn}`")
+
+if "cdp_only_ext_tab_err" not in itests:
+    errors.append("src/browser/inspect_tests.rs missing async fail-fast cdp_only_ext_tab_err assertion")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("multiline_anchor_hint + unified classify_inspect_mode + async inspect fail-fast verified")
+PY
+)"; then
+  pass "189/189: fs_edit Multiline Anchor Hints & Unified Inspect Mode Classification ($EDIT_189_OUT)"
+else
+  fail "189/189: fs_edit Multiline Anchor Hints & Unified Inspect Mode Classification check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 189 guardrails PASSED."

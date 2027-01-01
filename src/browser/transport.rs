@@ -267,17 +267,37 @@ pub(super) fn normalize_screenshot_quality(args: &Value) -> u64 {
         .clamp(MIN_SCREENSHOT_QUALITY, MAX_SCREENSHOT_QUALITY)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InspectTransportSupport {
+    ExtensionOrCdp,
+    CdpOnly,
+}
+
+/// Single source of truth classifying `browser_inspect` modes by transport support.
+pub(super) fn classify_inspect_mode(mode: &str) -> Option<InspectTransportSupport> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "text" | "cookies" | "perf" => Some(InspectTransportSupport::ExtensionOrCdp),
+        "console" | "network" | "pdf" | "set_cookies" | "sync_cookies" => {
+            Some(InspectTransportSupport::CdpOnly)
+        }
+        _ => None,
+    }
+}
+
 /// Returns `true` when `browser_inspect` `mode` is supported by the Chrome extension bridge.
 pub(super) fn is_extension_inspect_mode(mode: &str) -> bool {
-    matches!(mode, "text" | "cookies" | "perf")
+    matches!(
+        classify_inspect_mode(mode),
+        Some(InspectTransportSupport::ExtensionOrCdp)
+    )
 }
 
 /// Returns `true` when `browser_inspect` `mode` requires CDP transport and is not supported
 /// over the Chrome extension bridge.
 pub(super) fn is_cdp_only_inspect_mode(mode: &str) -> bool {
     matches!(
-        mode.trim().to_ascii_lowercase().as_str(),
-        "console" | "network" | "pdf" | "set_cookies" | "sync_cookies"
+        classify_inspect_mode(mode),
+        Some(InspectTransportSupport::CdpOnly)
     )
 }
 

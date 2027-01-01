@@ -1,9 +1,16 @@
 use similar::TextDiff;
 
+#[path = "edit_hints_multiline.rs"]
+mod multiline;
+#[cfg(test)]
+#[path = "edit_hints_tests.rs"]
+mod tests;
+
 pub(super) const MAX_HINT_SNIPPET_CHARS: usize = 100;
 pub(super) const MAX_REPORTED_MATCH_LINES: usize = 10;
 pub(super) const MAX_FUZZY_LINE_CHARS: usize = 512;
 pub(super) const MAX_FUZZY_SCAN_LINES: usize = 5_000;
+const MAX_NEEDLE_HINT_LINES: usize = 16;
 
 pub(super) fn clamp_snippet(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
@@ -123,9 +130,27 @@ pub(super) fn closest_line_hint(content: &str, needle: &str) -> String {
         ""
     };
 
-    let Some(first_line) = needle.lines().map(str::trim).find(|l| !l.is_empty()) else {
+    let needle_lines: Vec<(usize, &str)> = needle
+        .lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let t = l.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some((i, t))
+            }
+        })
+        .take(MAX_NEEDLE_HINT_LINES)
+        .collect();
+    let Some(&(_, first_line)) = needle_lines.first() else {
         return crlf_note.to_string();
     };
+
+    if let Some(hint) = multiline::multiline_anchor_hint(content, &needle_lines, crlf_note) {
+        return hint;
+    }
+
     let can_fuzzy = first_line.chars().count() <= MAX_FUZZY_LINE_CHARS;
 
     let mut best_score = 0.0f32;
