@@ -627,4 +627,46 @@ mod tests {
         assert!(triggered.get("blocked_by_dialog").is_none());
         assert_eq!(triggered["pending_dialog"]["type"], "confirm");
     }
+
+    #[test]
+    fn step_dialog_blocked_with_res_preserves_cdp_metadata_and_live_fallback() {
+        use super::super::act_cdp_classify::step_dialog_blocked_with_res;
+        let live = json!({"type": "confirm", "message": "Leave page?"});
+        let cdp_obj = json!({"dialog_opened": {"type": "alert", "message": "Validation failed"}});
+
+        // Non-empty CDP dialog_opened object wins over live fallback.
+        let from_cdp = step_dialog_blocked_with_res("drag", Some(&cdp_obj), Some(&live));
+        assert_eq!(from_cdp["action"], "drag");
+        assert_eq!(from_cdp["ok"], false);
+        assert_eq!(from_cdp["blocked_by_dialog"], true);
+        assert_eq!(from_cdp["dialog_type"], "alert");
+        assert_eq!(from_cdp["pending_dialog"]["message"], "Validation failed");
+        assert!(from_cdp["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Boolean true, empty object {}, and res=None all fall back to non-empty live metadata.
+        for res in [
+            Some(json!({"dialog_opened": true})),
+            Some(json!({"dialog_opened": {}})),
+            None,
+        ] {
+            let out = step_dialog_blocked_with_res("press_key", res.as_ref(), Some(&live));
+            assert_eq!(out["action"], "press_key");
+            assert_eq!(out["ok"], false);
+            assert_eq!(out["blocked_by_dialog"], true);
+            assert_eq!(out["dialog_type"], "confirm");
+            assert_eq!(out["pending_dialog"]["message"], "Leave page?");
+        }
+
+        // Empty fallback {} or None still produces structured unknown metadata + hint.
+        let empty_fb = json!({});
+        for fb in [Some(&empty_fb), None] {
+            let out = step_dialog_blocked_with_res("select", None, fb);
+            assert_eq!(out["action"], "select");
+            assert_eq!(out["ok"], false);
+            assert_eq!(out["blocked_by_dialog"], true);
+            assert_eq!(out["dialog_type"], "unknown");
+            assert!(out["pending_dialog"].is_object());
+            assert!(out["hint"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+    }
 }
