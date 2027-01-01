@@ -187,8 +187,14 @@ pub async fn fs_edit(args: &Value, rollbacks: &RollbackStore) -> Result<Value> {
             if let Some(reason) = guard::check_path_guard(&p.to_string_lossy(), confirm) {
                 return Ok(json!({"blocked": true, "reason": reason}));
             }
-            let canon = fs::canonicalize(&p)
-                .map_err(|e| anyhow!("failed to resolve {}: {e}", p.display()))?;
+            let canon = fs::canonicalize(&p).map_err(|e| {
+                let hint = if e.kind() == std::io::ErrorKind::NotFound {
+                    super::path_hints::missing_path_hint(&p)
+                } else {
+                    String::new()
+                };
+                anyhow!("failed to resolve {}: {e}{hint}", p.display())
+            })?;
             if canon != p {
                 if let Some(reason) = guard::check_path_guard(&canon.to_string_lossy(), confirm) {
                     return Ok(json!({"blocked": true, "reason": reason}));

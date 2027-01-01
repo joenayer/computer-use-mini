@@ -1,4 +1,5 @@
 mod edit;
+mod path_hints;
 mod read;
 mod search;
 mod validate;
