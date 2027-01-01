@@ -215,3 +215,24 @@ fn enrich_error_result_adds_hint_and_skips_blocked_payloads() {
     enrich_error_result("shell_exec", &mut blocked);
     assert_eq!(blocked, before, "blocked payloads must never be mutated");
 }
+
+#[test]
+fn normalize_batch_mcp_aliases_and_camelcase_coercion() {
+    let mut b = json!({"continueOnError": "true", "returnMode": "last", "calls": [
+        {"name": "shell_exec", "retries": "2", "retryDelayMs": "250", "arguments": {"cmd": "echo hi", "timeoutMs": "3000", "workingDir": "/tmp", "confirmDestructive": "true"}},
+        {"name": "fs_edit", "params": {"filePath": "/tmp/a", "oldString": "x", "newString": "y", "dryRun": "TRUE", "edits": [{"expectedReplacements": "2", "replaceAll": "false"}]}},
+        {"name": "batch", "arguments": {"calls": [{"name": "shell_exec", "arguments": {"cmd": "echo nested"}}]}}
+    ]});
+    normalize_tool_args("batch", &mut b);
+    assert_eq!(b["continue_on_error"], json!(true));
+    assert_eq!(b["return_mode"], json!("last"));
+    assert_eq!(
+        b["calls"][0],
+        json!({"tool": "shell_exec", "retries": 2, "retry_delay_ms": 250, "args": {"command": "echo hi", "timeout_ms": 3000, "cwd": "/tmp", "confirmDestructive": "true"}})
+    );
+    assert_eq!(
+        b["calls"][1]["args"],
+        json!({"path": "/tmp/a", "old_string": "x", "new_string": "y", "dry_run": true, "edits": [{"expected_replacements": 2, "replace_all": false}]})
+    );
+    assert!(b["calls"][2]["args"]["calls"][0].get("tool").is_none());
+}

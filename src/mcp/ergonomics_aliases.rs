@@ -15,9 +15,20 @@ pub(super) fn promote_alias(obj: &mut Map<String, Value>, canonical: &str, alias
 }
 
 pub(super) fn normalize_fs_edit_obj(obj: &mut Map<String, Value>) {
-    promote_alias(obj, "path", &["file_path", "filepath", "file"]);
-    promote_alias(obj, "old_string", &["old_text", "search", "find"]);
-    promote_alias(obj, "new_string", &["new_text", "replace", "replacement"]);
+    promote_alias(obj, "path", &["file_path", "filepath", "filePath", "file"]);
+    promote_alias(
+        obj,
+        "old_string",
+        &["old_text", "oldString", "search", "find"],
+    );
+    promote_alias(
+        obj,
+        "new_string",
+        &["new_text", "newString", "replace", "replacement"],
+    );
+    promote_alias(obj, "replace_all", &["replaceAll"]);
+    promote_alias(obj, "dry_run", &["dryRun"]);
+    promote_alias(obj, "expected_replacements", &["expectedReplacements"]);
 }
 
 pub(super) fn normalize_browser_act_obj(obj: &mut Map<String, Value>) {
@@ -146,7 +157,9 @@ pub(super) fn coerce_common_scalars(obj: &mut Map<String, Value>) {
             | "max_results"
             | "expected_replacements"
             | "ms"
-            | "depth" => s.parse::<u64>().ok().map(|n| json!(n)),
+            | "depth"
+            | "retries"
+            | "retry_delay_ms" => s.parse::<u64>().ok().map(|n| json!(n)),
             "offset" => s.parse::<i64>().ok().map(|n| json!(n)),
             "ignore_case" | "literal" | "include_hidden" | "replace_all" | "dry_run"
             | "parallel" | "continue_on_error" => match s.to_ascii_lowercase().as_str() {
