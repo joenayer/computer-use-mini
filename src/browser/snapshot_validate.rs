@@ -1,4 +1,4 @@
-use super::super::act_cdp_classify::is_dialog_opened;
+use super::super::act_cdp_classify::{dialog_opened_metadata, is_dialog_opened};
 use super::super::build_dialog_blocked_payload;
 use super::super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use anyhow::{anyhow, Result};
@@ -163,10 +163,7 @@ pub(super) fn snapshot_frame_cdp_dialog_blocked_payload(
     if !is_dialog_opened(res) {
         return None;
     }
-    let dlg = res
-        .get("dialog_opened")
-        .filter(|v| v.is_object())
-        .or(fallback_dlg);
+    let dlg = dialog_opened_metadata(res, fallback_dlg);
     Some(build_dialog_blocked_payload(meta, dlg, true))
 }
 

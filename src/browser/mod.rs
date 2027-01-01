@@ -275,10 +275,7 @@ fn ensure_pdf_render_cdp_not_dialog_blocked(
     fallback_dlg: Option<&Value>,
 ) -> Result<()> {
     if act_cdp_classify::is_dialog_opened(res) {
-        let dlg = res
-            .get("dialog_opened")
-            .filter(|v| v.is_object())
-            .or(fallback_dlg);
+        let dlg = act_cdp_classify::dialog_opened_metadata(res, fallback_dlg);
         return Err(format_pdf_render_dialog_blocked_error(stage, dlg));
     }
     Ok(())
@@ -682,6 +679,19 @@ mod tests {
                 && err_fallback.contains("confirm")
                 && err_fallback.contains("Continue?"),
             "got: {err_fallback}"
+        );
+
+        let err_empty_obj_fallback = ensure_pdf_render_cdp_not_dialog_blocked(
+            "Page.printToPDF",
+            &json!({"dialog_opened": {}}),
+            Some(&live),
+        )
+        .expect_err("fallback dialog metadata should enrich empty object dialog_opened={}")
+        .to_string();
+        assert!(
+            err_empty_obj_fallback.contains("confirm")
+                && err_empty_obj_fallback.contains("Continue?"),
+            "empty dialog_opened={{}} must fall back to live dialog metadata, got: {err_empty_obj_fallback}"
         );
     }
 

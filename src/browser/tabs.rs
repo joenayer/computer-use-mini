@@ -1,4 +1,4 @@
-use super::act_cdp_classify::is_dialog_opened;
+use super::act_cdp_classify::{dialog_opened_metadata, is_dialog_opened};
 use super::cdp::{is_cdp_timeout_error, TabSession};
 use super::transport::ExtensionCommand;
 use super::{dom_js, BrowserEngine};
@@ -268,10 +268,13 @@ impl BrowserEngine {
                                     .await
                                 {
                                     Ok(r) => {
-                                        if let Some(dlg) =
-                                            r.get("dialog_opened").filter(|v| !v.is_null())
-                                        {
-                                            blocked_dialog = Some(dlg.clone());
+                                        if is_dialog_opened(&r) {
+                                            let live = sess.pending_dialog_snapshot();
+                                            blocked_dialog = Some(
+                                                dialog_opened_metadata(&r, live.as_ref())
+                                                    .cloned()
+                                                    .unwrap_or_else(|| json!({})),
+                                            );
                                         } else if let Some(val) = r.pointer("/result/value") {
                                             let rs =
                                                 val["readyState"].as_str().unwrap_or_default();
@@ -336,7 +339,7 @@ impl BrowserEngine {
                 let mut base = Self::profile_meta(&profile);
                 base["tab_id"] = json!(tab_id);
                 if let Some(dlg) = sess.pending_dialog_snapshot() {
-                    return Ok(tabs_navigate_dialog_blocked(base, url, &dlg));
+                    return Ok(tabs_navigate_dialog_blocked(base, url, Some(&dlg)));
                 }
                 let sess_before = sess.clone();
                 let mut before = sess.load_gen.load(Ordering::SeqCst);
@@ -353,7 +356,7 @@ impl BrowserEngine {
                     Ok(v) => v,
                     Err(e) if is_cdp_timeout_error(&e) => {
                         if let Some(dlg) = sess.pending_dialog_snapshot() {
-                            return Ok(tabs_navigate_dialog_blocked(base, url, &dlg));
+                            return Ok(tabs_navigate_dialog_blocked(base, url, Some(&dlg)));
                         }
                         return Err(e);
                     }
@@ -448,12 +451,12 @@ impl BrowserEngine {
                                     .await
                                 {
                                     Ok(res) if is_dialog_opened(&res) => {
-                                        focus_dialog = res
-                                            .get("dialog_opened")
-                                            .filter(|v| v.is_object())
-                                            .cloned()
-                                            .or_else(|| sess.pending_dialog_snapshot())
-                                            .or_else(|| Some(json!({})));
+                                        let live = sess.pending_dialog_snapshot();
+                                        focus_dialog = Some(
+                                            dialog_opened_metadata(&res, live.as_ref())
+                                                .cloned()
+                                                .unwrap_or_else(|| json!({})),
+                                        );
                                     }
                                     Err(e) if is_cdp_timeout_error(&e) => {
                                         if let Some(dlg) = sess.pending_dialog_snapshot() {

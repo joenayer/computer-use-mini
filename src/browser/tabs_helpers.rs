@@ -142,16 +142,19 @@ pub(super) fn verify_tab_claim(
     Ok(expected_url.is_some() || expected_title.is_some())
 }
 
-pub(super) fn tabs_navigate_dialog_blocked(base: Value, url: &str, dlg: &Value) -> Value {
-    let mut out = super::super::build_dialog_blocked_payload(base, Some(dlg), false);
+pub(super) fn tabs_navigate_dialog_blocked(base: Value, url: &str, dlg: Option<&Value>) -> Value {
+    let mut out = super::super::build_dialog_blocked_payload(base, dlg, false);
     out["navigated"] = json!(false);
     out["url"] = json!(url);
     out
 }
 
 pub(super) fn classify_tabs_open_navigate_result(res: &Value) -> (Option<Value>, Option<String>) {
-    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
-        return (Some(dlg.clone()), None);
+    if super::super::act_cdp_classify::is_dialog_opened(res) {
+        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, None)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        return (Some(dlg), None);
     }
     let nav_err = res
         .get("errorText")
@@ -167,7 +170,8 @@ pub(super) fn apply_tabs_open_dialog_overlay(out: Value, dlg: Option<&Value>) ->
 }
 
 pub(super) fn format_tabs_navigate_response(mut base: Value, url: &str, res: &Value) -> Value {
-    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+    if super::super::act_cdp_classify::is_dialog_opened(res) {
+        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, None);
         return tabs_navigate_dialog_blocked(base, url, dlg);
     }
     let nav_err = res
@@ -424,5 +428,40 @@ mod tests {
         assert_eq!(out["dialog_message"], "Continue?");
         assert_eq!(out["pending_dialog"]["type"], "confirm");
         assert!(out["hint"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    #[test]
+    fn tabs_navigate_helpers_ignore_dialog_opened_false_and_normalize_bool_true() {
+        let (dlg, nav_err) = classify_tabs_open_navigate_result(&json!({
+            "frameId": "F3",
+            "dialog_opened": false
+        }));
+        assert!(
+            dlg.is_none(),
+            "dialog_opened=false must not classify as dialog"
+        );
+        assert!(nav_err.is_none());
+
+        let base = json!({"profile": "user", "tab_id": "t9"});
+        let clean = format_tabs_navigate_response(
+            base.clone(),
+            "https://example.com",
+            &json!({"frameId": "F3", "dialog_opened": false}),
+        );
+        assert_eq!(clean["navigated"], true);
+        assert!(clean.get("blocked_by_dialog").is_none());
+
+        let blocked = format_tabs_navigate_response(
+            base,
+            "https://example.com",
+            &json!({"dialog_opened": true}),
+        );
+        assert_eq!(blocked["blocked_by_dialog"], true);
+        assert_eq!(blocked["navigated"], false);
+        assert!(
+            blocked["pending_dialog"].is_object(),
+            "pending_dialog must be a structured object, got: {}",
+            blocked["pending_dialog"]
+        );
     }
 }

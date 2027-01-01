@@ -1,4 +1,4 @@
-use super::act_cdp_classify::is_dialog_opened;
+use super::act_cdp_classify::{dialog_opened_metadata, is_dialog_opened};
 use super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use super::transport::ExtensionCommand;
 use super::{build_dialog_blocked_payload, dom_js, BrowserEngine, DIALOG_PROBE_TIMEOUT};
@@ -505,8 +505,10 @@ impl BrowserEngine {
                 Err(e) => return Err(e),
             }
         };
-        if let Some(dlg) = eval_res.get("dialog_opened") {
-            return Ok(build_dialog_blocked_payload(base_meta(), Some(dlg), true));
+        if is_dialog_opened(&eval_res) {
+            let live = sess.pending_dialog_snapshot();
+            let dlg = dialog_opened_metadata(&eval_res, live.as_ref());
+            return Ok(build_dialog_blocked_payload(base_meta(), dlg, true));
         }
         let val = eval_res
             .pointer("/result/value")
@@ -699,11 +701,12 @@ impl BrowserEngine {
                     )
                     .await
                 {
-                    Ok(r) => {
-                        if let Some(dlg) = r.get("dialog_opened").filter(|v| !v.is_null()) {
-                            return Ok(build_dialog_blocked_payload(meta, Some(dlg), false));
-                        }
+                    Ok(r) if is_dialog_opened(&r) => {
+                        let live = sess.pending_dialog_snapshot();
+                        let dlg = dialog_opened_metadata(&r, live.as_ref());
+                        return Ok(build_dialog_blocked_payload(meta, dlg, false));
                     }
+                    Ok(_) => {}
                     Err(e) if is_cdp_timeout_error(&e) => {
                         if let Some(dlg) = sess.pending_dialog_snapshot() {
                             return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
@@ -721,11 +724,7 @@ impl BrowserEngine {
                     json!({"format": screenshot_format, "quality": quality}),
                 )
                 .await;
-            let shot_blocked = shot_res
-                .as_ref()
-                .ok()
-                .and_then(|v| v.get("dialog_opened"))
-                .is_some_and(|v| !v.is_null());
+            let shot_blocked = shot_res.as_ref().ok().is_some_and(is_dialog_opened);
             let post_shot_dlg = sess.pending_dialog_snapshot();
             if use_som_hybrid && !shot_blocked && post_shot_dlg.is_none() {
                 let _ = self
@@ -750,10 +749,8 @@ impl BrowserEngine {
                 }
                 Err(e) => return Err(e),
             };
-            if shot.get("dialog_opened").filter(|v| !v.is_null()).is_none() {
-                if let Some(dlg) = post_shot_dlg {
-                    return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
-                }
+            if let Some(dlg) = post_shot_dlg.filter(|_| !is_dialog_opened(&shot)) {
+                return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
             }
             return Ok(format_snapshot_screenshot_response(
                 meta,
@@ -773,8 +770,9 @@ fn format_snapshot_screenshot_response(
     screenshot_mime: &str,
     include_empty_tree: bool,
 ) -> Value {
-    if let Some(dlg) = shot.get("dialog_opened").filter(|v| !v.is_null()) {
-        return build_dialog_blocked_payload(meta, Some(dlg), include_empty_tree);
+    if is_dialog_opened(shot) {
+        let dlg = dialog_opened_metadata(shot, None);
+        return build_dialog_blocked_payload(meta, dlg, include_empty_tree);
     }
     if let Some(b64) = shot
         .get("data")

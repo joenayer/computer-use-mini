@@ -16,6 +16,7 @@ use extractors::{
 };
 use validate::validate_inspect_request;
 
+use super::act_cdp_classify::{dialog_opened_metadata, is_dialog_opened};
 use super::cdp::is_cdp_timeout_error;
 use super::transport::ExtensionCommand;
 use super::{
@@ -93,8 +94,8 @@ pub(super) fn validate_eval_request(args: &Value) -> Result<EvalRequest> {
 }
 
 pub(super) fn format_eval_cdp_response(mut base: Value, res: &Value, result_key: &str) -> Value {
-    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
-        return build_dialog_blocked_payload(base, Some(dlg), false);
+    if is_dialog_opened(res) {
+        return build_dialog_blocked_payload(base, dialog_opened_metadata(res, None), false);
     }
     if let Some(exc) = res.get("exceptionDetails").filter(|v| !v.is_null()) {
         base["exception"] = exc.clone();
@@ -271,8 +272,10 @@ impl BrowserEngine {
                     }
                     Err(e) => return Err(e),
                 };
-                if let Some(dlg) = res.get("dialog_opened") {
-                    return Ok(build_dialog_blocked_payload(base, Some(dlg), false));
+                if is_dialog_opened(&res) {
+                    let live = sess.pending_dialog_snapshot();
+                    let dlg = dialog_opened_metadata(&res, live.as_ref());
+                    return Ok(build_dialog_blocked_payload(base, dlg, false));
                 }
                 base["page"] = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
                 Ok(base)
@@ -334,8 +337,10 @@ impl BrowserEngine {
                     }
                     Err(e) => return Err(e),
                 };
-                if let Some(dlg) = res.get("dialog_opened") {
-                    return Ok(build_dialog_blocked_payload(base, Some(dlg), false));
+                if is_dialog_opened(&res) {
+                    let live = sess.pending_dialog_snapshot();
+                    let dlg = dialog_opened_metadata(&res, live.as_ref());
+                    return Ok(build_dialog_blocked_payload(base, dlg, false));
                 }
                 base["perf"] = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
                 Ok(base)
@@ -421,8 +426,10 @@ impl BrowserEngine {
                     }
                     Err(e) => return Err(e),
                 };
-                if let Some(dlg) = res.get("dialog_opened") {
-                    return Ok(build_dialog_blocked_payload(base, Some(dlg), false));
+                if is_dialog_opened(&res) {
+                    let live = sess.pending_dialog_snapshot();
+                    let dlg = dialog_opened_metadata(&res, live.as_ref());
+                    return Ok(build_dialog_blocked_payload(base, dlg, false));
                 }
                 base["mode"] = json!(mode);
                 if let Some(val) = res.pointer("/result/value").and_then(|v| v.as_object()) {
