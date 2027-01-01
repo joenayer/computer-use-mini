@@ -19931,13 +19931,74 @@ if errors:
 print("100% repo-wide non-dialog dialog-aware CDP parity (zero non-dialog raw call_tab_cdp across src/**/*.rs + tabs.rs + mod.rs + 2 active tests) verified")
 PY
 )"; then
-  pass "201/201: Repo-Wide Non-Dialog Dialog-Aware CDP Parity ($REPO_201_OUT)"
+  pass "201/202: Repo-Wide Non-Dialog Dialog-Aware CDP Parity ($REPO_201_OUT)"
 else
-  fail "201/201: Repo-Wide Non-Dialog Dialog-Aware CDP Parity check failed"
+  fail "201/202: Repo-Wide Non-Dialog Dialog-Aware CDP Parity check failed"
+fi
+
+if DLG_202_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+def strip_rust_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    src = re.sub(r"//[^\n]*", "", src)
+    return src
+
+def strip_cfg_test_tail(src: str) -> str:
+    m = re.search(r"(?m)^\s*#\[cfg\(test\)\]", src)
+    return src[:m.start()] if m else src
+
+for path in sorted((root / "src").rglob("*.rs")):
+    rel = path.relative_to(root).as_posix()
+    if rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
+        continue
+    text = strip_rust_comments(strip_cfg_test_tail(path.read_text(encoding="utf-8")))
+    matches = list(re.finditer(r'(?:\.get(?:_mut)?\(\s*"dialog_opened"\s*\)|\[\s*"dialog_opened"\s*\])', text))
+    if not matches:
+        continue
+    if rel == "src/browser/act_cdp_classify.rs":
+        if len(matches) != 1:
+            errors.append(f"{rel} must contain only 1 raw dialog_opened lookup inside dialog_opened_value() (found {len(matches)})")
+    else:
+        errors.append(f"{rel} must use canonical is_dialog_opened()/dialog_opened_metadata() instead of raw dialog_opened lookup ({len(matches)} found)")
+
+classify_rs = (root / "src/browser/act_cdp_classify.rs").read_text(encoding="utf-8")
+for sym in (
+    "fn dialog_opened_value(",
+    "fn is_dialog_opened(",
+    "fn dialog_opened_metadata<",
+):
+    if sym not in classify_rs:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{sym}`")
+
+for rel, test_fn in (
+    ("src/browser/act_cdp_classify.rs", "canonical_dialog_opened_helpers_classify_and_resolve_metadata"),
+    ("src/browser/inspect_cookies.rs", "inspect_pdf_cdp_result_ignores_dialog_opened_false_and_normalizes_bool_true"),
+    ("src/browser/tabs_helpers.rs", "tabs_navigate_helpers_ignore_dialog_opened_false_and_normalize_bool_true"),
+):
+    src = (root / rel).read_text(encoding="utf-8")
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", src)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"{rel} missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("100% repo-wide canonical dialog_opened classification & empty-object fallback parity (zero raw .get(\"dialog_opened\") outside act_cdp_classify.rs + 3 active tests) verified")
+PY
+)"; then
+  pass "202/202: Canonical dialog_opened Classification & Fallback Parity ($DLG_202_OUT)"
+else
+  fail "202/202: Canonical dialog_opened Classification & Fallback Parity check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 201 guardrails PASSED."
+echo "All 202 guardrails PASSED."

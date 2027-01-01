@@ -184,9 +184,10 @@ pub(super) fn classify_inspect_pdf_cdp_result(
     base: serde_json::Value,
     res: &serde_json::Value,
 ) -> anyhow::Result<InspectPdfOutcome> {
-    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+    if super::super::act_cdp_classify::is_dialog_opened(res) {
+        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, None);
         return Ok(InspectPdfOutcome::BlockedByDialog(
-            super::super::build_dialog_blocked_payload(base, Some(dlg), false),
+            super::super::build_dialog_blocked_payload(base, dlg, false),
         ));
     }
     let b64 = res

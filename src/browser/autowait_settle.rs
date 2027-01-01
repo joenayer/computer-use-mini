@@ -219,7 +219,7 @@ impl BrowserEngine {
             let now = tokio::time::Instant::now();
             let sig = match eval_res {
                 Ok(v) => {
-                    if v.get("dialog_opened").is_some() {
+                    if super::act_cdp_classify::is_dialog_opened(&v) {
                         SettleSignal {
                             dom_fingerprint: 0,
                             pending_network: 0,

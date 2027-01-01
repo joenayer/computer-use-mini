@@ -1,12 +1,35 @@
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
+/// Returns the raw `dialog_opened` value when a dialog-aware CDP response reports an
+/// opened JavaScript dialog (`Object` or `Bool(true)`). Absent, `null`, `false`, and
+/// other non-dialog values return `None`.
+fn dialog_opened_value(val: &Value) -> Option<&Value> {
+    val.get("dialog_opened")
+        .filter(|v| matches!(v, Value::Object(_) | Value::Bool(true)))
+}
+
 /// Returns `true` when a dialog-aware CDP response reports an opened JavaScript dialog.
 /// `call_tab_cdp_dialog_aware` returns `{"dialog_opened": <object>}` (or `true`), while
 /// absent, `null`, or `false` values must not trigger dialog-blocked handling.
-pub(super) fn is_dialog_opened(val: &Value) -> bool {
-    val.get("dialog_opened")
-        .is_some_and(|v| matches!(v, Value::Object(_) | Value::Bool(true)))
+pub(in crate::browser) fn is_dialog_opened(val: &Value) -> bool {
+    dialog_opened_value(val).is_some()
+}
+
+/// Resolves structured dialog metadata (`Object`) from a dialog-aware CDP response.
+/// Prefers a non-empty `dialog_opened` object; when `dialog_opened` is `true` or an
+/// empty object `{}`, falls back to `fallback` (e.g. `pending_dialog_snapshot()`) when
+/// it is a non-empty object. Returns `None` if no dialog is open or no non-empty object
+/// metadata is available.
+pub(in crate::browser) fn dialog_opened_metadata<'a>(
+    val: &'a Value,
+    fallback: Option<&'a Value>,
+) -> Option<&'a Value> {
+    let raw = dialog_opened_value(val)?;
+    if raw.as_object().is_some_and(|m| !m.is_empty()) {
+        return Some(raw);
+    }
+    fallback.filter(|f| f.as_object().is_some_and(|m| !m.is_empty()))
 }
 
 #[derive(Debug)]
@@ -553,7 +576,7 @@ pub(super) fn simple_step_dialog_blocked(action: &str, dlg: Option<&Value>) -> V
 
 pub(super) fn classify_simple_step_cdp_result(action: &str, res: &Value) -> Option<Value> {
     if is_dialog_opened(res) {
-        let dlg = res.get("dialog_opened").filter(|v| v.is_object());
+        let dlg = dialog_opened_metadata(res, None);
         return Some(simple_step_dialog_blocked(action, dlg));
     }
     None
@@ -586,10 +609,7 @@ pub(in crate::browser) fn ensure_frame_cdp_not_dialog_blocked(
     fallback_dlg: Option<&Value>,
 ) -> Result<()> {
     if is_dialog_opened(res) {
-        let dlg = res
-            .get("dialog_opened")
-            .filter(|v| v.is_object())
-            .or(fallback_dlg);
+        let dlg = dialog_opened_metadata(res, fallback_dlg);
         return Err(format_frame_dialog_blocked_error(frame_idx, dlg));
     }
     Ok(())
@@ -643,5 +663,77 @@ impl super::BrowserEngine {
             Err(e) => return Err(e),
         };
         Ok(classify_simple_step_cdp_result(action, &res))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_dialog_opened_helpers_classify_and_resolve_metadata() {
+        let obj = json!({"type": "confirm", "message": "Leave page?"});
+        let live = json!({"type": "prompt", "message": "Enter token"});
+
+        // Non-empty object wins over fallback.
+        let with_obj = json!({"dialog_opened": obj});
+        assert!(is_dialog_opened(&with_obj));
+        assert_eq!(dialog_opened_metadata(&with_obj, Some(&live)), Some(&obj));
+
+        // Empty object {} is dialog-opened, falls back to live metadata, or None without fallback.
+        let with_empty = json!({"dialog_opened": {}});
+        assert!(is_dialog_opened(&with_empty));
+        assert_eq!(
+            dialog_opened_metadata(&with_empty, Some(&live)),
+            Some(&live)
+        );
+        assert_eq!(dialog_opened_metadata(&with_empty, None), None);
+
+        // Boolean true is dialog-opened, falls back to live metadata, or None without fallback.
+        let with_true = json!({"dialog_opened": true});
+        assert!(is_dialog_opened(&with_true));
+        assert_eq!(dialog_opened_metadata(&with_true, Some(&live)), Some(&live));
+        assert_eq!(dialog_opened_metadata(&with_true, None), None);
+
+        // Non-object or empty-object fallback is ignored safely.
+        let bad_fallback = json!("not-an-object");
+        assert_eq!(
+            dialog_opened_metadata(&with_true, Some(&bad_fallback)),
+            None
+        );
+        let empty_fallback = json!({});
+        assert_eq!(
+            dialog_opened_metadata(&with_true, Some(&empty_fallback)),
+            None
+        );
+        assert_eq!(
+            dialog_opened_metadata(&with_empty, Some(&empty_fallback)),
+            None
+        );
+
+        // Absent, null, false, and non-object/non-bool values must never trigger dialog-blocked.
+        for clean in [
+            json!({}),
+            json!({"dialog_opened": null}),
+            json!({"dialog_opened": false}),
+            json!({"dialog_opened": "alert"}),
+            json!({"dialog_opened": 1}),
+            json!({"dialog_opened": []}),
+        ] {
+            assert!(!is_dialog_opened(&clean), "must not trigger for {clean}");
+            assert!(
+                dialog_opened_metadata(&clean, Some(&live)).is_none(),
+                "must return None for {clean}"
+            );
+        }
+
+        // Frame dialog guard uses empty-object fallback too.
+        let err = ensure_frame_cdp_not_dialog_blocked(2, &with_empty, Some(&live))
+            .expect_err("empty dialog_opened object must block frame CDP")
+            .to_string();
+        assert!(
+            err.contains("f2") && err.contains("prompt") && err.contains("Enter token"),
+            "expected fallback metadata in error, got: {err}"
+        );
     }
 }

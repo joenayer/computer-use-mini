@@ -782,8 +782,8 @@ fn upload_dialog_blocked_step(dlg: Option<&Value>) -> Value {
 }
 
 pub(super) fn classify_upload_cdp_result(file_count: usize, res: &Value) -> Value {
-    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
-        return upload_dialog_blocked_step(Some(dlg));
+    if is_dialog_opened(res) {
+        return upload_dialog_blocked_step(dialog_opened_metadata(res, None));
     }
     json!({"action": "upload", "files": file_count, "ok": true})
 }
@@ -797,8 +797,9 @@ fn navigate_dialog_blocked_step(url: &str, dlg: Option<&Value>) -> Value {
 }
 
 pub(super) fn classify_navigate_cdp_result(url: &str, res: &Value) -> Result<Option<Value>> {
-    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
-        return Ok(Some(navigate_dialog_blocked_step(url, Some(dlg))));
+    if is_dialog_opened(res) {
+        let dlg = dialog_opened_metadata(res, None);
+        return Ok(Some(navigate_dialog_blocked_step(url, dlg)));
     }
     if let Some(et) = res
         .get("errorText")

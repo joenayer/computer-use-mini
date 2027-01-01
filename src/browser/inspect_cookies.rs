@@ -1,3 +1,4 @@
+use super::super::act_cdp_classify::{dialog_opened_metadata, is_dialog_opened};
 use super::super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use super::super::{build_dialog_blocked_payload, fetch, BrowserEngine};
 use anyhow::{anyhow, Result};
@@ -10,10 +11,10 @@ pub(super) enum InspectCdpOutcome {
 }
 
 pub(super) fn classify_inspect_cdp_result(base: Value, res: Value) -> InspectCdpOutcome {
-    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+    if is_dialog_opened(&res) {
         return InspectCdpOutcome::BlockedByDialog(build_dialog_blocked_payload(
             base,
-            Some(dlg),
+            dialog_opened_metadata(&res, None),
             false,
         ));
     }
@@ -305,5 +306,48 @@ mod tests {
         assert!(empty.get("blocked_by_dialog").is_none());
         assert_eq!(empty["count"], 0);
         assert_eq!(empty["cookies"], json!([]));
+    }
+
+    #[test]
+    fn inspect_pdf_cdp_result_ignores_dialog_opened_false_and_normalizes_bool_true() {
+        let base = json!({"profile": "user", "tab_id": "t7"});
+        let false_res = json!({"dialog_opened": false, "data": "JVBERi0="});
+        let super::super::extractors::InspectPdfOutcome::PdfBase64(b64) =
+            super::super::extractors::classify_inspect_pdf_cdp_result(base.clone(), &false_res)
+                .unwrap()
+        else {
+            panic!("dialog_opened=false must not trigger BlockedByDialog");
+        };
+        assert_eq!(b64, "JVBERi0=");
+
+        let eval_clean = super::super::format_eval_cdp_response(
+            base.clone(),
+            &json!({"dialog_opened": false, "result": {"value": 99}}),
+            "result",
+        );
+        assert_eq!(eval_clean["result"], 99);
+        assert!(eval_clean.get("blocked_by_dialog").is_none());
+
+        let cookies_clean = format_inspect_cookies_response(
+            base.clone(),
+            json!({"dialog_opened": false, "cookies": [{"name": "a", "domain": ".ex.com"}]}),
+            None,
+        );
+        assert!(cookies_clean.get("blocked_by_dialog").is_none());
+        assert_eq!(cookies_clean["count"], 1);
+
+        let true_res = json!({"dialog_opened": true});
+        let super::super::extractors::InspectPdfOutcome::BlockedByDialog(p) =
+            super::super::extractors::classify_inspect_pdf_cdp_result(base, &true_res).unwrap()
+        else {
+            panic!("expected BlockedByDialog for dialog_opened=true");
+        };
+        assert_eq!(p["blocked_by_dialog"], true);
+        assert_eq!(p["dialog_type"], "unknown");
+        assert!(
+            p["pending_dialog"].is_object(),
+            "pending_dialog must be a structured object, got: {}",
+            p["pending_dialog"]
+        );
     }
 }
