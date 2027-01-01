@@ -320,13 +320,13 @@ impl BrowserEngine {
             .resolve_drag_endpoint_xy(ctx, sess, &spec.from, "source", force)
             .await?
         else {
-            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked("drag", None, sess));
         };
         let Some((to_x, to_y)) = self
             .resolve_drag_endpoint_xy(ctx, sess, &spec.to, "target", force)
             .await?
         else {
-            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked("drag", None, sess));
         };
         let mv0 = self
             .dispatch_mouse_dialog_aware(
@@ -336,7 +336,7 @@ impl BrowserEngine {
             )
             .await?;
         if is_dialog_opened(&mv0) {
-            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked("drag", Some(&mv0), sess));
         }
         let press = self
             .dispatch_mouse_dialog_aware(
@@ -353,7 +353,7 @@ impl BrowserEngine {
                     json!({"type": "mouseReleased", "x": from_x, "y": from_y, "button": "left", "clickCount": 1}),
                 )
                 .await;
-            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked("drag", Some(&press), sess));
         }
         const DRAG_MOVE_STEPS: usize = 5;
         let mut last_x = from_x;
@@ -381,9 +381,7 @@ impl BrowserEngine {
                                 json!({"type": "mouseReleased", "x": last_x, "y": last_y, "button": "left", "clickCount": 1}),
                             )
                             .await;
-                        return Ok(
-                            json!({"action": "drag", "ok": false, "blocked_by_dialog": true}),
-                        );
+                        return Ok(step_dialog_blocked("drag", Some(&mv), sess));
                     }
                 }
                 Err(e) => {
@@ -406,7 +404,7 @@ impl BrowserEngine {
             )
             .await?;
         if is_dialog_opened(&rel) {
-            return Ok(json!({"action": "drag", "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked("drag", Some(&rel), sess));
         }
         Ok(json!({"action": "drag", "ok": true}))
     }
@@ -434,9 +432,7 @@ impl BrowserEngine {
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
                 if is_dialog_opened(&res) {
-                    return Ok(
-                        json!({"action": "press_key", "ok": false, "blocked_by_dialog": true}),
-                    );
+                    return Ok(step_dialog_blocked("press_key", Some(&res), sess));
                 }
                 if let Some(exc) = res.get("exceptionDetails") {
                     return Err(ctx.err("press_key", anyhow!("focus failed for press_key: {exc}")));
@@ -493,7 +489,7 @@ impl BrowserEngine {
                 )
                 .await?;
             if is_dialog_opened(&res) {
-                return Ok(json!({"action": "press_key", "ok": false, "blocked_by_dialog": true}));
+                return Ok(step_dialog_blocked("press_key", Some(&res), sess));
             }
         }
         Ok(

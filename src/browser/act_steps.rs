@@ -1,8 +1,8 @@
 use super::act_cdp_ops::{
     build_wait_for_probe_js, classify_locate_result, classify_select_result,
     classify_text_focus_result, is_dialog_opened, parse_pointer_coords, parse_select_value,
-    parse_text_input_value, parse_wait_for_spec, parse_wait_ms, LocateOutcome, SelectOutcome,
-    TextFocusOutcome, BLOCKER_CLEAR_POLL_MS,
+    parse_text_input_value, parse_wait_for_spec, parse_wait_ms, step_dialog_blocked, LocateOutcome,
+    SelectOutcome, TextFocusOutcome, BLOCKER_CLEAR_POLL_MS,
 };
 use super::autowait::{format_step_error, selector_autowait_timeout_ms, SELECTOR_AUTOWAIT_POLL_MS};
 use super::cdp::{ActiveProfile, TabSession};
@@ -189,14 +189,14 @@ impl BrowserEngine {
         };
 
         let Some((cx, cy)) = coords else {
-            return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked(action, None, sess));
         };
 
         if self
             .dispatch_mouse(ctx, sess, json!({"type": "mouseMoved", "x": cx, "y": cy}))
             .await?
         {
-            return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked(action, None, sess));
         }
 
         let opened_dialog = match action {
@@ -224,7 +224,7 @@ impl BrowserEngine {
             }
         };
         if opened_dialog {
-            return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
+            return Ok(step_dialog_blocked(action, None, sess));
         }
         Ok(json!({"action": action, "ok": true, "x": cx, "y": cy}))
     }
@@ -246,7 +246,7 @@ impl BrowserEngine {
             .get("force")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let mut blocked_before_insert = false;
+        let mut blocked_before_insert: Option<Value> = None;
         let mut handled_in_js = false;
         let mut checkbox_meta: Option<Value> = None;
         if ctx.target_entry_js != "null" {
@@ -261,7 +261,7 @@ impl BrowserEngine {
             loop {
                 let res = self.eval_in_ctx(ctx, sess, &focus_js).await?;
                 if is_dialog_opened(&res) {
-                    blocked_before_insert = true;
+                    blocked_before_insert = Some(res);
                     break;
                 }
                 if let Some(exc) = res.get("exceptionDetails") {
@@ -304,8 +304,8 @@ impl BrowserEngine {
                 }
             }
         }
-        if blocked_before_insert {
-            return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
+        if let Some(blocked_res) = blocked_before_insert {
+            return Ok(step_dialog_blocked(action, Some(&blocked_res), sess));
         }
         if !handled_in_js {
             if let Some(blocked) = self
@@ -358,7 +358,7 @@ impl BrowserEngine {
         loop {
             let res = self.eval_in_ctx(ctx, sess, &sel_js).await?;
             if is_dialog_opened(&res) {
-                return Ok(json!({"action": "select", "ok": false, "blocked_by_dialog": true}));
+                return Ok(step_dialog_blocked("select", Some(&res), sess));
             }
             if let Some(exc) = res.get("exceptionDetails") {
                 return Err(ctx.err("select", anyhow!("select failed: {exc}")));
@@ -412,7 +412,7 @@ impl BrowserEngine {
         loop {
             let res = self.eval_in_ctx(ctx, sess, &js).await?;
             if is_dialog_opened(&res) {
-                return Ok(json!({"action": "scroll", "ok": false, "blocked_by_dialog": true}));
+                return Ok(step_dialog_blocked("scroll", Some(&res), sess));
             }
             if let Some(exc) = res.get("exceptionDetails") {
                 return Err(ctx.err("scroll", anyhow!("scroll eval failed: {exc}")));
@@ -477,12 +477,12 @@ impl BrowserEngine {
         };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
         let mut found = false;
-        let mut saw_dialog = false;
+        let mut saw_dialog: Option<Value> = None;
         let mut matched_url = String::new();
         while tokio::time::Instant::now() < deadline {
             if let Ok(r) = self.eval_in_ctx(ctx, sess, &check_js).await {
                 if is_dialog_opened(&r) {
-                    saw_dialog = true;
+                    saw_dialog = Some(r);
                     break;
                 }
                 if let Some(val) = r.pointer("/result/value") {
@@ -499,8 +499,8 @@ impl BrowserEngine {
             }
             tokio::time::sleep(Duration::from_millis(poll_ms)).await;
         }
-        if saw_dialog {
-            Ok(json!({"action": "wait_for", "ok": false, "blocked_by_dialog": true}))
+        if let Some(dlg_res) = saw_dialog {
+            Ok(step_dialog_blocked("wait_for", Some(&dlg_res), sess))
         } else if !found {
             Err(self
                 .format_wait_for_timeout_error(ctx, sess, timeout_ms, condition_desc)

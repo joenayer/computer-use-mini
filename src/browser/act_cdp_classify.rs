@@ -574,6 +574,26 @@ pub(super) fn simple_step_dialog_blocked(action: &str, dlg: Option<&Value>) -> V
     super::build_dialog_blocked_payload(json!({"action": action, "ok": false}), dlg, false)
 }
 
+pub(super) fn step_dialog_blocked_with_res(
+    action: &str,
+    res: Option<&Value>,
+    fallback: Option<&Value>,
+) -> Value {
+    let dlg = res
+        .and_then(|r| dialog_opened_metadata(r, fallback))
+        .or_else(|| fallback.filter(|v| v.as_object().is_some_and(|m| !m.is_empty())));
+    simple_step_dialog_blocked(action, dlg)
+}
+
+pub(super) fn step_dialog_blocked(
+    action: &str,
+    res: Option<&Value>,
+    sess: &super::cdp::TabSession,
+) -> Value {
+    let live = sess.pending_dialog_snapshot();
+    step_dialog_blocked_with_res(action, res, live.as_ref())
+}
+
 pub(super) fn classify_simple_step_cdp_result_with_fallback(
     action: &str,
     res: &Value,
@@ -692,12 +712,9 @@ mod tests {
         let obj = json!({"type": "confirm", "message": "Leave page?"});
         let live = json!({"type": "prompt", "message": "Enter token"});
 
-        // Non-empty object wins over fallback.
         let with_obj = json!({"dialog_opened": obj});
         assert!(is_dialog_opened(&with_obj));
         assert_eq!(dialog_opened_metadata(&with_obj, Some(&live)), Some(&obj));
-
-        // Empty object {} is dialog-opened, falls back to live metadata, or None without fallback.
         let with_empty = json!({"dialog_opened": {}});
         assert!(is_dialog_opened(&with_empty));
         assert_eq!(
@@ -705,28 +722,14 @@ mod tests {
             Some(&live)
         );
         assert_eq!(dialog_opened_metadata(&with_empty, None), None);
-
-        // Boolean true is dialog-opened, falls back to live metadata, or None without fallback.
         let with_true = json!({"dialog_opened": true});
         assert!(is_dialog_opened(&with_true));
         assert_eq!(dialog_opened_metadata(&with_true, Some(&live)), Some(&live));
         assert_eq!(dialog_opened_metadata(&with_true, None), None);
-
-        // Non-object or empty-object fallback is ignored safely.
-        let bad_fallback = json!("not-an-object");
-        assert_eq!(
-            dialog_opened_metadata(&with_true, Some(&bad_fallback)),
-            None
-        );
-        let empty_fallback = json!({});
-        assert_eq!(
-            dialog_opened_metadata(&with_true, Some(&empty_fallback)),
-            None
-        );
-        assert_eq!(
-            dialog_opened_metadata(&with_empty, Some(&empty_fallback)),
-            None
-        );
+        for bad_fb in [json!("not-an-object"), json!({})] {
+            assert_eq!(dialog_opened_metadata(&with_true, Some(&bad_fb)), None);
+            assert_eq!(dialog_opened_metadata(&with_empty, Some(&bad_fb)), None);
+        }
 
         // Absent, null, false, and non-object/non-bool values must never trigger dialog-blocked.
         for clean in [

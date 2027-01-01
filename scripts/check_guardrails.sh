@@ -20076,13 +20076,82 @@ if errors:
 print("zero discarded call_tab_cdp_dialog_aware results + fill/type call_step_cdp_dialog_aware parity + live fallback + active test verified")
 PY
 )"; then
-  pass "203/203: Fill/Type Dialog-Blocked Parity & Zero Discarded Dialog-Aware CDP Results ($FILL_203_OUT)"
+  pass "203/204: Fill/Type Dialog-Blocked Parity & Zero Discarded Dialog-Aware CDP Results ($FILL_203_OUT)"
 else
-  fail "203/203: Fill/Type Dialog-Blocked Parity & Zero Discarded Dialog-Aware CDP Results check failed"
+  fail "203/204: Fill/Type Dialog-Blocked Parity & Zero Discarded Dialog-Aware CDP Results check failed"
+fi
+
+if STEP_204_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+def strip_rust_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    src = re.sub(r"//[^\n]*", "", src)
+    return src
+
+def strip_cfg_test_tail(src: str) -> str:
+    m = re.search(r"(?m)^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\b", src)
+    return src[:m.start()] if m else src
+
+# 1. Verify zero bare `"blocked_by_dialog": true` JSON literals in production Rust code
+for path in sorted((root / "src").rglob("*.rs")):
+    rel = path.relative_to(root).as_posix()
+    if rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
+        continue
+    text = strip_rust_comments(strip_cfg_test_tail(path.read_text(encoding="utf-8")))
+    matches = list(re.finditer(r'"blocked_by_dialog"\s*:\s*true', text))
+    if matches:
+        errors.append(
+            f'{rel} has {len(matches)} bare `"blocked_by_dialog": true` literal(s); use canonical step_dialog_blocked() / build_dialog_blocked_payload()'
+        )
+
+# 2. Verify canonical step_dialog_blocked_with_res + step_dialog_blocked helpers in act_cdp_classify.rs
+classify_rs = strip_rust_comments(strip_cfg_test_tail((root / "src/browser/act_cdp_classify.rs").read_text(encoding="utf-8")))
+for sym in ("fn step_dialog_blocked_with_res(", "fn step_dialog_blocked("):
+    if sym not in classify_rs:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{sym}`")
+if not re.search(
+    r"fn step_dialog_blocked_with_res\b.*?dialog_opened_metadata\s*\(.*?simple_step_dialog_blocked\s*\(",
+    classify_rs,
+    flags=re.S,
+):
+    errors.append("step_dialog_blocked_with_res must delegate to dialog_opened_metadata() and simple_step_dialog_blocked()")
+
+# 3. Verify act_steps.rs and act_cdp_ops.rs route dialog-blocked step returns through step_dialog_blocked()
+for rel, min_calls in (
+    ("src/browser/act_steps.rs", 7),
+    ("src/browser/act_cdp_ops.rs", 8),
+):
+    src = strip_rust_comments(strip_cfg_test_tail((root / rel).read_text(encoding="utf-8")))
+    count = len(re.findall(r"\bstep_dialog_blocked\s*\(", src))
+    if count < min_calls:
+        errors.append(f"{rel} expected >= {min_calls} step_dialog_blocked() calls (found {count})")
+
+# 4. Verify active non-ignored unit test in act.rs
+act_rs = (root / "src/browser/act.rs").read_text(encoding="utf-8")
+test_fn = "step_dialog_blocked_with_res_preserves_cdp_metadata_and_live_fallback"
+m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", act_rs)
+attrs = m.group(1) if m else ""
+if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or re.search(r"#\[\s*ignore\b", attrs):
+    errors.append(f"src/browser/act.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("zero bare blocked_by_dialog literals across src/**/*.rs + 15 canonical step_dialog_blocked() sites + active test verified")
+PY
+)"; then
+  pass "204/204: Canonical Dialog-Blocked Step Payloads & Zero Bare blocked_by_dialog Literals ($STEP_204_OUT)"
+else
+  fail "204/204: Canonical Dialog-Blocked Step Payloads & Zero Bare blocked_by_dialog Literals check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 203 guardrails PASSED."
+echo "All 204 guardrails PASSED."
