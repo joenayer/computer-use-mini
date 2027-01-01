@@ -13,6 +13,7 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
     let Some(obj) = args.as_object_mut() else {
         return;
     };
+    aliases::coerce_common_scalars(obj);
     match tool {
         "shell_exec" => {
             promote_alias(obj, "command", &["cmd"]);
@@ -48,6 +49,7 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             if let Some(edits) = obj.get_mut("edits").and_then(Value::as_array_mut) {
                 for item in edits {
                     if let Some(item_obj) = item.as_object_mut() {
+                        aliases::coerce_common_scalars(item_obj);
                         normalize_fs_edit_obj(item_obj);
                     }
                 }
@@ -65,6 +67,7 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             if let Some(steps) = obj.get_mut("steps").and_then(Value::as_array_mut) {
                 for step in steps {
                     if let Some(step_obj) = step.as_object_mut() {
+                        aliases::coerce_common_scalars(step_obj);
                         normalize_browser_act_obj(step_obj);
                     }
                 }
@@ -85,6 +88,7 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             if let Some(steps) = obj.get_mut("steps").and_then(Value::as_array_mut) {
                 for step in steps {
                     if let Some(step_obj) = step.as_object_mut() {
+                        aliases::coerce_common_scalars(step_obj);
                         aliases::normalize_action_alias("desktop_act", step_obj);
                         promote_alias(step_obj, "app", &["app_name"]);
                     }

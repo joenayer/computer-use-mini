@@ -98,7 +98,7 @@ async fn dispatch_single(
 ) -> anyhow::Result<Value> {
     let t0 = Instant::now();
     if !policy::ALL_TOOLS.contains(&name) {
-        let msg = unknown_tool_error(name);
+        let msg = unknown_tool_error_for_perms(name, perms);
         let elapsed_us = t0.elapsed().as_micros() as u64;
         state.metrics.record_call(name, false, false, elapsed_us);
         state.metrics.record_activity(
@@ -200,7 +200,10 @@ async fn dispatch_single(
             "desktop_act" => state.desktop.act(args).await,
             "desktop_clipboard" => state.desktop.clipboard(args).await,
             "desktop_advanced" => state.desktop.advanced(args).await,
-            _ => Err(anyhow::anyhow!("{}", unknown_tool_error(name))),
+            _ => Err(anyhow::anyhow!(
+                "{}",
+                unknown_tool_error_for_perms(name, perms)
+            )),
         }
     })
     .await;

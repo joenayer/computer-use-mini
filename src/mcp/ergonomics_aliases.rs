@@ -130,6 +130,38 @@ pub(super) fn normalize_action_alias(tool: &str, obj: &mut Map<String, Value>) {
     }
 }
 
+/// Coerces stringified non-security numeric/boolean fields (e.g. `"5000"` -> `5000`,
+/// `"true"` -> `true`) that weaker agents frequently emit. Never touches security
+/// flags (`sudo`, `confirm_destructive`) and leaves unparseable strings intact.
+pub(super) fn coerce_common_scalars(obj: &mut Map<String, Value>) {
+    let keys: Vec<String> = obj.keys().cloned().collect();
+    for key in keys {
+        let Some(s) = obj.get(&key).and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        let coerced = match key.as_str() {
+            "timeout_ms"
+            | "limit"
+            | "max_chars"
+            | "max_results"
+            | "expected_replacements"
+            | "ms"
+            | "depth" => s.parse::<u64>().ok().map(|n| json!(n)),
+            "offset" => s.parse::<i64>().ok().map(|n| json!(n)),
+            "ignore_case" | "literal" | "include_hidden" | "replace_all" | "dry_run"
+            | "parallel" | "continue_on_error" => match s.to_ascii_lowercase().as_str() {
+                "true" => Some(json!(true)),
+                "false" => Some(json!(false)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(v) = coerced {
+            obj.insert(key, v);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "ergonomics_aliases_tests.rs"]
 mod tests;
