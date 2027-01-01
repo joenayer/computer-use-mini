@@ -1,3 +1,4 @@
+use super::act_cdp_classify::is_dialog_opened;
 use super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use super::transport::ExtensionCommand;
 use super::{build_dialog_blocked_payload, dom_js, BrowserEngine, DIALOG_PROBE_TIMEOUT};
@@ -289,9 +290,9 @@ pub(super) fn attach_snapshot_error(out: Value, err: &anyhow::Error) -> Value {
 #[path = "snapshot_validate.rs"]
 mod validate;
 
-use validate::validate_snapshot_request;
 #[cfg(test)]
-use validate::SnapshotRequest;
+use validate::{snapshot_frame_cdp_dialog_blocked_payload, SnapshotRequest};
+use validate::{validate_snapshot_request, SnapshotFrameCdp};
 
 impl BrowserEngine {
     /// Tool: browser_snapshot (Shadow DOM + same-origin iframe walker + diff + Set-of-Mark hybrid + native MCP image)
@@ -409,10 +410,21 @@ impl BrowserEngine {
         )?;
 
         let eval_res = if let Some(frame_idx) = target_frame_idx {
-            let frame_tree = self
-                .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
+            let frame_tree = match self
+                .call_snapshot_frame_cdp_dialog_aware(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Page.getFrameTree",
+                    json!({}),
+                    base_meta(),
+                )
                 .await
-                .unwrap_or_else(|_| json!({}));
+            {
+                Ok(SnapshotFrameCdp::Value(v)) => v,
+                Ok(SnapshotFrameCdp::DialogBlocked(payload)) => return Ok(payload),
+                Err(_) => json!({}),
+            };
             let frames = extract_cross_origin_cdp_frames(&frame_tree, "");
             let Some((cdp_frame_id, _frame_url)) = frames.get(frame_idx.saturating_sub(1)) else {
                 return Ok(build_root_ref_not_found_payload(
@@ -421,16 +433,18 @@ impl BrowserEngine {
                 ));
             };
             let world = match self
-                .call_tab_cdp(
+                .call_snapshot_frame_cdp_dialog_aware(
                     profile,
                     tab_id,
                     sess,
                     "Page.createIsolatedWorld",
                     json!({"frameId": cdp_frame_id, "worldName": "mini_mcp_snap"}),
+                    base_meta(),
                 )
                 .await
             {
-                Ok(w) => w,
+                Ok(SnapshotFrameCdp::Value(w)) => w,
+                Ok(SnapshotFrameCdp::DialogBlocked(payload)) => return Ok(payload),
                 Err(e) if is_missing_frame_cdp_error(&e) => {
                     return Ok(build_root_ref_not_found_payload(
                         base_meta(),
@@ -522,10 +536,12 @@ impl BrowserEngine {
         let mut child_interactive: u64 = 0;
 
         let skip_frame_tree = val.get("has_iframes").and_then(|v| v.as_bool()) == Some(false);
-        if include_frames && !skip_frame_tree {
-            if let Ok(frame_tree) = self
-                .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
+        if include_frames && !skip_frame_tree && sess.pending_dialog_snapshot().is_none() {
+            if let Some(frame_tree) = self
+                .call_tab_cdp_dialog_aware(profile, tab_id, sess, "Page.getFrameTree", json!({}))
                 .await
+                .ok()
+                .filter(|v| !is_dialog_opened(v))
             {
                 let frames = extract_cross_origin_cdp_frames(&frame_tree, main_url);
                 if !frames.is_empty() {
@@ -535,8 +551,11 @@ impl BrowserEngine {
                             let js_ref = &js;
                             async move {
                                 let frame_idx = pos + 1;
+                                if child_sess.pending_dialog_snapshot().is_some() {
+                                    return None;
+                                }
                                 let Ok(world) = self
-                                    .call_tab_cdp(
+                                    .call_tab_cdp_dialog_aware(
                                         profile,
                                         tab_id,
                                         &mut child_sess,
@@ -547,6 +566,9 @@ impl BrowserEngine {
                                 else {
                                     return None;
                                 };
+                                if is_dialog_opened(&world) {
+                                    return None;
+                                }
                                 let context_id =
                                     world.get("executionContextId").and_then(|v| v.as_i64())?;
                                 let Ok(child_eval) = self
@@ -562,7 +584,7 @@ impl BrowserEngine {
                                 else {
                                     return None;
                                 };
-                                if child_eval.get("dialog_opened").is_some() {
+                                if is_dialog_opened(&child_eval) {
                                     return None;
                                 }
                                 let child_val = child_eval.pointer("/result/value")?.clone();
