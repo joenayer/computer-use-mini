@@ -5036,6 +5036,155 @@ await testAsync("openTabInNormalOrNewWindow logs and creates window-scoped tab w
   }
 });
 
+await testAsync("actions_nav + actions.js: executeScriptNavSafe and rpcAct return canonical blocked_by_dialog payloads", async () => {
+  const prevChrome = globalThis.chrome;
+  const tabId = 919;
+  const fakeTab = { id: tabId, windowId: 77, url: "https://example.com/dlg-act", title: "Dlg", status: "complete" };
+  try {
+    // 1. Pre-existing active dialog short-circuits executeScriptNavSafe without invoking executeScript
+    let execCalls = 0;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          return [{ result: { steps: [{ action: "click", ok: true }] } }];
+        },
+      },
+    };
+    activeDialogs.set(tabId, {
+      type: "confirm",
+      message: "Leave page?",
+      default_prompt: "",
+      url: fakeTab.url,
+    });
+    const preBlocked = await actionsNav.executeScriptNavSafe(tabId, () => {}, [], { timeoutMs: 500 });
+    assert.equal(preBlocked.blockedByDialog, true, "pre-existing dialog must set blockedByDialog=true");
+    assert.equal(preBlocked.dialog?.type, "confirm");
+    assert.equal(execCalls, 0, "executeScript must not run when activeDialogs already holds a dialog");
+
+    // 2. rpcAct across click (single), fill (batch), and scroll surfaces canonical step + top-level dialog metadata
+    for (const [label, step] of [
+      ["click", { action: "click", selector: "#go" }],
+      ["fill", { action: "fill", selector: "#name", value: "Ada" }],
+      ["scroll", { action: "scroll", direction: "down", amount: 200 }],
+    ]) {
+      const out = await rpcAct({ tab_id: tabId, steps: [step] });
+      assert.equal(out.ok, false, `${label} must report ok=false`);
+      assert.equal(out.blocked_by_dialog, true, `${label} must set top-level blocked_by_dialog=true`);
+      assert.equal(out.dialog_type, "confirm", `${label} must set top-level dialog_type`);
+      assert.equal(out.dialog_message, "Leave page?", `${label} must set top-level dialog_message`);
+      assert.equal(out.pending_dialog?.type, "confirm", `${label} must set top-level pending_dialog`);
+      assert.ok(typeof out.hint === "string" && out.hint.includes("dialog"), `${label} must set top-level hint`);
+      assert.equal(out.steps[0].blocked_by_dialog, true, `${label} step must set blocked_by_dialog=true`);
+      assert.equal(out.steps[0].dialog_type, "confirm");
+      assert.equal(out.steps[0].dialog_message, "Leave page?");
+      if (label === "click" || label === "fill") {
+        assert.equal(out.delta?.dialog?.type, "confirm", `${label} must surface delta.dialog without hanging captureMicroState`);
+      }
+    }
+
+    // 2b. stop_on_error: false still stops unconditionally when wait_for hits a dialog (with canonical step fields)
+    const waitBlocked = await rpcAct({
+      tab_id: tabId,
+      stop_on_error: false,
+      steps: [
+        { action: "wait_for", selector: "#ready", timeout_ms: 200 },
+        { action: "click", selector: "#should-not-run" },
+      ],
+    });
+    assert.equal(waitBlocked.ok, false);
+    assert.equal(waitBlocked.blocked_by_dialog, true);
+    assert.equal(waitBlocked.steps.length, 1, "wait_for dialog block must stop subsequent steps even when stop_on_error=false");
+    assert.equal(waitBlocked.steps[0].dialog_type, "confirm");
+    assert.equal(waitBlocked.steps[0].dialog_message, "Leave page?");
+    assert.ok(typeof waitBlocked.steps[0].hint === "string" && waitBlocked.steps[0].hint.includes("dialog"));
+    assert.equal(execCalls, 0, "none of the dialog-blocked rpcAct calls should invoke executeScript");
+    activeDialogs.delete(tabId);
+
+    // 2c. pollSingleStepAutoWait hitting a dialog mid-retry stops subsequent steps even with stop_on_error=false
+    let retryExecCalls = 0;
+    globalThis.chrome.scripting.executeScript = async () => {
+      retryExecCalls += 1;
+      if (retryExecCalls === 1) {
+        activeDialogs.set(tabId, {
+          type: "prompt",
+          message: "Enter code",
+          default_prompt: "",
+          url: fakeTab.url,
+        });
+        return [{ result: { steps: [{ action: "click", ok: false, error: "Element not found: #delayed" }] } }];
+      }
+      return [{ result: { steps: [{ action: "click", ok: true }] } }];
+    };
+    const autoWaitBlocked = await rpcAct({
+      tab_id: tabId,
+      stop_on_error: false,
+      timeout_ms: 400,
+      steps: [
+        { action: "click", selector: "#delayed" },
+        { action: "click", selector: "#after-delayed" },
+      ],
+    });
+    assert.equal(autoWaitBlocked.ok, false);
+    assert.equal(autoWaitBlocked.blocked_by_dialog, true);
+    assert.equal(autoWaitBlocked.dialog_type, "prompt");
+    assert.equal(autoWaitBlocked.steps.length, 1, "auto-wait dialog block must stop subsequent steps even when stop_on_error=false");
+    assert.equal(autoWaitBlocked.steps[0].blocked_by_dialog, true);
+    assert.equal(autoWaitBlocked.steps[0].dialog_type, "prompt");
+    assert.equal(retryExecCalls, 1, "auto-wait retry must short-circuit on activeDialogs without re-calling executeScript");
+    activeDialogs.delete(tabId);
+
+    // 3. Timeout in executeScriptNavSafe probes debugger and returns blockedByDialog=true when dialog opens
+    let debuggerAttached = false;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: () => new Promise(() => {}),
+      },
+      debugger: {
+        attach: async () => { debuggerAttached = true; },
+        detach: async () => { debuggerAttached = false; },
+        sendCommand: async (_target, method) => {
+          if (method === "Page.enable") {
+            activeDialogs.set(tabId, {
+              type: "alert",
+              message: "Saved!",
+              default_prompt: "",
+              url: fakeTab.url,
+            });
+          }
+          return {};
+        },
+      },
+    };
+    const timeoutBlocked = await actionsNav.executeScriptNavSafe(tabId, () => {}, [], { timeoutMs: 500 });
+    assert.equal(timeoutBlocked.blockedByDialog, true, "timeout with debugger-discovered dialog must resolve blockedByDialog=true");
+    assert.equal(timeoutBlocked.dialog?.type, "alert");
+    assert.equal(timeoutBlocked.dialog?.message, "Saved!");
+    assert.equal(debuggerAttached, false, "temporary probe attach must detach cleanly");
+    activeDialogs.delete(tabId);
+
+    // 4. Timeout with no dialog still rejects with timeout error
+    globalThis.chrome.debugger.sendCommand = async () => ({});
+    await assert.rejects(
+      () => actionsNav.executeScriptNavSafe(tabId, () => {}, [], { timeoutMs: 500 }),
+      /Step execution timed out after 500ms/
+    );
+  } finally {
+    activeDialogs.delete(tabId);
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

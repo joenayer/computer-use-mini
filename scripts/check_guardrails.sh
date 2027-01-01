@@ -20214,8 +20214,57 @@ else
   fail "205/205: Live Dialog Fallback Parity Across All Browser CDP Classifiers check failed"
 fi
 
+if EXT_DLG_206_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+nav = (root / "extension/lib/actions_nav.js").read_text(encoding="utf-8")
+act = (root / "extension/lib/actions.js").read_text(encoding="utf-8")
+ext_tests = (root / "tests/ext_unit_tests.mjs").read_text(encoding="utf-8")
+
+# 1. Verify actions_nav.js defines & exports canonical dialog helpers and guards executeScriptNavSafe
+for needle in (
+    "function buildDialogBlockedStep(",
+    "function applyTopLevelDialogBlocked(",
+    "activeDialogs.get(tabId)",
+    "probeDialogViaDebugger(tabId",
+    "blockedByDialog: true",
+):
+    if needle not in nav:
+        errors.append(f"extension/lib/actions_nav.js missing `{needle}`")
+
+# 2. Verify actions.js imports and wires canonical dialog-blocked step + top-level parity across all DOM step paths
+if "buildDialogBlockedStep(" not in act:
+    errors.append("extension/lib/actions.js must call buildDialogBlockedStep(...)")
+if "applyTopLevelDialogBlocked(" not in act:
+    errors.append("extension/lib/actions.js must call applyTopLevelDialogBlocked(...)")
+blocked_checks = len(re.findall(r"\.blockedByDialog\b", act))
+if blocked_checks < 6:
+    errors.append(
+        f"extension/lib/actions.js expected >= 6 `.blockedByDialog` checks (auto-wait, wait_for probe/blocker, scroll, batch, single), found {blocked_checks}"
+    )
+
+# 3. Verify active unit test in tests/ext_unit_tests.mjs
+test_name = "actions_nav + actions.js: executeScriptNavSafe and rpcAct return canonical blocked_by_dialog payloads"
+if test_name not in ext_tests:
+    errors.append(f"tests/ext_unit_tests.mjs missing active test `{test_name}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"MV3 executeScriptNavSafe dialog guard + {blocked_checks} rpcAct blockedByDialog paths + top-level parity + active test verified")
+PY
+)"; then
+  pass "206/206: MV3 Extension browser_act Dialog-Blocked Parity ($EXT_DLG_206_OUT)"
+else
+  fail "206/206: MV3 Extension browser_act Dialog-Blocked Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 205 guardrails PASSED."
+echo "All 206 guardrails PASSED."
