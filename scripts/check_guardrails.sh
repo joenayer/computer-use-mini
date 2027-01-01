@@ -2881,8 +2881,8 @@ broken_re = re.compile(
 for rs_file in sorted((root / "src/browser").rglob("*.rs")):
     if broken_re.search(rs_file.read_text()):
         errors.append(f"{rs_file} still uses broken boolean-only dialog_opened check (dialog_opened is a JSON object)")
-if 'json!({"action": "select", "ok": false, "blocked_by_dialog": true})' not in steps:
-    errors.append("src/browser/act_steps.rs step_select must return ok:false, blocked_by_dialog:true on dialog_opened")
+if 'step_dialog_blocked("select",' not in steps:
+    errors.append('src/browser/act_steps.rs step_select must return canonical step_dialog_blocked("select", ...) on dialog_opened')
 wait_for_m = re.search(r"const handleWaitFor = async.*?(?=\n  const |\n  for \(let i = 0)", actions_js, re.S)
 if not wait_for_m:
     errors.append("extension/lib/actions.js missing handleWaitFor block")
