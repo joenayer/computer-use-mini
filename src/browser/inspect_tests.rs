@@ -594,4 +594,18 @@ async fn eval_and_inspect_validate_tab_id_and_agent_id_fail_fast() {
         inspect_fast_err.contains("inspect 'agent_id' must be a string"),
         "BrowserEngine::inspect must fail fast before extension dispatch, got: {inspect_fast_err}"
     );
+
+    let cdp_only_ext_tab_err = engine
+        .inspect(&json!({
+            "mode": "console",
+            "tab_id": "364271971"
+        }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        cdp_only_ext_tab_err.contains("requires CDP transport")
+            && cdp_only_ext_tab_err.contains("364271971"),
+        "BrowserEngine::inspect must fail fast on extension tab_id in CDP-only mode before resolve_profile, got: {cdp_only_ext_tab_err}"
+    );
 }
