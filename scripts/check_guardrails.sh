@@ -18907,4 +18907,66 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 190 guardrails PASSED."
+
+# Guardrail 191: fs_search, fs_list & shell_exec/pty_start validate_cwd NotFound path hints
+if PATH_191_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+errors = []
+ph = read_text("src/fs_ops/path_hints.rs")
+pht = read_text("src/fs_ops/path_hints_tests.rs")
+search_rs = read_text("src/fs_ops/search.rs")
+exec_rs = read_text("src/shell/exec.rs")
+
+for needle in ("fn missing_dir_hint(", "fn missing_path_hint_scoped(", "check_path_scope"):
+    if needle not in ph:
+        errors.append(f"src/fs_ops/path_hints.rs missing `{needle}`")
+
+parts = search_rs.split("pub async fn fs_list(", 1)
+if len(parts) != 2:
+    errors.append("src/fs_ops/search.rs missing `pub async fn fs_list(`")
+else:
+    search_part, list_part = parts
+    if "missing_path_hint_scoped(" not in search_part:
+        errors.append("src/fs_ops/search.rs must wire missing_path_hint_scoped() in fs_search")
+    if "missing_path_hint_scoped(" not in list_part:
+        errors.append("src/fs_ops/search.rs must wire missing_path_hint_scoped() in fs_list")
+if "crate::fs_ops::missing_dir_hint(" not in exec_rs:
+    errors.append("src/shell/exec.rs must wire crate::fs_ops::missing_dir_hint() in validate_cwd()")
+
+for test_fn in (
+    "fs_search_not_found_errors_with_sibling_hint_instead_of_empty_matches",
+    "fs_list_not_found_suggests_closest_sibling_and_preserves_prefix",
+    "fs_search_and_list_hints_respect_denied_paths",
+    "shell_exec_invalid_cwd_not_found_suggests_directory_only_and_skips_files",
+    "shell_exec_invalid_cwd_missing_parent_suggests_nearest_existing_ancestor",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", pht)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"src/fs_ops/path_hints_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("missing_path_hint_scoped + missing_dir_hint wired in fs_search, fs_list, and validate_cwd with 5 active tests verified")
+PY
+)"; then
+  pass "191/191: fs_search, fs_list & validate_cwd NotFound Path Hints ($PATH_191_OUT)"
+else
+  fail "191/191: fs_search, fs_list & validate_cwd NotFound Path Hints check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 191 guardrails PASSED."

@@ -133,10 +133,13 @@ pub(super) fn validate_cwd(cwd: &str) -> Result<std::path::PathBuf> {
             "invalid cwd '{}': path exists but is not a directory",
             expanded.display()
         )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(anyhow!(
-            "invalid cwd '{}': directory does not exist",
-            expanded.display()
-        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let hint = crate::fs_ops::missing_dir_hint(&expanded);
+            Err(anyhow!(
+                "invalid cwd '{}': directory does not exist{hint}",
+                expanded.display()
+            ))
+        }
         Err(e) => Err(anyhow!(
             "invalid cwd '{}': cannot access directory ({e})",
             expanded.display()

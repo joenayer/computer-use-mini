@@ -4,6 +4,8 @@ mod read;
 mod search;
 mod validate;
 
+pub(crate) use path_hints::missing_dir_hint;
+
 pub use edit::fs_edit;
 #[cfg(unix)]
 pub(crate) use edit::UNIX_NOFOLLOW_FLAGS;
