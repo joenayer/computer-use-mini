@@ -19026,8 +19026,100 @@ else
   fail "192/192: browser_eval Dialog-Aware CDP Dispatch & Exception Parity check failed"
 fi
 
+# Guardrail 193: dialog-aware Page.navigate & errorText parity in browser_act & browser_tabs
+if NAV_193_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+ops_rs = read_text("src/browser/act_cdp_ops.rs")
+ops_tests = read_text("src/browser/act_cdp_ops_tests.rs")
+tabs_rs = read_text("src/browser/tabs.rs")
+tabs_helpers = read_text("src/browser/tabs_helpers.rs")
+
+if "fn classify_navigate_cdp_result(" not in ops_rs:
+    errors.append("src/browser/act_cdp_ops.rs missing `fn classify_navigate_cdp_result(`")
+
+m_step = re.search(r"pub\(super\)\s+async\s+fn\s+step_navigate\b", ops_rs)
+if not m_step:
+    errors.append("src/browser/act_cdp_ops.rs missing `step_navigate`")
+else:
+    step_body = extract_brace_block(ops_rs, m_step.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "classify_navigate_cdp_result(",
+    ):
+        if needle not in step_body:
+            errors.append(f"BrowserEngine::step_navigate missing `{needle}`")
+    if re.search(r"\bcall_tab_cdp\s*\(", step_body):
+        errors.append("BrowserEngine::step_navigate must not call raw call_tab_cdp()")
+
+if "fn format_tabs_navigate_response(" not in tabs_helpers:
+    errors.append("src/browser/tabs_helpers.rs missing `fn format_tabs_navigate_response(`")
+
+m_tabs_nav = re.search(r'"navigate"\s*=>\s*\{', tabs_rs)
+if not m_tabs_nav:
+    errors.append('src/browser/tabs.rs missing `"navigate" => {` arm')
+else:
+    nav_body = extract_brace_block(tabs_rs, m_tabs_nav.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "format_tabs_navigate_response(",
+    ):
+        if needle not in nav_body:
+            errors.append(f'browser_tabs `"navigate"` arm missing `{needle}`')
+    if re.search(r"\bcall_tab_cdp\s*\(", nav_body):
+        errors.append('browser_tabs `"navigate"` arm must not call raw call_tab_cdp()')
+
+for path_label, content, test_fn in (
+    ("src/browser/act_cdp_ops_tests.rs", ops_tests, "navigate_cdp_result_blocks_on_dialog_and_errors_on_error_text"),
+    ("src/browser/act_cdp_ops_tests.rs", ops_tests, "navigate_cdp_result_succeeds_when_no_dialog_and_no_error_text"),
+    ("src/browser/tabs_helpers.rs", tabs_helpers, "tabs_navigate_cdp_response_handles_dialog_error_and_success"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", content)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"{path_label} missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("dialog-aware Page.navigate + errorText parity wired in step_navigate and browser_tabs with 3 active tests verified")
+PY
+)"; then
+  pass "193/193: Dialog-Aware Page.navigate & errorText Parity ($NAV_193_OUT)"
+else
+  fail "193/193: Dialog-Aware Page.navigate & errorText Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 192 guardrails PASSED."
+echo "All 193 guardrails PASSED."
