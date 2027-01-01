@@ -11,6 +11,8 @@ import { parseFrameRef } from "./frame_routing.js";
 import {
   ACT_NAV_WAIT_TIMEOUT_MS,
   SPA_AUTO_WAIT_POLL_MS,
+  applyTopLevelDialogBlocked,
+  buildDialogBlockedStep,
   executeScriptNavSafe,
   isNavigationContextError,
   isRetryableActionabilityFailure,
@@ -175,6 +177,13 @@ async function rpcAct(params = {}) {
         frameId: retryFrameId,
       });
       currentExecRes = retryExec;
+      if (retryExec.blockedByDialog) {
+        return {
+          execRes: retryExec,
+          stepRes: buildDialogBlockedStep(stepAction, retryExec.dialog),
+          contextNavHandled: false,
+        };
+      }
       if (retryExec.contextDestroyed) {
         await settleDestroyed(retryExec);
         if (mayNavStep) {
@@ -271,14 +280,7 @@ async function rpcAct(params = {}) {
     while (Date.now() <= deadline) {
       const openDlg = activeDialogs.get(tab.id);
       if (openDlg) {
-        return {
-          index,
-          action: "wait_for",
-          ok: false,
-          blocked_by_dialog: true,
-          dialog: openDlg,
-          error: `wait_for blocked by active ${openDlg.type || "JavaScript"} dialog`,
-        };
+        return { ...buildDialogBlockedStep("wait_for", openDlg, index), blocked_by_dialog: true };
       }
       await refreshTabState();
       const remaining = Math.max(50, deadline - Date.now());
@@ -309,6 +311,7 @@ async function rpcAct(params = {}) {
             [{ selector: wantSel, text: wantText, url_contains: wantUrl }],
             { prevUrl: lastUrl, timeoutMs: Math.min(3_000, Math.max(500, remaining)) }
           );
+          if (probe.blockedByDialog) return buildDialogBlockedStep("wait_for", probe.dialog, index);
           if (probe.contextDestroyed || probe.navigated) {
             await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
             continue;
@@ -326,6 +329,7 @@ async function rpcAct(params = {}) {
             [],
             { prevUrl: lastUrl, timeoutMs: Math.min(3_000, Math.max(500, remaining)) }
           );
+          if (blk.blockedByDialog) return buildDialogBlockedStep("wait_for", blk.dialog, index);
           if (blk.contextDestroyed || blk.navigated) {
             await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
             continue;
@@ -342,14 +346,7 @@ async function rpcAct(params = {}) {
       } catch (err) {
         const openDlg = activeDialogs.get(tab.id);
         if (openDlg) {
-          return {
-            index,
-            action: "wait_for",
-            ok: false,
-            blocked_by_dialog: true,
-            dialog: openDlg,
-            error: `wait_for blocked by active ${openDlg.type || "JavaScript"} dialog`,
-          };
+          return { ...buildDialogBlockedStep("wait_for", openDlg, index), blocked_by_dialog: true };
         }
         if (isNavigationContextError(err)) {
           await settleNavigation(Math.min(ACT_NAV_WAIT_TIMEOUT_MS, Math.max(500, deadline - Date.now())));
@@ -456,7 +453,7 @@ async function rpcAct(params = {}) {
       allStepResults.push(waitRes);
       if (waitRes.ok === false) {
         failed = true;
-        if (shouldStopOnError(s, params)) break;
+        if (waitRes.blocked_by_dialog || shouldStopOnError(s, params)) break;
       }
       continue;
     }
@@ -476,6 +473,11 @@ async function rpcAct(params = {}) {
           timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
           frameId: scrollFrameId,
         });
+      }
+      if (scrollExec.blockedByDialog) {
+        allStepResults.push(buildDialogBlockedStep("scroll", scrollExec.dialog, i));
+        failed = true;
+        break;
       }
       applyExecMeta(scrollExec);
       let scrollRes = scrollExec.result?.steps?.[0] || {
@@ -501,7 +503,7 @@ async function rpcAct(params = {}) {
       allStepResults.push({ ...scrollRes, index: i });
       if (scrollRes.ok === false) {
         failed = true;
-        if (shouldStopOnError(s, params)) break;
+        if (scrollRes.blocked_by_dialog || shouldStopOnError(s, params)) break;
       }
       continue;
     }
@@ -563,6 +565,12 @@ async function rpcAct(params = {}) {
         }
       }
 
+      if (execRes.blockedByDialog) {
+        allStepResults.push(buildDialogBlockedStep(batch[0].action, execRes.dialog, batch[0].index));
+        failed = true;
+        break;
+      }
+
       const batchPopulatedMeta =
         Boolean(execRes.result?.url) && execRes.result?.title !== undefined;
       let batchUsedAutoWait = false;
@@ -622,7 +630,7 @@ async function rpcAct(params = {}) {
 
         if (recorded.ok === false) {
           failed = true;
-          if (shouldStopOnError(item.step, params)) {
+          if (recorded.blocked_by_dialog || shouldStopOnError(item.step, params)) {
             stopOuter = true;
             break;
           }
@@ -648,6 +656,12 @@ async function rpcAct(params = {}) {
       timeoutMs: ACT_NAV_WAIT_TIMEOUT_MS,
       frameId: singleFrameId,
     });
+
+    if (execRes.blockedByDialog) {
+      allStepResults.push(buildDialogBlockedStep(action, execRes.dialog, i));
+      failed = true;
+      break;
+    }
 
     if (execRes.contextDestroyed) {
       await settleDestroyed(execRes);
@@ -689,7 +703,7 @@ async function rpcAct(params = {}) {
 
     if (recorded.ok === false) {
       failed = true;
-      if (shouldStopOnError(s, params)) break;
+      if (recorded.blocked_by_dialog || shouldStopOnError(s, params)) break;
       continue;
     }
 
@@ -729,11 +743,16 @@ async function rpcAct(params = {}) {
     title: lastTitle,
     steps: allStepResults,
   };
-  const out = { tab_id: String(tab.id), window_id: tab.windowId, ...mergedResult };
+  const out = applyTopLevelDialogBlocked(
+    { tab_id: String(tab.id), window_id: tab.windowId, ...mergedResult },
+    tab,
+    allStepResults,
+    activeDialogs.get(tab.id) || null
+  );
 
   if (hasMutating) {
     const before = preState || { url: lastUrl, title: lastTitle, dom_len: null };
-    const openDialog = activeDialogs.get(tab.id) || null;
+    const openDialog = out.pending_dialog || activeDialogs.get(tab.id) || null;
     let after = postState;
     if (!after || (after.url !== lastUrl && lastUrl)) {
       after = openDialog

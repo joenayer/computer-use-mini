@@ -1,6 +1,7 @@
 // Navigation-safe script execution and SPA auto-wait classification helpers for rpcAct.
 
 import {
+  DIALOG_BLOCKED_HINT,
   activeDialogs,
   logIgnored,
   validateOptionalTransport,
@@ -99,7 +100,58 @@ function stepMayNavigate(step) {
   return false;
 }
 
+function buildDialogBlockedStep(action, dlg, index) {
+  const dialogType = String(dlg?.type || "unknown");
+  const dialogMessage = String(dlg?.message || "");
+  const step = {
+    action,
+    ok: false,
+    blocked_by_dialog: true,
+    dialog: dlg || { type: dialogType, message: dialogMessage, default_prompt: "", url: "" },
+    dialog_type: dialogType,
+    dialog_message: dialogMessage,
+    error: `${action} blocked by active ${dialogType} dialog`,
+    hint: DIALOG_BLOCKED_HINT,
+  };
+  if (typeof index === "number") {
+    return { index, ...step };
+  }
+  return step;
+}
+
+function applyTopLevelDialogBlocked(out, tab, steps, liveDialog = null) {
+  const blockedStep = Array.isArray(steps)
+    ? steps.find((s) => s && s.blocked_by_dialog === true)
+    : null;
+  if (!blockedStep) return out;
+  const dlg = blockedStep.dialog || liveDialog || {};
+  const dialogType = String(blockedStep.dialog_type || dlg.type || "unknown");
+  const dialogMessage = String(blockedStep.dialog_message ?? dlg.message ?? "");
+  out.blocked_by_dialog = true;
+  out.dialog_type = dialogType;
+  out.dialog_message = dialogMessage;
+  out.hint = DIALOG_BLOCKED_HINT;
+  out.pending_dialog = {
+    type: dialogType,
+    message: dialogMessage,
+    default_prompt: typeof dlg.default_prompt === "string" ? dlg.default_prompt : "",
+    url: typeof dlg.url === "string" ? dlg.url : tab?.url || "",
+  };
+  return out;
+}
+
 async function executeScriptNavSafe(tabId, func, args, opts = {}) {
+  const existingDlg = activeDialogs.get(tabId);
+  if (existingDlg) {
+    return {
+      result: null,
+      navigated: false,
+      navCompleted: false,
+      contextDestroyed: false,
+      blockedByDialog: true,
+      dialog: existingDlg,
+    };
+  }
   const prevUrl = typeof opts.prevUrl === "string" ? opts.prevUrl : "";
   const timeoutMs = Math.max(500, Math.min(Number(opts.timeoutMs) || ACT_NAV_WAIT_TIMEOUT_MS, 20_000));
   const navGraceMs = 400;
@@ -155,7 +207,8 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
       }
     };
 
-    const hardTimer = setTimeout(() => {
+    const hardTimer = setTimeout(async () => {
+      if (settled) return;
       if (navStarted) {
         done({
           result: null,
@@ -164,7 +217,27 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
           contextDestroyed: true,
         });
       } else {
-        fail(new Error(`Step execution timed out after ${timeoutMs}ms`));
+        let dlg = activeDialogs.get(tabId) || null;
+        if (!dlg) {
+          try {
+            dlg = await probeDialogViaDebugger(tabId, 600);
+          } catch (_) {
+            dlg = activeDialogs.get(tabId) || null;
+          }
+        }
+        if (settled) return;
+        if (dlg) {
+          done({
+            result: null,
+            navigated: false,
+            navCompleted: false,
+            contextDestroyed: false,
+            blockedByDialog: true,
+            dialog: dlg,
+          });
+        } else {
+          fail(new Error(`Step execution timed out after ${timeoutMs}ms`));
+        }
       }
     }, timeoutMs);
 
@@ -187,6 +260,18 @@ async function executeScriptNavSafe(tabId, func, args, opts = {}) {
         })
         .catch(async (err) => {
           if (settled) return;
+          const openDlg = activeDialogs.get(tabId);
+          if (openDlg) {
+            done({
+              result: null,
+              navigated: false,
+              navCompleted: false,
+              contextDestroyed: false,
+              blockedByDialog: true,
+              dialog: openDlg,
+            });
+            return;
+          }
           if (navStarted || isNavigationContextError(err)) {
             try {
               await chrome.tabs.get(tabId);
@@ -351,6 +436,8 @@ function shouldStopOnError(step, params) {
 export {
   ACT_NAV_WAIT_TIMEOUT_MS,
   SPA_AUTO_WAIT_POLL_MS,
+  applyTopLevelDialogBlocked,
+  buildDialogBlockedStep,
   isNavigationContextError,
   isTargetNotFoundError,
   isRetryableActionabilityFailure,
