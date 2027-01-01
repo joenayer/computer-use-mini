@@ -3,7 +3,7 @@ use super::tool_defs::tool_definitions;
 use crate::policy::PolicyStore;
 use serde_json::{json, Value};
 
-fn levenshtein(a: &str, b: &str) -> usize {
+pub(super) fn levenshtein(a: &str, b: &str) -> usize {
     let b_chars: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
     let mut curr = vec![0usize; b_chars.len() + 1];

@@ -7,7 +7,10 @@ mod tool_defs;
 pub use tool_defs::{filtered_tool_definitions, tool_definitions};
 
 use self::batch::*;
-use self::ergonomics::{attach_recovery_hint, enrich_error_result, normalize_tool_args};
+use self::ergonomics::{
+    attach_recovery_hint, attach_unknown_param_hint, enrich_error_result,
+    enrich_unknown_param_hint, normalize_tool_args,
+};
 use self::protocol::*;
 use crate::browser::BrowserEngine;
 use crate::desktop::CuaClient;
@@ -391,6 +394,7 @@ pub async fn handle_rpc_for_agent(
                         if val.get("content").and_then(|c| c.as_array()).is_some() {
                             if is_err && !is_blocked {
                                 enrich_error_result(name, &mut val);
+                                enrich_unknown_param_hint(name, &args, perms, &mut val);
                             }
                             coalesce_text_content_blocks(&mut val);
                             if is_blocked {
@@ -405,7 +409,8 @@ pub async fn handle_rpc_for_agent(
                                 other => serde_json::to_string(&other).unwrap_or_default(),
                             };
                             let text = if is_err && !is_blocked {
-                                attach_recovery_hint(name, &raw_text)
+                                let base = attach_recovery_hint(name, &raw_text);
+                                attach_unknown_param_hint(name, &args, perms, &base)
                             } else {
                                 raw_text
                             };
@@ -416,7 +421,7 @@ pub async fn handle_rpc_for_agent(
                         }
                     }
                     Err(e) => Ok(json!({
-                        "content": [{"type": "text", "text": format!("Error: {}", attach_recovery_hint(name, &e.to_string()))}],
+                        "content": [{"type": "text", "text": format!("Error: {}", attach_unknown_param_hint(name, &args, perms, &attach_recovery_hint(name, &e.to_string())))}],
                         "isError": true
                     })),
                 }
