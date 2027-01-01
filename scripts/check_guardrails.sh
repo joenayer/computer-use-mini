@@ -18164,7 +18164,9 @@ if "pub(super) fn coerce_common_scalars" not in al:
     errors.append("src/mcp/ergonomics_aliases.rs missing coerce_common_scalars")
 # Security & schema invariant: coerce_common_scalars must NEVER list sudo, confirm_destructive, or string tab_id
 coerce_idx = al.find("pub(super) fn coerce_common_scalars")
-coerce_body = al[coerce_idx:] if coerce_idx >= 0 else ""
+coerce_tail = al[coerce_idx:] if coerce_idx >= 0 else ""
+coerce_end = coerce_tail.find("\n}\n")
+coerce_body = coerce_tail[: coerce_end + 3] if coerce_end >= 0 else coerce_tail
 for forbidden in ('"sudo"', '"confirm_destructive"', '"tab_id"'):
     if forbidden in coerce_body:
         errors.append(f"coerce_common_scalars must NEVER coerce {forbidden}")
@@ -18187,8 +18189,53 @@ else
   fail "183/183: Permission-Scoped Unknown-Tool Errors & Safe Scalar Coercion check failed"
 fi
 
+# 184. Batch Call Aliases & CamelCase Post-Promotion Coercion (Slice 184)
+if CAMEL_184_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    return pathlib.Path(rel).read_text(encoding="utf-8", errors="ignore")
+
+errors = []
+erg = read_text("src/mcp/ergonomics.rs")
+al = read_text("src/mcp/ergonomics_aliases.rs")
+hints_tests = read_text("src/mcp/ergonomics_hints_tests.rs")
+
+for needle in (
+    'promote_alias(call_obj, "tool", &["name"])',
+    'promote_alias(call_obj, "args", &["arguments", "params"])',
+    'promote_alias(obj, "continue_on_error", &["continueOnError"])',
+    'promote_alias(obj, "timeout_ms", &["timeoutMs"])',
+):
+    if needle not in erg:
+        errors.append(f"src/mcp/ergonomics.rs missing `{needle}`")
+
+for forbidden in ('"confirmDestructive"', '"confirm_destructive"', '"sudo"'):
+    if forbidden in erg:
+        errors.append(f"src/mcp/ergonomics.rs must NEVER alias or touch security flag {forbidden}")
+    if forbidden in al:
+        errors.append(f"src/mcp/ergonomics_aliases.rs must NEVER alias or touch security flag {forbidden}")
+
+test_fn = "normalize_batch_mcp_aliases_and_camelcase_coercion"
+m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", hints_tests)
+attrs = m.group(1) if m else ""
+if not m or "#[test]" not in attrs or "ignore" in attrs:
+    errors.append(f"src/mcp/ergonomics_hints_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"batch MCP aliases + camelCase post-promotion coercion verified (ergonomics.rs {len(erg.splitlines())}/300L, ergonomics_aliases.rs {len(al.splitlines())}/180L)")
+PY
+)"; then
+  pass "184/184: Batch Call Aliases & CamelCase Post-Promotion Coercion ($CAMEL_184_OUT)"
+else
+  fail "184/184: Batch Call Aliases & CamelCase Post-Promotion Coercion check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 183 guardrails PASSED."
+echo "All 184 guardrails PASSED."

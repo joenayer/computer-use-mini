@@ -13,22 +13,21 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
     let Some(obj) = args.as_object_mut() else {
         return;
     };
-    aliases::coerce_common_scalars(obj);
     match tool {
-        "shell_exec" => {
+        "shell_exec" | "pty_start" => {
             promote_alias(obj, "command", &["cmd"]);
+            promote_alias(obj, "timeout_ms", &["timeoutMs"]);
             promote_alias(
                 obj,
                 "cwd",
-                &["working_dir", "workdir", "working_directory", "dir"],
-            );
-        }
-        "pty_start" => {
-            promote_alias(obj, "command", &["cmd"]);
-            promote_alias(
-                obj,
-                "cwd",
-                &["working_dir", "workdir", "working_directory", "dir"],
+                &[
+                    "working_dir",
+                    "workingDir",
+                    "workdir",
+                    "working_directory",
+                    "workingDirectory",
+                    "dir",
+                ],
             );
         }
         "pty_io" => {
@@ -36,11 +35,12 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             promote_alias(obj, "input", &["text", "data"]);
         }
         "fs_read" => {
-            promote_alias(obj, "path", &["file_path", "filepath", "file"]);
+            promote_alias(obj, "path", &["file_path", "filepath", "filePath", "file"]);
+            promote_alias(obj, "max_chars", &["maxChars"]);
         }
         "fs_write" => {
             aliases::normalize_action_alias("fs_write", obj);
-            promote_alias(obj, "path", &["file_path", "filepath", "file"]);
+            promote_alias(obj, "path", &["file_path", "filepath", "filePath", "file"]);
             promote_alias(obj, "content", &["text", "body", "data"]);
             promote_alias(obj, "destination", &["dest", "target", "to"]);
         }
@@ -49,8 +49,8 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             if let Some(edits) = obj.get_mut("edits").and_then(Value::as_array_mut) {
                 for item in edits {
                     if let Some(item_obj) = item.as_object_mut() {
-                        aliases::coerce_common_scalars(item_obj);
                         normalize_fs_edit_obj(item_obj);
+                        aliases::coerce_common_scalars(item_obj);
                     }
                 }
             }
@@ -58,6 +58,9 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
         "fs_search" => {
             promote_alias(obj, "pattern", &["query", "regex", "text"]);
             promote_alias(obj, "path", &["directory", "dir", "root"]);
+            promote_alias(obj, "ignore_case", &["ignoreCase"]);
+            promote_alias(obj, "max_results", &["maxResults"]);
+            promote_alias(obj, "include_hidden", &["includeHidden"]);
         }
         "fs_list" => {
             promote_alias(obj, "path", &["directory", "dir", "root"]);
@@ -67,8 +70,8 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             if let Some(steps) = obj.get_mut("steps").and_then(Value::as_array_mut) {
                 for step in steps {
                     if let Some(step_obj) = step.as_object_mut() {
-                        aliases::coerce_common_scalars(step_obj);
                         normalize_browser_act_obj(step_obj);
+                        aliases::coerce_common_scalars(step_obj);
                     }
                 }
             }
@@ -88,17 +91,23 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
             if let Some(steps) = obj.get_mut("steps").and_then(Value::as_array_mut) {
                 for step in steps {
                     if let Some(step_obj) = step.as_object_mut() {
-                        aliases::coerce_common_scalars(step_obj);
                         aliases::normalize_action_alias("desktop_act", step_obj);
                         promote_alias(step_obj, "app", &["app_name"]);
+                        aliases::coerce_common_scalars(step_obj);
                     }
                 }
             }
         }
         "batch" => {
+            promote_alias(obj, "continue_on_error", &["continueOnError"]);
+            promote_alias(obj, "return_mode", &["returnMode"]);
             if let Some(calls) = obj.get_mut("calls").and_then(Value::as_array_mut) {
                 for call in calls {
                     if let Some(call_obj) = call.as_object_mut() {
+                        promote_alias(call_obj, "tool", &["name"]);
+                        promote_alias(call_obj, "args", &["arguments", "params"]);
+                        promote_alias(call_obj, "retry_delay_ms", &["retryDelayMs"]);
+                        aliases::coerce_common_scalars(call_obj);
                         let sub_tool = call_obj
                             .get("tool")
                             .and_then(Value::as_str)
@@ -116,6 +125,7 @@ pub(crate) fn normalize_tool_args(tool: &str, args: &mut Value) {
         }
         _ => {}
     }
+    aliases::coerce_common_scalars(obj);
 }
 
 fn schema_param_hint(tool: &str) -> Option<String> {
