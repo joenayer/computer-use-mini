@@ -593,17 +593,32 @@ impl BrowserEngine {
             }
         };
         if let Some(obj_id) = resolved_obj_id {
-            self.call_tab_cdp(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "DOM.setFileInputFiles",
-                json!({"objectId": obj_id, "files": files}),
-            )
-            .await?;
-            Ok(json!({"action": "upload", "files": files.len(), "ok": true}))
+            if let Some(dlg) = sess.pending_dialog_snapshot() {
+                return Ok(upload_dialog_blocked_step(Some(&dlg)));
+            }
+            let res = match self
+                .call_tab_cdp_dialog_aware(
+                    ctx.profile,
+                    ctx.tab_id,
+                    sess,
+                    "DOM.setFileInputFiles",
+                    json!({"objectId": obj_id, "files": files}),
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) if is_cdp_timeout_error(&e) => {
+                    if let Some(dlg) = sess.pending_dialog_snapshot() {
+                        return Ok(upload_dialog_blocked_step(Some(&dlg)));
+                    }
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            Ok(classify_upload_cdp_result(files.len(), &res))
         } else {
-            Ok(json!({"action": "upload", "ok": false, "blocked_by_dialog": true}))
+            let dlg = sess.pending_dialog_snapshot();
+            Ok(upload_dialog_blocked_step(dlg.as_ref()))
         }
     }
 
@@ -752,6 +767,17 @@ impl BrowserEngine {
         .await?;
         Ok(json!({"action": "block_urls", "count": patterns.len(), "ok": true}))
     }
+}
+
+fn upload_dialog_blocked_step(dlg: Option<&Value>) -> Value {
+    build_dialog_blocked_payload(json!({"action": "upload", "ok": false}), dlg, false)
+}
+
+pub(super) fn classify_upload_cdp_result(file_count: usize, res: &Value) -> Value {
+    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+        return upload_dialog_blocked_step(Some(dlg));
+    }
+    json!({"action": "upload", "files": file_count, "ok": true})
 }
 
 fn navigate_dialog_blocked_step(url: &str, dlg: Option<&Value>) -> Value {

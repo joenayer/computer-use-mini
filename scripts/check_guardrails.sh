@@ -19221,8 +19221,95 @@ else
   fail "194/194: Dialog-Aware browser_tabs(open) & browser_inspect(pdf) Parity check failed"
 fi
 
+# Guardrail 195: dialog-aware browser_act step_upload & unified step dialog-metadata parity
+if ACT_UPLOAD_195_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+act_ops = read_text("src/browser/act_cdp_ops.rs")
+act_ops_tests = read_text("src/browser/act_cdp_ops_tests.rs")
+act_rs = read_text("src/browser/act.rs")
+
+for fn_name in (
+    "fn upload_dialog_blocked_step(",
+    "fn classify_upload_cdp_result(",
+):
+    if fn_name not in act_ops:
+        errors.append(f"src/browser/act_cdp_ops.rs missing `{fn_name}`")
+
+m_upload = re.search(r"async\s+fn\s+step_upload\s*\(", act_ops)
+if not m_upload:
+    errors.append("src/browser/act_cdp_ops.rs missing `async fn step_upload(`")
+else:
+    upload_body = extract_brace_block(act_ops, m_upload.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "upload_dialog_blocked_step(",
+        "classify_upload_cdp_result(",
+    ):
+        if needle not in upload_body:
+            errors.append(f"step_upload missing `{needle}`")
+    if re.search(r"\bcall_tab_cdp\s*\(", upload_body):
+        errors.append("step_upload must not call raw call_tab_cdp()")
+
+if "fn enrich_act_step_dialog_metadata(" not in act_rs:
+    errors.append("src/browser/act.rs missing `fn enrich_act_step_dialog_metadata(`")
+else:
+    m_enrich = re.search(r"fn\s+enrich_act_step_dialog_metadata\s*\(", act_rs)
+    enrich_body = extract_brace_block(act_rs, m_enrich.start()) if m_enrich else ""
+    if "build_dialog_blocked_payload(" not in enrich_body:
+        errors.append("enrich_act_step_dialog_metadata must delegate blocked steps to build_dialog_blocked_payload(")
+
+if "enrich_act_step_dialog_metadata(step_res, dlg.as_ref())" not in act_rs:
+    errors.append("src/browser/act.rs step loop must call enrich_act_step_dialog_metadata(step_res, dlg.as_ref())")
+
+for path_label, content, test_fn in (
+    ("src/browser/act_cdp_ops_tests.rs", act_ops_tests, "upload_cdp_result_blocks_on_dialog_and_succeeds_when_clean"),
+    ("src/browser/act.rs", act_rs, "enrich_act_step_dialog_metadata_populates_blocked_and_preserves_succeeded_steps"),
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", content)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"{path_label} missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("dialog-aware step_upload + unified act step dialog-metadata parity wired with 2 active tests verified")
+PY
+)"; then
+  pass "195/195: Dialog-Aware step_upload & Unified browser_act Dialog-Metadata Parity ($ACT_UPLOAD_195_OUT)"
+else
+  fail "195/195: Dialog-Aware step_upload & Unified browser_act Dialog-Metadata Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 194 guardrails PASSED."
+echo "All 195 guardrails PASSED."

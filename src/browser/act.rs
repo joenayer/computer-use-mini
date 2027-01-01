@@ -195,13 +195,11 @@ impl BrowserEngine {
                 .await?;
 
             if action != "dialog" {
-                if let Some(dlg) = sess
-                    .pending_dialog
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                {
-                    step_res["pending_dialog"] = dlg;
+                let dlg = sess.pending_dialog_snapshot();
+                let is_blocked =
+                    step_res.get("blocked_by_dialog").and_then(|v| v.as_bool()) == Some(true);
+                if dlg.is_some() || is_blocked {
+                    step_res = enrich_act_step_dialog_metadata(step_res, dlg.as_ref());
                     dialog_blocked = true;
                 }
             } else {
@@ -263,6 +261,16 @@ impl BrowserEngine {
         }
         Ok(out)
     }
+}
+
+fn enrich_act_step_dialog_metadata(mut step_res: Value, dlg: Option<&Value>) -> Value {
+    if step_res.get("blocked_by_dialog").and_then(|v| v.as_bool()) == Some(true) {
+        return super::build_dialog_blocked_payload(step_res, dlg, false);
+    }
+    if let Some(d) = dlg {
+        step_res["pending_dialog"] = d.clone();
+    }
+    step_res
 }
 
 #[cfg(test)]
@@ -580,5 +588,43 @@ mod tests {
             err.contains("act 'steps[1].action' is unsupported:"),
             "BrowserEngine::act must fail fast before transport dispatch, got: {err}"
         );
+    }
+
+    #[test]
+    fn enrich_act_step_dialog_metadata_populates_blocked_and_preserves_succeeded_steps() {
+        let dlg = json!({"type": "confirm", "message": "Delete item?"});
+
+        let blocked = enrich_act_step_dialog_metadata(
+            json!({"action": "click", "ok": false, "blocked_by_dialog": true}),
+            Some(&dlg),
+        );
+        assert_eq!(blocked["action"], "click");
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(blocked["blocked_by_dialog"], true);
+        assert_eq!(blocked["dialog_type"], "confirm");
+        assert_eq!(blocked["dialog_message"], "Delete item?");
+        assert_eq!(blocked["pending_dialog"]["type"], "confirm");
+        assert!(blocked["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // Idempotent when called on an already-enriched step payload
+        let idem = enrich_act_step_dialog_metadata(blocked.clone(), Some(&dlg));
+        assert_eq!(idem, blocked);
+
+        // None-fallback still enriches bare blocked step with structured metadata
+        let fallback = enrich_act_step_dialog_metadata(
+            json!({"action": "drag", "ok": false, "blocked_by_dialog": true}),
+            None,
+        );
+        assert_eq!(fallback["action"], "drag");
+        assert_eq!(fallback["blocked_by_dialog"], true);
+        assert_eq!(fallback["dialog_type"], "unknown");
+        assert!(fallback["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+        let triggered =
+            enrich_act_step_dialog_metadata(json!({"action": "click", "ok": true}), Some(&dlg));
+        assert_eq!(triggered["action"], "click");
+        assert_eq!(triggered["ok"], true);
+        assert!(triggered.get("blocked_by_dialog").is_none());
+        assert_eq!(triggered["pending_dialog"]["type"], "confirm");
     }
 }

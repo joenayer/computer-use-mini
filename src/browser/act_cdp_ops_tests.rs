@@ -925,3 +925,28 @@ fn navigate_cdp_result_succeeds_when_no_dialog_and_no_error_text() {
         );
     }
 }
+
+#[test]
+fn upload_cdp_result_blocks_on_dialog_and_succeeds_when_clean() {
+    let blocked = classify_upload_cdp_result(
+        2,
+        &json!({
+            "dialog_opened": {"type": "alert", "message": "Invalid file type"}
+        }),
+    );
+    assert_eq!(blocked["action"], "upload");
+    assert_eq!(blocked["ok"], false);
+    assert_eq!(blocked["blocked_by_dialog"], true);
+    assert_eq!(blocked["dialog_type"], "alert");
+    assert_eq!(blocked["dialog_message"], "Invalid file type");
+    assert_eq!(blocked["pending_dialog"]["type"], "alert");
+    assert!(blocked["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+    for clean in [json!({}), json!({"dialog_opened": null})] {
+        let ok = classify_upload_cdp_result(2, &clean);
+        assert_eq!(ok["action"], "upload");
+        assert_eq!(ok["files"], 2);
+        assert_eq!(ok["ok"], true);
+        assert!(ok.get("blocked_by_dialog").is_none());
+    }
+}
