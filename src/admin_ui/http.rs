@@ -51,7 +51,7 @@ pub(super) fn cached_ui_bundle() -> &'static UiBundle {
     BUNDLE.get_or_init(|| UiBundle::build(super::render_admin_html()))
 }
 
-fn build_ui_csp(html: &str) -> String {
+pub(super) fn build_ui_csp(html: &str) -> String {
     let mut script_bodies = Vec::new();
     let mut rest = html;
     while let Some(open_idx) = rest.find("<script") {
@@ -88,7 +88,10 @@ fn build_ui_csp(html: &str) -> String {
             return fallback_csp();
         }
     }
-    let digest = crate::updater::github::sha256_bytes(script_bodies[0].as_bytes());
+    // Browsers preprocess HTML input streams by normalizing CRLF/CR to LF (WHATWG HTML §13.2.3.5)
+    // before hashing inline <script> text for CSP enforcement.
+    let normalized_script = super::normalize_html_newlines(script_bodies[0]);
+    let digest = crate::updater::github::sha256_bytes(normalized_script.as_bytes());
     let hash_b64 = base64::engine::general_purpose::STANDARD.encode(digest);
     format!(
         "default-src 'self'; img-src 'self' data:; script-src 'sha256-{hash_b64}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"

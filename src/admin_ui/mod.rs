@@ -112,9 +112,18 @@ fn cached_tool_defs() -> &'static [Value] {
     TOOL_DEFS.get_or_init(build_tool_defs)
 }
 
+pub(super) fn normalize_html_newlines(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('\r') {
+        std::borrow::Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
 fn render_admin_html() -> String {
     // Keep the portal self-contained in the executable, with inspectable source modules.
-    ADMIN_HTML
+    // Normalize CRLF/CR to LF so Windows builds emit identical bytes and WHATWG-compliant CSP hashes.
+    let html = ADMIN_HTML
         .replace("__MINI_MCP_VERSION__", env!("CARGO_PKG_VERSION"))
         .replace("/* portal.css */", include_str!("portal.css"))
         .replace("/* utilities.css */", include_str!("utilities.css"))
@@ -134,7 +143,12 @@ fn render_admin_html() -> String {
             "/* utilities_settings.js */",
             include_str!("utilities_settings.js"),
         )
-        .replace("/* catalog.js */", include_str!("catalog.js"))
+        .replace("/* catalog.js */", include_str!("catalog.js"));
+    if html.contains('\r') {
+        normalize_html_newlines(&html).into_owned()
+    } else {
+        html
+    }
 }
 
 impl AdminControl {

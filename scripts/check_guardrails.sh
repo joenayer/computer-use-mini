@@ -18581,8 +18581,103 @@ else
   fail "186/186: Batch Sub-Call Recovery & Unknown-Parameter Hints check failed"
 fi
 
+# 187. Admin UI LF Normalization & WHATWG HTML5 CSP Hash Integrity (Slice 187)
+if UI_CSP_187_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+def read_text(rel: str) -> str:
+    return Path(rel).read_text(encoding="utf-8")
+
+def strip_rust_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c, nxt = src[i], (src[i + 1] if i + 1 < n else "")
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and nxt == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n": out.append("\n")
+                    i += 1
+        elif c == "r" and i + 1 < n and (src[i + 1] == '"' or src[i + 1] == "#"):
+            j = i + 1
+            while j < n and src[j] == "#": j += 1
+            if j < n and src[j] == '"':
+                closing = '"' + ("#" * (j - (i + 1)))
+                end_pos = src.find(closing, j + 1)
+                end_idx = (end_pos + len(closing)) if end_pos >= 0 else n
+                out.append(src[i:end_idx]); i = end_idx
+            else:
+                out.append(c); i += 1
+        elif c == '"':
+            start = i; i += 1
+            while i < n and src[i] != '"':
+                i += 2 if (src[i] == "\\" and i + 1 < n) else 1
+            if i < n: i += 1
+            out.append(src[start:i])
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+errors = []
+mod_rs = strip_rust_comments(read_text("src/admin_ui/mod.rs"))
+http_rs = strip_rust_comments(read_text("src/admin_ui/http.rs"))
+tests_rs = read_text("src/admin_ui/tests.rs")
+gitattrs = read_text(".gitattributes")
+
+if "fn normalize_html_newlines(" not in mod_rs:
+    errors.append("src/admin_ui/mod.rs missing `fn normalize_html_newlines(`")
+if '.replace("\\r\\n", "\\n").replace(\'\\r\', "\\n")' not in mod_rs:
+    errors.append("src/admin_ui/mod.rs normalize_html_newlines must normalize both CRLF and bare CR to LF")
+
+render_m = re.search(r"fn\s+render_admin_html\s*\(\)\s*->\s*String\s*\{(.*?)\n\}", mod_rs, re.S)
+if not render_m or "normalize_html_newlines(" not in render_m.group(1):
+    errors.append("src/admin_ui/mod.rs render_admin_html() must normalize newlines via normalize_html_newlines()")
+
+csp_m = re.search(r"fn\s+build_ui_csp\s*\([^)]*\)\s*->\s*String\s*\{(.*?)\n\}", http_rs, re.S)
+if not csp_m:
+    errors.append("src/admin_ui/http.rs missing fn build_ui_csp()")
+else:
+    csp_body = csp_m.group(1)
+    norm_idx = csp_body.find("normalize_html_newlines(")
+    sha_idx = csp_body.find("sha256_bytes(")
+    if norm_idx < 0 or sha_idx < 0 or norm_idx >= sha_idx:
+        errors.append("src/admin_ui/http.rs build_ui_csp() must call normalize_html_newlines() before sha256_bytes()")
+
+if "src/admin_ui/** text=auto eol=lf" not in gitattrs:
+    errors.append(".gitattributes must pin `src/admin_ui/** text=auto eol=lf`")
+
+for test_fn in (
+    "admin_ui_csp_hash_normalizes_crlf_and_cr_line_endings",
+    "admin_ui_render_html_contains_no_carriage_returns_and_matches_lf_csp",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*fn\s+{test_fn}\b", tests_rs)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or "ignore" in attrs:
+        errors.append(f"src/admin_ui/tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("Admin UI LF normalization + WHATWG HTML5 CSP hash integrity + .gitattributes verified")
+PY
+)"; then
+  pass "187/187: Admin UI LF Normalization & CSP Hash Integrity ($UI_CSP_187_OUT)"
+else
+  fail "187/187: Admin UI LF Normalization & CSP Hash Integrity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 186 guardrails PASSED."
+echo "All 187 guardrails PASSED."
