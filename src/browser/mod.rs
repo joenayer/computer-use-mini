@@ -13,7 +13,7 @@ mod tabs;
 mod transport;
 
 use anyhow::{anyhow, Result};
-use cdp::{ActiveProfile, TabSession};
+use cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -186,7 +186,7 @@ impl BrowserEngine {
 
         let pdf_res: Result<Value> = async {
             let (_, mut sess) = self.get_tab_session(&profile, Some(&tid)).await?;
-            self.call_tab_cdp(
+            self.call_pdf_render_cdp_dialog_aware(
                 &profile,
                 &tid,
                 &mut sess,
@@ -195,7 +195,7 @@ impl BrowserEngine {
             )
             .await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
-            self.call_tab_cdp(
+            self.call_pdf_render_cdp_dialog_aware(
                 &profile,
                 &tid,
                 &mut sess,
@@ -217,6 +217,71 @@ impl BrowserEngine {
         let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)?;
         Ok(bytes)
     }
+
+    async fn call_pdf_render_cdp_dialog_aware(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Err(format_pdf_render_dialog_blocked_error(method, Some(&dlg)));
+        }
+        let res = match self
+            .call_tab_cdp_dialog_aware(profile, tab_id, sess, method, params)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if is_cdp_timeout_error(&e) => {
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Err(format_pdf_render_dialog_blocked_error(method, Some(&dlg)));
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        if act_cdp_classify::is_dialog_opened(&res) {
+            let live = sess.pending_dialog_snapshot();
+            ensure_pdf_render_cdp_not_dialog_blocked(method, &res, live.as_ref())?;
+        }
+        Ok(res)
+    }
+}
+
+fn format_pdf_render_dialog_blocked_error(stage: &str, dlg: Option<&Value>) -> anyhow::Error {
+    let dtype = dlg
+        .and_then(|d| d.get("type"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let detail = dlg
+        .and_then(|d| d.get("message"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|m| format!(" ({m})"))
+        .unwrap_or_default();
+    anyhow!(
+        "dialog_blocked: PDF render ({stage}) blocked by open JavaScript {dtype} dialog{detail}. Remove dialog-triggering scripts from HTML and retry."
+    )
+}
+
+fn ensure_pdf_render_cdp_not_dialog_blocked(
+    stage: &str,
+    res: &Value,
+    fallback_dlg: Option<&Value>,
+) -> Result<()> {
+    if act_cdp_classify::is_dialog_opened(res) {
+        let dlg = res
+            .get("dialog_opened")
+            .filter(|v| v.is_object())
+            .or(fallback_dlg);
+        return Err(format_pdf_render_dialog_blocked_error(stage, dlg));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_optional_tab_id(args: &Value, tool: &str) -> Result<Option<String>> {
@@ -567,6 +632,71 @@ mod tests {
                 "expected symlink refusal, got: {link_err}"
             );
             assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        }
+    }
+
+    #[test]
+    fn pdf_render_cdp_dialog_guard_blocks_on_dialog_object_and_bool_with_fallback() {
+        let err_obj = ensure_pdf_render_cdp_not_dialog_blocked(
+            "Page.navigate",
+            &json!({"dialog_opened": {"type": "alert", "message": "Print blocked"}}),
+            None,
+        )
+        .expect_err("dialog_opened object must fail fast with dialog_blocked error")
+        .to_string();
+        assert!(err_obj.starts_with("dialog_blocked:"), "got: {err_obj}");
+        assert!(
+            err_obj.contains("Page.navigate")
+                && err_obj.contains("alert")
+                && err_obj.contains("Print blocked"),
+            "got: {err_obj}"
+        );
+
+        let err_bool = ensure_pdf_render_cdp_not_dialog_blocked(
+            "Page.printToPDF",
+            &json!({"dialog_opened": true}),
+            None,
+        )
+        .expect_err("dialog_opened=true must fail fast with dialog_blocked error")
+        .to_string();
+        assert!(err_bool.starts_with("dialog_blocked:"), "got: {err_bool}");
+        assert!(
+            err_bool.contains("Page.printToPDF") && err_bool.contains("unknown"),
+            "got: {err_bool}"
+        );
+        assert!(
+            !err_bool.contains("()"),
+            "empty message should not emit empty parens: {err_bool}"
+        );
+
+        let live = json!({"type": "confirm", "message": "Continue?"});
+        let err_fallback = ensure_pdf_render_cdp_not_dialog_blocked(
+            "Page.printToPDF",
+            &json!({"dialog_opened": true}),
+            Some(&live),
+        )
+        .expect_err("fallback dialog metadata should enrich boolean dialog_opened=true")
+        .to_string();
+        assert!(
+            err_fallback.contains("Page.printToPDF")
+                && err_fallback.contains("confirm")
+                && err_fallback.contains("Continue?"),
+            "got: {err_fallback}"
+        );
+    }
+
+    #[test]
+    fn pdf_render_cdp_dialog_guard_allows_clean_null_and_false_payloads() {
+        for clean in [
+            json!({}),
+            json!({"data": "JVBERi0="}),
+            json!({"dialog_opened": null}),
+            json!({"dialog_opened": false}),
+        ] {
+            assert!(
+                ensure_pdf_render_cdp_not_dialog_blocked("Page.printToPDF", &clean, None).is_ok(),
+                "expected Ok(()) for clean payload: {clean}"
+            );
         }
     }
 }

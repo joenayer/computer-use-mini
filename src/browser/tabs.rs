@@ -1,3 +1,4 @@
+use super::act_cdp_classify::is_dialog_opened;
 use super::cdp::{is_cdp_timeout_error, TabSession};
 use super::transport::ExtensionCommand;
 use super::{dom_js, BrowserEngine};
@@ -429,19 +430,58 @@ impl BrowserEngine {
                             return Err(anyhow!("CDP /json/activate HTTP {}", resp.status()));
                         }
                     }
+                    let mut focus_dialog: Option<Value> = None;
                     if should_focus {
                         if let Ok((_, mut sess)) = self.get_tab_session(&profile, Some(tab_id)).await
                         {
-                            let _ = self
-                                .call_tab_cdp(
-                                    &profile,
-                                    tab_id,
-                                    &mut sess,
-                                    "Page.bringToFront",
-                                    json!({}),
-                                )
-                                .await;
+                            if let Some(dlg) = sess.pending_dialog_snapshot() {
+                                focus_dialog = Some(dlg);
+                            } else {
+                                match self
+                                    .call_tab_cdp_dialog_aware(
+                                        &profile,
+                                        tab_id,
+                                        &mut sess,
+                                        "Page.bringToFront",
+                                        json!({}),
+                                    )
+                                    .await
+                                {
+                                    Ok(res) if is_dialog_opened(&res) => {
+                                        focus_dialog = res
+                                            .get("dialog_opened")
+                                            .filter(|v| v.is_object())
+                                            .cloned()
+                                            .or_else(|| sess.pending_dialog_snapshot())
+                                            .or_else(|| Some(json!({})));
+                                    }
+                                    Err(e) if is_cdp_timeout_error(&e) => {
+                                        if let Some(dlg) = sess.pending_dialog_snapshot() {
+                                            focus_dialog = Some(dlg);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
+                    }
+                    if let Some(dlg) = focus_dialog {
+                        let mut out = json!({
+                            "action": action,
+                            "focused": false,
+                            "verified": verified,
+                            "profile": profile.kind,
+                            "attach_mode": profile.attach_mode,
+                            "cdp_port": profile.cdp_port,
+                            "tab_id": tab_id
+                        });
+                        if !actual_url.is_empty() {
+                            out["url"] = json!(actual_url);
+                        }
+                        if !actual_title.is_empty() {
+                            out["title"] = json!(actual_title);
+                        }
+                        return Ok(apply_tabs_open_dialog_overlay(out, Some(&dlg)));
                     }
                 }
 
