@@ -229,3 +229,64 @@ fn resolve_step_target_js_rejects_malformed_frame_scoped_refs() {
     assert_eq!(plain_idx, None);
     assert!(plain_js.contains("__mcpRefMap[12]"));
 }
+
+#[test]
+fn frame_cdp_dialog_guard_blocks_on_dialog_object_and_bool_with_recovery_hint() {
+    let err_obj = ensure_frame_cdp_not_dialog_blocked(
+        2,
+        &json!({"dialog_opened": {"type": "confirm", "message": "Save changes?"}}),
+        None,
+    )
+    .expect_err("dialog_opened object must fail fast with dialog_blocked error")
+    .to_string();
+    assert!(err_obj.starts_with("dialog_blocked:"), "got: {err_obj}");
+    assert!(
+        err_obj.contains("f2") && err_obj.contains("confirm"),
+        "got: {err_obj}"
+    );
+    assert!(err_obj.contains("Save changes?"), "got: {err_obj}");
+    assert!(
+        err_obj.contains("browser_act(action='dialog'"),
+        "got: {err_obj}"
+    );
+
+    let err_bool = ensure_frame_cdp_not_dialog_blocked(1, &json!({"dialog_opened": true}), None)
+        .expect_err("dialog_opened=true must fail fast with dialog_blocked error")
+        .to_string();
+    assert!(err_bool.starts_with("dialog_blocked:"), "got: {err_bool}");
+    assert!(
+        err_bool.contains("f1") && err_bool.contains("unknown"),
+        "got: {err_bool}"
+    );
+    assert!(
+        !err_bool.contains("()"),
+        "empty message should not emit empty parens: {err_bool}"
+    );
+
+    let live = json!({"type": "prompt", "message": "Enter PIN"});
+    let err_fallback =
+        ensure_frame_cdp_not_dialog_blocked(3, &json!({"dialog_opened": true}), Some(&live))
+            .expect_err("fallback dialog metadata should enrich boolean dialog_opened=true")
+            .to_string();
+    assert!(
+        err_fallback.contains("f3")
+            && err_fallback.contains("prompt")
+            && err_fallback.contains("Enter PIN"),
+        "got: {err_fallback}"
+    );
+}
+
+#[test]
+fn frame_cdp_dialog_guard_allows_clean_null_and_false_payloads() {
+    for clean in [
+        json!({}),
+        json!({"frameTree": {"frame": {"id": "main"}}}),
+        json!({"dialog_opened": null}),
+        json!({"dialog_opened": false}),
+    ] {
+        assert!(
+            ensure_frame_cdp_not_dialog_blocked(1, &clean, None).is_ok(),
+            "expected Ok(()) for clean payload: {clean}"
+        );
+    }
+}

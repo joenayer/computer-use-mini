@@ -1,5 +1,7 @@
-use super::super::act_cdp_ops::is_dialog_opened;
-use super::super::cdp::{ActiveProfile, TabSession};
+use super::super::act_cdp_classify::{
+    ensure_frame_cdp_not_dialog_blocked, format_frame_dialog_blocked_error, is_dialog_opened,
+};
+use super::super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use super::super::snapshot::extract_cross_origin_cdp_frames;
 use super::super::{dom_js, BrowserEngine};
 use super::StepCtx;
@@ -190,6 +192,38 @@ impl BrowserEngine {
         })
     }
 
+    async fn call_frame_cdp_dialog_aware(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        frame_idx: usize,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Err(format_frame_dialog_blocked_error(frame_idx, Some(&dlg)));
+        }
+        let res = match self
+            .call_tab_cdp_dialog_aware(profile, tab_id, sess, method, params)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if is_cdp_timeout_error(&e) => {
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Err(format_frame_dialog_blocked_error(frame_idx, Some(&dlg)));
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        let live = is_dialog_opened(&res)
+            .then(|| sess.pending_dialog_snapshot())
+            .flatten();
+        ensure_frame_cdp_not_dialog_blocked(frame_idx, &res, live.as_ref())?;
+        Ok(res)
+    }
+
     pub(in crate::browser) async fn resolve_cdp_frame_context(
         &self,
         profile: &ActiveProfile,
@@ -198,10 +232,20 @@ impl BrowserEngine {
         frame_idx: usize,
     ) -> Result<(i64, (f64, f64))> {
         let tree = self
-            .call_tab_cdp(profile, tab_id, sess, "Page.getFrameTree", json!({}))
+            .call_frame_cdp_dialog_aware(
+                profile,
+                tab_id,
+                sess,
+                frame_idx,
+                "Page.getFrameTree",
+                json!({}),
+            )
             .await
-            .map_err(|e| {
-                anyhow!("frame_lookup_failed: Page.getFrameTree failed for f{frame_idx}: {e}")
+            .map_err(|e| match e.to_string().starts_with("dialog_blocked:") {
+                true => e,
+                false => {
+                    anyhow!("frame_lookup_failed: Page.getFrameTree failed for f{frame_idx}: {e}")
+                }
             })?;
         let frames = extract_cross_origin_cdp_frames(&tree, "");
         let Some((fid, _)) = frames.get(frame_idx.saturating_sub(1)) else {
@@ -211,15 +255,19 @@ impl BrowserEngine {
             ));
         };
         let world = self
-            .call_tab_cdp(
+            .call_frame_cdp_dialog_aware(
                 profile,
                 tab_id,
                 sess,
+                frame_idx,
                 "Page.createIsolatedWorld",
                 json!({"frameId": fid, "worldName": "mini_mcp_snap"}),
             )
             .await
-            .map_err(|e| anyhow!("frame_world_error: frame f{frame_idx} ({fid}): {e}"))?;
+            .map_err(|e| match e.to_string().starts_with("dialog_blocked:") {
+                true => e,
+                false => anyhow!("frame_world_error: frame f{frame_idx} ({fid}): {e}"),
+            })?;
         let cid = world["executionContextId"].as_i64().ok_or_else(|| {
             anyhow!("frame_world_error: missing executionContextId for f{frame_idx}")
         })?;
@@ -237,8 +285,11 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
         fid: &str,
     ) -> Option<(f64, f64)> {
+        if sess.pending_dialog_snapshot().is_some() {
+            return None;
+        }
         let owner = self
-            .call_tab_cdp(
+            .call_tab_cdp_dialog_aware(
                 profile,
                 tab_id,
                 sess,
@@ -246,10 +297,11 @@ impl BrowserEngine {
                 json!({"frameId": fid}),
             )
             .await
-            .ok()?;
+            .ok()
+            .filter(|v| !is_dialog_opened(v))?;
         let bnid = owner["backendNodeId"].as_i64()?;
         let quads = self
-            .call_tab_cdp(
+            .call_tab_cdp_dialog_aware(
                 profile,
                 tab_id,
                 sess,
@@ -257,7 +309,8 @@ impl BrowserEngine {
                 json!({"backendNodeId": bnid}),
             )
             .await
-            .ok()?;
+            .ok()
+            .filter(|v| !is_dialog_opened(v))?;
         let q = quads.pointer("/quads/0")?.as_array()?;
         Some((q.first()?.as_f64()?, q.get(1)?.as_f64()?))
     }

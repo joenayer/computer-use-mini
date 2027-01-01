@@ -14,6 +14,8 @@ use std::time::Duration;
 
 #[path = "act_steps_state.rs"]
 mod state;
+#[cfg(test)]
+pub(super) use super::act_cdp_classify::ensure_frame_cdp_not_dialog_blocked;
 pub(super) use state::{compute_micro_delta, resolve_step_target_js, steps_are_mutating};
 #[cfg(test)]
 pub(super) use state::{is_mutating_action, parse_cdp_frame_ref, MicroState};

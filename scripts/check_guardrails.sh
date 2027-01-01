@@ -19624,8 +19624,114 @@ else
   fail "198/198: Dialog-Aware browser_act step_emulate & step_block_urls Full CDP Parity check failed"
 fi
 
+# Guardrail 199: dialog-aware browser_act cross-origin frame context resolution (act_steps_state.rs)
+if FRAME_199_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+state_rs = read_text("src/browser/act_steps_state.rs")
+classify_rs = read_text("src/browser/act_cdp_classify.rs")
+steps_tests = read_text("src/browser/act_steps_tests.rs")
+
+if re.search(r"\bcall_tab_cdp\s*\(", state_rs):
+    errors.append("src/browser/act_steps_state.rs must not call raw call_tab_cdp() anywhere")
+
+for sym in (
+    "fn format_frame_dialog_blocked_error(",
+    "fn ensure_frame_cdp_not_dialog_blocked(",
+):
+    if sym not in classify_rs:
+        errors.append(f"src/browser/act_cdp_classify.rs missing `{sym}`")
+
+m_helper = re.search(r"async\s+fn\s+call_frame_cdp_dialog_aware\s*\(", state_rs)
+if not m_helper:
+    errors.append("src/browser/act_steps_state.rs missing `async fn call_frame_cdp_dialog_aware(`")
+else:
+    hbody = extract_brace_block(state_rs, m_helper.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "ensure_frame_cdp_not_dialog_blocked(",
+    ):
+        if needle not in hbody:
+            errors.append(f"call_frame_cdp_dialog_aware missing `{needle}`")
+    pre_idx = hbody.find("pending_dialog_snapshot()")
+    cdp_idx = hbody.find("call_tab_cdp_dialog_aware(")
+    if pre_idx != -1 and cdp_idx != -1 and pre_idx > cdp_idx:
+        errors.append("call_frame_cdp_dialog_aware must check pending_dialog_snapshot() before call_tab_cdp_dialog_aware()")
+
+m_ctx = re.search(r"async\s+fn\s+resolve_cdp_frame_context\s*\(", state_rs)
+if not m_ctx:
+    errors.append("src/browser/act_steps_state.rs missing `async fn resolve_cdp_frame_context(`")
+else:
+    cbody = extract_brace_block(state_rs, m_ctx.start())
+    calls = len(re.findall(r"\bcall_frame_cdp_dialog_aware\s*\(", cbody))
+    if calls < 2:
+        errors.append(f"resolve_cdp_frame_context must call call_frame_cdp_dialog_aware() at least 2 times (found {calls})")
+    for method in ("Page.getFrameTree", "Page.createIsolatedWorld", "dialog_blocked:"):
+        if method not in cbody:
+            errors.append(f"resolve_cdp_frame_context missing `{method}`")
+
+m_off = re.search(r"async\s+fn\s+resolve_frame_offset\s*\(", state_rs)
+if not m_off:
+    errors.append("src/browser/act_steps_state.rs missing `async fn resolve_frame_offset(`")
+else:
+    obody = extract_brace_block(state_rs, m_off.start())
+    if "pending_dialog_snapshot()" not in obody:
+        errors.append("resolve_frame_offset missing upfront pending_dialog_snapshot() pre-check")
+    calls = len(re.findall(r"\bcall_tab_cdp_dialog_aware\s*\(", obody))
+    if calls < 2:
+        errors.append(f"resolve_frame_offset must call call_tab_cdp_dialog_aware() at least 2 times (found {calls})")
+    for method in ("DOM.getFrameOwner", "DOM.getContentQuads", "is_dialog_opened("):
+        if method not in obody:
+            errors.append(f"resolve_frame_offset missing `{method}`")
+
+for test_fn in (
+    "frame_cdp_dialog_guard_blocks_on_dialog_object_and_bool_with_recovery_hint",
+    "frame_cdp_dialog_guard_allows_clean_null_and_false_payloads",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", steps_tests)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/browser/act_steps_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("100% dialog-aware act_steps_state.rs cross-origin frame CDP parity (zero raw call_tab_cdp + 2 active tests) verified")
+PY
+)"; then
+  pass "199/199: Dialog-Aware browser_act Cross-Origin Frame Context CDP Parity ($FRAME_199_OUT)"
+else
+  fail "199/199: Dialog-Aware browser_act Cross-Origin Frame Context CDP Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 198 guardrails PASSED."
+echo "All 199 guardrails PASSED."
