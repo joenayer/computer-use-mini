@@ -1,3 +1,4 @@
+#[cfg(test)]
 use super::tool_defs::tool_definitions;
 use crate::policy::PolicyStore;
 use serde_json::{json, Value};
@@ -58,16 +59,29 @@ pub(super) fn suggest_closest_tool(name: &str) -> Option<String> {
     suggest_closest_tool_in(name, &defs)
 }
 
-pub(super) fn unknown_tool_error(name: &str) -> String {
-    let defs = tool_definitions();
-    let total = defs.as_array().map(|a| a.len()).unwrap_or(21);
-    if let Some(best) = suggest_closest_tool_in(name, &defs) {
+fn unknown_tool_error_in(name: &str, defs: &Value) -> String {
+    let total = defs.as_array().map(|a| a.len()).unwrap_or(0);
+    if let Some(best) = suggest_closest_tool_in(name, defs) {
         format!(
             "unknown tool '{name}' (did you mean '{best}'? Call tools/list to see all {total} tools)"
         )
     } else {
         format!("unknown tool '{name}' (call tools/list to see available tools)")
     }
+}
+
+#[cfg(test)]
+pub(super) fn unknown_tool_error(name: &str) -> String {
+    let defs = tool_definitions();
+    unknown_tool_error_in(name, &defs)
+}
+
+pub(super) fn unknown_tool_error_for_perms(
+    name: &str,
+    perms: &crate::policy::PermissionSet,
+) -> String {
+    let defs = super::tool_defs::filtered_tool_definitions(perms);
+    unknown_tool_error_in(name, &defs)
 }
 
 pub(super) fn result_is_blocked(v: &Value) -> bool {

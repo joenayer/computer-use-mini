@@ -1,40 +1,43 @@
 use super::super::{enrich_error_result, normalize_tool_args};
-use crate::mcp::protocol::suggest_closest_tool_in;
-use serde_json::json;
+use crate::mcp::protocol::{suggest_closest_tool_in, unknown_tool_error_for_perms};
+use serde_json::{json, Value};
+
+fn norm(tool: &str, mut v: Value) -> Value {
+    normalize_tool_args(tool, &mut v);
+    v
+}
 
 #[test]
 fn normalize_action_aliases_across_fs_browser_desktop_and_pty() {
-    let mut rm = json!({"action": "rm", "path": "/tmp/x"});
-    normalize_tool_args("fs_write", &mut rm);
-    assert_eq!(rm["action"], json!("delete"));
+    for (tool, raw, want) in [
+        ("fs_write", "  RM  ", "delete"),
+        ("fs_write", "pdf", "write_pdf"),
+        ("fs_write", "create_directory", "mkdir"),
+        ("browser_tabs", "new_tab", "open"),
+        ("browser_tabs", "switch", "focus"),
+        ("desktop_clipboard", "copy", "write"),
+        ("pty_manage", "ps", "processes"),
+    ] {
+        assert_eq!(norm(tool, json!({"action": raw}))["action"], json!(want));
+    }
 
-    let mut mv = json!({"action": "rename", "path": "/tmp/a", "dest": "/tmp/b"});
-    normalize_tool_args("fs_write", &mut mv);
+    let mv = norm(
+        "fs_write",
+        json!({"action": "rename", "path": "/a", "dest": "/b"}),
+    );
     assert_eq!(mv["action"], json!("move"));
-    assert_eq!(mv["destination"], json!("/tmp/b"));
+    assert_eq!(mv["destination"], json!("/b"));
 
-    let mut mk = json!({"action": "create_directory", "path": "/tmp/d"});
-    normalize_tool_args("fs_write", &mut mk);
-    assert_eq!(mk["action"], json!("mkdir"));
-
-    let mut tab = json!({"action": "new_tab", "url": "https://example.com"});
-    normalize_tool_args("browser_tabs", &mut tab);
-    assert_eq!(tab["action"], json!("open"));
-
-    let mut sw = json!({"action": "switch", "tab_id": 1});
-    normalize_tool_args("browser_tabs", &mut sw);
-    assert_eq!(sw["action"], json!("focus"));
-
-    let mut act = json!({
-        "steps": [
+    let act = norm(
+        "browser_act",
+        json!({"steps": [
             {"action": "goto", "url": "https://example.com"},
             {"action": "input", "css": "#q", "value": "rust"},
             {"action": "keypress", "key_name": "Enter"},
             {"action": "wait", "ms": 250},
-            {"action": "wait", "selector": "#results"}
-        ]
-    });
-    normalize_tool_args("browser_act", &mut act);
+            {"action": "wait", "ms": null, "selector": "#results"}
+        ]}),
+    );
     assert_eq!(act["steps"][0]["action"], json!("navigate"));
     assert_eq!(act["steps"][1]["action"], json!("fill"));
     assert_eq!(act["steps"][1]["selector"], json!("#q"));
@@ -44,42 +47,27 @@ fn normalize_action_aliases_across_fs_browser_desktop_and_pty() {
     assert_eq!(act["steps"][3]["action"], json!("wait_ms"));
     assert_eq!(act["steps"][4]["action"], json!("wait_for"));
 
-    let mut da = json!({
-        "action": "type",
-        "app_name": "Notepad",
-        "steps": [{"action": "shortcut", "keys": ["ctrl", "s"]}]
-    });
-    normalize_tool_args("desktop_act", &mut da);
+    let da = norm(
+        "desktop_act",
+        json!({"action": "type", "app_name": "Notepad", "steps": [{"action": "shortcut"}]}),
+    );
     assert_eq!(da["action"], json!("type_text"));
     assert_eq!(da["app"], json!("Notepad"));
     assert_eq!(da["steps"][0]["action"], json!("hotkey"));
-
-    let mut cb = json!({"action": "copy", "text": "hello"});
-    normalize_tool_args("desktop_clipboard", &mut cb);
-    assert_eq!(cb["action"], json!("write"));
-
-    let mut pm = json!({"action": "ps"});
-    normalize_tool_args("pty_manage", &mut pm);
-    assert_eq!(pm["action"], json!("processes"));
 }
 
 #[test]
 fn normalize_batch_trims_sub_tool_and_enforces_policy_precheck() {
     let perms = crate::policy::PermissionSet::from_preset("coder");
-    let mut batch = json!({
-        "calls": [
-            {"tool": " shell_exec ", "args": {"cmd": "sudo apt update"}}
-        ]
-    });
-    normalize_tool_args("batch", &mut batch);
+    let mut batch = norm(
+        "batch",
+        json!({"calls": [{"tool": " shell_exec ", "args": {"cmd": "sudo apt update"}}]}),
+    );
     assert_eq!(
         batch["calls"][0]["args"]["command"],
         json!("sudo apt update")
     );
-    assert!(
-        crate::policy::enforce_tool_policy(&perms, "batch", &mut batch).is_err(),
-        "whitespace-padded batch tool must still normalize and fail policy pre-check"
-    );
+    assert!(crate::policy::enforce_tool_policy(&perms, "batch", &mut batch).is_err());
 }
 
 #[test]
@@ -87,17 +75,10 @@ fn enrich_error_result_dedupes_json_hint_in_content_blocks() {
     let mut val = json!({
         "isError": true,
         "error": "ref [9] is stale",
-        "content": [
-            {"type": "text", "text": "{\"error\":\"ref [9] is stale\",\"hint\":\"already hinted\"}"}
-        ]
+        "content": [{"type": "text", "text": "{\"error\":\"ref [9] is stale\",\"hint\":\"ok\"}"}]
     });
     enrich_error_result("browser_act", &mut val);
-    let blocks = val["content"].as_array().expect("content array");
-    assert_eq!(
-        blocks.len(),
-        1,
-        "must not append duplicate hint when JSON hint exists"
-    );
+    assert_eq!(val["content"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -119,19 +100,73 @@ fn semantic_tool_alias_suggests_canonical_and_respects_filtered_defs() {
     ] {
         assert_eq!(
             suggest_closest_tool_in(wrong, &full).as_deref(),
-            Some(expected),
-            "{wrong} should suggest {expected}"
+            Some(expected)
         );
     }
 
-    // Permission-filtered defs: must NOT suggest shell_exec if it is absent from defs
-    let readonly_defs = json!([
-        {"name": "fs_read"},
-        {"name": "fs_list"}
-    ]);
-    assert_eq!(suggest_closest_tool_in("bash", &readonly_defs), None);
+    let ro = json!([{"name": "fs_read"}, {"name": "fs_list"}]);
+    assert_eq!(suggest_closest_tool_in("bash", &ro), None);
     assert_eq!(
-        suggest_closest_tool_in("read_file", &readonly_defs).as_deref(),
+        suggest_closest_tool_in("read_file", &ro).as_deref(),
         Some("fs_read")
     );
+
+    let mut restricted = crate::policy::PermissionSet::from_preset("coder");
+    restricted
+        .tools
+        .insert("shell_exec".into(), crate::policy::ToolLevel::Off);
+    assert!(!unknown_tool_error_for_perms("bash", &restricted).contains("shell_exec"));
+}
+
+#[test]
+fn coerce_common_scalars_parses_safe_fields_and_never_touches_security_flags() {
+    let sh = norm(
+        "shell_exec",
+        json!({"cmd": "echo hi", "timeout_ms": "5000", "sudo": "true", "confirm_destructive": "true"}),
+    );
+    assert_eq!(sh["timeout_ms"], json!(5000));
+    assert_eq!(sh["sudo"], json!("true"));
+    assert_eq!(sh["confirm_destructive"], json!("true"));
+
+    let rd = norm(
+        "fs_read",
+        json!({"path": "/a", "offset": "-25", "limit": "100", "max_chars": "x"}),
+    );
+    assert_eq!(rd["offset"], json!(-25));
+    assert_eq!(rd["limit"], json!(100));
+    assert_eq!(rd["max_chars"], json!("x"));
+    assert_eq!(
+        norm("fs_list", json!({"path": "/tmp", "depth": "3"}))["depth"],
+        json!(3)
+    );
+
+    let ed = norm(
+        "fs_edit",
+        json!({"path": "/a", "dry_run": "TRUE", "edits": [{"expected_replacements": "2", "replace_all": "false"}]}),
+    );
+    assert_eq!(ed["dry_run"], json!(true));
+    assert_eq!(ed["edits"][0]["expected_replacements"], json!(2));
+    assert_eq!(ed["edits"][0]["replace_all"], json!(false));
+
+    let ba = norm(
+        "browser_act",
+        json!({"tab_id": "007", "steps": [{"action": "wait", "ms": "250", "tab_id": "007"}]}),
+    );
+    assert_eq!(ba["tab_id"], json!("007"));
+    assert_eq!(ba["steps"][0]["action"], json!("wait_ms"));
+    assert_eq!(ba["steps"][0]["ms"], json!(250));
+    assert_eq!(ba["steps"][0]["tab_id"], json!("007"));
+
+    let da = norm(
+        "desktop_act",
+        json!({"steps": [{"action": "click", "timeout_ms": "1500"}]}),
+    );
+    assert_eq!(da["steps"][0]["timeout_ms"], json!(1500));
+
+    let b = norm(
+        "batch",
+        json!({"calls": [{"tool": "fs_read", "args": {"path": "/a", "limit": "50", "sudo": "true"}}]}),
+    );
+    assert_eq!(b["calls"][0]["args"]["limit"], json!(50));
+    assert_eq!(b["calls"][0]["args"]["sudo"], json!("true"));
 }

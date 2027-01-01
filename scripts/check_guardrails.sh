@@ -18137,8 +18137,58 @@ else
   fail "182/182: Action Aliases, Semantic Tool Suggestions & Batch/Hint Polish check failed"
 fi
 
+# 183. Permission-Scoped Unknown-Tool Errors & Safe Scalar Coercion (Slice 183)
+if SCALAR_183_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    return pathlib.Path(rel).read_text(encoding="utf-8", errors="ignore")
+
+errors = []
+al = read_text("src/mcp/ergonomics_aliases.rs")
+al_tests = read_text("src/mcp/ergonomics_aliases_tests.rs")
+proto = read_text("src/mcp/protocol.rs")
+mcp = read_text("src/mcp.rs")
+
+if "pub(super) fn unknown_tool_error_for_perms" not in proto:
+    errors.append("src/mcp/protocol.rs missing unknown_tool_error_for_perms")
+if "filtered_tool_definitions(perms)" not in proto:
+    errors.append("src/mcp/protocol.rs must use filtered_tool_definitions(perms) in unknown_tool_error_for_perms")
+if "unknown_tool_error_for_perms(name, perms)" not in mcp:
+    errors.append("src/mcp.rs must call unknown_tool_error_for_perms(name, perms)")
+mcp_prod = mcp.split("#[cfg(test)]", 1)[0]
+if re.search(r"\bunknown_tool_error\s*\(", mcp_prod):
+    errors.append("src/mcp.rs non-test code must not call legacy unknown_tool_error(")
+
+if "pub(super) fn coerce_common_scalars" not in al:
+    errors.append("src/mcp/ergonomics_aliases.rs missing coerce_common_scalars")
+# Security & schema invariant: coerce_common_scalars must NEVER list sudo, confirm_destructive, or string tab_id
+coerce_idx = al.find("pub(super) fn coerce_common_scalars")
+coerce_body = al[coerce_idx:] if coerce_idx >= 0 else ""
+for forbidden in ('"sudo"', '"confirm_destructive"', '"tab_id"'):
+    if forbidden in coerce_body:
+        errors.append(f"coerce_common_scalars must NEVER coerce {forbidden}")
+
+test_fn = "coerce_common_scalars_parses_safe_fields_and_never_touches_security_flags"
+m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", al_tests)
+attrs = m.group(1) if m else ""
+if not m or "#[test]" not in attrs or "ignore" in attrs:
+    errors.append(f"src/mcp/ergonomics_aliases_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"permission-scoped unknown_tool_error + safe scalar coercion verified (ergonomics_aliases.rs {len(al.splitlines())}/180L, protocol.rs {len(proto.splitlines())}/280L)")
+PY
+)"; then
+  pass "183/183: Permission-Scoped Unknown-Tool Errors & Safe Scalar Coercion ($SCALAR_183_OUT)"
+else
+  fail "183/183: Permission-Scoped Unknown-Tool Errors & Safe Scalar Coercion check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 182 guardrails PASSED."
+echo "All 183 guardrails PASSED."
