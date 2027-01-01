@@ -1,4 +1,4 @@
-use super::cdp::TabSession;
+use super::cdp::{is_cdp_timeout_error, TabSession};
 use super::transport::ExtensionCommand;
 use super::{dom_js, BrowserEngine};
 use anyhow::{anyhow, Result};
@@ -11,7 +11,10 @@ use std::time::Duration;
 mod helpers;
 #[path = "tabs_validate.rs"]
 mod validate;
-use helpers::{apply_tab_list_filter_and_limit, build_tab_list_response, verify_tab_claim};
+use helpers::{
+    apply_tab_list_filter_and_limit, build_tab_list_response, format_tabs_navigate_response,
+    tabs_navigate_dialog_blocked, verify_tab_claim,
+};
 use validate::validate_tabs_request;
 #[cfg(test)]
 use validate::{validate_tabs_action, validate_tabs_visibility};
@@ -296,39 +299,46 @@ impl BrowserEngine {
                 let (tab_id, mut sess) = self
                     .get_tab_session(&profile, req.tab_id.as_deref())
                     .await?;
+                let mut base = Self::profile_meta(&profile);
+                base["tab_id"] = json!(tab_id);
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(tabs_navigate_dialog_blocked(base, url, &dlg));
+                }
                 let sess_before = sess.clone();
                 let mut before = sess.load_gen.load(Ordering::SeqCst);
-                let res = self
-                    .call_tab_cdp(
+                let res = match self
+                    .call_tab_cdp_dialog_aware(
                         &profile,
                         &tab_id,
                         &mut sess,
                         "Page.navigate",
                         json!({"url": url}),
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) if is_cdp_timeout_error(&e) => {
+                        if let Some(dlg) = sess.pending_dialog_snapshot() {
+                            return Ok(tabs_navigate_dialog_blocked(base, url, &dlg));
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                };
                 if !Arc::ptr_eq(&sess_before, &sess) {
                     before = 0;
                 }
                 let wait_for_load = req.wait_for_load;
                 let wait_ms = req.wait_ms.unwrap_or(2000).min(15_000);
-                let nav_err = res
-                    .get("errorText")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty());
-                if wait_for_load && wait_ms > 0 && nav_err.is_none() {
+                let out = format_tabs_navigate_response(base, url, &res);
+                if wait_for_load
+                    && wait_ms > 0
+                    && out.get("navigated").and_then(|v| v.as_bool()) == Some(true)
+                {
                     sess.wait_for_load_after(before, Duration::from_millis(wait_ms))
                         .await;
                 }
-                Ok(json!({
-                    "navigated": true,
-                    "profile": profile.kind,
-                    "attach_mode": profile.attach_mode,
-                    "cdp_port": profile.cdp_port,
-                    "tab_id": tab_id,
-                    "url": url,
-                    "frame_id": res.get("frameId")
-                }))
+                Ok(out)
             }
             "focus" | "select" | "claim" => {
                 let tab_id = req

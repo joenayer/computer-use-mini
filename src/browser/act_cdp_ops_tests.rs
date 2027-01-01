@@ -877,3 +877,51 @@ fn parse_wait_for_and_navigate_reject_invalid_condition_types_and_booleans() {
     .unwrap();
     assert!(nav_null.wait_for_load);
 }
+
+#[test]
+fn navigate_cdp_result_blocks_on_dialog_and_errors_on_error_text() {
+    let blocked = classify_navigate_cdp_result(
+        "https://example.com/next",
+        &json!({
+            "dialog_opened": {"type": "beforeunload", "message": "Leave site?"},
+            "errorText": "net::ERR_ABORTED"
+        }),
+    )
+    .unwrap()
+    .expect("dialog_opened should take precedence and return blocked step payload");
+    assert_eq!(blocked["action"], "navigate");
+    assert_eq!(blocked["url"], "https://example.com/next");
+    assert_eq!(blocked["ok"], false);
+    assert_eq!(blocked["blocked_by_dialog"], true);
+    assert_eq!(blocked["dialog_type"], "beforeunload");
+    assert_eq!(blocked["dialog_message"], "Leave site?");
+    assert_eq!(blocked["pending_dialog"]["type"], "beforeunload");
+    assert!(blocked["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let err = classify_navigate_cdp_result(
+        "https://nonexistent.invalid",
+        &json!({"frameId": "F1", "errorText": "net::ERR_NAME_NOT_RESOLVED"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("https://nonexistent.invalid") && err.contains("net::ERR_NAME_NOT_RESOLVED"),
+        "expected url and errorText in error, got: {err}"
+    );
+}
+
+#[test]
+fn navigate_cdp_result_succeeds_when_no_dialog_and_no_error_text() {
+    for ok_res in [
+        json!({"frameId": "F1"}),
+        json!({"frameId": "F1", "dialog_opened": null, "errorText": null}),
+        json!({"frameId": "F1", "errorText": "   "}),
+    ] {
+        assert!(
+            classify_navigate_cdp_result("https://example.com", &ok_res)
+                .unwrap()
+                .is_none(),
+            "expected Ok(None) for clean navigate payload: {ok_res}"
+        );
+    }
+}

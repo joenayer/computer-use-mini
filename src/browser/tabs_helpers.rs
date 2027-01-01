@@ -142,6 +142,31 @@ pub(super) fn verify_tab_claim(
     Ok(expected_url.is_some() || expected_title.is_some())
 }
 
+pub(super) fn tabs_navigate_dialog_blocked(base: Value, url: &str, dlg: &Value) -> Value {
+    let mut out = super::super::build_dialog_blocked_payload(base, Some(dlg), false);
+    out["navigated"] = json!(false);
+    out["url"] = json!(url);
+    out
+}
+
+pub(super) fn format_tabs_navigate_response(mut base: Value, url: &str, res: &Value) -> Value {
+    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+        return tabs_navigate_dialog_blocked(base, url, dlg);
+    }
+    let nav_err = res
+        .get("errorText")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    base["navigated"] = json!(nav_err.is_none());
+    base["url"] = json!(url);
+    base["frame_id"] = res.get("frameId").cloned().unwrap_or(Value::Null);
+    if let Some(err_str) = nav_err {
+        base["nav_error"] = json!(err_str);
+    }
+    base
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +311,51 @@ mod tests {
         assert_eq!(out_def["returned_tabs"], 50);
         assert_eq!(out_def["filtered"], false);
         assert_eq!(out_def["truncated"], true);
+    }
+
+    #[test]
+    fn tabs_navigate_cdp_response_handles_dialog_error_and_success() {
+        let base =
+            json!({"profile": "user", "attach_mode": "cdp", "cdp_port": 9222, "tab_id": "t1"});
+
+        let dlg = format_tabs_navigate_response(
+            base.clone(),
+            "https://example.com/a",
+            &json!({
+                "dialog_opened": {"type": "beforeunload", "message": "Unsaved changes"},
+                "errorText": "net::ERR_ABORTED"
+            }),
+        );
+        assert_eq!(dlg["blocked_by_dialog"], true);
+        assert_eq!(dlg["navigated"], false);
+        assert_eq!(dlg["dialog_type"], "beforeunload");
+        assert_eq!(dlg["dialog_message"], "Unsaved changes");
+        assert_eq!(dlg["pending_dialog"]["type"], "beforeunload");
+        assert!(dlg["hint"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(dlg["url"], "https://example.com/a");
+        assert!(dlg.get("nav_error").is_none());
+
+        let err = format_tabs_navigate_response(
+            base.clone(),
+            "https://bad.invalid",
+            &json!({"frameId": "F2", "errorText": "net::ERR_CONNECTION_REFUSED"}),
+        );
+        assert_eq!(err["navigated"], false);
+        assert_eq!(err["nav_error"], "net::ERR_CONNECTION_REFUSED");
+        assert_eq!(err["frame_id"], "F2");
+        assert!(err.get("blocked_by_dialog").is_none());
+
+        for ok_payload in [
+            json!({"frameId": "F3", "dialog_opened": null, "errorText": ""}),
+            json!({"frameId": "F3", "errorText": "   "}),
+        ] {
+            let ok =
+                format_tabs_navigate_response(base.clone(), "https://example.com/ok", &ok_payload);
+            assert_eq!(ok["navigated"], true);
+            assert_eq!(ok["frame_id"], "F3");
+            assert_eq!(ok["url"], "https://example.com/ok");
+            assert!(ok.get("nav_error").is_none());
+            assert!(ok.get("blocked_by_dialog").is_none());
+        }
     }
 }

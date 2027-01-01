@@ -2,9 +2,9 @@ use super::act_steps::{is_retryable_actionability_block, resolve_step_target_js,
 use super::autowait::{
     SettleConfig, SELECTOR_AUTOWAIT_POLL_MS, SPA_SETTLE_POLL_MS, SPA_SETTLE_QUIET_MS,
 };
-use super::cdp::TabSession;
+use super::cdp::{is_cdp_timeout_error, TabSession};
 use super::transport::parse_key_chord;
-use super::{dom_js, BrowserEngine};
+use super::{build_dialog_blocked_payload, dom_js, BrowserEngine};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -646,14 +646,33 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
         let spec = parse_navigate_spec(ctx.step)?;
-        self.call_tab_cdp(
-            ctx.profile,
-            ctx.tab_id,
-            sess,
-            "Page.navigate",
-            json!({"url": &spec.url}),
-        )
-        .await?;
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Ok(navigate_dialog_blocked_step(&spec.url, Some(&dlg)));
+        }
+        let nav_res = match self
+            .call_tab_cdp_dialog_aware(
+                ctx.profile,
+                ctx.tab_id,
+                sess,
+                "Page.navigate",
+                json!({"url": &spec.url}),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if is_cdp_timeout_error(&e) => {
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(navigate_dialog_blocked_step(&spec.url, Some(&dlg)));
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        if let Some(early) =
+            classify_navigate_cdp_result(&spec.url, &nav_res).map_err(|e| ctx.err("navigate", e))?
+        {
+            return Ok(early);
+        }
         if spec.wait_for_load && spec.url != "about:blank" {
             tokio::time::sleep(Duration::from_millis(30)).await;
             let _ = self
@@ -733,6 +752,29 @@ impl BrowserEngine {
         .await?;
         Ok(json!({"action": "block_urls", "count": patterns.len(), "ok": true}))
     }
+}
+
+fn navigate_dialog_blocked_step(url: &str, dlg: Option<&Value>) -> Value {
+    build_dialog_blocked_payload(
+        json!({"action": "navigate", "url": url, "ok": false}),
+        dlg,
+        false,
+    )
+}
+
+pub(super) fn classify_navigate_cdp_result(url: &str, res: &Value) -> Result<Option<Value>> {
+    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+        return Ok(Some(navigate_dialog_blocked_step(url, Some(dlg))));
+    }
+    if let Some(et) = res
+        .get("errorText")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(anyhow!("navigate to '{url}' failed: {et}"));
+    }
+    Ok(None)
 }
 
 pub(super) use super::act_cdp_classify::*;
