@@ -308,25 +308,33 @@ impl BrowserEngine {
             return Ok(json!({"action": action, "ok": false, "blocked_by_dialog": true}));
         }
         if !handled_in_js {
-            self.call_tab_cdp_dialog_aware(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Input.insertText",
-                json!({"text": text}),
-            )
-            .await?;
+            if let Some(blocked) = self
+                .call_step_cdp_dialog_aware(
+                    ctx,
+                    sess,
+                    "Input.insertText",
+                    json!({"text": text}),
+                    action,
+                )
+                .await?
+            {
+                return Ok(blocked);
+            }
         }
         if submit {
             for event_type in ["keyDown", "keyUp"] {
-                self.call_tab_cdp_dialog_aware(
-                    ctx.profile,
-                    ctx.tab_id,
-                    sess,
-                    "Input.dispatchKeyEvent",
-                    json!({"type": event_type, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}),
-                )
-                .await?;
+                if let Some(blocked) = self
+                    .call_step_cdp_dialog_aware(
+                        ctx,
+                        sess,
+                        "Input.dispatchKeyEvent",
+                        json!({"type": event_type, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}),
+                        action,
+                    )
+                    .await?
+                {
+                    return Ok(blocked);
+                }
             }
         }
         let mut out = json!({"action": action, "ok": true, "chars": text.len(), "submit": submit});
