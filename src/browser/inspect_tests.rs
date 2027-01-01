@@ -609,3 +609,61 @@ async fn eval_and_inspect_validate_tab_id_and_agent_id_fail_fast() {
         "BrowserEngine::inspect must fail fast on extension tab_id in CDP-only mode before resolve_profile, got: {cdp_only_ext_tab_err}"
     );
 }
+
+#[test]
+fn eval_cdp_response_formats_dialog_opened_as_blocked_payload() {
+    let base = json!({"profile": "user", "attach_mode": "cdp", "cdp_port": 9222, "tab_id": "t1"});
+    let res = json!({
+        "dialog_opened": {"type": "alert", "message": "Session expired"},
+        "result": {"value": "ignored"}
+    });
+    let out = format_eval_cdp_response(base, &res, "result");
+    assert_eq!(out["blocked_by_dialog"], true);
+    assert_eq!(out["dialog_type"], "alert");
+    assert_eq!(out["dialog_message"], "Session expired");
+    assert_eq!(out["pending_dialog"]["type"], "alert");
+    assert_eq!(out["tab_id"], "t1");
+    assert!(out.get("result").is_none());
+    assert!(out.get("exception").is_none());
+}
+
+#[test]
+fn eval_cdp_response_surfaces_fetch_and_expression_exceptions() {
+    let base = json!({"profile": "agent", "tab_id": "t2"});
+    let exc = json!({"text": "Uncaught TypeError: Failed to fetch", "lineNumber": 1});
+    let res = json!({"exceptionDetails": exc, "result": {"type": "object"}});
+
+    let fetch_out = format_eval_cdp_response(base.clone(), &res, "fetch");
+    assert_eq!(
+        fetch_out["exception"]["text"],
+        "Uncaught TypeError: Failed to fetch"
+    );
+    assert!(fetch_out.get("fetch").is_none());
+    assert!(fetch_out.get("blocked_by_dialog").is_none());
+
+    let expr_out = format_eval_cdp_response(base, &res, "result");
+    assert_eq!(
+        expr_out["exception"]["text"],
+        "Uncaught TypeError: Failed to fetch"
+    );
+    assert!(expr_out.get("result").is_none());
+}
+
+#[test]
+fn eval_cdp_response_extracts_result_and_fetch_values_or_null() {
+    let base = json!({"profile": "user", "tab_id": "t3"});
+    let ok_expr =
+        format_eval_cdp_response(base.clone(), &json!({"result": {"value": 42}}), "result");
+    assert_eq!(ok_expr["result"], 42);
+    assert!(ok_expr.get("exception").is_none());
+
+    let ok_fetch = format_eval_cdp_response(
+        base.clone(),
+        &json!({"result": {"value": {"status": 200, "ok": true}}}),
+        "fetch",
+    );
+    assert_eq!(ok_fetch["fetch"]["status"], 200);
+
+    let undef = format_eval_cdp_response(base, &json!({"result": {"type": "undefined"}}), "result");
+    assert_eq!(undef["result"], Value::Null);
+}

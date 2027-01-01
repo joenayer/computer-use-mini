@@ -87,6 +87,18 @@ pub(super) fn validate_eval_request(args: &Value) -> Result<EvalRequest> {
     })
 }
 
+pub(super) fn format_eval_cdp_response(mut base: Value, res: &Value, result_key: &str) -> Value {
+    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+        return build_dialog_blocked_payload(base, Some(dlg), false);
+    }
+    if let Some(exc) = res.get("exceptionDetails").filter(|v| !v.is_null()) {
+        base["exception"] = exc.clone();
+        return base;
+    }
+    base[result_key] = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+    base
+}
+
 impl BrowserEngine {
     /// Tool: browser_eval
     pub async fn eval(&self, args: &Value) -> Result<Value> {
@@ -103,55 +115,39 @@ impl BrowserEngine {
             .get_tab_session(&profile, tab_id_arg.as_deref())
             .await?;
 
-        match req {
-            EvalRequest::Fetch { url, method, body } => {
-                let expr = dom_js::eval_fetch_js(&url, &method, body.as_deref())?;
-                let res = self
-                    .call_tab_cdp(
-                        &profile,
-                        &tab_id,
-                        &mut sess,
-                        "Runtime.evaluate",
-                        json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
-                    )
-                    .await?;
-                Ok(json!({
-                    "profile": profile.kind,
-                    "attach_mode": profile.attach_mode,
-                    "cdp_port": profile.cdp_port,
-                    "tab_id": tab_id,
-                    "fetch": res.pointer("/result/value")
-                }))
-            }
-            EvalRequest::Expression { expression } => {
-                let res = self
-                    .call_tab_cdp(
-                        &profile,
-                        &tab_id,
-                        &mut sess,
-                        "Runtime.evaluate",
-                        json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
-                    )
-                    .await?;
-
-                if let Some(exc) = res.get("exceptionDetails") {
-                    return Ok(json!({
-                        "profile": profile.kind,
-                        "attach_mode": profile.attach_mode,
-                        "cdp_port": profile.cdp_port,
-                        "tab_id": tab_id,
-                        "exception": exc
-                    }));
-                }
-                Ok(json!({
-                    "profile": profile.kind,
-                    "attach_mode": profile.attach_mode,
-                    "cdp_port": profile.cdp_port,
-                    "tab_id": tab_id,
-                    "result": res.pointer("/result/value")
-                }))
-            }
+        let mut base = Self::profile_meta(&profile);
+        base["tab_id"] = json!(tab_id);
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
         }
+
+        let (expr, result_key) = match req {
+            EvalRequest::Fetch { url, method, body } => (
+                dom_js::eval_fetch_js(&url, &method, body.as_deref())?,
+                "fetch",
+            ),
+            EvalRequest::Expression { expression } => (expression, "result"),
+        };
+        let res = match self
+            .call_tab_cdp_dialog_aware(
+                &profile,
+                &tab_id,
+                &mut sess,
+                "Runtime.evaluate",
+                json!({"expression": expr, "awaitPromise": true, "returnByValue": true}),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if is_cdp_timeout_error(&e) => {
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(format_eval_cdp_response(base, &res, result_key))
     }
 
     /// Tool: browser_inspect

@@ -18969,4 +18969,65 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 191 guardrails PASSED."
+
+# Guardrail 192: browser_eval dialog-aware CDP dispatch & exception parity
+if EVAL_192_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+errors = []
+inspect_rs = read_text("src/browser/inspect.rs")
+tests_rs = read_text("src/browser/inspect_tests.rs")
+
+if "fn format_eval_cdp_response(" not in inspect_rs:
+    errors.append("src/browser/inspect.rs missing `fn format_eval_cdp_response(`")
+
+m_eval = re.search(r"pub async fn eval\b.*?(?=pub async fn inspect\b)", inspect_rs, re.S)
+if not m_eval:
+    errors.append("src/browser/inspect.rs missing `pub async fn eval` block")
+else:
+    eval_body = m_eval.group(0)
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "format_eval_cdp_response(",
+    ):
+        if needle not in eval_body:
+            errors.append(f"BrowserEngine::eval missing `{needle}`")
+    if re.search(r"\bcall_tab_cdp\s*\(", eval_body):
+        errors.append("BrowserEngine::eval must not call raw call_tab_cdp(); use call_tab_cdp_dialog_aware()")
+
+for test_fn in (
+    "eval_cdp_response_formats_dialog_opened_as_blocked_payload",
+    "eval_cdp_response_surfaces_fetch_and_expression_exceptions",
+    "eval_cdp_response_extracts_result_and_fetch_values_or_null",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", tests_rs)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"src/browser/inspect_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("browser_eval dialog-aware CDP dispatch + format_eval_cdp_response + 3 active tests verified")
+PY
+)"; then
+  pass "192/192: browser_eval Dialog-Aware CDP Dispatch & Exception Parity ($EVAL_192_OUT)"
+else
+  fail "192/192: browser_eval Dialog-Aware CDP Dispatch & Exception Parity check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 192 guardrails PASSED."
