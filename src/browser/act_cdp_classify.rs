@@ -559,6 +559,42 @@ pub(super) fn classify_simple_step_cdp_result(action: &str, res: &Value) -> Opti
     None
 }
 
+pub(in crate::browser) fn format_frame_dialog_blocked_error(
+    frame_idx: usize,
+    dlg: Option<&Value>,
+) -> anyhow::Error {
+    let dtype = dlg
+        .and_then(|d| d.get("type"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let detail = dlg
+        .and_then(|d| d.get("message"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|m| format!(" ({m})"))
+        .unwrap_or_default();
+    anyhow!(
+        "dialog_blocked: cross-origin frame f{frame_idx} blocked by open JavaScript {dtype} dialog{detail}. Dismiss it with browser_act(action='dialog', accept=true|false) and retry."
+    )
+}
+
+pub(in crate::browser) fn ensure_frame_cdp_not_dialog_blocked(
+    frame_idx: usize,
+    res: &Value,
+    fallback_dlg: Option<&Value>,
+) -> Result<()> {
+    if is_dialog_opened(res) {
+        let dlg = res
+            .get("dialog_opened")
+            .filter(|v| v.is_object())
+            .or(fallback_dlg);
+        return Err(format_frame_dialog_blocked_error(frame_idx, dlg));
+    }
+    Ok(())
+}
+
 pub(super) fn build_emulate_metrics_params(m: &EmulateMetrics) -> Value {
     json!({
         "width": m.width,
