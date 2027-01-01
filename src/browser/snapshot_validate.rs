@@ -1,5 +1,9 @@
+use super::super::act_cdp_classify::is_dialog_opened;
+use super::super::build_dialog_blocked_payload;
+use super::super::cdp::{is_cdp_timeout_error, ActiveProfile, TabSession};
 use anyhow::{anyhow, Result};
 use serde_json::Value;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SnapshotRequest {
@@ -144,4 +148,66 @@ pub(super) fn validate_snapshot_request(args: &Value) -> Result<SnapshotRequest>
         annotate,
         quality,
     })
+}
+
+pub(super) enum SnapshotFrameCdp {
+    Value(Value),
+    DialogBlocked(Value),
+}
+
+pub(super) fn snapshot_frame_cdp_dialog_blocked_payload(
+    meta: Value,
+    res: &Value,
+    fallback_dlg: Option<&Value>,
+) -> Option<Value> {
+    if !is_dialog_opened(res) {
+        return None;
+    }
+    let dlg = res
+        .get("dialog_opened")
+        .filter(|v| v.is_object())
+        .or(fallback_dlg);
+    Some(build_dialog_blocked_payload(meta, dlg, true))
+}
+
+impl super::super::BrowserEngine {
+    pub(super) async fn call_snapshot_frame_cdp_dialog_aware(
+        &self,
+        profile: &ActiveProfile,
+        tab_id: &str,
+        sess: &mut Arc<TabSession>,
+        method: &str,
+        params: Value,
+        meta: Value,
+    ) -> Result<SnapshotFrameCdp> {
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Ok(SnapshotFrameCdp::DialogBlocked(
+                build_dialog_blocked_payload(meta, Some(&dlg), true),
+            ));
+        }
+        let res = match self
+            .call_tab_cdp_dialog_aware(profile, tab_id, sess, method, params)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if is_cdp_timeout_error(&e) => {
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(SnapshotFrameCdp::DialogBlocked(
+                        build_dialog_blocked_payload(meta, Some(&dlg), true),
+                    ));
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        if is_dialog_opened(&res) {
+            let live = sess.pending_dialog_snapshot();
+            if let Some(blocked) =
+                snapshot_frame_cdp_dialog_blocked_payload(meta, &res, live.as_ref())
+            {
+                return Ok(SnapshotFrameCdp::DialogBlocked(blocked));
+            }
+        }
+        Ok(SnapshotFrameCdp::Value(res))
+    }
 }

@@ -601,3 +601,59 @@ fn snapshot_screenshot_response_returns_image_envelope_or_meta_when_clean() {
         assert!(out.get("blocked_by_dialog").is_none());
     }
 }
+
+#[test]
+fn snapshot_frame_cdp_dialog_guard_blocks_on_dialog_object_and_bool_with_fallback() {
+    let meta = json!({"profile": "user", "tab_id": "t9", "mode": "semantic"});
+    let obj_out = snapshot_frame_cdp_dialog_blocked_payload(
+        meta.clone(),
+        &json!({"dialog_opened": {"type": "confirm", "message": "Leave page?"}}),
+        None,
+    )
+    .expect("dialog_opened object must produce blocked_by_dialog payload");
+    assert_eq!(obj_out["tab_id"], "t9");
+    assert_eq!(obj_out["blocked_by_dialog"], true);
+    assert_eq!(obj_out["dialog_type"], "confirm");
+    assert_eq!(obj_out["dialog_message"], "Leave page?");
+    assert_eq!(obj_out["pending_dialog"]["type"], "confirm");
+    assert_eq!(obj_out["tree"], "");
+    assert!(obj_out["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let bool_out = snapshot_frame_cdp_dialog_blocked_payload(
+        meta.clone(),
+        &json!({"dialog_opened": true}),
+        None,
+    )
+    .expect("dialog_opened=true must produce blocked_by_dialog payload");
+    assert_eq!(bool_out["blocked_by_dialog"], true);
+    assert_eq!(bool_out["dialog_type"], "unknown");
+    assert_eq!(bool_out["tree"], "");
+
+    let live = json!({"type": "prompt", "message": "Enter code"});
+    let fallback_out = snapshot_frame_cdp_dialog_blocked_payload(
+        meta,
+        &json!({"dialog_opened": true}),
+        Some(&live),
+    )
+    .expect("fallback_dlg must enrich boolean dialog_opened=true");
+    assert_eq!(fallback_out["blocked_by_dialog"], true);
+    assert_eq!(fallback_out["dialog_type"], "prompt");
+    assert_eq!(fallback_out["dialog_message"], "Enter code");
+}
+
+#[test]
+fn snapshot_frame_cdp_dialog_guard_returns_none_for_clean_null_and_false_payloads() {
+    let meta = json!({"profile": "user", "tab_id": "t9", "mode": "semantic"});
+    for clean in [
+        json!({}),
+        json!({"frameTree": {"frame": {"id": "main"}}}),
+        json!({"executionContextId": 7}),
+        json!({"dialog_opened": null}),
+        json!({"dialog_opened": false}),
+    ] {
+        assert!(
+            snapshot_frame_cdp_dialog_blocked_payload(meta.clone(), &clean, None).is_none(),
+            "expected None for clean payload: {clean}"
+        );
+    }
+}

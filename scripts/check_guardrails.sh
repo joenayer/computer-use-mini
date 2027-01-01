@@ -19730,8 +19730,104 @@ else
   fail "199/199: Dialog-Aware browser_act Cross-Origin Frame Context CDP Parity check failed"
 fi
 
+# Guardrail 200: dialog-aware browser_snapshot cross-origin frame-tree CDP parity (snapshot.rs + snapshot_validate.rs)
+if SNAP_200_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+snap_rs = read_text("src/browser/snapshot.rs")
+val_rs = read_text("src/browser/snapshot_validate.rs")
+snap_tests = read_text("src/browser/snapshot_tests.rs")
+
+if re.search(r"\bcall_tab_cdp\s*\(", snap_rs):
+    errors.append("src/browser/snapshot.rs must not call raw call_tab_cdp() anywhere")
+if re.search(r"\bcall_tab_cdp\s*\(", val_rs):
+    errors.append("src/browser/snapshot_validate.rs must not call raw call_tab_cdp() anywhere")
+
+for sym in (
+    "enum SnapshotFrameCdp",
+    "fn snapshot_frame_cdp_dialog_blocked_payload(",
+    "async fn call_snapshot_frame_cdp_dialog_aware(",
+):
+    if sym not in val_rs:
+        errors.append(f"src/browser/snapshot_validate.rs missing `{sym}`")
+
+m_helper = re.search(r"async\s+fn\s+call_snapshot_frame_cdp_dialog_aware\s*\(", val_rs)
+if m_helper:
+    hbody = extract_brace_block(val_rs, m_helper.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(",
+        "snapshot_frame_cdp_dialog_blocked_payload(",
+    ):
+        if needle not in hbody:
+            errors.append(f"call_snapshot_frame_cdp_dialog_aware missing `{needle}`")
+    pre_idx = hbody.find("pending_dialog_snapshot()")
+    cdp_idx = hbody.find("call_tab_cdp_dialog_aware(")
+    if pre_idx != -1 and cdp_idx != -1 and pre_idx > cdp_idx:
+        errors.append("call_snapshot_frame_cdp_dialog_aware must check pending_dialog_snapshot() before call_tab_cdp_dialog_aware()")
+
+scoped_calls = len(re.findall(r"\bcall_snapshot_frame_cdp_dialog_aware\s*\(", snap_rs))
+if scoped_calls < 2:
+    errors.append(f"src/browser/snapshot.rs must call call_snapshot_frame_cdp_dialog_aware() at least 2 times (found {scoped_calls})")
+
+for needle in (
+    "Page.getFrameTree",
+    "Page.createIsolatedWorld",
+    "SnapshotFrameCdp::DialogBlocked",
+    "Err(e) if is_missing_frame_cdp_error(&e)",
+    "is_dialog_opened(&world)",
+    "is_dialog_opened(&child_eval)",
+):
+    if needle not in snap_rs:
+        errors.append(f"src/browser/snapshot.rs missing `{needle}`")
+
+for test_fn in (
+    "snapshot_frame_cdp_dialog_guard_blocks_on_dialog_object_and_bool_with_fallback",
+    "snapshot_frame_cdp_dialog_guard_returns_none_for_clean_null_and_false_payloads",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", snap_tests)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/browser/snapshot_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("100% dialog-aware snapshot.rs cross-origin frame-tree CDP parity (zero raw call_tab_cdp + 2 active tests) verified")
+PY
+)"; then
+  pass "200/200: Dialog-Aware browser_snapshot Cross-Origin Frame-Tree CDP Parity ($SNAP_200_OUT)"
+else
+  fail "200/200: Dialog-Aware browser_snapshot Cross-Origin Frame-Tree CDP Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 199 guardrails PASSED."
+echo "All 200 guardrails PASSED."
