@@ -20316,8 +20316,57 @@ else
   fail "207/207: MV3 Extension browser_eval (rpcEval) Dialog-Blocked Parity check failed"
 fi
 
+if EXT_DLG_208_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+cdp = (root / "extension/lib/actions_cdp.js").read_text(encoding="utf-8")
+act = (root / "extension/lib/actions.js").read_text(encoding="utf-8")
+ext_tests = (root / "tests/ext_unit_tests.mjs").read_text(encoding="utf-8")
+
+# 1. Zero raw chrome.scripting.executeScript calls in extension/lib/actions_cdp.js
+raw_exec = len(re.findall(r"chrome\.scripting\.executeScript\s*\(", cdp))
+if raw_exec != 0:
+    errors.append(
+        f"extension/lib/actions_cdp.js must have 0 raw chrome.scripting.executeScript calls (use executeScriptWithDialogGuard), found {raw_exec}"
+    )
+
+# 2. Verify actions_cdp.js uses executeScriptWithDialogGuard (>= 3) and buildDialogBlockedStep
+guard_calls = len(re.findall(r"\bexecuteScriptWithDialogGuard\s*\(", cdp))
+if guard_calls < 3:
+    errors.append(
+        f"extension/lib/actions_cdp.js expected >= 3 executeScriptWithDialogGuard calls (captureMicroState, resolveDragEndpointExt, handleDragStep), found {guard_calls}"
+    )
+if "buildDialogBlockedStep(" not in cdp:
+    errors.append("extension/lib/actions_cdp.js must call buildDialogBlockedStep(...)")
+
+# 3. Verify actions.js executeCdpSpecialStep caller breaks unconditionally on blocked_by_dialog
+if "special.result.blocked_by_dialog || shouldStopOnError(" not in act:
+    errors.append(
+        "extension/lib/actions.js executeCdpSpecialStep caller must guard with `special.result.blocked_by_dialog || shouldStopOnError(...)`"
+    )
+
+# 4. Verify active unit test in tests/ext_unit_tests.mjs
+test_name = "actions_cdp + actions.js: drag and captureMicroState return canonical blocked_by_dialog payloads and never hang"
+if test_name not in ext_tests:
+    errors.append(f"tests/ext_unit_tests.mjs missing active test `{test_name}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"0 raw chrome.scripting.executeScript in actions_cdp.js + {guard_calls} dialog-guarded sites + unconditional special-step break + active test verified")
+PY
+)"; then
+  pass "208/208: MV3 Extension actions_cdp.js Dialog-Blocked Parity ($EXT_DLG_208_OUT)"
+else
+  fail "208/208: MV3 Extension actions_cdp.js Dialog-Blocked Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 207 guardrails PASSED."
+echo "All 208 guardrails PASSED."

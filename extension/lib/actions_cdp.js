@@ -2,7 +2,8 @@
 // fill CDP Input.insertText fallback, and DOM micro-delta / blocker-clear probes for rpcAct.
 
 import { activeDialogs, logIgnored, sleepMs } from "./state.js";
-import { ensureDebuggerAttached, withDebugger } from "./debugger.js";
+import { ensureDebuggerAttached, executeScriptWithDialogGuard, withDebugger } from "./debugger.js";
+import { buildDialogBlockedStep } from "./actions_nav.js";
 import { parseFrameRef } from "./frame_routing.js";
 
 const CDP_SPECIAL_ACTIONS = new Set(["emulate", "block_urls", "drag", "dialog", "upload"]);
@@ -107,11 +108,13 @@ async function captureMicroState(tabId, fallbackUrl = "", fallbackTitle = "") {
   const fallback = { url: fallbackUrl || "", title: fallbackTitle || "", dom_len: null };
   if (activeDialogs.has(tabId)) return fallback;
   try {
-    const res = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: injectedCaptureMicroState,
-    });
-    const val = res?.[0]?.result;
+    const guardRes = await executeScriptWithDialogGuard(
+      tabId,
+      { func: injectedCaptureMicroState },
+      1_500
+    );
+    if (guardRes.blocked || guardRes.timedOut) return fallback;
+    const val = guardRes.results?.[0]?.result;
     if (val && typeof val === "object") {
       return {
         url: typeof val.url === "string" ? val.url : fallback.url,
@@ -475,12 +478,25 @@ async function resolveDragEndpointExt(tabId, step, refKey, selKey, xKey, yKey, d
   const sel = resolvedSel.selector;
   if (sel) {
     while (true) {
-      const exec = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: injectedResolveDragTarget,
-        args: [{ selector: sel, force }],
-      });
-      const r = exec?.[0]?.result;
+      const openDlg = activeDialogs.get(tabId);
+      if (openDlg) {
+        return { ok: false, blockedByDialog: true, dialog: openDlg };
+      }
+      const guardRes = await executeScriptWithDialogGuard(
+        tabId,
+        {
+          func: injectedResolveDragTarget,
+          args: [{ selector: sel, force }],
+        },
+        3_000
+      );
+      if (guardRes.blocked) {
+        return { ok: false, blockedByDialog: true, dialog: guardRes.dialog };
+      }
+      if (guardRes.timedOut) {
+        return { ok: false, error: `drag target resolution timed out (${sel})` };
+      }
+      const r = guardRes.results?.[0]?.result;
       if (r?.ok && Number.isFinite(r.x) && Number.isFinite(r.y)) {
         return { ok: true, x: r.x, y: r.y };
       }
@@ -507,24 +523,47 @@ async function resolveDragEndpointExt(tabId, step, refKey, selKey, xKey, yKey, d
 }
 
 async function handleDragStep(tabId, step, index, opts = {}) {
+  const preDlg = activeDialogs.get(tabId);
+  if (preDlg) {
+    return { result: buildDialogBlockedStep("drag", preDlg, index), resetsPostState: false };
+  }
   const force = step.force === true;
   const waitMs = parseWaitMsStrict(opts, step);
   const deadline = Date.now() + waitMs;
   const from = await resolveDragEndpointExt(tabId, step, "from_ref", "from_selector", "from_x", "from_y", deadline, force);
+  if (from.blockedByDialog) {
+    return { result: buildDialogBlockedStep("drag", from.dialog, index), resetsPostState: false };
+  }
   if (!from.ok) {
     return { result: { index, action: "drag", ok: false, ...(from.disabled ? { disabled: true } : {}), error: from.error }, resetsPostState: false };
   }
   const to = await resolveDragEndpointExt(tabId, step, "to_ref", "to_selector", "to_x", "to_y", deadline, force);
+  if (to.blockedByDialog) {
+    return { result: buildDialogBlockedStep("drag", to.dialog, index), resetsPostState: false };
+  }
   if (!to.ok) {
     return { result: { index, action: "drag", ok: false, ...(to.disabled ? { disabled: true } : {}), error: to.error }, resetsPostState: false };
   }
   while (true) {
-    const exec = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: injectedDispatchDrag,
-      args: [from.x, from.y, to.x, to.y, force],
-    });
-    const r = exec?.[0]?.result;
+    const loopDlg = activeDialogs.get(tabId);
+    if (loopDlg) {
+      return { result: buildDialogBlockedStep("drag", loopDlg, index), resetsPostState: false };
+    }
+    const guardRes = await executeScriptWithDialogGuard(
+      tabId,
+      {
+        func: injectedDispatchDrag,
+        args: [from.x, from.y, to.x, to.y, force],
+      },
+      3_000
+    );
+    if (guardRes.blocked) {
+      return { result: buildDialogBlockedStep("drag", guardRes.dialog, index), resetsPostState: false };
+    }
+    if (guardRes.timedOut) {
+      return { result: { index, action: "drag", ok: false, error: "drag dispatch timed out" }, resetsPostState: false };
+    }
+    const r = guardRes.results?.[0]?.result;
     if (r?.ok === false) {
       if (r.disabled && Date.now() < deadline) {
         await sleepMs(100);
