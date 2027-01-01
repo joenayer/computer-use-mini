@@ -18846,4 +18846,65 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 189 guardrails PASSED."
+
+# Guardrail 190: fs_read & fs_edit NotFound self-healing sibling/ancestor path hints
+if PATH_190_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+errors = []
+ph = read_text("src/fs_ops/path_hints.rs")
+pht = read_text("src/fs_ops/path_hints_tests.rs")
+read_rs = read_text("src/fs_ops/read.rs")
+edit_rs = read_text("src/fs_ops/edit.rs")
+
+for needle in (
+    "fn missing_path_hint(",
+    "MAX_SUGGEST_DIR_ENTRIES",
+    "MAX_SUGGESTIONS",
+    "MAX_ANCESTOR_WALK",
+    "wants_dotfile",
+):
+    if needle not in ph:
+        errors.append(f"src/fs_ops/path_hints.rs missing `{needle}`")
+
+if "path_hints::missing_path_hint(" not in read_rs:
+    errors.append("src/fs_ops/read.rs must call path_hints::missing_path_hint() on NotFound")
+if "path_hints::missing_path_hint(" not in edit_rs:
+    errors.append("src/fs_ops/edit.rs must call path_hints::missing_path_hint() on NotFound")
+
+for test_fn in (
+    "fs_read_not_found_suggests_closest_sibling_filename_and_preserves_prefix",
+    "fs_read_not_found_suggests_case_insensitive_match",
+    "fs_edit_not_found_suggests_closest_sibling_filename",
+    "fs_read_not_found_missing_parent_suggests_nearest_existing_ancestor",
+    "missing_path_hint_skips_unrelated_files_and_sensitive_dotfiles",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", pht)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"src/fs_ops/path_hints_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("missing_path_hint wired in fs_read + fs_edit with dotfile guard and 5 active tests verified")
+PY
+)"; then
+  pass "190/190: fs_read & fs_edit NotFound Self-Healing Path Hints ($PATH_190_OUT)"
+else
+  fail "190/190: fs_read & fs_edit NotFound Self-Healing Path Hints check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 190 guardrails PASSED."

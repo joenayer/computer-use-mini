@@ -54,7 +54,8 @@ pub(crate) fn open_regular_file_nonblocking(
     }
     let file = opts.open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            anyhow!("file not found: {}", path.display())
+            let hint = super::path_hints::missing_path_hint(path);
+            anyhow!("file not found: {}{hint}", path.display())
         } else if path.is_dir() {
             anyhow!(
                 "path is a directory (use fs_list instead): {}",
