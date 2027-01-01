@@ -20263,8 +20263,61 @@ else
   fail "206/206: MV3 Extension browser_act Dialog-Blocked Parity check failed"
 fi
 
+if EXT_DLG_207_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+inspect_src = (root / "extension/lib/inspect.js").read_text(encoding="utf-8")
+ext_tests = (root / "tests/ext_unit_tests.mjs").read_text(encoding="utf-8")
+
+# 1. Zero raw chrome.scripting.executeScript calls anywhere in extension/lib/inspect.js
+raw_exec = len(re.findall(r"chrome\.scripting\.executeScript\s*\(", inspect_src))
+if raw_exec != 0:
+    errors.append(
+        f"extension/lib/inspect.js must have 0 raw chrome.scripting.executeScript calls (use executeScriptWithDialogGuard), found {raw_exec}"
+    )
+
+# 2. Extract rpcEval and verify dialog + timeout guards
+m = re.search(r"async function rpcEval\b.*", inspect_src, re.S)
+if not m:
+    errors.append("extension/lib/inspect.js missing `async function rpcEval`")
+else:
+    rpc_eval = m.group(0)
+    for needle in (
+        "activeDialogs.get(tab.id)",
+        "executeScriptWithDialogGuard(",
+        "buildDialogBlockedResponse(",
+        "buildScriptTimeoutResponse(",
+    ):
+        if needle not in rpc_eval:
+            errors.append(f"rpcEval in extension/lib/inspect.js missing `{needle}`")
+    guard_calls = len(re.findall(r"\bexecuteScriptWithDialogGuard\s*\(", rpc_eval))
+    if guard_calls < 2:
+        errors.append(
+            f"rpcEval expected >= 2 executeScriptWithDialogGuard calls (fetch + expression), found {guard_calls}"
+        )
+
+# 3. Verify active unit test in tests/ext_unit_tests.mjs
+test_name = "inspect.js: rpcEval (expression + fetch_url) returns canonical blocked_by_dialog and timeout payloads"
+if test_name not in ext_tests:
+    errors.append(f"tests/ext_unit_tests.mjs missing active test `{test_name}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("0 raw chrome.scripting.executeScript in inspect.js + rpcEval fetch/expression dialog & timeout guards + active test verified")
+PY
+)"; then
+  pass "207/207: MV3 Extension browser_eval (rpcEval) Dialog-Blocked Parity ($EXT_DLG_207_OUT)"
+else
+  fail "207/207: MV3 Extension browser_eval (rpcEval) Dialog-Blocked Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 206 guardrails PASSED."
+echo "All 207 guardrails PASSED."

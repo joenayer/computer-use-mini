@@ -199,21 +199,50 @@ async function withDebugger(tabId, fn, options = {}) {
   }
 }
 
-async function evalViaDebugger(tabId, expression) {
+async function evalViaDebugger(tabId, expression, timeoutMs = 8_000) {
   return withDebugger(tabId, async (target) => {
-    const resp = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
-      expression: `(async () => { return (${expression}); })()`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (resp.exceptionDetails) {
-      throw new Error(
-        resp.exceptionDetails.exception?.description ||
-          resp.exceptionDetails.text ||
-          "Exception during eval"
-      );
+    try {
+      await chrome.debugger.sendCommand(target, "Page.enable", {});
+    } catch (err) {
+      logIgnored("evalViaDebugger.pageEnable", err);
     }
-    return resp.result ? resp.result.value : undefined;
+    const preDlg = activeDialogs.get(tabId);
+    if (preDlg) {
+      return { blocked: true, dialog: preDlg, timedOut: false };
+    }
+    let timerId = null;
+    try {
+      const evalPromise = chrome.debugger.sendCommand(target, "Runtime.evaluate", {
+        expression: `(async () => { return (${expression}); })()`,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      const raceResult = await Promise.race([
+        evalPromise,
+        new Promise((resolve) => {
+          timerId = setTimeout(() => resolve(SCRIPT_TIMEOUT_SENTINEL), timeoutMs);
+        }),
+      ]);
+      if (raceResult === SCRIPT_TIMEOUT_SENTINEL) {
+        evalPromise.catch((err) => logIgnored("evalViaDebugger.lateReject", err));
+        const dlg = activeDialogs.get(tabId) || null;
+        return { blocked: Boolean(dlg), dialog: dlg, timedOut: !dlg };
+      }
+      if (raceResult?.exceptionDetails) {
+        throw new Error(
+          raceResult.exceptionDetails.exception?.description ||
+            raceResult.exceptionDetails.text ||
+            "Exception during eval"
+        );
+      }
+      return {
+        blocked: false,
+        timedOut: false,
+        value: raceResult?.result ? raceResult.result.value : undefined,
+      };
+    } finally {
+      if (timerId !== null) clearTimeout(timerId);
+    }
   });
 }
 

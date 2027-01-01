@@ -5185,6 +5185,162 @@ await testAsync("actions_nav + actions.js: executeScriptNavSafe and rpcAct retur
   }
 });
 
+await testAsync("inspect.js: rpcEval (expression + fetch_url) returns canonical blocked_by_dialog and timeout payloads", async () => {
+  const { rpcEval } = await import("../extension/lib/inspect.js");
+  const prevChrome = globalThis.chrome;
+  const tabId = 920;
+  const fakeTab = { id: tabId, windowId: 78, url: "https://example.com/eval-dlg", title: "EvalDlg", status: "complete" };
+  try {
+    // 1. Pre-existing active dialog short-circuits both expression and fetch_url with 0 executeScript calls
+    let execCalls = 0;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          return [{ result: { ok: true, value: 42 } }];
+        },
+      },
+    };
+    activeDialogs.set(tabId, {
+      type: "confirm",
+      message: "Confirm eval?",
+      default_prompt: "",
+      url: fakeTab.url,
+    });
+    for (const [mode, params] of [
+      ["eval", { tab_id: tabId, expression: "1 + 1" }],
+      ["fetch", { tab_id: tabId, fetch_url: "https://example.com/api" }],
+    ]) {
+      const out = await rpcEval(params);
+      assert.equal(out.blocked_by_dialog, true, `${mode} must return blocked_by_dialog=true`);
+      assert.equal(out.mode, mode, `${mode} must preserve mode`);
+      assert.equal(out.dialog_type, "confirm");
+      assert.equal(out.dialog_message, "Confirm eval?");
+      assert.equal(out.pending_dialog?.type, "confirm");
+      assert.ok(typeof out.hint === "string" && out.hint.includes("dialog"));
+    }
+    assert.equal(execCalls, 0, "pre-existing dialog must short-circuit rpcEval without calling executeScript");
+    activeDialogs.delete(tabId);
+
+    // 2. Hanging executeScript discovers dialog via debugger probe on both expression and fetch_url
+    let debuggerAttached = false;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+      },
+      scripting: {
+        executeScript: () => new Promise(() => {}),
+      },
+      debugger: {
+        attach: async () => { debuggerAttached = true; },
+        detach: async () => { debuggerAttached = false; },
+        sendCommand: async (_target, method) => {
+          if (method === "Page.enable") {
+            activeDialogs.set(tabId, {
+              type: "alert",
+              message: "Eval blocked",
+              default_prompt: "",
+              url: fakeTab.url,
+            });
+          }
+          return {};
+        },
+      },
+    };
+    for (const [mode, params] of [
+      ["eval", { tab_id: tabId, expression: "alert('hi')", timeout_ms: 200 }],
+      ["fetch", { tab_id: tabId, fetch_url: "https://example.com/api", timeout_ms: 200 }],
+    ]) {
+      const out = await rpcEval(params);
+      assert.equal(out.blocked_by_dialog, true, `${mode} timeout probe must return blocked_by_dialog=true`);
+      assert.equal(out.mode, mode);
+      assert.equal(out.dialog_type, "alert");
+      assert.equal(out.dialog_message, "Eval blocked");
+      assert.equal(debuggerAttached, false, `${mode} temporary debugger probe must detach cleanly`);
+      activeDialogs.delete(tabId);
+    }
+
+    // 3. Hanging executeScript with no dialog returns canonical script timeout response for both eval & fetch
+    globalThis.chrome.debugger.sendCommand = async () => ({});
+    for (const [mode, params] of [
+      ["eval", { tab_id: tabId, expression: "new Promise(() => {})", timeout_ms: 200 }],
+      ["fetch", { tab_id: tabId, fetch_url: "https://example.com/slow", timeout_ms: 200 }],
+    ]) {
+      const timedOut = await rpcEval(params);
+      assert.equal(timedOut.ok, false, `${mode} timeout with no dialog must set ok=false`);
+      assert.equal(timedOut.error, "script_timeout", `${mode} timeout must set error=script_timeout`);
+      assert.equal(timedOut.mode, mode);
+      assert.equal(timedOut.blocked_by_dialog, undefined);
+    }
+
+    // 4. Happy paths for expression and fetch_url still work
+    globalThis.chrome.scripting.executeScript = async ({ args }) => {
+      if (args?.[0] === "https://example.com/api") {
+        return [{ result: { status: 200, ok: true, body: "ok" } }];
+      }
+      return [{ result: { ok: true, value: 42 } }];
+    };
+    const okEval = await rpcEval({ tab_id: tabId, expression: "40 + 2" });
+    assert.equal(okEval.value, 42);
+    assert.equal(okEval.tab_id, String(tabId));
+    const okFetch = await rpcEval({ tab_id: tabId, fetch_url: "https://example.com/api" });
+    assert.equal(okFetch.fetch?.status, 200);
+    assert.equal(okFetch.fetch?.body, "ok");
+
+    // 5. CSP-blocked evalViaDebugger fallback: dialog block, timeout, and happy path
+    globalThis.chrome.scripting.executeScript = async () => [
+      { result: { ok: false, cspBlocked: true, error: "Refused to evaluate a string as JavaScript" } },
+    ];
+    // 5a. Dialog opens during CSP debugger fallback -> canonical blocked_by_dialog
+    globalThis.chrome.debugger.sendCommand = async (_target, method) => {
+      if (method === "Page.enable") return {};
+      if (method === "Runtime.evaluate") {
+        activeDialogs.set(tabId, {
+          type: "prompt",
+          message: "CSP prompt",
+          default_prompt: "",
+          url: fakeTab.url,
+        });
+        return new Promise(() => {});
+      }
+      return {};
+    };
+    const cspDialogOut = await rpcEval({ tab_id: tabId, expression: "prompt('x')", timeout_ms: 200 });
+    assert.equal(cspDialogOut.blocked_by_dialog, true, "CSP fallback dialog must return blocked_by_dialog=true");
+    assert.equal(cspDialogOut.dialog_type, "prompt");
+    assert.equal(cspDialogOut.dialog_message, "CSP prompt");
+    assert.equal(cspDialogOut.mode, "eval");
+    activeDialogs.delete(tabId);
+
+    // 5b. Hanging CSP debugger fallback with no dialog -> canonical script_timeout
+    globalThis.chrome.debugger.sendCommand = async (_target, method) => {
+      if (method === "Runtime.evaluate") return new Promise(() => {});
+      return {};
+    };
+    const cspTimeoutOut = await rpcEval({ tab_id: tabId, expression: "new Promise(() => {})", timeout_ms: 200 });
+    assert.equal(cspTimeoutOut.ok, false);
+    assert.equal(cspTimeoutOut.error, "script_timeout");
+    assert.equal(cspTimeoutOut.mode, "eval");
+
+    // 5c. Happy CSP debugger fallback -> returns value + via=debugger
+    globalThis.chrome.debugger.sendCommand = async (_target, method) => {
+      if (method === "Runtime.evaluate") return { result: { value: 99 } };
+      return {};
+    };
+    const cspOkOut = await rpcEval({ tab_id: tabId, expression: "90 + 9", timeout_ms: 200 });
+    assert.equal(cspOkOut.value, 99);
+    assert.equal(cspOkOut.via, "debugger");
+  } finally {
+    activeDialogs.delete(tabId);
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

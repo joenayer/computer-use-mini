@@ -669,21 +669,43 @@ function validateEvalParams(params) {
 
 async function rpcEval(params = {}) {
   const req = validateEvalParams(params);
+  const evalMode = req.kind === "fetch" ? "fetch" : "eval";
+  const rawTimeout = Number(params?.timeout_ms);
+  const evalTimeoutMs =
+    Number.isFinite(rawTimeout) && rawTimeout >= 200
+      ? Math.min(30_000, Math.round(rawTimeout))
+      : 8_000;
+
+  const tab = await resolveTab(params);
+  await waitIfTabPaused(tab.id);
+  const existingDialog = activeDialogs.get(tab.id);
+  if (existingDialog) {
+    return buildDialogBlockedResponse(tab, existingDialog, { mode: evalMode });
+  }
+
   if (req.kind === "fetch") {
-    const tab = await resolveTab(params);
-    await waitIfTabPaused(tab.id);
-    const [{ result }] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      world: "MAIN",
-      func: async (url, mth, reqBody) => {
-        const init = { method: mth, credentials: "include" };
-        if (reqBody !== null) init.body = reqBody;
-        const r = await fetch(url, init);
-        const txt = await r.text();
-        return { status: r.status, ok: r.ok, body: txt.slice(0, 24000) };
+    const guardRes = await executeScriptWithDialogGuard(
+      tab.id,
+      {
+        world: "MAIN",
+        func: async (url, mth, reqBody) => {
+          const init = { method: mth, credentials: "include" };
+          if (reqBody !== null) init.body = reqBody;
+          const r = await fetch(url, init);
+          const txt = await r.text();
+          return { status: r.status, ok: r.ok, body: txt.slice(0, 24000) };
+        },
+        args: [req.url, req.method, req.body],
       },
-      args: [req.url, req.method, req.body],
-    });
+      evalTimeoutMs
+    );
+    if (guardRes.blocked) {
+      return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "fetch" });
+    }
+    if (guardRes.timedOut) {
+      return buildScriptTimeoutResponse(tab, "fetch");
+    }
+    const result = guardRes.results?.[0]?.result;
     return {
       tab_id: String(tab.id),
       window_id: tab.windowId,
@@ -692,33 +714,40 @@ async function rpcEval(params = {}) {
   }
 
   const expression = req.expression;
-  const tab = await resolveTab(params);
-  await waitIfTabPaused(tab.id);
-
-  const [{ result }] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    world: "MAIN",
-    func: async (expr) => {
-      try {
-        // Support both single expressions and multi-statement bodies
-        let fn;
+  const guardRes = await executeScriptWithDialogGuard(
+    tab.id,
+    {
+      world: "MAIN",
+      func: async (expr) => {
         try {
-          fn = new Function(`return (async () => { return (${expr}); })();`);
-        } catch (_) {
-          fn = new Function(`return (async () => { ${expr} })();`);
+          // Support both single expressions and multi-statement bodies
+          let fn;
+          try {
+            fn = new Function(`return (async () => { return (${expr}); })();`);
+          } catch (_) {
+            fn = new Function(`return (async () => { ${expr} })();`);
+          }
+          const val = await fn();
+          if (val === undefined) return { ok: true, value: null };
+          return { ok: true, value: JSON.parse(JSON.stringify(val)) };
+        } catch (err) {
+          const msg = err?.message || String(err);
+          const cspBlocked =
+            err?.name === "EvalError" || /unsafe-eval|Content Security Policy/i.test(msg);
+          return { ok: false, cspBlocked, error: msg };
         }
-        const val = await fn();
-        if (val === undefined) return { ok: true, value: null };
-        return { ok: true, value: JSON.parse(JSON.stringify(val)) };
-      } catch (err) {
-        const msg = err?.message || String(err);
-        const cspBlocked =
-          err?.name === "EvalError" || /unsafe-eval|Content Security Policy/i.test(msg);
-        return { ok: false, cspBlocked, error: msg };
-      }
+      },
+      args: [expression],
     },
-    args: [expression],
-  });
+    evalTimeoutMs
+  );
+  if (guardRes.blocked) {
+    return buildDialogBlockedResponse(tab, guardRes.dialog, { mode: "eval" });
+  }
+  if (guardRes.timedOut) {
+    return buildScriptTimeoutResponse(tab, "eval");
+  }
+  const result = guardRes.results?.[0]?.result;
 
   if (result && result.ok) {
     return {
@@ -729,13 +758,35 @@ async function rpcEval(params = {}) {
   }
 
   if (result && result.cspBlocked) {
-    const value = await evalViaDebugger(tab.id, expression);
-    return {
-      tab_id: String(tab.id),
-      window_id: tab.windowId,
-      value: value === undefined ? null : value,
-      via: "debugger",
-    };
+    const dlgBeforeCsp = activeDialogs.get(tab.id);
+    if (dlgBeforeCsp) {
+      return buildDialogBlockedResponse(tab, dlgBeforeCsp, { mode: "eval" });
+    }
+    try {
+      const dbgRes = await evalViaDebugger(tab.id, expression, evalTimeoutMs);
+      if (dbgRes?.blocked) {
+        return buildDialogBlockedResponse(tab, dbgRes.dialog, { mode: "eval" });
+      }
+      if (dbgRes?.timedOut) {
+        return buildScriptTimeoutResponse(tab, "eval");
+      }
+      const dlgAfterCsp = activeDialogs.get(tab.id);
+      if (dlgAfterCsp) {
+        return buildDialogBlockedResponse(tab, dlgAfterCsp, { mode: "eval" });
+      }
+      return {
+        tab_id: String(tab.id),
+        window_id: tab.windowId,
+        value: dbgRes?.value === undefined ? null : dbgRes.value,
+        via: "debugger",
+      };
+    } catch (err) {
+      const dlgOnErr = activeDialogs.get(tab.id);
+      if (dlgOnErr) {
+        return buildDialogBlockedResponse(tab, dlgOnErr, { mode: "eval" });
+      }
+      throw err;
+    }
   }
 
   throw new Error(result?.error || "eval failed");
