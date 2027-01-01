@@ -149,6 +149,23 @@ pub(super) fn tabs_navigate_dialog_blocked(base: Value, url: &str, dlg: &Value) 
     out
 }
 
+pub(super) fn classify_tabs_open_navigate_result(res: &Value) -> (Option<Value>, Option<String>) {
+    if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
+        return (Some(dlg.clone()), None);
+    }
+    let nav_err = res
+        .get("errorText")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (None, nav_err)
+}
+
+pub(super) fn apply_tabs_open_dialog_overlay(out: Value, dlg: Option<&Value>) -> Value {
+    super::super::build_dialog_blocked_payload(out, dlg, false)
+}
+
 pub(super) fn format_tabs_navigate_response(mut base: Value, url: &str, res: &Value) -> Value {
     if let Some(dlg) = res.get("dialog_opened").filter(|v| !v.is_null()) {
         return tabs_navigate_dialog_blocked(base, url, dlg);
@@ -357,5 +374,55 @@ mod tests {
             assert!(ok.get("nav_error").is_none());
             assert!(ok.get("blocked_by_dialog").is_none());
         }
+    }
+
+    #[test]
+    fn tabs_open_navigate_result_classifies_dialog_error_and_success() {
+        let (dlg, err) = classify_tabs_open_navigate_result(&json!({
+            "dialog_opened": {"type": "alert", "message": "Welcome!"},
+            "errorText": "net::ERR_ABORTED"
+        }));
+        assert_eq!(dlg.as_ref().and_then(|d| d["type"].as_str()), Some("alert"));
+        assert!(err.is_none());
+
+        let (dlg_err, nav_err) = classify_tabs_open_navigate_result(&json!({
+            "frameId": "F1",
+            "errorText": "  net::ERR_NAME_NOT_RESOLVED  "
+        }));
+        assert!(dlg_err.is_none());
+        assert_eq!(nav_err.as_deref(), Some("net::ERR_NAME_NOT_RESOLVED"));
+
+        for clean in [
+            json!({"frameId": "F2"}),
+            json!({"frameId": "F2", "dialog_opened": null, "errorText": null}),
+            json!({"frameId": "F2", "errorText": "   "}),
+        ] {
+            let (d, e) = classify_tabs_open_navigate_result(&clean);
+            assert!(d.is_none(), "expected no dialog for {clean}");
+            assert!(e.is_none(), "expected no nav_error for {clean}");
+        }
+    }
+
+    #[test]
+    fn tabs_open_dialog_overlay_preserves_open_fields_and_dialog_metadata() {
+        let base = json!({
+            "opened": true,
+            "opened_by_agent": true,
+            "tab_id": "t9",
+            "url": "https://example.com/modal",
+            "cleanup_hint": "Close this tab when done"
+        });
+        let dlg = json!({"type": "confirm", "message": "Continue?"});
+        let out = apply_tabs_open_dialog_overlay(base, Some(&dlg));
+        assert_eq!(out["opened"], true);
+        assert_eq!(out["opened_by_agent"], true);
+        assert_eq!(out["tab_id"], "t9");
+        assert_eq!(out["url"], "https://example.com/modal");
+        assert_eq!(out["cleanup_hint"], "Close this tab when done");
+        assert_eq!(out["blocked_by_dialog"], true);
+        assert_eq!(out["dialog_type"], "confirm");
+        assert_eq!(out["dialog_message"], "Continue?");
+        assert_eq!(out["pending_dialog"]["type"], "confirm");
+        assert!(out["hint"].as_str().is_some_and(|s| !s.is_empty()));
     }
 }

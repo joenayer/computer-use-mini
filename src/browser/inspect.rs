@@ -8,7 +8,10 @@ mod validate;
 use downloads::inspect_downloads;
 #[cfg(test)]
 use downloads::resolve_downloads_dir;
-use extractors::{workspace_export_js, youtube_transcript_js, WEBMCP_INSPECT_JS};
+use extractors::{
+    classify_inspect_pdf_cdp_result, workspace_export_js, youtube_transcript_js, InspectPdfOutcome,
+    WEBMCP_INSPECT_JS,
+};
 use validate::validate_inspect_request;
 
 use super::cdp::is_cdp_timeout_error;
@@ -406,21 +409,34 @@ impl BrowserEngine {
                 {
                     return Ok(json!({"blocked": true, "reason": reason}));
                 }
-                let res = self
-                    .call_tab_cdp(
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
+                }
+                let res = match self
+                    .call_tab_cdp_dialog_aware(
                         &profile,
                         &tab_id,
                         &mut sess,
                         "Page.printToPDF",
                         json!({"printBackground": true}),
                     )
-                    .await?;
-                let b64 = res
-                    .get("data")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow!("no PDF data returned"))?;
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) if is_cdp_timeout_error(&e) => {
+                        if let Some(dlg) = sess.pending_dialog_snapshot() {
+                            return Ok(build_dialog_blocked_payload(base, Some(&dlg), false));
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                };
+                let b64 = match classify_inspect_pdf_cdp_result(base.clone(), &res)? {
+                    InspectPdfOutcome::BlockedByDialog(payload) => return Ok(payload),
+                    InspectPdfOutcome::PdfBase64(b64) => b64,
+                };
                 let bytes =
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)?;
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64)?;
                 let out_p = expanded.clone();
                 let len = bytes.len();
                 tokio::task::spawn_blocking(move || atomic_write_bytes(&out_p, &bytes)).await??;
