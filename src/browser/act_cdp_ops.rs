@@ -716,37 +716,38 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
         let spec = parse_emulate_spec(ctx.step)?;
-        if let Some(m) = spec.metrics {
-            self.call_tab_cdp(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Emulation.setDeviceMetricsOverride",
-                json!({
-                    "width": m.width,
-                    "height": m.height,
-                    "deviceScaleFactor": m.device_scale_factor,
-                    "mobile": m.mobile,
-                }),
-            )
-            .await?;
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Ok(simple_step_dialog_blocked("emulate", Some(&dlg)));
         }
-        let mut features = Vec::new();
-        if let Some(dark) = spec.dark_mode {
-            features.push(json!({"name": "prefers-color-scheme", "value": if dark { "dark" } else { "light" }}));
+        if let Some(m) = spec.metrics.as_ref() {
+            let params = build_emulate_metrics_params(m);
+            if let Some(early) = self
+                .call_step_cdp_dialog_aware(
+                    ctx,
+                    sess,
+                    "Emulation.setDeviceMetricsOverride",
+                    params,
+                    "emulate",
+                )
+                .await?
+            {
+                return Ok(early);
+            }
         }
-        if let Some(rm) = spec.reduced_motion {
-            features.push(json!({"name": "prefers-reduced-motion", "value": if rm { "reduce" } else { "no-preference" }}));
-        }
+        let features = build_emulated_media_features(&spec);
         if !features.is_empty() {
-            self.call_tab_cdp(
-                ctx.profile,
-                ctx.tab_id,
-                sess,
-                "Emulation.setEmulatedMedia",
-                json!({"features": features}),
-            )
-            .await?;
+            if let Some(early) = self
+                .call_step_cdp_dialog_aware(
+                    ctx,
+                    sess,
+                    "Emulation.setEmulatedMedia",
+                    json!({"features": features}),
+                    "emulate",
+                )
+                .await?
+            {
+                return Ok(early);
+            }
         }
         Ok(json!({"action": "emulate", "ok": true}))
     }
@@ -757,14 +758,21 @@ impl BrowserEngine {
         sess: &mut Arc<TabSession>,
     ) -> Result<Value> {
         let patterns = parse_block_urls_spec(ctx.step)?;
-        self.call_tab_cdp(
-            ctx.profile,
-            ctx.tab_id,
-            sess,
-            "Network.setBlockedURLs",
-            json!({"urls": patterns}),
-        )
-        .await?;
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Ok(simple_step_dialog_blocked("block_urls", Some(&dlg)));
+        }
+        if let Some(early) = self
+            .call_step_cdp_dialog_aware(
+                ctx,
+                sess,
+                "Network.setBlockedURLs",
+                json!({"urls": patterns}),
+                "block_urls",
+            )
+            .await?
+        {
+            return Ok(early);
+        }
         Ok(json!({"action": "block_urls", "count": patterns.len(), "ok": true}))
     }
 }

@@ -546,3 +546,66 @@ pub(super) fn parse_pointer_coords(step: &Value, action: &str) -> Result<Option<
         }
     }
 }
+
+pub(super) fn simple_step_dialog_blocked(action: &str, dlg: Option<&Value>) -> Value {
+    super::build_dialog_blocked_payload(json!({"action": action, "ok": false}), dlg, false)
+}
+
+pub(super) fn classify_simple_step_cdp_result(action: &str, res: &Value) -> Option<Value> {
+    if is_dialog_opened(res) {
+        let dlg = res.get("dialog_opened").filter(|v| v.is_object());
+        return Some(simple_step_dialog_blocked(action, dlg));
+    }
+    None
+}
+
+pub(super) fn build_emulate_metrics_params(m: &EmulateMetrics) -> Value {
+    json!({
+        "width": m.width,
+        "height": m.height,
+        "deviceScaleFactor": m.device_scale_factor,
+        "mobile": m.mobile,
+    })
+}
+
+pub(super) fn build_emulated_media_features(spec: &EmulateSpec) -> Vec<Value> {
+    let mut features = Vec::new();
+    if let Some(dark) = spec.dark_mode {
+        features.push(
+            json!({"name": "prefers-color-scheme", "value": if dark { "dark" } else { "light" }}),
+        );
+    }
+    if let Some(rm) = spec.reduced_motion {
+        features.push(json!({"name": "prefers-reduced-motion", "value": if rm { "reduce" } else { "no-preference" }}));
+    }
+    features
+}
+
+impl super::BrowserEngine {
+    pub(super) async fn call_step_cdp_dialog_aware(
+        &self,
+        ctx: &super::act_steps::StepCtx<'_>,
+        sess: &mut std::sync::Arc<super::cdp::TabSession>,
+        method: &str,
+        params: Value,
+        action: &str,
+    ) -> Result<Option<Value>> {
+        if let Some(dlg) = sess.pending_dialog_snapshot() {
+            return Ok(Some(simple_step_dialog_blocked(action, Some(&dlg))));
+        }
+        let res = match self
+            .call_tab_cdp_dialog_aware(ctx.profile, ctx.tab_id, sess, method, params)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) if super::cdp::is_cdp_timeout_error(&e) => {
+                if let Some(dlg) = sess.pending_dialog_snapshot() {
+                    return Ok(Some(simple_step_dialog_blocked(action, Some(&dlg))));
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(classify_simple_step_cdp_result(action, &res))
+    }
+}
