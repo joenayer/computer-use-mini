@@ -20145,13 +20145,77 @@ if errors:
 print("zero bare blocked_by_dialog literals across src/**/*.rs + 15 canonical step_dialog_blocked() sites + active test verified")
 PY
 )"; then
-  pass "204/204: Canonical Dialog-Blocked Step Payloads & Zero Bare blocked_by_dialog Literals ($STEP_204_OUT)"
+  pass "204/205: Canonical Dialog-Blocked Step Payloads & Zero Bare blocked_by_dialog Literals ($STEP_204_OUT)"
 else
-  fail "204/204: Canonical Dialog-Blocked Step Payloads & Zero Bare blocked_by_dialog Literals check failed"
+  fail "204/205: Canonical Dialog-Blocked Step Payloads & Zero Bare blocked_by_dialog Literals check failed"
+fi
+
+if FALLBACK_205_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(".")
+errors = []
+
+def strip_rust_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    src = re.sub(r"//[^\n]*", "", src)
+    return src
+
+def strip_cfg_test_tail(src: str) -> str:
+    m = re.search(r"(?m)^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\b", src)
+    return src[:m.start()] if m else src
+
+# 1. Verify zero production `dialog_opened_metadata(..., None)` calls across src/**/*.rs
+for path in sorted((root / "src").rglob("*.rs")):
+    rel = path.relative_to(root).as_posix()
+    if rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
+        continue
+    text = strip_rust_comments(strip_cfg_test_tail(path.read_text(encoding="utf-8")))
+    matches = list(re.finditer(r"\bdialog_opened_metadata\s*\([^;{}]*,\s*None\s*\)", text))
+    if matches:
+        errors.append(
+            f"{rel} has {len(matches)} production dialog_opened_metadata(..., None) call(s); pass live sess.pending_dialog_snapshot() fallback"
+        )
+
+# 2. Verify all 8 browser CDP classifiers/formatters accept fallback_dlg and callers wire pending_dialog_snapshot()
+for rel, fn_name in (
+    ("src/browser/act_cdp_ops.rs", "classify_upload_cdp_result"),
+    ("src/browser/act_cdp_ops.rs", "classify_navigate_cdp_result"),
+    ("src/browser/inspect.rs", "format_eval_cdp_response"),
+    ("src/browser/inspect_extractors.rs", "classify_inspect_pdf_cdp_result"),
+    ("src/browser/inspect_cookies.rs", "classify_inspect_cdp_result"),
+    ("src/browser/inspect_cookies.rs", "format_inspect_cookies_response"),
+    ("src/browser/snapshot.rs", "format_snapshot_screenshot_response"),
+    ("src/browser/tabs_helpers.rs", "classify_tabs_open_navigate_result"),
+    ("src/browser/tabs_helpers.rs", "format_tabs_navigate_response"),
+):
+    src = strip_rust_comments(strip_cfg_test_tail((root / rel).read_text(encoding="utf-8")))
+    m = re.search(rf"fn\s+{fn_name}\s*\(([^)]*)\)", src, flags=re.S)
+    if not m or "Option<&" not in m.group(1):
+        errors.append(f"{rel}::{fn_name} must accept Option<&Value> live dialog fallback")
+
+# 3. Verify active non-ignored unit test in act.rs
+act_rs = (root / "src/browser/act.rs").read_text(encoding="utf-8")
+test_fn = "live_dialog_fallback_preserves_metadata_for_upload_and_navigate"
+m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", act_rs)
+attrs = m.group(1) if m else ""
+if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or re.search(r"#\[\s*ignore\b", attrs):
+    errors.append(f"src/browser/act.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("zero production dialog_opened_metadata(..., None) across src/**/*.rs + 9 fallback-wired browser classifiers + active test verified")
+PY
+)"; then
+  pass "205/205: Live Dialog Fallback Parity Across All Browser CDP Classifiers ($FALLBACK_205_OUT)"
+else
+  fail "205/205: Live Dialog Fallback Parity Across All Browser CDP Classifiers check failed"
 fi
 
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 204 guardrails PASSED."
+echo "All 205 guardrails PASSED."

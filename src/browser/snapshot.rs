@@ -375,11 +375,13 @@ impl BrowserEngine {
                 }
                 Err(e) => return Err(e),
             };
+            let fb = sess.pending_dialog_snapshot();
             return Ok(format_snapshot_screenshot_response(
                 meta,
                 &shot,
                 screenshot_mime,
                 true,
+                fb.as_ref(),
             ));
         }
 
@@ -752,11 +754,13 @@ impl BrowserEngine {
             if let Some(dlg) = post_shot_dlg.filter(|_| !is_dialog_opened(&shot)) {
                 return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
             }
+            let fb = sess.pending_dialog_snapshot();
             return Ok(format_snapshot_screenshot_response(
                 meta,
                 &shot,
                 screenshot_mime,
                 false,
+                fb.as_ref(),
             ));
         }
 
@@ -767,24 +771,22 @@ impl BrowserEngine {
 fn format_snapshot_screenshot_response(
     meta: Value,
     shot: &Value,
-    screenshot_mime: &str,
-    include_empty_tree: bool,
+    mime: &str,
+    empty_tree: bool,
+    fb: Option<&Value>,
 ) -> Value {
     if is_dialog_opened(shot) {
-        let dlg = dialog_opened_metadata(shot, None);
-        return build_dialog_blocked_payload(meta, dlg, include_empty_tree);
+        let dlg = dialog_opened_metadata(shot, fb);
+        return build_dialog_blocked_payload(meta, dlg, empty_tree);
     }
     if let Some(b64) = shot
         .get("data")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         return json!({
-            "content": [
-                {"type": "text", "text": meta.to_string()},
-                {"type": "image", "data": b64, "mimeType": screenshot_mime}
-            ],
+            "content": [{"type": "text", "text": meta.to_string()}, {"type": "image", "data": b64, "mimeType": mime}],
             "isError": false
         });
     }

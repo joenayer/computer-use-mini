@@ -228,7 +228,11 @@ impl BrowserEngine {
                                 .await
                             {
                                 Ok(nav_res) => {
-                                    let (dlg, err) = classify_tabs_open_navigate_result(&nav_res);
+                                    let live = sess.pending_dialog_snapshot();
+                                    let (dlg, err) = classify_tabs_open_navigate_result(
+                                        &nav_res,
+                                        live.as_ref(),
+                                    );
                                     blocked_dialog = dlg;
                                     nav_error = err;
                                 }
@@ -367,7 +371,8 @@ impl BrowserEngine {
                 }
                 let wait_for_load = req.wait_for_load;
                 let wait_ms = req.wait_ms.unwrap_or(2000).min(15_000);
-                let out = format_tabs_navigate_response(base, url, &res);
+                let live = sess.pending_dialog_snapshot();
+                let out = format_tabs_navigate_response(base, url, &res, live.as_ref());
                 if wait_for_load
                     && wait_ms > 0
                     && out.get("navigated").and_then(|v| v.as_bool()) == Some(true)

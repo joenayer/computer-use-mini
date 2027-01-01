@@ -149,9 +149,12 @@ pub(super) fn tabs_navigate_dialog_blocked(base: Value, url: &str, dlg: Option<&
     out
 }
 
-pub(super) fn classify_tabs_open_navigate_result(res: &Value) -> (Option<Value>, Option<String>) {
+pub(super) fn classify_tabs_open_navigate_result(
+    res: &Value,
+    fallback_dlg: Option<&Value>,
+) -> (Option<Value>, Option<String>) {
     if super::super::act_cdp_classify::is_dialog_opened(res) {
-        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, None)
+        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, fallback_dlg)
             .cloned()
             .unwrap_or_else(|| json!({}));
         return (Some(dlg), None);
@@ -169,9 +172,14 @@ pub(super) fn apply_tabs_open_dialog_overlay(out: Value, dlg: Option<&Value>) ->
     super::super::build_dialog_blocked_payload(out, dlg, false)
 }
 
-pub(super) fn format_tabs_navigate_response(mut base: Value, url: &str, res: &Value) -> Value {
+pub(super) fn format_tabs_navigate_response(
+    mut base: Value,
+    url: &str,
+    res: &Value,
+    fallback_dlg: Option<&Value>,
+) -> Value {
     if super::super::act_cdp_classify::is_dialog_opened(res) {
-        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, None);
+        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, fallback_dlg);
         return tabs_navigate_dialog_blocked(base, url, dlg);
     }
     let nav_err = res
@@ -346,6 +354,7 @@ mod tests {
                 "dialog_opened": {"type": "beforeunload", "message": "Unsaved changes"},
                 "errorText": "net::ERR_ABORTED"
             }),
+            None,
         );
         assert_eq!(dlg["blocked_by_dialog"], true);
         assert_eq!(dlg["navigated"], false);
@@ -360,6 +369,7 @@ mod tests {
             base.clone(),
             "https://bad.invalid",
             &json!({"frameId": "F2", "errorText": "net::ERR_CONNECTION_REFUSED"}),
+            None,
         );
         assert_eq!(err["navigated"], false);
         assert_eq!(err["nav_error"], "net::ERR_CONNECTION_REFUSED");
@@ -370,8 +380,12 @@ mod tests {
             json!({"frameId": "F3", "dialog_opened": null, "errorText": ""}),
             json!({"frameId": "F3", "errorText": "   "}),
         ] {
-            let ok =
-                format_tabs_navigate_response(base.clone(), "https://example.com/ok", &ok_payload);
+            let ok = format_tabs_navigate_response(
+                base.clone(),
+                "https://example.com/ok",
+                &ok_payload,
+                None,
+            );
             assert_eq!(ok["navigated"], true);
             assert_eq!(ok["frame_id"], "F3");
             assert_eq!(ok["url"], "https://example.com/ok");
@@ -382,17 +396,23 @@ mod tests {
 
     #[test]
     fn tabs_open_navigate_result_classifies_dialog_error_and_success() {
-        let (dlg, err) = classify_tabs_open_navigate_result(&json!({
-            "dialog_opened": {"type": "alert", "message": "Welcome!"},
-            "errorText": "net::ERR_ABORTED"
-        }));
+        let (dlg, err) = classify_tabs_open_navigate_result(
+            &json!({
+                "dialog_opened": {"type": "alert", "message": "Welcome!"},
+                "errorText": "net::ERR_ABORTED"
+            }),
+            None,
+        );
         assert_eq!(dlg.as_ref().and_then(|d| d["type"].as_str()), Some("alert"));
         assert!(err.is_none());
 
-        let (dlg_err, nav_err) = classify_tabs_open_navigate_result(&json!({
-            "frameId": "F1",
-            "errorText": "  net::ERR_NAME_NOT_RESOLVED  "
-        }));
+        let (dlg_err, nav_err) = classify_tabs_open_navigate_result(
+            &json!({
+                "frameId": "F1",
+                "errorText": "  net::ERR_NAME_NOT_RESOLVED  "
+            }),
+            None,
+        );
         assert!(dlg_err.is_none());
         assert_eq!(nav_err.as_deref(), Some("net::ERR_NAME_NOT_RESOLVED"));
 
@@ -401,7 +421,7 @@ mod tests {
             json!({"frameId": "F2", "dialog_opened": null, "errorText": null}),
             json!({"frameId": "F2", "errorText": "   "}),
         ] {
-            let (d, e) = classify_tabs_open_navigate_result(&clean);
+            let (d, e) = classify_tabs_open_navigate_result(&clean, None);
             assert!(d.is_none(), "expected no dialog for {clean}");
             assert!(e.is_none(), "expected no nav_error for {clean}");
         }
@@ -432,10 +452,13 @@ mod tests {
 
     #[test]
     fn tabs_navigate_helpers_ignore_dialog_opened_false_and_normalize_bool_true() {
-        let (dlg, nav_err) = classify_tabs_open_navigate_result(&json!({
-            "frameId": "F3",
-            "dialog_opened": false
-        }));
+        let (dlg, nav_err) = classify_tabs_open_navigate_result(
+            &json!({
+                "frameId": "F3",
+                "dialog_opened": false
+            }),
+            None,
+        );
         assert!(
             dlg.is_none(),
             "dialog_opened=false must not classify as dialog"
@@ -447,14 +470,16 @@ mod tests {
             base.clone(),
             "https://example.com",
             &json!({"frameId": "F3", "dialog_opened": false}),
+            None,
         );
         assert_eq!(clean["navigated"], true);
         assert!(clean.get("blocked_by_dialog").is_none());
 
         let blocked = format_tabs_navigate_response(
-            base,
+            base.clone(),
             "https://example.com",
             &json!({"dialog_opened": true}),
+            None,
         );
         assert_eq!(blocked["blocked_by_dialog"], true);
         assert_eq!(blocked["navigated"], false);
@@ -463,5 +488,23 @@ mod tests {
             "pending_dialog must be a structured object, got: {}",
             blocked["pending_dialog"]
         );
+
+        let live = json!({"type": "beforeunload", "message": "Leave tab?"});
+        let (open_fb, open_err) =
+            classify_tabs_open_navigate_result(&json!({"dialog_opened": true}), Some(&live));
+        assert!(open_err.is_none());
+        assert_eq!(
+            open_fb.as_ref().and_then(|d| d["type"].as_str()),
+            Some("beforeunload")
+        );
+        let nav_fb = format_tabs_navigate_response(
+            base,
+            "https://example.com",
+            &json!({"dialog_opened": {}}),
+            Some(&live),
+        );
+        assert_eq!(nav_fb["blocked_by_dialog"], true);
+        assert_eq!(nav_fb["dialog_type"], "beforeunload");
+        assert_eq!(nav_fb["dialog_message"], "Leave tab?");
     }
 }

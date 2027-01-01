@@ -10,11 +10,15 @@ pub(super) enum InspectCdpOutcome {
     BlockedByDialog(Value),
 }
 
-pub(super) fn classify_inspect_cdp_result(base: Value, res: Value) -> InspectCdpOutcome {
+pub(super) fn classify_inspect_cdp_result(
+    base: Value,
+    res: Value,
+    fallback_dlg: Option<&Value>,
+) -> InspectCdpOutcome {
     if is_dialog_opened(&res) {
         return InspectCdpOutcome::BlockedByDialog(build_dialog_blocked_payload(
             base,
-            dialog_opened_metadata(&res, None),
+            dialog_opened_metadata(&res, fallback_dlg),
             false,
         ));
     }
@@ -25,8 +29,9 @@ pub(super) fn format_inspect_cookies_response(
     mut base: Value,
     res: Value,
     domain: Option<&str>,
+    fallback_dlg: Option<&Value>,
 ) -> Value {
-    match classify_inspect_cdp_result(base.clone(), res) {
+    match classify_inspect_cdp_result(base.clone(), res, fallback_dlg) {
         InspectCdpOutcome::BlockedByDialog(payload) => payload,
         InspectCdpOutcome::Value(v) => {
             let cookies = v
@@ -72,7 +77,8 @@ impl BrowserEngine {
             }
             Err(e) => return Err(e),
         };
-        match classify_inspect_cdp_result(base.clone(), res) {
+        let live = sess.pending_dialog_snapshot();
+        match classify_inspect_cdp_result(base.clone(), res, live.as_ref()) {
             InspectCdpOutcome::BlockedByDialog(payload) => {
                 Ok(InspectCdpOutcome::BlockedByDialog(payload))
             }
@@ -139,7 +145,13 @@ impl BrowserEngine {
             InspectCdpOutcome::BlockedByDialog(payload) => return Ok(payload),
             InspectCdpOutcome::Value(v) => v,
         };
-        Ok(format_inspect_cookies_response(base, res, domain))
+        let live = sess.pending_dialog_snapshot();
+        Ok(format_inspect_cookies_response(
+            base,
+            res,
+            domain,
+            live.as_ref(),
+        ))
     }
 
     pub(super) async fn inspect_set_cookies(
@@ -241,7 +253,7 @@ mod tests {
             "dialog_opened": {"type": "alert", "message": "Confirm session"},
             "cookies": [{"name": "sid", "domain": ".example.com"}]
         });
-        match classify_inspect_cdp_result(base.clone(), blocked_res) {
+        match classify_inspect_cdp_result(base.clone(), blocked_res, None) {
             InspectCdpOutcome::BlockedByDialog(out) => {
                 assert_eq!(out["tab_id"], "t1");
                 assert_eq!(out["blocked_by_dialog"], true);
@@ -258,7 +270,7 @@ mod tests {
             json!({"ok": true}),
             json!({"dialog_opened": null, "ok": true}),
         ] {
-            match classify_inspect_cdp_result(base.clone(), clean) {
+            match classify_inspect_cdp_result(base.clone(), clean, None) {
                 InspectCdpOutcome::Value(v) => assert_eq!(v["ok"], true),
                 InspectCdpOutcome::BlockedByDialog(v) => {
                     panic!("expected Value for clean response, got BlockedByDialog: {v}")
@@ -275,7 +287,7 @@ mod tests {
             "cookies": [{"name": "sid", "domain": ".example.com"}]
         });
         let blocked =
-            format_inspect_cookies_response(base.clone(), blocked_res, Some("example.com"));
+            format_inspect_cookies_response(base.clone(), blocked_res, Some("example.com"), None);
         assert_eq!(blocked["tab_id"], "t2");
         assert_eq!(blocked["blocked_by_dialog"], true);
         assert_eq!(blocked["dialog_type"], "confirm");
@@ -292,17 +304,21 @@ mod tests {
                 {"name": "other", "domain": ".other.org"}
             ]
         });
-        let filtered =
-            format_inspect_cookies_response(base.clone(), clean_res.clone(), Some("example.com"));
+        let filtered = format_inspect_cookies_response(
+            base.clone(),
+            clean_res.clone(),
+            Some("example.com"),
+            None,
+        );
         assert!(filtered.get("blocked_by_dialog").is_none());
         assert_eq!(filtered["count"], 1);
         assert_eq!(filtered["cookies"][0]["name"], "sid");
 
-        let unfiltered = format_inspect_cookies_response(base.clone(), clean_res, None);
+        let unfiltered = format_inspect_cookies_response(base.clone(), clean_res, None, None);
         assert!(unfiltered.get("blocked_by_dialog").is_none());
         assert_eq!(unfiltered["count"], 2);
 
-        let empty = format_inspect_cookies_response(base, json!({}), None);
+        let empty = format_inspect_cookies_response(base, json!({}), None, None);
         assert!(empty.get("blocked_by_dialog").is_none());
         assert_eq!(empty["count"], 0);
         assert_eq!(empty["cookies"], json!([]));
@@ -313,8 +329,12 @@ mod tests {
         let base = json!({"profile": "user", "tab_id": "t7"});
         let false_res = json!({"dialog_opened": false, "data": "JVBERi0="});
         let super::super::extractors::InspectPdfOutcome::PdfBase64(b64) =
-            super::super::extractors::classify_inspect_pdf_cdp_result(base.clone(), &false_res)
-                .unwrap()
+            super::super::extractors::classify_inspect_pdf_cdp_result(
+                base.clone(),
+                &false_res,
+                None,
+            )
+            .unwrap()
         else {
             panic!("dialog_opened=false must not trigger BlockedByDialog");
         };
@@ -324,6 +344,7 @@ mod tests {
             base.clone(),
             &json!({"dialog_opened": false, "result": {"value": 99}}),
             "result",
+            None,
         );
         assert_eq!(eval_clean["result"], 99);
         assert!(eval_clean.get("blocked_by_dialog").is_none());
@@ -332,13 +353,19 @@ mod tests {
             base.clone(),
             json!({"dialog_opened": false, "cookies": [{"name": "a", "domain": ".ex.com"}]}),
             None,
+            None,
         );
         assert!(cookies_clean.get("blocked_by_dialog").is_none());
         assert_eq!(cookies_clean["count"], 1);
 
         let true_res = json!({"dialog_opened": true});
         let super::super::extractors::InspectPdfOutcome::BlockedByDialog(p) =
-            super::super::extractors::classify_inspect_pdf_cdp_result(base, &true_res).unwrap()
+            super::super::extractors::classify_inspect_pdf_cdp_result(
+                base.clone(),
+                &true_res,
+                None,
+            )
+            .unwrap()
         else {
             panic!("expected BlockedByDialog for dialog_opened=true");
         };
@@ -349,5 +376,39 @@ mod tests {
             "pending_dialog must be a structured object, got: {}",
             p["pending_dialog"]
         );
+
+        let live = json!({"type": "confirm", "message": "Live dialog"});
+        let super::super::extractors::InspectPdfOutcome::BlockedByDialog(pdf_fb) =
+            super::super::extractors::classify_inspect_pdf_cdp_result(
+                base.clone(),
+                &true_res,
+                Some(&live),
+            )
+            .unwrap()
+        else {
+            panic!("expected BlockedByDialog for pdf with live fallback");
+        };
+        assert_eq!(pdf_fb["dialog_type"], "confirm");
+        assert_eq!(pdf_fb["dialog_message"], "Live dialog");
+
+        let ck_fb = format_inspect_cookies_response(
+            base.clone(),
+            json!({"dialog_opened": {}}),
+            None,
+            Some(&live),
+        );
+        assert_eq!(ck_fb["blocked_by_dialog"], true);
+        assert_eq!(ck_fb["dialog_type"], "confirm");
+        assert_eq!(ck_fb["dialog_message"], "Live dialog");
+
+        let eval_fb = super::super::format_eval_cdp_response(
+            base,
+            &json!({"dialog_opened": {}}),
+            "result",
+            Some(&live),
+        );
+        assert_eq!(eval_fb["blocked_by_dialog"], true);
+        assert_eq!(eval_fb["dialog_type"], "confirm");
+        assert_eq!(eval_fb["dialog_message"], "Live dialog");
     }
 }
