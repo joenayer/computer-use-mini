@@ -617,7 +617,7 @@ fn eval_cdp_response_formats_dialog_opened_as_blocked_payload() {
         "dialog_opened": {"type": "alert", "message": "Session expired"},
         "result": {"value": "ignored"}
     });
-    let out = format_eval_cdp_response(base, &res, "result");
+    let out = format_eval_cdp_response(base, &res, "result", None);
     assert_eq!(out["blocked_by_dialog"], true);
     assert_eq!(out["dialog_type"], "alert");
     assert_eq!(out["dialog_message"], "Session expired");
@@ -633,7 +633,7 @@ fn eval_cdp_response_surfaces_fetch_and_expression_exceptions() {
     let exc = json!({"text": "Uncaught TypeError: Failed to fetch", "lineNumber": 1});
     let res = json!({"exceptionDetails": exc, "result": {"type": "object"}});
 
-    let fetch_out = format_eval_cdp_response(base.clone(), &res, "fetch");
+    let fetch_out = format_eval_cdp_response(base.clone(), &res, "fetch", None);
     assert_eq!(
         fetch_out["exception"]["text"],
         "Uncaught TypeError: Failed to fetch"
@@ -641,7 +641,7 @@ fn eval_cdp_response_surfaces_fetch_and_expression_exceptions() {
     assert!(fetch_out.get("fetch").is_none());
     assert!(fetch_out.get("blocked_by_dialog").is_none());
 
-    let expr_out = format_eval_cdp_response(base, &res, "result");
+    let expr_out = format_eval_cdp_response(base, &res, "result", None);
     assert_eq!(
         expr_out["exception"]["text"],
         "Uncaught TypeError: Failed to fetch"
@@ -652,8 +652,12 @@ fn eval_cdp_response_surfaces_fetch_and_expression_exceptions() {
 #[test]
 fn eval_cdp_response_extracts_result_and_fetch_values_or_null() {
     let base = json!({"profile": "user", "tab_id": "t3"});
-    let ok_expr =
-        format_eval_cdp_response(base.clone(), &json!({"result": {"value": 42}}), "result");
+    let ok_expr = format_eval_cdp_response(
+        base.clone(),
+        &json!({"result": {"value": 42}}),
+        "result",
+        None,
+    );
     assert_eq!(ok_expr["result"], 42);
     assert!(ok_expr.get("exception").is_none());
 
@@ -661,9 +665,15 @@ fn eval_cdp_response_extracts_result_and_fetch_values_or_null() {
         base.clone(),
         &json!({"result": {"value": {"status": 200, "ok": true}}}),
         "fetch",
+        None,
     );
     assert_eq!(ok_fetch["fetch"]["status"], 200);
 
-    let undef = format_eval_cdp_response(base, &json!({"result": {"type": "undefined"}}), "result");
+    let undef = format_eval_cdp_response(
+        base,
+        &json!({"result": {"type": "undefined"}}),
+        "result",
+        None,
+    );
     assert_eq!(undef["result"], Value::Null);
 }

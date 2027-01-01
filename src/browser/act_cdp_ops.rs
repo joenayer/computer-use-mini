@@ -611,7 +611,8 @@ impl BrowserEngine {
                 }
                 Err(e) => return Err(e),
             };
-            Ok(classify_upload_cdp_result(files.len(), &res))
+            let fb = sess.pending_dialog_snapshot();
+            Ok(classify_upload_cdp_result(files.len(), &res, fb.as_ref()))
         } else {
             let dlg = sess.pending_dialog_snapshot();
             Ok(upload_dialog_blocked_step(dlg.as_ref()))
@@ -679,8 +680,9 @@ impl BrowserEngine {
             }
             Err(e) => return Err(e),
         };
-        if let Some(early) =
-            classify_navigate_cdp_result(&spec.url, &nav_res).map_err(|e| ctx.err("navigate", e))?
+        let fb = sess.pending_dialog_snapshot();
+        if let Some(early) = classify_navigate_cdp_result(&spec.url, &nav_res, fb.as_ref())
+            .map_err(|e| ctx.err("navigate", e))?
         {
             return Ok(early);
         }
@@ -774,27 +776,28 @@ impl BrowserEngine {
 }
 
 fn upload_dialog_blocked_step(dlg: Option<&Value>) -> Value {
-    build_dialog_blocked_payload(json!({"action": "upload", "ok": false}), dlg, false)
+    simple_step_dialog_blocked("upload", dlg)
 }
 
-pub(super) fn classify_upload_cdp_result(file_count: usize, res: &Value) -> Value {
+pub(super) fn classify_upload_cdp_result(n: usize, res: &Value, fb: Option<&Value>) -> Value {
     if is_dialog_opened(res) {
-        return upload_dialog_blocked_step(dialog_opened_metadata(res, None));
+        return upload_dialog_blocked_step(dialog_opened_metadata(res, fb));
     }
-    json!({"action": "upload", "files": file_count, "ok": true})
+    json!({"action": "upload", "files": n, "ok": true})
 }
 
 fn navigate_dialog_blocked_step(url: &str, dlg: Option<&Value>) -> Value {
-    build_dialog_blocked_payload(
-        json!({"action": "navigate", "url": url, "ok": false}),
-        dlg,
-        false,
-    )
+    let base = json!({"action": "navigate", "url": url, "ok": false});
+    build_dialog_blocked_payload(base, dlg, false)
 }
 
-pub(super) fn classify_navigate_cdp_result(url: &str, res: &Value) -> Result<Option<Value>> {
+pub(super) fn classify_navigate_cdp_result(
+    url: &str,
+    res: &Value,
+    fb: Option<&Value>,
+) -> Result<Option<Value>> {
     if is_dialog_opened(res) {
-        let dlg = dialog_opened_metadata(res, None);
+        let dlg = dialog_opened_metadata(res, fb);
         return Ok(Some(navigate_dialog_blocked_step(url, dlg)));
     }
     if let Some(et) = res

@@ -93,9 +93,18 @@ pub(super) fn validate_eval_request(args: &Value) -> Result<EvalRequest> {
     })
 }
 
-pub(super) fn format_eval_cdp_response(mut base: Value, res: &Value, result_key: &str) -> Value {
+pub(super) fn format_eval_cdp_response(
+    mut base: Value,
+    res: &Value,
+    result_key: &str,
+    fallback_dlg: Option<&Value>,
+) -> Value {
     if is_dialog_opened(res) {
-        return build_dialog_blocked_payload(base, dialog_opened_metadata(res, None), false);
+        return build_dialog_blocked_payload(
+            base,
+            dialog_opened_metadata(res, fallback_dlg),
+            false,
+        );
     }
     if let Some(exc) = res.get("exceptionDetails").filter(|v| !v.is_null()) {
         base["exception"] = exc.clone();
@@ -153,7 +162,13 @@ impl BrowserEngine {
             }
             Err(e) => return Err(e),
         };
-        Ok(format_eval_cdp_response(base, &res, result_key))
+        let live = sess.pending_dialog_snapshot();
+        Ok(format_eval_cdp_response(
+            base,
+            &res,
+            result_key,
+            live.as_ref(),
+        ))
     }
 
     /// Tool: browser_inspect
@@ -379,7 +394,9 @@ impl BrowserEngine {
                     }
                     Err(e) => return Err(e),
                 };
-                let b64 = match classify_inspect_pdf_cdp_result(base.clone(), &res)? {
+                let live = sess.pending_dialog_snapshot();
+                let b64 =
+                    match classify_inspect_pdf_cdp_result(base.clone(), &res, live.as_ref())? {
                     InspectPdfOutcome::BlockedByDialog(payload) => return Ok(payload),
                     InspectPdfOutcome::PdfBase64(b64) => b64,
                 };

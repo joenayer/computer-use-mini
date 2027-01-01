@@ -538,7 +538,8 @@ fn snapshot_screenshot_response_blocks_on_dialog_for_visual_and_hybrid() {
         "dialog_opened": {"type": "alert", "message": "Session expired"},
         "data": "iVBORw0="
     });
-    let visual_out = format_snapshot_screenshot_response(visual_meta, &shot, "image/jpeg", true);
+    let visual_out =
+        format_snapshot_screenshot_response(visual_meta, &shot, "image/jpeg", true, None);
     assert_eq!(visual_out["tab_id"], "t1");
     assert_eq!(visual_out["mode"], "visual");
     assert_eq!(visual_out["blocked_by_dialog"], true);
@@ -553,7 +554,8 @@ fn snapshot_screenshot_response_blocks_on_dialog_for_visual_and_hybrid() {
         "tab_id": "t2",
         "tree": "[1] button \"Submit\""
     });
-    let hybrid_out = format_snapshot_screenshot_response(hybrid_meta, &shot, "image/webp", false);
+    let hybrid_out =
+        format_snapshot_screenshot_response(hybrid_meta, &shot, "image/webp", false, None);
     assert_eq!(hybrid_out["tab_id"], "t2");
     assert_eq!(hybrid_out["blocked_by_dialog"], true);
     assert_eq!(hybrid_out["dialog_type"], "alert");
@@ -566,11 +568,24 @@ fn snapshot_screenshot_response_blocks_on_dialog_for_visual_and_hybrid() {
         &no_data_shot,
         "image/jpeg",
         true,
+        None,
     );
     assert_eq!(no_data_out["blocked_by_dialog"], true);
     assert_eq!(no_data_out["dialog_type"], "confirm");
     assert_eq!(no_data_out["dialog_message"], "Proceed?");
     assert_eq!(no_data_out["tree"], "");
+
+    let live = json!({"type": "alert", "message": "Live modal"});
+    let fb_out = format_snapshot_screenshot_response(
+        json!({"tab_id": "t5", "mode": "visual"}),
+        &json!({"dialog_opened": true}),
+        "image/jpeg",
+        true,
+        Some(&live),
+    );
+    assert_eq!(fb_out["blocked_by_dialog"], true);
+    assert_eq!(fb_out["dialog_type"], "alert");
+    assert_eq!(fb_out["dialog_message"], "Live modal");
 }
 
 #[test]
@@ -580,7 +595,8 @@ fn snapshot_screenshot_response_returns_image_envelope_or_meta_when_clean() {
         json!({"data": "iVBORw0="}),
         json!({"dialog_opened": null, "data": "  iVBORw0=  "}),
     ] {
-        let out = format_snapshot_screenshot_response(meta.clone(), &shot, "image/webp", true);
+        let out =
+            format_snapshot_screenshot_response(meta.clone(), &shot, "image/webp", true, None);
         assert_eq!(out["isError"], false);
         assert_eq!(out["content"][0]["type"], "text");
         assert_eq!(out["content"][1]["type"], "image");
@@ -595,8 +611,13 @@ fn snapshot_screenshot_response_returns_image_envelope_or_meta_when_clean() {
         json!({"data": 123}),
         json!({"dialog_opened": null}),
     ] {
-        let out =
-            format_snapshot_screenshot_response(meta.clone(), &empty_shot, "image/jpeg", true);
+        let out = format_snapshot_screenshot_response(
+            meta.clone(),
+            &empty_shot,
+            "image/jpeg",
+            true,
+            None,
+        );
         assert_eq!(out, meta);
         assert!(out.get("blocked_by_dialog").is_none());
     }

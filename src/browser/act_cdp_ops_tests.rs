@@ -886,6 +886,7 @@ fn navigate_cdp_result_blocks_on_dialog_and_errors_on_error_text() {
             "dialog_opened": {"type": "beforeunload", "message": "Leave site?"},
             "errorText": "net::ERR_ABORTED"
         }),
+        None,
     )
     .unwrap()
     .expect("dialog_opened should take precedence and return blocked step payload");
@@ -901,6 +902,7 @@ fn navigate_cdp_result_blocks_on_dialog_and_errors_on_error_text() {
     let err = classify_navigate_cdp_result(
         "https://nonexistent.invalid",
         &json!({"frameId": "F1", "errorText": "net::ERR_NAME_NOT_RESOLVED"}),
+        None,
     )
     .unwrap_err()
     .to_string();
@@ -918,7 +920,7 @@ fn navigate_cdp_result_succeeds_when_no_dialog_and_no_error_text() {
         json!({"frameId": "F1", "errorText": "   "}),
     ] {
         assert!(
-            classify_navigate_cdp_result("https://example.com", &ok_res)
+            classify_navigate_cdp_result("https://example.com", &ok_res, None)
                 .unwrap()
                 .is_none(),
             "expected Ok(None) for clean navigate payload: {ok_res}"
@@ -930,9 +932,8 @@ fn navigate_cdp_result_succeeds_when_no_dialog_and_no_error_text() {
 fn upload_cdp_result_blocks_on_dialog_and_succeeds_when_clean() {
     let blocked = classify_upload_cdp_result(
         2,
-        &json!({
-            "dialog_opened": {"type": "alert", "message": "Invalid file type"}
-        }),
+        &json!({"dialog_opened": {"type": "alert", "message": "Invalid file type"}}),
+        None,
     );
     assert_eq!(blocked["action"], "upload");
     assert_eq!(blocked["ok"], false);
@@ -943,7 +944,7 @@ fn upload_cdp_result_blocks_on_dialog_and_succeeds_when_clean() {
     assert!(blocked["hint"].as_str().is_some_and(|s| !s.is_empty()));
 
     for clean in [json!({}), json!({"dialog_opened": null})] {
-        let ok = classify_upload_cdp_result(2, &clean);
+        let ok = classify_upload_cdp_result(2, &clean, None);
         assert_eq!(ok["action"], "upload");
         assert_eq!(ok["files"], 2);
         assert_eq!(ok["ok"], true);

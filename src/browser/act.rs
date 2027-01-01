@@ -669,4 +669,29 @@ mod tests {
             assert!(out["hint"].as_str().is_some_and(|s| !s.is_empty()));
         }
     }
+
+    #[test]
+    fn live_dialog_fallback_preserves_metadata_for_upload_and_navigate() {
+        let live = json!({"type": "confirm", "message": "Live modal"});
+        for payload in [json!({"dialog_opened": true}), json!({"dialog_opened": {}})] {
+            let up =
+                super::super::act_cdp_ops::classify_upload_cdp_result(2, &payload, Some(&live));
+            assert_eq!(up["blocked_by_dialog"], true);
+            assert_eq!(up["dialog_type"], "confirm");
+            assert_eq!(up["dialog_message"], "Live modal");
+            assert_eq!(up["pending_dialog"]["type"], "confirm");
+
+            let nav = super::super::act_cdp_ops::classify_navigate_cdp_result(
+                "https://example.com",
+                &payload,
+                Some(&live),
+            )
+            .unwrap()
+            .expect("expected blocked navigate payload");
+            assert_eq!(nav["blocked_by_dialog"], true);
+            assert_eq!(nav["dialog_type"], "confirm");
+            assert_eq!(nav["dialog_message"], "Live modal");
+            assert_eq!(nav["pending_dialog"]["type"], "confirm");
+        }
+    }
 }

@@ -183,9 +183,10 @@ pub(super) enum InspectPdfOutcome {
 pub(super) fn classify_inspect_pdf_cdp_result(
     base: serde_json::Value,
     res: &serde_json::Value,
+    fallback_dlg: Option<&serde_json::Value>,
 ) -> anyhow::Result<InspectPdfOutcome> {
     if super::super::act_cdp_classify::is_dialog_opened(res) {
-        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, None);
+        let dlg = super::super::act_cdp_classify::dialog_opened_metadata(res, fallback_dlg);
         return Ok(InspectPdfOutcome::BlockedByDialog(
             super::super::build_dialog_blocked_payload(base, dlg, false),
         ));
@@ -209,7 +210,7 @@ mod tests {
         let base = json!({"profile": "user", "tab_id": "t7"});
         let dlg_res = json!({"dialog_opened": {"type": "prompt", "message": "Enter code"}, "data": "JVBERi0="});
         let InspectPdfOutcome::BlockedByDialog(p) =
-            classify_inspect_pdf_cdp_result(base.clone(), &dlg_res).unwrap()
+            classify_inspect_pdf_cdp_result(base.clone(), &dlg_res, None).unwrap()
         else {
             panic!("expected BlockedByDialog");
         };
@@ -222,14 +223,14 @@ mod tests {
 
         let ok_res = json!({"dialog_opened": null, "data": "  JVBERi0=  "});
         let InspectPdfOutcome::PdfBase64(b64) =
-            classify_inspect_pdf_cdp_result(base.clone(), &ok_res).unwrap()
+            classify_inspect_pdf_cdp_result(base.clone(), &ok_res, None).unwrap()
         else {
             panic!("expected PdfBase64");
         };
         assert_eq!(b64, "JVBERi0=");
 
         for bad in [json!({}), json!({"data": ""}), json!({"data": "   "})] {
-            let e = classify_inspect_pdf_cdp_result(base.clone(), &bad).unwrap_err();
+            let e = classify_inspect_pdf_cdp_result(base.clone(), &bad, None).unwrap_err();
             assert!(e.to_string().contains("no PDF data returned"), "got: {e}");
         }
     }
