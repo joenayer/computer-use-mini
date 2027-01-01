@@ -18216,6 +18216,90 @@ for forbidden in ('"confirmDestructive"', '"confirm_destructive"', '"sudo"'):
     if forbidden in al:
         errors.append(f"src/mcp/ergonomics_aliases.rs must NEVER alias or touch security flag {forbidden}")
 
+# Ordering invariant: coerce_common_scalars(obj) must run strictly AFTER `match tool { ... }` at function top-level depth
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and nxt == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+        elif c == '"':
+            out.append('"')
+            i += 1
+            while i < n and src[i] != '"':
+                if src[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    i += 1
+            if i < n:
+                out.append('"')
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+erg_clean = strip_rust_comments_and_strings(erg)
+norm_sig = erg_clean.find("pub(crate) fn normalize_tool_args")
+if norm_sig < 0:
+    errors.append("src/mcp/ergonomics.rs missing pub(crate) fn normalize_tool_args")
+else:
+    fn_open = erg_clean.find("{", norm_sig)
+    depth = 0
+    fn_end = -1
+    match_start = erg_clean.find("match tool {", fn_open)
+    match_close = -1
+    in_match = False
+    for idx in range(fn_open, len(erg_clean)):
+        ch = erg_clean[idx]
+        if ch == "{":
+            depth += 1
+            if match_start >= 0 and idx == match_start + len("match tool "):
+                in_match = True
+        elif ch == "}":
+            depth -= 1
+            if in_match and depth == 1:
+                match_close = idx
+                in_match = False
+            if depth == 0:
+                fn_end = idx
+                break
+    if fn_end < 0 or match_start < 0 or match_close < 0 or match_close >= fn_end:
+        errors.append("normalize_tool_args missing complete `match tool { ... }` block")
+    else:
+        tail = erg_clean[match_close + 1 : fn_end]
+        # Verify coerce_common_scalars(obj); appears at top-level depth (0 relative to fn body) after match_close
+        rel_depth = 0
+        found_top_level = False
+        target = "aliases::coerce_common_scalars(obj);"
+        for idx in range(len(tail)):
+            ch = tail[idx]
+            if ch == "{":
+                rel_depth += 1
+            elif ch == "}":
+                rel_depth -= 1
+            elif rel_depth == 0 and tail.startswith(target, idx):
+                found_top_level = True
+                break
+        if not found_top_level:
+            errors.append("normalize_tool_args must call aliases::coerce_common_scalars(obj); at top-level AFTER `match tool { ... }`")
+
 test_fn = "normalize_batch_mcp_aliases_and_camelcase_coercion"
 m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", hints_tests)
 attrs = m.group(1) if m else ""
@@ -18234,8 +18318,86 @@ else
   fail "184/184: Batch Call Aliases & CamelCase Post-Promotion Coercion check failed"
 fi
 
+# 185. Unknown-Parameter Typo Hints & CamelCase Coverage (Slice 185)
+if PARAMS_185_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        return ""
+    return p.read_text(encoding="utf-8", errors="ignore")
+
+def strip_comments(src: str) -> str:
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    return re.sub(r"//[^\n]*", "", src)
+
+errors = []
+params = read_text("src/mcp/ergonomics_params.rs")
+ptests = read_text("src/mcp/ergonomics_params_tests.rs")
+proto = read_text("src/mcp/protocol.rs")
+mcp = read_text("src/mcp.rs")
+erg = read_text("src/mcp/ergonomics.rs")
+
+if not params:
+    errors.append("missing src/mcp/ergonomics_params.rs")
+elif len(params.splitlines()) > 160:
+    errors.append(f"src/mcp/ergonomics_params.rs exceeds 160L ceiling ({len(params.splitlines())}L)")
+
+if not ptests:
+    errors.append("missing src/mcp/ergonomics_params_tests.rs")
+elif len(ptests.splitlines()) > 180:
+    errors.append(f"src/mcp/ergonomics_params_tests.rs exceeds 180L ceiling ({len(ptests.splitlines())}L)")
+
+if len(mcp.splitlines()) > 520:
+    errors.append(f"src/mcp.rs exceeds 520L ceiling ({len(mcp.splitlines())}L)")
+if len(erg.splitlines()) > 300:
+    errors.append(f"src/mcp/ergonomics.rs exceeds 300L ceiling ({len(erg.splitlines())}L)")
+
+if "pub(super) fn levenshtein(" not in strip_comments(proto):
+    errors.append("src/mcp/protocol.rs must expose `pub(super) fn levenshtein(`")
+
+params_clean = strip_comments(params)
+for needle in (
+    "pub(crate) fn unknown_param_hint",
+    "pub(crate) fn attach_unknown_param_hint",
+    "pub(crate) fn enrich_unknown_param_hint",
+    "if result_is_blocked(val)",
+    "filtered_tool_definitions(perms)",
+):
+    if needle not in params_clean:
+        errors.append(f"src/mcp/ergonomics_params.rs missing `{needle}`")
+
+mcp_prod = strip_comments(mcp.split("#[cfg(test)]", 1)[0])
+if "enrich_unknown_param_hint(name, &args, perms, &mut val)" not in mcp_prod:
+    errors.append("src/mcp.rs missing `enrich_unknown_param_hint(name, &args, perms, &mut val)`")
+if mcp_prod.count("attach_unknown_param_hint(") < 2:
+    errors.append("src/mcp.rs must call `attach_unknown_param_hint(` on both non-content and Err paths")
+
+for test_fn in (
+    "normalize_camelcase_aliases_for_fs_read_fs_search_and_pty_start",
+    "unknown_param_hint_suggests_typos_and_ignores_aliases_and_internal_keys",
+    "attach_and_enrich_unknown_param_hint_merge_idempotently_and_skip_blocked",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", ptests)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or "ignore" in attrs:
+        errors.append(f"src/mcp/ergonomics_params_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"unknown-param typo hints + camelCase coverage verified (ergonomics_params.rs {len(params.splitlines())}/160L, ergonomics_params_tests.rs {len(ptests.splitlines())}/180L, mcp.rs {len(mcp.splitlines())}/520L)")
+PY
+)"; then
+  pass "185/185: Unknown-Parameter Typo Hints & CamelCase Coverage ($PARAMS_185_OUT)"
+else
+  fail "185/185: Unknown-Parameter Typo Hints & CamelCase Coverage check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 184 guardrails PASSED."
+echo "All 185 guardrails PASSED."
