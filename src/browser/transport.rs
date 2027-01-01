@@ -272,6 +272,45 @@ pub(super) fn is_extension_inspect_mode(mode: &str) -> bool {
     matches!(mode, "text" | "cookies" | "perf")
 }
 
+/// Returns `true` when `browser_inspect` `mode` requires CDP transport and is not supported
+/// over the Chrome extension bridge.
+pub(super) fn is_cdp_only_inspect_mode(mode: &str) -> bool {
+    matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "console" | "network" | "pdf" | "set_cookies" | "sync_cookies"
+    )
+}
+
+/// Returns `true` when `tab_id` has the shape of a 32-char hexadecimal CDP target ID
+/// (as opposed to a numeric Chrome extension tab ID).
+pub(super) fn is_cdp_target_id(tab_id: &str) -> bool {
+    let t = tab_id.trim();
+    t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Returns `true` when `tab_id` has the shape of a positive 32-bit Chrome extension tab ID.
+pub(super) fn is_extension_tab_id(tab_id: &str) -> bool {
+    let t = tab_id.trim();
+    !t.is_empty()
+        && t.len() <= 10
+        && t.bytes().all(|b| b.is_ascii_digit())
+        && t.parse::<u32>().is_ok_and(|n| n > 0)
+}
+
+/// Returns an actionable error when a caller passes a Chrome extension tab ID to a CDP-only
+/// `browser_inspect` mode (`console`, `network`, `pdf`, `set_cookies`, `sync_cookies`).
+pub(super) fn cdp_only_inspect_extension_tab_error(mode: &str, tab_id: &str) -> Option<String> {
+    if is_cdp_only_inspect_mode(mode) && is_extension_tab_id(tab_id) {
+        let m = mode.trim().to_ascii_lowercase();
+        let tid = tab_id.trim();
+        Some(format!(
+            "browser_inspect mode='{m}' requires CDP transport, but tab_id '{tid}' is a Chrome extension tab ID. Open a CDP tab with browser_tabs(action='open', visibility='headless') or list CDP tabs with browser_tabs(action='list', transport='cdp'), or use browser_eval on the extension tab."
+        ))
+    } else {
+        None
+    }
+}
+
 /// Builds normalized snapshot arguments for post-action `observe` snapshots
 /// across both CDP and extension paths.
 pub(super) fn build_observe_snapshot_args(
@@ -532,6 +571,21 @@ impl BrowserTransport {
         }
     }
 
+    /// Pure routing decision incorporating optional `tab_id`: when `mode == Auto` and `tab_id`
+    /// is a 32-char hex CDP target ID, route directly to CDP instead of failing in the extension.
+    pub(super) fn select_with_tab_state(
+        mode: TransportMode,
+        profile: &str,
+        tab_id: Option<&str>,
+        ext_connected: bool,
+        extension_supported: bool,
+    ) -> SelectedTransport {
+        if mode == TransportMode::Auto && tab_id.is_some_and(is_cdp_target_id) {
+            return SelectedTransport::Cdp;
+        }
+        Self::select_with_state(mode, profile, ext_connected, extension_supported)
+    }
+
     /// Selects the transport for a standard browser command (`tabs`, `snapshot`, `act`, `eval`).
     pub(super) fn select(&self, args: &Value) -> SelectedTransport {
         let mode = TransportMode::from_args(args);
@@ -539,7 +593,8 @@ impl BrowserTransport {
             .get("profile")
             .and_then(|v| v.as_str())
             .unwrap_or("auto");
-        Self::select_with_state(mode, profile, self.is_extension_connected(), true)
+        let tab_id = args.get("tab_id").and_then(|v| v.as_str());
+        Self::select_with_tab_state(mode, profile, tab_id, self.is_extension_connected(), true)
     }
 
     /// Selects the transport for `browser_inspect`, routing extension-unsupported modes
@@ -550,9 +605,11 @@ impl BrowserTransport {
             .get("profile")
             .and_then(|v| v.as_str())
             .unwrap_or("auto");
-        Self::select_with_state(
+        let tab_id = args.get("tab_id").and_then(|v| v.as_str());
+        Self::select_with_tab_state(
             mode,
             profile,
+            tab_id,
             self.is_extension_connected(),
             is_extension_inspect_mode(inspect_mode),
         )

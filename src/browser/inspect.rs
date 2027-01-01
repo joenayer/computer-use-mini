@@ -221,8 +221,13 @@ impl BrowserEngine {
                 .await;
         }
 
-        let profile = self.resolve_profile(args).await?;
         let tab_id_arg = super::validate_optional_tab_id(args, "inspect")?;
+        if let Some(tid) = tab_id_arg.as_deref() {
+            if let Some(msg) = super::transport::cdp_only_inspect_extension_tab_error(mode, tid) {
+                return Err(anyhow!("{msg}"));
+            }
+        }
+        let profile = self.resolve_profile(args).await?;
         let (tab_id, mut sess) = self
             .get_tab_session(&profile, tab_id_arg.as_deref())
             .await?;

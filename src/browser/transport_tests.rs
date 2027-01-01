@@ -366,3 +366,98 @@ fn parse_key_chord_and_normalize_enforce_strict_modifiers_flags_and_code() {
     .into_value();
     assert_eq!(non_arr_wire["modifiers"], json!("Control"));
 }
+
+#[test]
+fn auto_transport_routes_cdp_hex_tab_id_to_cdp_and_preserves_explicit_override() {
+    let cdp_id = "5E8FB8934FF9F2A731038D12C5AD3F94";
+    assert!(is_cdp_target_id(cdp_id));
+    assert!(is_cdp_target_id("  5e8fb8934ff9f2a731038d12c5ad3f94  "));
+    assert!(!is_cdp_target_id("364271971"));
+    assert!(!is_cdp_target_id("5E8FB8934FF9F2A731038D12C5AD3F9")); // 31 chars
+    assert!(!is_cdp_target_id("5E8FB8934FF9F2A731038D12C5AD3F940")); // 33 chars
+    assert!(!is_cdp_target_id("5E8FB8934FF9F2A731038D12C5AD3F9Z")); // non-hex
+    assert!(!is_cdp_target_id(""));
+
+    // Auto transport routes 32-char hex CDP target IDs directly to CDP even when extension is connected
+    assert_eq!(
+        BrowserTransport::select_with_tab_state(
+            TransportMode::Auto,
+            "auto",
+            Some(cdp_id),
+            true,
+            true
+        ),
+        SelectedTransport::Cdp
+    );
+    assert_eq!(
+        BrowserTransport::select_with_tab_state(
+            TransportMode::Auto,
+            "user",
+            Some(cdp_id),
+            true,
+            true
+        ),
+        SelectedTransport::Cdp
+    );
+    // Numeric extension tab IDs still route to Extension when connected
+    assert_eq!(
+        BrowserTransport::select_with_tab_state(
+            TransportMode::Auto,
+            "auto",
+            Some("364271971"),
+            true,
+            true
+        ),
+        SelectedTransport::Extension
+    );
+    // Explicit transport="extension" is still honored when extension supports the mode
+    assert_eq!(
+        BrowserTransport::select_with_tab_state(
+            TransportMode::Extension,
+            "auto",
+            Some(cdp_id),
+            true,
+            true
+        ),
+        SelectedTransport::Extension
+    );
+}
+
+#[test]
+fn cdp_only_inspect_mode_rejects_extension_tab_id_with_actionable_error() {
+    assert!(is_extension_tab_id("364271971"));
+    assert!(is_extension_tab_id(" 1 "));
+    assert!(!is_extension_tab_id("0"));
+    assert!(!is_extension_tab_id(""));
+    assert!(!is_extension_tab_id("-5"));
+    assert!(!is_extension_tab_id("364271971abc"));
+    assert!(!is_extension_tab_id("5E8FB8934FF9F2A731038D12C5AD3F94"));
+    assert!(!is_extension_tab_id("99999999999"));
+
+    for mode in ["console", "network", "pdf", "set_cookies", "sync_cookies"] {
+        let err = cdp_only_inspect_extension_tab_error(mode, "364271971")
+            .unwrap_or_else(|| panic!("expected actionable error for mode={mode}"));
+        assert!(err.contains("requires CDP transport"), "err={err}");
+        assert!(err.contains("Chrome extension tab ID"), "err={err}");
+        assert!(err.contains("browser_tabs"), "err={err}");
+        assert!(
+            cdp_only_inspect_extension_tab_error(mode, "5E8FB8934FF9F2A731038D12C5AD3F94")
+                .is_none(),
+            "CDP target ID must be allowed for mode={mode}"
+        );
+    }
+
+    for mode in [
+        "text",
+        "cookies",
+        "perf",
+        "youtube_transcript",
+        "workspace_export",
+        "webmcp",
+    ] {
+        assert!(
+            cdp_only_inspect_extension_tab_error(mode, "364271971").is_none(),
+            "extension-supported mode={mode} must not reject extension tab ID"
+        );
+    }
+}

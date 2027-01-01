@@ -18676,8 +18676,104 @@ else
   fail "187/187: Admin UI LF Normalization & CSP Hash Integrity check failed"
 fi
 
+# 188. Browser CDP Tab-ID Auto-Routing & Extension-Tab CDP-Only Inspect Error (Slice 188)
+if BROWSER_188_OUT="$(python3 - <<'PY'
+import re, sys
+from pathlib import Path
+
+def read_text(rel: str) -> str:
+    return Path(rel).read_text(encoding="utf-8")
+
+def strip_rust_comments(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c, nxt = src[i], (src[i + 1] if i + 1 < n else "")
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and nxt == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n": out.append("\n")
+                    i += 1
+        elif c == "r" and i + 1 < n and (src[i + 1] == '"' or src[i + 1] == "#"):
+            j = i + 1
+            while j < n and src[j] == "#": j += 1
+            if j < n and src[j] == '"':
+                closing = '"' + ("#" * (j - (i + 1)))
+                end_pos = src.find(closing, j + 1)
+                end_idx = (end_pos + len(closing)) if end_pos >= 0 else n
+                out.append(src[i:end_idx]); i = end_idx
+            else:
+                out.append(c); i += 1
+        elif c == '"':
+            start = i; i += 1
+            while i < n and src[i] != '"':
+                i += 2 if (src[i] == "\\" and i + 1 < n) else 1
+            if i < n: i += 1
+            out.append(src[start:i])
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+errors = []
+transport = strip_rust_comments(read_text("src/browser/transport.rs"))
+inspect = strip_rust_comments(read_text("src/browser/inspect.rs"))
+ttests = read_text("src/browser/transport_tests.rs")
+
+for needle in (
+    "fn is_cdp_only_inspect_mode(",
+    "fn is_cdp_target_id(",
+    "fn is_extension_tab_id(",
+    "fn cdp_only_inspect_extension_tab_error(",
+    "fn select_with_tab_state(",
+    "tab_id.is_some_and(is_cdp_target_id)",
+):
+    if needle not in transport:
+        errors.append(f"src/browser/transport.rs missing `{needle}`")
+
+if transport.count("select_with_tab_state(") < 3:
+    errors.append("src/browser/transport.rs must call select_with_tab_state() from both select() and select_for_inspect()")
+
+inspect_fn = re.search(r"pub\s+async\s+fn\s+inspect\s*\(.*?\n    \}", inspect, re.S)
+if not inspect_fn:
+    errors.append("src/browser/inspect.rs missing pub async fn inspect()")
+else:
+    body = inspect_fn.group(0)
+    err_idx = body.find("cdp_only_inspect_extension_tab_error(")
+    prof_idx = body.find("self.resolve_profile(args)")
+    if err_idx < 0 or prof_idx < 0 or err_idx >= prof_idx:
+        errors.append("src/browser/inspect.rs inspect() must check cdp_only_inspect_extension_tab_error() before resolve_profile(args)")
+
+for test_fn in (
+    "auto_transport_routes_cdp_hex_tab_id_to_cdp_and_preserves_explicit_override",
+    "cdp_only_inspect_mode_rejects_extension_tab_id_with_actionable_error",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*fn\s+{test_fn}\b", ttests)
+    attrs = m.group(1) if m else ""
+    if not m or "#[test]" not in attrs or "ignore" in attrs:
+        errors.append(f"src/browser/transport_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("CDP hex tab_id auto-routing + CDP-only inspect extension-tab guard verified")
+PY
+)"; then
+  pass "188/188: Browser CDP Tab-ID Auto-Routing & Inspect Guard ($BROWSER_188_OUT)"
+else
+  fail "188/188: Browser CDP Tab-ID Auto-Routing & Inspect Guard check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 187 guardrails PASSED."
+echo "All 188 guardrails PASSED."
