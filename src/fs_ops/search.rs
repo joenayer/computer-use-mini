@@ -152,6 +152,16 @@ pub async fn fs_search(args: &Value, perms: &crate::policy::PermissionSet) -> Re
     }
 
     tokio::task::spawn_blocking(move || -> Result<Value> {
+        if let Err(reason) = crate::policy::check_path_scope(&perms, &root.to_string_lossy()) {
+            return Err(anyhow!(reason));
+        }
+        if let Err(e) = fs::metadata(&root) {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                let hint = super::path_hints::missing_path_hint_scoped(&root, false, Some(&perms));
+                return Err(anyhow!("path does not exist: {}{hint}", root.display()));
+            }
+            return Err(anyhow!("cannot access {}: {e}", root.display()));
+        }
         let pat_str = if literal {
             regex::escape(&pattern)
         } else {
@@ -347,11 +357,15 @@ pub async fn fs_list(args: &Value, perms: &crate::policy::PermissionSet) -> Resu
         if let Err(reason) = crate::policy::check_path_scope(&perms, &path.to_string_lossy()) {
             return Err(anyhow!(reason));
         }
-        if !path.exists() {
-            return Err(anyhow!("path does not exist: {}", path.display()));
-        }
-        if path.is_file() {
-            let meta = fs::metadata(&path)?;
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let hint = super::path_hints::missing_path_hint_scoped(&path, false, Some(&perms));
+                return Err(anyhow!("path does not exist: {}{hint}", path.display()));
+            }
+            Err(e) => return Err(anyhow!("cannot access {}: {e}", path.display())),
+        };
+        if meta.is_file() {
             return Ok(json!({
                 "path": path.to_string_lossy(),
                 "kind": "file",
