@@ -19830,4 +19830,114 @@ if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 200 guardrails PASSED."
+
+# 201/201: 100% Repo-Wide Non-Dialog Dialog-Aware CDP Parity (tabs.rs + mod.rs + repo scan)
+if REPO_201_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(p):
+    return pathlib.Path(p).read_text(encoding="utf-8")
+
+def extract_brace_block(src, start_idx):
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+for rs_file in sorted(pathlib.Path("src").rglob("*.rs")):
+    rel = rs_file.as_posix()
+    text = rs_file.read_text(encoding="utf-8")
+    matches = list(re.finditer(r"\bcall_tab_cdp\s*\(", text))
+    if not matches:
+        continue
+    if rel == "src/browser/cdp/mod.rs":
+        if len(matches) != 1 or not re.search(r"\bpub(?:\([^)]*\))?\s+async\s+fn\s+call_tab_cdp\s*\(", text):
+            errors.append(f"{rel} must contain only the `call_tab_cdp(` definition (found {len(matches)} matches)")
+    elif rel == "src/browser/act_cdp_ops.rs":
+        if len(matches) != 1:
+            errors.append(f"{rel} must contain only 1 raw call_tab_cdp() for Page.handleJavaScriptDialog (found {len(matches)})")
+        else:
+            ctx = text[matches[0].start() : matches[0].start() + 260]
+            if "Page.handleJavaScriptDialog" not in ctx:
+                errors.append(f"{rel} raw call_tab_cdp() must only be used for Page.handleJavaScriptDialog")
+    else:
+        errors.append(f"{rel} must not call raw call_tab_cdp() ({len(matches)} raw call(s) found)")
+
+tabs_rs = read_text("src/browser/tabs.rs")
+mod_rs = read_text("src/browser/mod.rs")
+
+for needle in (
+    "pending_dialog_snapshot()",
+    "call_tab_cdp_dialog_aware(",
+    "\"Page.bringToFront\"",
+    "is_dialog_opened(&res)",
+    "is_cdp_timeout_error(&e)",
+    "apply_tabs_open_dialog_overlay(out, Some(&dlg))",
+):
+    if needle not in tabs_rs:
+        errors.append(f"src/browser/tabs.rs missing `{needle}`")
+
+for sym in (
+    "fn format_pdf_render_dialog_blocked_error(",
+    "fn ensure_pdf_render_cdp_not_dialog_blocked(",
+    "async fn call_pdf_render_cdp_dialog_aware(",
+):
+    if sym not in mod_rs:
+        errors.append(f"src/browser/mod.rs missing `{sym}`")
+
+m_pdf = re.search(r"async\s+fn\s+call_pdf_render_cdp_dialog_aware\s*\(", mod_rs)
+if m_pdf:
+    pbody = extract_brace_block(mod_rs, m_pdf.start())
+    for needle in (
+        "pending_dialog_snapshot()",
+        "call_tab_cdp_dialog_aware(",
+        "is_cdp_timeout_error(&e)",
+        "ensure_pdf_render_cdp_not_dialog_blocked(",
+    ):
+        if needle not in pbody:
+            errors.append(f"call_pdf_render_cdp_dialog_aware missing `{needle}`")
+    pre_idx = pbody.find("pending_dialog_snapshot()")
+    cdp_idx = pbody.find("call_tab_cdp_dialog_aware(")
+    if pre_idx != -1 and cdp_idx != -1 and pre_idx > cdp_idx:
+        errors.append("call_pdf_render_cdp_dialog_aware must check pending_dialog_snapshot() before call_tab_cdp_dialog_aware()")
+
+pdf_calls = len(re.findall(r"\bcall_pdf_render_cdp_dialog_aware\s*\(", mod_rs))
+if pdf_calls < 3:
+    errors.append(f"src/browser/mod.rs must define + call call_pdf_render_cdp_dialog_aware() for Page.navigate and Page.printToPDF (found {pdf_calls} occurrences)")
+
+for test_fn in (
+    "pdf_render_cdp_dialog_guard_blocks_on_dialog_object_and_bool_with_fallback",
+    "pdf_render_cdp_dialog_guard_allows_clean_null_and_false_payloads",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", mod_rs)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or re.search(r"#\[\s*ignore\b", attrs):
+        errors.append(f"src/browser/mod.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("100% repo-wide non-dialog dialog-aware CDP parity (zero non-dialog raw call_tab_cdp across src/**/*.rs + tabs.rs + mod.rs + 2 active tests) verified")
+PY
+)"; then
+  pass "201/201: Repo-Wide Non-Dialog Dialog-Aware CDP Parity ($REPO_201_OUT)"
+else
+  fail "201/201: Repo-Wide Non-Dialog Dialog-Aware CDP Parity check failed"
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "Guardrails FAILED." >&2
+  exit 1
+fi
+echo "All 201 guardrails PASSED."
