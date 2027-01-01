@@ -5341,6 +5341,118 @@ await testAsync("inspect.js: rpcEval (expression + fetch_url) returns canonical 
   }
 });
 
+await testAsync("actions_cdp + actions.js: drag and captureMicroState return canonical blocked_by_dialog payloads and never hang", async () => {
+  const { captureMicroState } = await import("../extension/lib/actions_cdp.js");
+  const prevChrome = globalThis.chrome;
+  const tabId = 921;
+  const fakeTab = { id: tabId, windowId: 79, url: "https://example.com/drag-dlg", title: "DragDlg", status: "complete" };
+  try {
+    // 1. Pre-existing active dialog short-circuits drag (selector & coords) with 0 executeScript calls
+    //    and stops subsequent steps unconditionally even when stop_on_error: false
+    let execCalls = 0;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: async () => {
+          execCalls += 1;
+          return [{ result: { ok: true, x: 10, y: 20 } }];
+        },
+      },
+    };
+    activeDialogs.set(tabId, {
+      type: "confirm",
+      message: "Confirm drop?",
+      default_prompt: "",
+      url: fakeTab.url,
+    });
+    for (const [label, step] of [
+      ["drag-selector", { action: "drag", from_selector: "#a", to_selector: "#b" }],
+      ["drag-coords", { action: "drag", from_x: 10, from_y: 20, to_x: 100, to_y: 200 }],
+    ]) {
+      const out = await rpcAct({
+        tab_id: tabId,
+        stop_on_error: false,
+        steps: [step, { action: "click", selector: "#should-not-run" }],
+      });
+      assert.equal(out.ok, false, `${label} must report ok=false`);
+      assert.equal(out.blocked_by_dialog, true, `${label} must set top-level blocked_by_dialog=true`);
+      assert.equal(out.dialog_type, "confirm", `${label} must set top-level dialog_type`);
+      assert.equal(out.dialog_message, "Confirm drop?", `${label} must set top-level dialog_message`);
+      assert.equal(out.pending_dialog?.type, "confirm");
+      assert.ok(typeof out.hint === "string" && out.hint.includes("dialog"));
+      assert.equal(out.steps.length, 1, `${label} dialog block must stop subsequent steps even with stop_on_error=false`);
+      assert.equal(out.steps[0].action, "drag");
+      assert.equal(out.steps[0].blocked_by_dialog, true);
+      assert.equal(out.steps[0].dialog_type, "confirm");
+    }
+    assert.equal(execCalls, 0, "pre-existing dialog must short-circuit drag without invoking executeScript");
+    activeDialogs.delete(tabId);
+
+    // 2. Hanging executeScript during drag probes debugger and returns canonical blocked_by_dialog
+    let debuggerAttached = false;
+    globalThis.chrome = {
+      tabs: {
+        get: async () => fakeTab,
+        query: async () => [fakeTab],
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+      scripting: {
+        executeScript: () => new Promise(() => {}),
+      },
+      debugger: {
+        attach: async () => { debuggerAttached = true; },
+        detach: async () => { debuggerAttached = false; },
+        sendCommand: async (_target, method) => {
+          if (method === "Page.enable") {
+            activeDialogs.set(tabId, {
+              type: "alert",
+              message: "Dropped!",
+              default_prompt: "",
+              url: fakeTab.url,
+            });
+          }
+          return {};
+        },
+      },
+    };
+    const dropDlgOut = await rpcAct({
+      tab_id: tabId,
+      steps: [{ action: "drag", from_x: 10, from_y: 20, to_x: 50, to_y: 60 }],
+    });
+    assert.equal(dropDlgOut.ok, false);
+    assert.equal(dropDlgOut.blocked_by_dialog, true, "hanging drag with dialog must return blocked_by_dialog=true");
+    assert.equal(dropDlgOut.dialog_type, "alert");
+    assert.equal(dropDlgOut.dialog_message, "Dropped!");
+    assert.equal(dropDlgOut.steps[0].blocked_by_dialog, true);
+    assert.equal(debuggerAttached, false, "temporary debugger probe must detach cleanly");
+    activeDialogs.delete(tabId);
+
+    // 3. Hanging executeScript in captureMicroState falls back cleanly instead of hanging
+    const micro = await captureMicroState(tabId, fakeTab.url, fakeTab.title);
+    assert.equal(micro.url, fakeTab.url);
+    assert.equal(micro.title, fakeTab.title);
+    assert.equal(micro.dom_len, null);
+    activeDialogs.delete(tabId);
+
+    // 4. Happy-path drag still succeeds
+    globalThis.chrome.scripting.executeScript = async () => [{ result: { ok: true } }];
+    const okDrag = await rpcAct({
+      tab_id: tabId,
+      steps: [{ action: "drag", from_x: 10, from_y: 20, to_x: 50, to_y: 60 }],
+    });
+    assert.equal(okDrag.ok, true);
+    assert.equal(okDrag.steps[0].action, "drag");
+    assert.equal(okDrag.steps[0].ok, true);
+  } finally {
+    activeDialogs.delete(tabId);
+    globalThis.chrome = prevChrome;
+  }
+});
+
 if (failed > 0) {
   console.error(`ext_unit_tests: ${passed} passed, ${failed} failed`);
   process.exit(1);

@@ -432,7 +432,7 @@ async function rpcAct(params = {}) {
       if (special.resetsPostState) postState = null;
       if (special.result.ok === false) {
         failed = true;
-        if (shouldStopOnError(s, params)) break;
+        if (special.result.blocked_by_dialog || shouldStopOnError(s, params)) break;
       }
       continue;
     }
