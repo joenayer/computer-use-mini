@@ -344,15 +344,6 @@ impl BrowserEngine {
         };
 
         if mode == "visual" {
-            let shot = self
-                .call_tab_cdp(
-                    profile,
-                    tab_id,
-                    sess,
-                    "Page.captureScreenshot",
-                    json!({"format": screenshot_format, "quality": quality}),
-                )
-                .await?;
             let meta = json!({
                 "profile": profile.kind,
                 "attach_mode": profile.attach_mode,
@@ -361,16 +352,34 @@ impl BrowserEngine {
                 "mode": "visual",
                 "quality": quality
             });
-            if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
-                return Ok(json!({
-                    "content": [
-                        {"type": "text", "text": meta.to_string()},
-                        {"type": "image", "data": b64, "mimeType": screenshot_mime}
-                    ],
-                    "isError": false
-                }));
+            if let Some(dlg) = sess.pending_dialog_snapshot() {
+                return Ok(build_dialog_blocked_payload(meta, Some(&dlg), true));
             }
-            return Ok(meta);
+            let shot = match self
+                .call_tab_cdp_dialog_aware(
+                    profile,
+                    tab_id,
+                    sess,
+                    "Page.captureScreenshot",
+                    json!({"format": screenshot_format, "quality": quality}),
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) if is_cdp_timeout_error(&e) => {
+                    if let Some(dlg) = sess.pending_dialog_snapshot() {
+                        return Ok(build_dialog_blocked_payload(meta, Some(&dlg), true));
+                    }
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            return Ok(format_snapshot_screenshot_response(
+                meta,
+                &shot,
+                screenshot_mime,
+                true,
+            ));
         }
 
         let max_elements = req.max_elements;
@@ -654,19 +663,35 @@ impl BrowserEngine {
         }
 
         if use_som_hybrid || include_screenshot {
+            if let Some(dlg) = sess.pending_dialog_snapshot() {
+                return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
+            }
             if use_som_hybrid {
-                let _ = self
-                    .call_tab_cdp(
+                match self
+                    .call_tab_cdp_dialog_aware(
                         profile,
                         tab_id,
                         sess,
                         "Runtime.evaluate",
                         json!({"expression": dom_js::SOM_OVERLAY_INJECT_JS, "returnByValue": true}),
                     )
-                    .await;
+                    .await
+                {
+                    Ok(r) => {
+                        if let Some(dlg) = r.get("dialog_opened").filter(|v| !v.is_null()) {
+                            return Ok(build_dialog_blocked_payload(meta, Some(dlg), false));
+                        }
+                    }
+                    Err(e) if is_cdp_timeout_error(&e) => {
+                        if let Some(dlg) = sess.pending_dialog_snapshot() {
+                            return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
+                        }
+                    }
+                    Err(_) => {}
+                }
             }
             let shot_res = self
-                .call_tab_cdp(
+                .call_tab_cdp_dialog_aware(
                     profile,
                     tab_id,
                     sess,
@@ -674,9 +699,15 @@ impl BrowserEngine {
                     json!({"format": screenshot_format, "quality": quality}),
                 )
                 .await;
-            if use_som_hybrid {
+            let shot_blocked = shot_res
+                .as_ref()
+                .ok()
+                .and_then(|v| v.get("dialog_opened"))
+                .is_some_and(|v| !v.is_null());
+            let post_shot_dlg = sess.pending_dialog_snapshot();
+            if use_som_hybrid && !shot_blocked && post_shot_dlg.is_none() {
                 let _ = self
-                    .call_tab_cdp(
+                    .call_tab_cdp_dialog_aware(
                         profile,
                         tab_id,
                         sess,
@@ -687,20 +718,57 @@ impl BrowserEngine {
                 meta["annotated"] = json!(true);
                 meta["quality"] = json!(quality);
             }
-            let shot = shot_res?;
-            if let Some(b64) = shot.get("data").and_then(|v| v.as_str()) {
-                return Ok(json!({
-                    "content": [
-                        {"type": "text", "text": meta.to_string()},
-                        {"type": "image", "data": b64, "mimeType": screenshot_mime}
-                    ],
-                    "isError": false
-                }));
+            let shot = match shot_res {
+                Ok(v) => v,
+                Err(e) if is_cdp_timeout_error(&e) => {
+                    if let Some(dlg) = post_shot_dlg.or_else(|| sess.pending_dialog_snapshot()) {
+                        return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
+                    }
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            if shot.get("dialog_opened").filter(|v| !v.is_null()).is_none() {
+                if let Some(dlg) = post_shot_dlg {
+                    return Ok(build_dialog_blocked_payload(meta, Some(&dlg), false));
+                }
             }
+            return Ok(format_snapshot_screenshot_response(
+                meta,
+                &shot,
+                screenshot_mime,
+                false,
+            ));
         }
 
         Ok(meta)
     }
+}
+
+fn format_snapshot_screenshot_response(
+    meta: Value,
+    shot: &Value,
+    screenshot_mime: &str,
+    include_empty_tree: bool,
+) -> Value {
+    if let Some(dlg) = shot.get("dialog_opened").filter(|v| !v.is_null()) {
+        return build_dialog_blocked_payload(meta, Some(dlg), include_empty_tree);
+    }
+    if let Some(b64) = shot
+        .get("data")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return json!({
+            "content": [
+                {"type": "text", "text": meta.to_string()},
+                {"type": "image", "data": b64, "mimeType": screenshot_mime}
+            ],
+            "isError": false
+        });
+    }
+    meta
 }
 
 #[cfg(test)]

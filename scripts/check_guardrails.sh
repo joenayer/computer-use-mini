@@ -19308,8 +19308,99 @@ else
   fail "195/195: Dialog-Aware step_upload & Unified browser_act Dialog-Metadata Parity check failed"
 fi
 
+# Guardrail 196: dialog-aware browser_snapshot visual/hybrid/SoM screenshot parity
+if SNAP_SHOT_196_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    if not p.exists():
+        print(f"missing {rel}", file=sys.stderr)
+        sys.exit(1)
+    return p.read_text(encoding="utf-8")
+
+def extract_brace_block(src: str, start_idx: int) -> str:
+    brace = src.find("{", start_idx)
+    if brace == -1:
+        return ""
+    depth = 0
+    for i in range(brace, len(src)):
+        ch = src[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_idx : i + 1]
+    return ""
+
+errors = []
+snap_rs = read_text("src/browser/snapshot.rs")
+snap_tests = read_text("src/browser/snapshot_tests.rs")
+
+if "fn format_snapshot_screenshot_response(" not in snap_rs:
+    errors.append("src/browser/snapshot.rs missing `fn format_snapshot_screenshot_response(`")
+
+for label, pattern, needles in (
+    (
+        'mode == "visual"',
+        r'if\s+mode\s*==\s*"visual"\s*\{',
+        (
+            "call_tab_cdp_dialog_aware(",
+            "is_cdp_timeout_error(",
+            "pending_dialog_snapshot()",
+            "format_snapshot_screenshot_response(",
+        ),
+    ),
+    (
+        "use_som_hybrid || include_screenshot",
+        r"if\s+use_som_hybrid\s*\|\|\s*include_screenshot\s*\{",
+        (
+            "pending_dialog_snapshot()",
+            "call_tab_cdp_dialog_aware(",
+            "is_cdp_timeout_error(",
+            "format_snapshot_screenshot_response(",
+        ),
+    ),
+):
+    m = re.search(pattern, snap_rs)
+    if not m:
+        errors.append(f"src/browser/snapshot.rs missing `{label}` block")
+        continue
+    body = extract_brace_block(snap_rs, m.start())
+    for needle in needles:
+        if needle not in body:
+            errors.append(f"snapshot `{label}` block missing `{needle}`")
+    pre_idx = body.find("pending_dialog_snapshot()")
+    cdp_idx = body.find("call_tab_cdp_dialog_aware(")
+    if pre_idx != -1 and cdp_idx != -1 and pre_idx > cdp_idx:
+        errors.append(f"snapshot `{label}` block must check pending_dialog_snapshot() before call_tab_cdp_dialog_aware()")
+    if re.search(r"\bcall_tab_cdp\s*\(", body):
+        errors.append(f"snapshot `{label}` block must not call raw call_tab_cdp()")
+
+for test_fn in (
+    "snapshot_screenshot_response_blocks_on_dialog_for_visual_and_hybrid",
+    "snapshot_screenshot_response_returns_image_envelope_or_meta_when_clean",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", snap_tests)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "#[tokio::test]" not in attrs) or "ignore" in attrs:
+        errors.append(f"src/browser/snapshot_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("dialog-aware snapshot visual/hybrid/SoM screenshot parity wired with 2 active tests verified")
+PY
+)"; then
+  pass "196/196: Dialog-Aware browser_snapshot Visual/Hybrid/SoM Screenshot Parity ($SNAP_SHOT_196_OUT)"
+else
+  fail "196/196: Dialog-Aware browser_snapshot Visual/Hybrid/SoM Screenshot Parity check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 195 guardrails PASSED."
+echo "All 196 guardrails PASSED."

@@ -530,3 +530,74 @@ async fn snapshot_validates_tab_id_and_agent_id_fail_fast() {
         "BrowserEngine::snapshot must fail fast before extension dispatch, got: {err}"
     );
 }
+
+#[test]
+fn snapshot_screenshot_response_blocks_on_dialog_for_visual_and_hybrid() {
+    let visual_meta = json!({"profile": "user", "tab_id": "t1", "mode": "visual", "quality": 70});
+    let shot = json!({
+        "dialog_opened": {"type": "alert", "message": "Session expired"},
+        "data": "iVBORw0="
+    });
+    let visual_out = format_snapshot_screenshot_response(visual_meta, &shot, "image/jpeg", true);
+    assert_eq!(visual_out["tab_id"], "t1");
+    assert_eq!(visual_out["mode"], "visual");
+    assert_eq!(visual_out["blocked_by_dialog"], true);
+    assert_eq!(visual_out["dialog_type"], "alert");
+    assert_eq!(visual_out["dialog_message"], "Session expired");
+    assert_eq!(visual_out["pending_dialog"]["type"], "alert");
+    assert_eq!(visual_out["tree"], "");
+    assert!(visual_out["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let hybrid_meta = json!({
+        "profile": "user",
+        "tab_id": "t2",
+        "tree": "[1] button \"Submit\""
+    });
+    let hybrid_out = format_snapshot_screenshot_response(hybrid_meta, &shot, "image/webp", false);
+    assert_eq!(hybrid_out["tab_id"], "t2");
+    assert_eq!(hybrid_out["blocked_by_dialog"], true);
+    assert_eq!(hybrid_out["dialog_type"], "alert");
+    assert_eq!(hybrid_out["tree"], "[1] button \"Submit\"");
+    assert!(hybrid_out["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let no_data_shot = json!({"dialog_opened": {"type": "confirm", "message": "Proceed?"}});
+    let no_data_out = format_snapshot_screenshot_response(
+        json!({"tab_id": "t4", "mode": "visual"}),
+        &no_data_shot,
+        "image/jpeg",
+        true,
+    );
+    assert_eq!(no_data_out["blocked_by_dialog"], true);
+    assert_eq!(no_data_out["dialog_type"], "confirm");
+    assert_eq!(no_data_out["dialog_message"], "Proceed?");
+    assert_eq!(no_data_out["tree"], "");
+}
+
+#[test]
+fn snapshot_screenshot_response_returns_image_envelope_or_meta_when_clean() {
+    let meta = json!({"profile": "user", "tab_id": "t3", "mode": "visual"});
+    for shot in [
+        json!({"data": "iVBORw0="}),
+        json!({"dialog_opened": null, "data": "  iVBORw0=  "}),
+    ] {
+        let out = format_snapshot_screenshot_response(meta.clone(), &shot, "image/webp", true);
+        assert_eq!(out["isError"], false);
+        assert_eq!(out["content"][0]["type"], "text");
+        assert_eq!(out["content"][1]["type"], "image");
+        assert_eq!(out["content"][1]["data"], "iVBORw0=");
+        assert_eq!(out["content"][1]["mimeType"], "image/webp");
+    }
+
+    for empty_shot in [
+        json!({}),
+        json!({"data": ""}),
+        json!({"data": "   \n\t  "}),
+        json!({"data": 123}),
+        json!({"dialog_opened": null}),
+    ] {
+        let out =
+            format_snapshot_screenshot_response(meta.clone(), &empty_shot, "image/jpeg", true);
+        assert_eq!(out, meta);
+        assert!(out.get("blocked_by_dialog").is_none());
+    }
+}
