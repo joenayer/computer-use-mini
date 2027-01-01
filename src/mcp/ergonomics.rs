@@ -3,7 +3,9 @@ pub(super) mod aliases;
 #[path = "ergonomics_params.rs"]
 pub(super) mod params;
 
-pub(crate) use self::params::{attach_unknown_param_hint, enrich_unknown_param_hint};
+pub(crate) use self::params::{
+    attach_unknown_param_hint, enrich_unknown_param_hint, unknown_param_hint,
+};
 
 use self::aliases::{normalize_browser_act_obj, normalize_fs_edit_obj, promote_alias};
 use super::protocol::{extract_result_error, result_is_blocked};

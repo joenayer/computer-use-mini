@@ -62,26 +62,17 @@ fn is_deterministic_result_error(v: &Value) -> bool {
     if result_is_blocked(v) {
         return true;
     }
-    if let Some(err_str) = v.get("error").and_then(|e| e.as_str()) {
-        if is_deterministic_error_msg(err_str) {
-            return true;
-        }
-    }
-    if let Some(reason) = v.get("reason").and_then(|r| r.as_str()) {
-        if is_deterministic_error_msg(reason) {
-            return true;
-        }
-    }
-    if let Some(content) = v.get("content").and_then(|c| c.as_array()) {
-        for block in content {
-            if let Some(txt) = block.get("text").and_then(|t| t.as_str()) {
-                if is_deterministic_error_msg(txt) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    ["error", "reason"]
+        .iter()
+        .filter_map(|k| v.get(*k).and_then(Value::as_str))
+        .any(is_deterministic_error_msg)
+        || v.get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(|b| b.get("text").and_then(Value::as_str))
+                    .any(is_deterministic_error_msg)
+            })
 }
 
 pub(super) fn retry_backoff_ms(base_delay_ms: u64, attempt: u64) -> u64 {
@@ -150,12 +141,52 @@ pub(super) async fn handle_batch(
     agent_id: Option<&str>,
     args: &Value,
 ) -> (Value, Vec<Value>, bool, bool) {
-    handle_batch_with(args, |t, a| {
+    handle_batch_with_perms(args, Some(perms), |t, a| {
         let t = t.to_string();
         let a = a.clone();
         async move { dispatch_single(state, perms, agent_id, &t, &a).await }
     })
     .await
+}
+
+fn enrich_batch_step_ok(tool: &str, args: &Value, perms: Option<&PermissionSet>, val: &mut Value) {
+    let Some(p) = perms.filter(|_| !result_is_blocked(val) && result_is_error(val)) else {
+        return;
+    };
+    if val.get("content").and_then(Value::as_array).is_some() {
+        super::ergonomics::enrich_error_result(tool, val);
+        super::ergonomics::enrich_unknown_param_hint(tool, args, p, val);
+        return;
+    }
+    if val.as_object().is_some_and(|o| !o.contains_key("hint")) {
+        let hints: Vec<String> = super::ergonomics::unknown_param_hint(tool, args, p)
+            .into_iter()
+            .chain(
+                super::protocol::extract_result_error(val)
+                    .and_then(|e| super::ergonomics::recovery_hint_for_error(tool, &e)),
+            )
+            .collect();
+        if !hints.is_empty() {
+            val["hint"] = json!(hints.join(" "));
+        }
+    }
+}
+
+fn enrich_batch_step_err(
+    tool: &str,
+    args: &Value,
+    perms: Option<&PermissionSet>,
+    err: String,
+) -> String {
+    match perms {
+        Some(p) => super::ergonomics::attach_unknown_param_hint(
+            tool,
+            args,
+            p,
+            &super::ergonomics::attach_recovery_hint(tool, &err),
+        ),
+        None => err,
+    }
 }
 
 struct ValidatedBatchCall {
@@ -242,7 +273,11 @@ fn parse_optional_u64_range(
     }
 }
 
-async fn handle_batch_with<F, Fut>(args: &Value, dispatch: F) -> (Value, Vec<Value>, bool, bool)
+async fn handle_batch_with_perms<F, Fut>(
+    args: &Value,
+    perms: Option<&PermissionSet>,
+    dispatch: F,
+) -> (Value, Vec<Value>, bool, bool)
 where
     F: Fn(&str, &Value) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Value>>,
@@ -347,9 +382,10 @@ where
                 dispatch_with_retries(dispatch_ref, t, &c.args, c.retries, c.retry_delay_ms).await;
             let duration_ms = step_t0.elapsed().as_millis() as u64;
             match res {
-                (Ok(v), attempts) => {
+                (Ok(mut v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
+                    enrich_batch_step_ok(t, &c.args, perms, &mut v);
                     let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": !is_err, "duration_ms": duration_ms, "result": v});
                     if attempts > 1 {
                         entry["attempts"] = json!(attempts);
@@ -357,7 +393,8 @@ where
                     (entry, is_err, is_blocked)
                 }
                 (Err(e), attempts) => {
-                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": duration_ms, "error": e.to_string()});
+                    let msg = enrich_batch_step_err(t, &c.args, perms, e.to_string());
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": duration_ms, "error": msg});
                     if attempts > 1 {
                         entry["attempts"] = json!(attempts);
                     }
@@ -368,12 +405,8 @@ where
         let joined = join_all(futs).await;
         let mut out = Vec::with_capacity(joined.len());
         for (val, err, blocked) in joined {
-            if err {
-                had_error = true;
-            }
-            if blocked {
-                had_blocked = true;
-            }
+            had_error |= err;
+            had_blocked |= blocked;
             out.push(val);
         }
         out
@@ -400,15 +433,12 @@ where
             let res = dispatch_with_retries(dispatch_ref, t, &a, c.retries, c.retry_delay_ms).await;
             let duration_ms = step_t0.elapsed().as_millis() as u64;
             match res {
-                (Ok(v), attempts) => {
+                (Ok(mut v), attempts) => {
                     let is_blocked = result_is_blocked(&v);
                     let is_err = result_is_error(&v);
-                    if is_err {
-                        had_error = true;
-                    }
-                    if is_blocked {
-                        had_blocked = true;
-                    }
+                    enrich_batch_step_ok(t, &a, perms, &mut v);
+                    had_error |= is_err;
+                    had_blocked |= is_blocked;
                     if needs_ctx {
                         let ctx_val = v
                             .get("content")
@@ -443,7 +473,8 @@ where
                 }
                 (Err(e), attempts) => {
                     had_error = true;
-                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": duration_ms, "error": e.to_string()});
+                    let msg = enrich_batch_step_err(t, &a, perms, e.to_string());
+                    let mut entry = json!({"index": i, "id": step_id, "tool": t, "ok": false, "duration_ms": duration_ms, "error": msg});
                     if attempts > 1 {
                         entry["attempts"] = json!(attempts);
                     }
@@ -533,6 +564,15 @@ pub(crate) fn summarize_first_batch_error(val: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(140).collect())
+}
+
+#[cfg(test)]
+async fn handle_batch_with<F, Fut>(args: &Value, dispatch: F) -> (Value, Vec<Value>, bool, bool)
+where
+    F: Fn(&str, &Value) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
+    handle_batch_with_perms(args, None, dispatch).await
 }
 
 #[cfg(test)]

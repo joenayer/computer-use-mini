@@ -18239,6 +18239,29 @@ def strip_rust_comments_and_strings(src: str) -> str:
                     if src[i] == "\n":
                         out.append("\n")
                     i += 1
+        elif c == "r" and i + 1 < n and (src[i + 1] == '"' or src[i + 1] == "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                hashes = j - (i + 1)
+                closing = '"' + ("#" * hashes)
+                end_pos = src.find(closing, j + 1)
+                out.append('""')
+                i = (end_pos + len(closing)) if end_pos >= 0 else n
+            else:
+                out.append(c)
+                i += 1
+        elif c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                out.append("''")
+                i += 4
+            elif src[i + 1] != "'" and src[i + 2] == "'":
+                out.append("''")
+                i += 3
+            else:
+                out.append(c)
+                i += 1
         elif c == '"':
             out.append('"')
             i += 1
@@ -18328,9 +18351,66 @@ def read_text(rel: str) -> str:
         return ""
     return p.read_text(encoding="utf-8", errors="ignore")
 
-def strip_comments(src: str) -> str:
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    return re.sub(r"//[^\n]*", "", src)
+def strip_rust_comments_and_strings(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and nxt == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+        elif c == "r" and i + 1 < n and (src[i + 1] == '"' or src[i + 1] == "#"):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                hashes = j - (i + 1)
+                closing = '"' + ("#" * hashes)
+                end_pos = src.find(closing, j + 1)
+                out.append('""')
+                i = (end_pos + len(closing)) if end_pos >= 0 else n
+            else:
+                out.append(c)
+                i += 1
+        elif c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                out.append("''")
+                i += 4
+            elif src[i + 1] != "'" and src[i + 2] == "'":
+                out.append("''")
+                i += 3
+            else:
+                out.append(c)
+                i += 1
+        elif c == '"':
+            out.append('"')
+            i += 1
+            while i < n and src[i] != '"':
+                if src[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    i += 1
+            if i < n:
+                out.append('"')
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 errors = []
 params = read_text("src/mcp/ergonomics_params.rs")
@@ -18354,10 +18434,10 @@ if len(mcp.splitlines()) > 520:
 if len(erg.splitlines()) > 300:
     errors.append(f"src/mcp/ergonomics.rs exceeds 300L ceiling ({len(erg.splitlines())}L)")
 
-if "pub(super) fn levenshtein(" not in strip_comments(proto):
+if "pub(super) fn levenshtein(" not in strip_rust_comments_and_strings(proto):
     errors.append("src/mcp/protocol.rs must expose `pub(super) fn levenshtein(`")
 
-params_clean = strip_comments(params)
+params_clean = strip_rust_comments_and_strings(params)
 for needle in (
     "pub(crate) fn unknown_param_hint",
     "pub(crate) fn attach_unknown_param_hint",
@@ -18368,7 +18448,7 @@ for needle in (
     if needle not in params_clean:
         errors.append(f"src/mcp/ergonomics_params.rs missing `{needle}`")
 
-mcp_prod = strip_comments(mcp.split("#[cfg(test)]", 1)[0])
+mcp_prod = strip_rust_comments_and_strings(mcp.split("#[cfg(test)]", 1)[0])
 if "enrich_unknown_param_hint(name, &args, perms, &mut val)" not in mcp_prod:
     errors.append("src/mcp.rs missing `enrich_unknown_param_hint(name, &args, perms, &mut val)`")
 if mcp_prod.count("attach_unknown_param_hint(") < 2:
@@ -18396,8 +18476,113 @@ else
   fail "185/185: Unknown-Parameter Typo Hints & CamelCase Coverage check failed"
 fi
 
+# 186. Batch Sub-Call Recovery & Unknown-Parameter Hints (Slice 186)
+if BATCH_186_OUT="$(python3 - <<'PY'
+import pathlib, re, sys
+
+def read_text(rel: str) -> str:
+    p = pathlib.Path(rel)
+    return p.read_text(encoding="utf-8", errors="ignore") if p.exists() else ""
+
+def strip_rust(src: str) -> str:
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c, nxt = src[i], (src[i + 1] if i + 1 < n else "")
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and nxt == "*":
+            depth, i = 1, i + 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1; i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1; i += 2
+                else:
+                    if src[i] == "\n": out.append("\n")
+                    i += 1
+        elif c == "r" and i + 1 < n and (src[i + 1] == '"' or src[i + 1] == "#"):
+            j = i + 1
+            while j < n and src[j] == "#": j += 1
+            if j < n and src[j] == '"':
+                closing = '"' + ("#" * (j - (i + 1)))
+                end_pos = src.find(closing, j + 1)
+                out.append('""')
+                i = (end_pos + len(closing)) if end_pos >= 0 else n
+            else:
+                out.append(c); i += 1
+        elif c == "'" and i + 2 < n:
+            if src[i + 1] == "\\" and i + 3 < n and src[i + 3] == "'":
+                out.append("''"); i += 4
+            elif src[i + 1] != "'" and src[i + 2] == "'":
+                out.append("''"); i += 3
+            else:
+                out.append(c); i += 1
+        elif c == '"':
+            out.append('"'); i += 1
+            while i < n and src[i] != '"':
+                i += 2 if (src[i] == "\\" and i + 1 < n) else 1
+            if i < n: out.append('"'); i += 1
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+errors = []
+batch = read_text("src/mcp/batch.rs")
+btests = read_text("src/mcp/batch_tests.rs")
+params = read_text("src/mcp/ergonomics_params.rs")
+
+if len(batch.splitlines()) > 580:
+    errors.append(f"src/mcp/batch.rs exceeds 580L ceiling ({len(batch.splitlines())}L)")
+if len(btests.splitlines()) > 400:
+    errors.append(f"src/mcp/batch_tests.rs exceeds 400L ceiling ({len(btests.splitlines())}L)")
+
+batch_prod = strip_rust(batch)
+for needle in (
+    "handle_batch_with_perms(args, Some(perms),",
+    "fn enrich_batch_step_ok(",
+    "fn enrich_batch_step_err(",
+    "!result_is_blocked(val) && result_is_error(val)",
+    "attach_unknown_param_hint(",
+    "attach_recovery_hint(",
+):
+    if needle not in batch_prod:
+        errors.append(f"src/mcp/batch.rs missing `{needle}`")
+
+# Must invoke both helpers on both parallel and sequential paths (1 def + >=2 calls = >=3 occurrences)
+if batch_prod.count("enrich_batch_step_ok(") < 3:
+    errors.append("src/mcp/batch.rs must call enrich_batch_step_ok on both parallel and sequential paths")
+if batch_prod.count("enrich_batch_step_err(") < 3:
+    errors.append("src/mcp/batch.rs must call enrich_batch_step_err on both parallel and sequential paths")
+
+params_clean = strip_rust(params)
+if "c_len >= 3" not in params_clean:
+    errors.append("src/mcp/ergonomics_params.rs must guard substring matching with `c_len >= 3`")
+
+for test_fn in (
+    "batch_subcall_errors_attach_recovery_and_unknown_param_hints_seq_and_par",
+    "batch_subcall_hints_skip_blocked_and_respect_disabled_tools",
+):
+    m = re.search(rf"(?m)((?:^\s*#\[[^\]]*\]\s*\n+)+)\s*(?:async\s+)?fn\s+{test_fn}\b", btests)
+    attrs = m.group(1) if m else ""
+    if not m or ("#[test]" not in attrs and "tokio::test" not in attrs) or "ignore" in attrs:
+        errors.append(f"src/mcp/batch_tests.rs missing active non-ignored test `{test_fn}`")
+
+if errors:
+    print("\n".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print(f"batch sub-call hints + c_len>=3 guard verified (batch.rs {len(batch.splitlines())}/580L, batch_tests.rs {len(btests.splitlines())}/400L, ergonomics_params.rs {len(params.splitlines())}/160L)")
+PY
+)"; then
+  pass "186/186: Batch Sub-Call Recovery & Unknown-Parameter Hints ($BATCH_186_OUT)"
+else
+  fail "186/186: Batch Sub-Call Recovery & Unknown-Parameter Hints check failed"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   echo "Guardrails FAILED." >&2
   exit 1
 fi
-echo "All 185 guardrails PASSED."
+echo "All 186 guardrails PASSED."

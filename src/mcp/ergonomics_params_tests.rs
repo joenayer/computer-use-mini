@@ -72,6 +72,18 @@ fn unknown_param_hint_suggests_typos_and_ignores_aliases_and_internal_keys() {
         "short unrelated key must not match cwd: {short_unrelated}"
     );
 
+    // Long unrelated key must not substring-match 1-2 char params (e.g. desktop_act 'x'/'y').
+    let long_unrelated = unknown_param_hint(
+        "desktop_act",
+        &json!({"action": "click", "my_extra_flag": 1}),
+        &perms,
+    )
+    .expect("long key hint");
+    assert!(
+        !long_unrelated.contains("did you mean"),
+        "long key must not match 1-char param x/y: {long_unrelated}"
+    );
+
     // Disabled tool must never leak its parameter schema.
     let mut restricted = crate::policy::PermissionSet::from_preset("coder");
     restricted

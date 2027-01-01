@@ -20,8 +20,9 @@ fn closest_schema_param<'a>(unknown: &str, props: &[&'a str]) -> Option<&'a str>
         let c_len = cand_lower.chars().count();
         let dist = levenshtein(&needle, &cand_lower);
         let close_edit = dist <= max_dist && dist < n_len.max(c_len);
-        let is_substr =
-            n_len >= 3 && (cand_lower.contains(&needle) || needle.contains(&cand_lower));
+        let is_substr = n_len >= 3
+            && c_len >= 3
+            && (cand_lower.contains(&needle) || needle.contains(&cand_lower));
         if close_edit || is_substr {
             let key = (usize::from(!close_edit), dist, cand);
             if best.is_none_or(|b| key < b) {

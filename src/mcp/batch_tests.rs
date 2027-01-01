@@ -311,3 +311,80 @@ fn value_contains_step_template_respects_max_interpolate_depth() {
     assert!(!value_contains_step_template(&deep_obj));
     assert_eq!(interpolate_value(&deep_obj, &ctx), deep_obj);
 }
+
+#[tokio::test]
+async fn batch_subcall_errors_attach_recovery_and_unknown_param_hints_seq_and_par() {
+    let perms = PermissionSet::from_preset("full");
+    for parallel in [false, true] {
+        let args = json!({"parallel": parallel, "continue_on_error": true,
+            "calls": [{"id": "e1", "tool": "shell_exec", "args": {"comand": "echo hi"}}]});
+        let (body, _, is_err, had_blocked) =
+            handle_batch_with_perms(&args, Some(&perms), |_, _| async {
+                Err(anyhow::anyhow!("missing required parameter 'command'"))
+            })
+            .await;
+        assert!(!is_err && !had_blocked);
+        let err_txt = body["batch_results"][0]["error"].as_str().unwrap_or("");
+        assert!(err_txt
+            .contains("Unknown parameter for shell_exec: 'comand' (did you mean 'command'?)"));
+        assert!(err_txt.contains("Hint:"));
+    }
+    let ok_args = json!({"continue_on_error": true, "calls": [
+        {"id": "c1", "tool": "shell_exec", "args": {"comand": "echo hi"}},
+        {"id": "p1", "tool": "shell_exec", "args": {"comand": "echo hi"}}
+    ]});
+    let idx = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (body, _, _, _) = handle_batch_with_perms(&ok_args, Some(&perms), |_, _| {
+        let n = idx.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            Ok(if n == 0 {
+                json!({"isError": true, "content": [{"type": "text", "text": "missing required parameter 'command'"}]})
+            } else {
+                json!({"isError": true, "error": "missing required parameter 'command'"})
+            })
+        }
+    })
+    .await;
+    let rows = body["batch_results"].as_array().expect("rows");
+    let c_blocks = rows[0]["result"]["content"].as_array().expect("content");
+    assert_eq!(c_blocks.len(), 2, "must merge into single Hint block");
+    let h0 = c_blocks[1]["text"].as_str().unwrap_or("");
+    assert!(h0.starts_with("Hint: Unknown parameter for shell_exec: 'comand'"));
+    let h1 = rows[1]["result"]["hint"].as_str().unwrap_or("");
+    assert!(h1.contains("Unknown parameter for shell_exec: 'comand'"));
+}
+
+#[tokio::test]
+async fn batch_subcall_hints_skip_blocked_and_respect_disabled_tools() {
+    let mut restricted = PermissionSet::from_preset("coder");
+    restricted
+        .tools
+        .insert("shell_exec".into(), crate::policy::ToolLevel::Off);
+    let blocked = json!({"blocked": true, "policy_denied": true, "isError": true,
+        "reason": "missing approval", "content": [{"type": "text", "text": "{\"blocked\":true}"}]});
+    let bp = blocked.clone();
+    let args = json!({"continue_on_error": true, "calls": [
+        {"id": "b1", "tool": "shell_exec", "args": {"comand": "rm -rf /"}},
+        {"id": "d1", "tool": "shell_exec", "args": {"comand": "echo hi"}}
+    ]});
+    let idx = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (body, _, is_err, had_blocked) =
+        handle_batch_with_perms(&args, Some(&restricted), |_, _| {
+            let (n, bp) = (
+                idx.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+                bp.clone(),
+            );
+            async move {
+                if n == 0 {
+                    Ok(bp)
+                } else {
+                    Err(anyhow::anyhow!("tool disabled"))
+                }
+            }
+        })
+        .await;
+    assert!(is_err && had_blocked);
+    assert_eq!(body["batch_results"][0]["result"], blocked);
+    let d1 = body["batch_results"][1]["error"].as_str().unwrap_or("");
+    assert!(!d1.contains("did you mean"));
+}
